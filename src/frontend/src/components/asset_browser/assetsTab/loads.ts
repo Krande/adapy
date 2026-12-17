@@ -21,9 +21,12 @@ import { providerName } from "@/state/providerNamesStore";
 import { useViewerStores } from "@/state/AdaViewerContext";
 import { requestRender } from "@/state/perfStore";
 import {
+    bulkLoadWidth,
     ByteBudget,
+    claimedAhead,
     DOWNLOAD_AHEAD_BYTES,
     downloadedAhead,
+    heldPlaces,
     loadAsPrepared,
     PREPARED_AHEAD_BYTES,
     PREPARED_PER_FILE_BYTE,
@@ -446,6 +449,11 @@ async function loadEach(scope: string, collection: string, controls: readonly As
     // window below bounds how many downloads run, the budget what the models held ahead weigh.
     const ahead = new Set<string>();
     const budget = new ByteBudget(DOWNLOAD_AHEAD_BYTES);
+    // A node's claim and build are counted apart from the model it then holds (bulkLoad.ts
+    // `claimedAhead`): a reply waited for does not take a place a model could be prepared in.
+    const window = prepareWindow();
+    const claims = new ByteBudget(window);
+    const held = new ByteBudget(heldPlaces(window));
     // The WebGPU viewport takes a model prepared for its renderer in a worker (glbPrepare.ts): made
     // from the downloaded file while the models before it go in, so the main thread only uploads.
     const prepared = new ByteBudget(PREPARED_AHEAD_BYTES);
@@ -453,11 +461,14 @@ async function loadEach(scope: string, collection: string, controls: readonly As
     const preparesAhead = () => isNativeViewportActive() && glbPreparingAvailable();
     const downloaded = controls.map((control) => preparedAhead<PreparedNode, AssetLoadControl, Operation>(
         downloadedAhead<PreparedNode, AssetLoadControl, Operation>(
-            {
-                ...control,
-                prepare: (o) => timedPhase("prepare", control.rowId, () => control.prepare(o)),
-                load: (prepared, o) => timedPhase("insert", control.rowId, () => control.load(prepared, o)),
-            },
+            claimedAhead<PreparedNode, AssetLoadControl, Operation>(
+                {
+                    ...control,
+                    prepare: (o) => timedPhase("prepare", control.rowId, () => control.prepare(o)),
+                    load: (prepared, o) => timedPhase("insert", control.rowId, () => control.load(prepared, o)),
+                },
+                { claims, held },
+            ),
             {
                 budget,
                 bytesOf: (p) => p.glbSize,
@@ -481,7 +492,7 @@ async function loadEach(scope: string, collection: string, controls: readonly As
     try {
         // Prepared side by side and put into the scene one at a time in the order they are ready
         // (bulkLoad.ts).
-        await loadAsPrepared<PreparedNode, AssetLoadControl, Operation>(downloaded, op, prepareWindow());
+        await loadAsPrepared<PreparedNode, AssetLoadControl, Operation>(downloaded, op, bulkLoadWidth(window));
     } finally {
         // Cancelled part-way, or a node already in the scene: bytes nobody loaded are let go.
         dropPrefetchedModels(ahead);

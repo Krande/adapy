@@ -100,6 +100,62 @@ export class ByteBudget {
     }
 }
 
+/** How many nodes of a bulk load hold a model at once (downloading, downloaded, prepared for the
+ *  renderer, waiting for their turn into the scene): twice the window.
+ *
+ *  A COUNT ONLY SO THAT SMALL MODELS DO NOT ALL DOWNLOAD AT ONCE; what the models held may weigh
+ *  is bounded in bytes (`DOWNLOAD_AHEAD_BYTES`, `PREPARED_AHEAD_BYTES`). With one window of them
+ *  the workers that prepare models were out of work for a third of a 144-model load: of eight
+ *  places three were downloading, three being prepared and two waiting for their turn. */
+export function heldPlaces(window: number = prepareWindow()): number {
+    return 2 * window;
+}
+
+/** How many nodes a bulk load has in hand at once: `window` being claimed and built,
+ *  `heldPlaces` holding a model, and `window` claimed and waiting for a place among those. */
+export function bulkLoadWidth(window: number = prepareWindow()): number {
+    return 2 * window + heldPlaces(window);
+}
+
+/** `control`, with its claim and build counted apart from the model it then holds.
+ *
+ *  A NODE'S CLAIM MUST NOT OCCUPY A PLACE THAT COULD HOLD A MODEL. The claim, the build request
+ *  and the build's summary are three round trips that hold nothing; the download and the
+ *  renderer's preparation are what the memory bounds are for. While one window counted both, about
+ *  two places in five were waiting for a reply from the server (measured on a 144-model load of
+ *  cached builds), and the workers that prepare models stood idle for half the load.
+ *
+ *  `claims`: how many nodes are claimed and built at once -- what bounds the builds asked for, as
+ *  the window did. `held`: how many nodes hold a model, from before its download until its load
+ *  has ended. Both are counted in nodes (`take(1)`). */
+export function claimedAhead<P, C extends BulkLoadable<P, O>, O extends BulkLoadOperation>(
+    control: C,
+    opts: { claims: ByteBudget; held: ByteBudget },
+): C {
+    let release: (() => void) | null = null;
+    return {
+        ...control,
+        prepare: async (op?: O) => {
+            const claimed = await opts.claims.take(1, op?.signal);
+            let prepared: P;
+            try {
+                prepared = await control.prepare(op);
+            } finally {
+                claimed();
+            }
+            release = await opts.held.take(1, op?.signal);
+            return prepared;
+        },
+        load: async (prepared?: Promise<P>, op?: O) => {
+            try {
+                await control.load(prepared, op);
+            } finally {
+                release?.();
+            }
+        },
+    };
+}
+
 /** `control`, with its model downloaded as part of preparing it. A NODE IS "PREPARED" ONCE ITS
  *  MODEL'S BYTES ARE HERE, not once its URL is known: the models go into the scene one at a time,
  *  and a download that only started at a model's turn left the network idle while the model before

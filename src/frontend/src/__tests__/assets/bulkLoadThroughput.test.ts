@@ -6,10 +6,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { readFileSync } from "node:fs";
+
 import {
+    bulkLoadWidth,
     ByteBudget,
+    claimedAhead,
     DOWNLOAD_AHEAD_BYTES,
     downloadedAhead,
+    heldPlaces,
     loadAsPrepared,
     PREPARED_AHEAD_BYTES,
     PREPARED_PER_FILE_BYTE,
@@ -238,4 +243,115 @@ test("prepared models heavier than their budget allows side by side still load, 
 test("a window of prepared models of unknown size fits their budget", () => {
     const window = prepareWindow(1);
     assert.ok(PREPARED_AHEAD_BYTES >= window * UNKNOWN_MODEL_BYTES * PREPARED_PER_FILE_BYTE, "a window of models of unknown size must not wait on the prepared budget");
+});
+
+// --- a node's claim counted apart from the model it then holds ----------------------------------
+//
+// The claim, the build request and the summary are round trips that hold nothing; the download and
+// the renderer's preparation are what is bounded in memory. Counted in one window, every claim
+// waited for took a place a model could have been downloaded and prepared in.
+
+/** A slow server: a node's claim takes as long as downloading and preparing its model. */
+const SLOW_CLAIM = 6;
+const HOLD = 6;
+const QUICK_INSERT = 0.5;
+
+/** Bulk-load `count` models whose claims are slow. `apart`: claims counted apart from the models
+ *  held (the Sources tab's load); otherwise one window for both, as it was. */
+async function claimedBulkLoad(count: number, apart: boolean) {
+    const clock = virtualClock();
+    const window = prepareWindow(1);
+    const claims = new ByteBudget(window);
+    const held = new ByteBudget(heldPlaces(window));
+    const budget = new ByteBudget(DOWNLOAD_AHEAD_BYTES);
+    const now = { claiming: 0, holding: 0 };
+    const peak = { claiming: 0, holding: 0 };
+    let loaded = 0;
+    const controls = Array.from({ length: count }, () => {
+        const control: Control = {
+            prepare: async () => {
+                peak.claiming = Math.max(peak.claiming, ++now.claiming);
+                await clock.sleep(SLOW_CLAIM);
+                now.claiming--;
+                return { bytes: 4 * MiB };
+            },
+            load: async (prepared) => {
+                await prepared;
+                await clock.sleep(QUICK_INSERT);
+                now.holding--;
+                loaded++;
+            },
+        };
+        return downloadedAhead<Prepared, Control, BulkLoadOperation>(
+            apart ? claimedAhead<Prepared, Control, BulkLoadOperation>(control, { claims, held }) : control,
+            {
+                budget,
+                bytesOf: (p) => p.bytes,
+                download: async () => {
+                    peak.holding = Math.max(peak.holding, ++now.holding);
+                    await clock.sleep(HOLD);
+                },
+            },
+        );
+    });
+    const op = { signal: new AbortController().signal };
+    const width = apart ? bulkLoadWidth(window) : window;
+    const took = await clock.run(loadAsPrepared<Prepared, Control, BulkLoadOperation>(controls, op, width));
+    return { took, peak, loaded, window };
+}
+
+test("a claim waited for does not take a place that holds a model", async () => {
+    const together = await claimedBulkLoad(64, false);
+    const apart = await claimedBulkLoad(64, true);
+    assert.equal(apart.loaded, 64);
+    assert.equal(apart.peak.claiming, apart.window, "as many nodes are claimed and built at once as before: the window");
+    assert.ok(apart.peak.holding > apart.window, `only ${apart.peak.holding} models were held at once`);
+    assert.ok(apart.peak.holding <= heldPlaces(apart.window), `${apart.peak.holding} models were held at once`);
+    // In one window a node took its place for the claim AND the model: the load ran at the pace of
+    // both. Apart, it runs at the pace of the claims alone.
+    const claimsAlone = (64 / apart.window) * SLOW_CLAIM + HOLD + 2 * QUICK_INSERT;
+    assert.ok(apart.took <= claimsAlone + SLOW_CLAIM, `took ${apart.took} units; the claims alone are ${claimsAlone}`);
+    assert.ok(apart.took <= together.took * 0.7, `took ${apart.took} of the ${together.took} units one window for both takes`);
+});
+
+const tick = () => new Promise((r) => setImmediate(r));
+
+test("a node has a claim place while it is claimed, and a model place from then until its load ends", async () => {
+    const claims = new ByteBudget(1);
+    const held = new ByteBudget(1);
+    let answer!: (p: Prepared) => void;
+    const control = claimedAhead<Prepared, Control, BulkLoadOperation>(
+        { prepare: () => new Promise<Prepared>((r) => (answer = r)), load: async (p) => void (await p) },
+        { claims, held },
+    );
+    const prepared = control.prepare();
+    await tick();
+    assert.deepEqual([claims.inUse, held.inUse], [1, 0]);
+    answer({});
+    await prepared;
+    assert.deepEqual([claims.inUse, held.inUse], [0, 1], "claimed: the claim place is free for the next node");
+    await control.load(prepared);
+    assert.deepEqual([claims.inUse, held.inUse], [0, 0]);
+});
+
+test("a claim that fails gives its place back and takes none for a model", async () => {
+    const claims = new ByteBudget(1);
+    const held = new ByteBudget(1);
+    const control = claimedAhead<Prepared, Control, BulkLoadOperation>(
+        { prepare: () => Promise.reject(new Error("no such node")), load: async (p) => void (await p?.catch(() => undefined)) },
+        { claims, held },
+    );
+    const prepared = control.prepare();
+    await assert.rejects(prepared, /no such node/);
+    assert.deepEqual([claims.inUse, held.inUse], [0, 0]);
+    // The scheduler still loads it: that is where the node's error is shown.
+    await control.load(prepared);
+    assert.deepEqual([claims.inUse, held.inUse], [0, 0]);
+});
+
+test("the Sources tab's bulk load counts claims apart from the models held", () => {
+    const loads = readFileSync(new URL("../../components/asset_browser/assetsTab/loads.ts", import.meta.url), "utf8");
+    assert.match(loads, /downloadedAhead<[^>]*>\(\s*claimedAhead</, "a node is claimed, then holds a model");
+    assert.match(loads, /new ByteBudget\(heldPlaces\(window\)\)/);
+    assert.match(loads, /loadAsPrepared<[^>]*>\(downloaded, op, bulkLoadWidth\(window\)\)/);
 });
