@@ -16,6 +16,7 @@ ALGORITHMS = {
     "cusp": "partition.sweep_loop.cusp",
     "arc": "partition.sweep_loop.arc_vertex",
     "cap": "partition.sweep_loop.cap_defect",
+    "cap_plan": "partition.cap_plan",
     "side_face": "partition.mesher_loop.side_face",
     "cap_imprint": "partition.mesher_loop.cap_imprint",
     "cap_corner": "partition.mesher_loop.cap_corner",
@@ -140,14 +141,24 @@ def crossing(P, p0, n, eps: float):
     return bool(sd.min() < -eps and sd.max() > eps), float(min(-sd.min(), sd.max()))
 
 
-def split(state, cid: int, faces: list, st: dict, min_rel: float = 0.0):
+def split(state, cid: int, faces: list, st: dict, min_rel: float = 0.0, together: bool = False):
     """Split cell ``cid`` of ``state`` by section ``faces``. Returns (pieces, touched): pieces None
     when the tool misses the cell, [] when the split was refused (recorded); touched = the ids whose
-    shapes changed (the cell, its neighbours, the pieces)."""
+    shapes changed (the cell, its neighbours, the pieces). ``together``: the faces divide the cell only
+    together (a ring around a piece); such a tool goes through the reference split (the fragment of
+    the cell, its neighbours and the tool), as a backend's own split takes one dividing face after
+    the other."""
     if not faces:
         return None, set()
     nbs = state.neighbours(cid)
-    r = state.split(cid, faces, False, min_rel)
+    r = None
+    if together:
+        from ada.cad.partition import GenericPartitionState
+
+        if isinstance(state, GenericPartitionState):
+            r = GenericPartitionState.split(state, cid, faces, False, min_rel)
+    if r is None:
+        r = state.split(cid, faces, False, min_rel)
     if r.status == "nosec":
         return None, set()
     if not r.ok:

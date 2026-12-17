@@ -1,6 +1,24 @@
 # CHANGELOG
 
 
+## v0.210.0 (2026-12-17)
+
+### Features
+
+- **hexpipe**: Fewer partition cells from cap imprint analysis, kink mitre and mesher fixes
+  ([#695](https://github.com/Krande/adapy/pull/695),
+  [`412a6d0`](https://github.com/Krande/adapy/commit/412a6d02de0fc532265af32a6b10e2d520fcdeb4))
+
+
+## v0.209.2 (2026-12-17)
+
+### Bug Fixes
+
+- Local WebSocket server hardening, silent geometry drops, config and FEM edge cases
+  ([#694](https://github.com/Krande/adapy/pull/694),
+  [`2580ad4`](https://github.com/Krande/adapy/commit/2580ad4ca0c00c56226a2b6429eb41ad7a77edaf))
+
+
 ## v0.209.1 (2026-12-17)
 
 ### Bug Fixes
