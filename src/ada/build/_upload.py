@@ -12,6 +12,7 @@ ADAPY_VIEWER_* pair — see ``ada_cli.resolve_remote_config``):
     ADAPY_API_TOKEN / ADAPY_VIEWER_TOKEN — 30-day CI bearer minted by the
                                            POST /api/admin/projects/{id}/ci-bot endpoint
 """
+
 from __future__ import annotations
 
 import json
@@ -115,9 +116,7 @@ def _put_blob_direct(
             },
         )
     if resp.status_code >= 400:
-        raise RuntimeError(
-            f"upload failed for {rel_key}: {resp.status_code} {resp.text}"
-        )
+        raise RuntimeError(f"upload failed for {rel_key}: {resp.status_code} {resp.text}")
 
 
 def _put_blob_presigned(
@@ -147,10 +146,7 @@ def _put_blob_presigned(
         json={"key": rel_key},
     )
     if presign_resp.status_code >= 400:
-        raise RuntimeError(
-            f"presign failed for {rel_key}: "
-            f"{presign_resp.status_code} {presign_resp.text}"
-        )
+        raise RuntimeError(f"presign failed for {rel_key}: " f"{presign_resp.status_code} {presign_resp.text}")
     presigned_url = presign_resp.json()["url"]
 
     size = file_path.stat().st_size
@@ -164,10 +160,7 @@ def _put_blob_presigned(
             headers={"Content-Length": str(size)},
         )
     if put_resp.status_code >= 400:
-        raise RuntimeError(
-            f"presigned PUT failed for {rel_key}: "
-            f"{put_resp.status_code} {put_resp.text}"
-        )
+        raise RuntimeError(f"presigned PUT failed for {rel_key}: " f"{put_resp.status_code} {put_resp.text}")
 
     complete_resp = client.post(
         f"{cfg.base_url}{scope_path}/upload-complete",
@@ -179,8 +172,7 @@ def _put_blob_presigned(
     )
     if complete_resp.status_code >= 400:
         raise RuntimeError(
-            f"upload-complete failed for {rel_key}: "
-            f"{complete_resp.status_code} {complete_resp.text}"
+            f"upload-complete failed for {rel_key}: " f"{complete_resp.status_code} {complete_resp.text}"
         )
 
 
@@ -196,9 +188,7 @@ def _put_blob(
     if size > _DIRECT_PUT_THRESHOLD_BYTES:
         _put_blob_presigned(client, cfg, project_slug, rel_key, file_path)
     else:
-        _put_blob_direct(
-            client, cfg, project_slug, rel_key, file_path, content_type
-        )
+        _put_blob_direct(client, cfg, project_slug, rel_key, file_path, content_type)
 
 
 def _put_json_direct(
@@ -218,9 +208,7 @@ def _put_json_direct(
         },
     )
     if resp.status_code >= 400:
-        raise RuntimeError(
-            f"upload failed for {rel_key}: {resp.status_code} {resp.text}"
-        )
+        raise RuntimeError(f"upload failed for {rel_key}: {resp.status_code} {resp.text}")
 
 
 def upload_output_dir(
@@ -266,11 +254,7 @@ def upload_output_dir(
             blob_key = _relative_key(branch, commit, artefact_name)
             sidecar_key = blob_key + sidecar_suffix
 
-            content_type = (
-                "model/gltf-binary"
-                if artefact.suffix.lower() == ".glb"
-                else "application/octet-stream"
-            )
+            content_type = "model/gltf-binary" if artefact.suffix.lower() == ".glb" else "application/octet-stream"
             _put_blob(client, cfg, project_slug, blob_key, artefact, content_type)
             # Uploaded from a sanitised copy, not the file: sidecars written
             # by older adapy versions carried the clone's remote URL, which

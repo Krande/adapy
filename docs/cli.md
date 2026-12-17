@@ -389,10 +389,13 @@ first, then `GITHUB_SHA` / `GITHUB_REF_NAME` (GitHub and Forgejo Actions),
 (GitLab). A build run inside a container needs those variables passed into
 it. No remote URL is recorded.
 
-Uploading needs a target and a credential, read from `ADAPY_VIEWER_URL` and
-`ADAPY_VIEWER_TOKEN` (the newer `ADAPY_API_BASE` / `ADAPY_API_TOKEN` pair
-is accepted too, and wins when both are set). A `.env` in the working
-directory is picked up automatically; real environment variables win over it.
+Uploading needs a target and a credential, read from `ADAPY_API_BASE` and
+`ADAPY_API_TOKEN` (the legacy `ADAPY_BASE_URL` / `ADAPY_VIEWER_URL` and
+`ADAPY_VIEWER_TOKEN` are accepted too; the `ADAPY_API_*` names win when both
+are set). A `.env` in the working directory is picked up automatically; real
+environment variables win over it. Without a target or a credential, `upload`
+and `run-and-upload` exit `2` and name the missing variable; `run-and-upload`
+checks before it runs anything.
 
 ## `ada files`
 

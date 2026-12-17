@@ -611,21 +611,34 @@ class JobQueue:
                     )
                 )
             except Exception:
-                # Failures here are non-fatal — the stream still
-                # works for the old subject; just the new wildcard
-                # routing won't activate until manual intervention.
-                pass
+                logger.exception(
+                    "queue: could not update stream %r to subjects %s",
+                    self._cfg.stream,
+                    stream_subjects,
+                )
+                # Every enqueue publishes on the wildcard subject: without it
+                # each publish fails with no cause in sight. Carry on only if
+                # the stream already has it.
+                await self._require_stream_subject(f"{self._cfg.subject}.>")
 
         # Remove the legacy un-filtered durable consumer if a
         # previous deploy created it. The new per-pool design uses
         # ``<durable>-<capability>`` consumers; leaving the legacy
         # ``<durable>`` consumer alive would just be dead weight on
         # the stream (no one subscribes to it after this deploy).
-        # Idempotent: ignore NotFound.
+        # Idempotent: not-found is the usual answer. Anything else is
+        # left behind, but logged: it is dead weight, not an outage.
         try:
             await self._js.delete_consumer(self._cfg.stream, self._cfg.durable)
-        except Exception:
+        except NotFoundError:
             pass
+        except Exception:
+            logger.warning(
+                "queue: could not delete the legacy consumer %r on stream %r",
+                self._cfg.durable,
+                self._cfg.stream,
+                exc_info=True,
+            )
 
         # KV bucket — idempotent.
         try:
@@ -642,6 +655,24 @@ class JobQueue:
             except BadRequestError:
                 self._registry_kv = await self._js.key_value(self._cfg.registry_kv_bucket)
         self._up = True
+
+    async def _require_stream_subject(self, subject: str) -> None:
+        """Raise unless the queue's stream lists ``subject``. Leaves the queue
+        not connected, so readiness reports it and the caller's retry runs again."""
+        try:
+            info = await self._js.stream_info(self._cfg.stream)
+        except Exception as exc:
+            raise RuntimeError(
+                f"queue: stream {self._cfg.stream!r} could not be updated and could not be read back: {exc}"
+            ) from exc
+        subjects = list(info.config.subjects or [])
+        if subject not in subjects:
+            raise RuntimeError(
+                f"queue: stream {self._cfg.stream!r} has subjects {subjects}, not {subject!r}, and could not be "
+                f"updated (see the error logged above); jobs published on {subject!r} would all be rejected. "
+                "Update the stream's subjects by hand, or give this API's NATS credential stream-admin rights."
+            )
+        logger.info("queue: stream %r already has subject %r; carrying on", self._cfg.stream, subject)
 
     async def _bind_existing(self) -> None:
         """Bind to the API-created KV bucket without creating anything.

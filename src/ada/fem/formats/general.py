@@ -36,7 +36,8 @@ def get_available_software() -> list[str]:
     Calculix + Code_Aster are always considered available (they ship via
     the docs/test pixi envs in adapy). Abaqus + Sesam are listed when the
     same lookup the launcher uses finds them (`[fea] fem_exe_paths` in
-    ada_config.toml first). A configured path with nothing at it raises.
+    ada_config.toml first). A path set in `[fea] fem_exe_paths` with nothing at it raises; a stale
+    default from the Sesam version manager just leaves sesam out.
 
     Used by reporting code (eg the verification report) to narrow the
     solver fanout to what the host can produce results for.
@@ -56,10 +57,19 @@ def get_available_software() -> list[str]:
     if sestra_path_raw is not None:
         import pathlib as _pathlib
 
+        from ada.config import Config
+
         sestra_path = _pathlib.Path(sestra_path_raw)
-        if not sestra_path.exists():
-            raise FileNotFoundError(f"SESTRA executable not found at {sestra_path}")
-        software.append("sesam")
+        if sestra_path.exists():
+            software.append("sesam")
+        else:
+            table = Config().fea_fem_exe_paths
+            if table.get("sestra") is not None or table.get("sesam") is not None:
+                # A mistyped path the user set must be reported, not quietly replaced.
+                raise FileNotFoundError(f"SESTRA executable not found at {sestra_path}")
+            # The version manager's default can name a version that is no longer installed: sesam
+            # is then just not available here.
+            logger.info("Sestra found at %s but nothing is there; sesam is not available", sestra_path)
 
     return software
 
@@ -124,10 +134,20 @@ class FemConverters(BaseEnum):
 def get_fem_converters(fem_file, fem_format: str | FEATypes, fem_converter: str | FemConverters):
     from ada.fem.formats.mesh_io import meshio_read_fem, meshio_to_fem
 
+    # None means "infer the format from the file suffix"; a string that names nothing is an error,
+    # not a silent fall back to the suffix's format.
     if isinstance(fem_format, str):
+        requested = fem_format
         fem_format = FEATypes.from_str(fem_format)
+        if fem_format is None:
+            raise ValueError(f'Unrecognized fem_format "{requested}". Valid values: {[x.value for x in FEATypes]}')
     if isinstance(fem_converter, str):
+        requested = fem_converter
         fem_converter = FemConverters.from_str(fem_converter)
+        if fem_converter is None:
+            raise ValueError(
+                f'Unrecognized fem_converter "{requested}". Valid values: {[x.value for x in FemConverters]}'
+            )
 
     if fem_format is None:
         fem_format = interpret_fem_format_from_path(fem_file)
@@ -139,7 +159,9 @@ def get_fem_converters(fem_file, fem_format: str | FEATypes, fem_converter: str 
         fem_importer = meshio_read_fem
         fem_exporter = meshio_to_fem
     else:
-        raise ValueError(f'Unrecognized fem_converter "{fem_converter}". Only "meshio" and "default" are supported')
+        raise ValueError(
+            f'Unrecognized fem_converter "{fem_converter}". Valid values: {[x.value for x in FemConverters]}'
+        )
 
     return fem_importer, fem_exporter
 

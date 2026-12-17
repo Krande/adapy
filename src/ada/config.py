@@ -513,43 +513,66 @@ class Config:
                 return item
         return None
 
-    def _correct_environ_config_list_value(self, value: str, var: str = "") -> Union[str, List[str], Dict[str, Any]]:
-        """Correct a value from environ that should be a list or a table (JSON, single or double quoted).
+    def _correct_environ_config_list_value(
+        self, value: str, var: str = "", entry: Optional[ConfigEntry] = None
+    ) -> Union[str, List[str], Dict[str, Any]]:
+        """Correct a value from environ according to the type of the entry it is for.
+
+        Only list-typed entries are parsed as lists (a JSON list, or comma separated items), and
+        only dict-typed entries as tables: those accept nothing but a JSON object (single or double
+        quoted) and raise ``ConfigError`` naming the variable otherwise. Every other entry keeps
+        its string, so a path with a comma or a '[' in it stays a path.
 
         Parameters
         ----------
         value : str
             The env variable value to correct.
         var : str
-            The variable's name, for the error when a table isn't valid JSON.
+            The variable's name, for the error when a value isn't valid.
+        entry : ConfigEntry
+            The entry the variable sets. Without one, the value is returned as is.
         Returns
         -------
-        corrected_value : Union[str, List[str]]
-            Original value if no correction needed, else the corrected list of
-            strings value.
+        corrected_value : Union[str, List[str], Dict[str, Any]]
+            Original value if no correction needed, else the parsed list or table.
         """
-        corrected_value = value
-        if isinstance(value, str):
-            if value.lstrip().startswith("{"):
-                try:
-                    corrected_value = json.loads(value.replace("'", '"'))
-                except json.JSONDecodeError as e:
-                    raise ConfigError(f"{var}: not a valid JSON table: {e}") from e
-            elif "[" in value:
-                if "'" in value:
-                    value = value.replace("'", '"')
-                try:
-                    corrected_value = json.loads(value)
-                except json.JSONDecodeError as e:
-                    raise ConfigError(f"{var}: not a valid JSON list: {e}") from e
-            elif "," in value and "[" not in value:
-                corrected_value = value.split(",")
+        if entry is None or not isinstance(value, str):
+            return value
+        if entry.cast is dict or get_origin(entry.cast) is dict:
+            return self._parse_environ_table(value, var)
+        if not (entry.cast is list or get_origin(entry.cast) is list):
+            return value
 
-            # clear all empty strings in list
-            if isinstance(corrected_value, list):
-                corrected_value = [v for v in corrected_value if v]
+        corrected_value = value
+        if "[" in value:
+            if "'" in value:
+                value = value.replace("'", '"')
+            try:
+                corrected_value = json.loads(value)
+            except json.JSONDecodeError as e:
+                raise ConfigError(f"{var}: not a valid JSON list: {e}") from e
+        elif "," in value:
+            corrected_value = value.split(",")
+
+        # clear all empty strings in list
+        if isinstance(corrected_value, list):
+            corrected_value = [v for v in corrected_value if v]
 
         return corrected_value
+
+    @staticmethod
+    def _parse_environ_table(value: str, var: str) -> Dict[str, Any]:
+        """A table from the environment: a JSON object, and nothing else."""
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            try:
+                parsed = json.loads(value.replace("'", '"'))
+            except json.JSONDecodeError as e:
+                raise ConfigError(f"{var}: not a valid JSON object: {e}") from e
+        if not isinstance(parsed, dict):
+            raise ConfigError(f"{var}: expected a JSON object, got {type(parsed).__name__}")
+        return parsed
 
     def _get_environ_config(self) -> Dict[str, Any]:
         """Looks into environment variables if some matches with config_map.
@@ -584,17 +607,18 @@ class Config:
                 continue
             # the first level is an entry, add it to the config.
             if isinstance(first_level, ConfigEntry):
-                config[first_level.name] = self._correct_environ_config_list_value(value, var)
+                config[first_level.name] = self._correct_environ_config_list_value(value, var, first_level)
             # the first level is a section.
             elif isinstance(first_level, ConfigSection):
                 entry = "_".join(splitted_key[idx:]).lower()
                 # the entry does not exist in section, the variable is useless.
-                if entry not in [section_entry.name for section_entry in first_level.entries]:
+                section_entry = next((e for e in first_level.entries if e.name == entry), None)
+                if section_entry is None:
                     continue
                 # add the entry to the config.
                 if first_level.name not in config:
                     config[first_level.name]: Dict[str, Any] = {}
-                config[first_level.name][entry] = self._correct_environ_config_list_value(value, var)
+                config[first_level.name][entry] = self._correct_environ_config_list_value(value, var, section_entry)
 
         return config
 

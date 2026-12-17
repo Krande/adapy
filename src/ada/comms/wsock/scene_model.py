@@ -20,11 +20,28 @@ class SceneBackend:
     # the same string the click pipeline puts into ``objectInfoStore.name``.
     object_meta: dict = field(default_factory=dict)
 
+    #: The files the server process found itself (``load_files_from_dir``), with the GLB/SQLite
+    #: files it found beside them, resolved: the only files START_FILE_IN_LOCAL_APP opens. Kept apart
+    #: from ``file_objects``, which clients add to, so nothing a client sends widens it.
+    listed_paths: set[pathlib.Path] = field(default_factory=set)
+
     def get_file_object(self, name: str) -> FileObjectDC | None:
         for fo in self.file_objects:
             if fo.name == name:
                 return fo
         return None
+
+    def _list(self, file_object: FileObjectDC) -> None:
+        """Add ``file_object`` (a file the server found itself) and record its paths as listed."""
+        stack = [file_object]
+        while stack:
+            fo = stack.pop()
+            if fo is None:
+                continue
+            if fo.filepath:
+                self.listed_paths.add(pathlib.Path(fo.filepath).resolve())
+            stack += [fo.glb_file, fo.ifcsqlite_file]
+        self.add_file_object(file_object)
 
     def add_file_object(self, file_object: FileObjectDC):
         remove_existing_idx = None
@@ -49,6 +66,9 @@ class SceneBackend:
 
         if remove_existing_idx is not None:
             del_file_obj = self.file_objects.pop(remove_existing_idx)
+            for fo in (del_file_obj, del_file_obj.glb_file, del_file_obj.ifcsqlite_file):
+                if fo is not None and fo.filepath:
+                    self.listed_paths.discard(pathlib.Path(fo.filepath).resolve())
             if del_file_obj.filepath is not None:
                 del_file_obj.filepath.unlink()
             if del_file_obj.ifcsqlite_file is not None and del_file_obj.ifcsqlite_file.filepath is not None:
@@ -91,7 +111,7 @@ class SceneBackend:
             glb_file=glb_file_object,
             ifcsqlite_file=ifc_sqlite_file,
         )
-        self.add_file_object(file_object)
+        self._list(file_object)
 
     def _load_xlsx(self, fp: pathlib.Path):
         file_object = FileObjectDC(
@@ -100,7 +120,7 @@ class SceneBackend:
             file_type=FileTypeDC.XLSX,
             purpose=FilePurposeDC.DESIGN,
         )
-        self.add_file_object(file_object)
+        self._list(file_object)
 
     def load_files_from_dir(self, files_dir: pathlib.Path):
         for fp in files_dir.iterdir():
@@ -151,4 +171,4 @@ class SceneBackend:
             file_type=FileTypeDC.CSV,
             purpose=FilePurposeDC.DESIGN,
         )
-        self.add_file_object(file_object)
+        self._list(file_object)

@@ -132,7 +132,8 @@ def iter_from_step(
     ``reader`` selects the parse path:
 
     * ``"auto"`` (default) — the native adacpp C++ NGEOM parser when it decodes
-      cleanly, else the pure-Python stream reader for that file (lossless fallback).
+      cleanly, else the pure-Python stream reader for that file (lossless fallback). A solid
+      the reader cannot build raises ``StepStreamUnsupported``; it is never skipped silently.
     * ``"native"`` — force the adacpp C++ parser (raises if it is unavailable).
     * ``"stream"`` — the pure-Python streaming parser (bottom-up, constant memory).
     * ``"tolerant"`` — pure-Python, skipping unsupported solids instead of raising.

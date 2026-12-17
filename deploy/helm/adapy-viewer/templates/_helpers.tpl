@@ -42,6 +42,18 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{/*
+The Secret holding Garage's RPC secret and admin token: garage.existingSecret,
+else the one templates/garage.yaml renders from garage.rpcSecret/adminToken.
+*/}}
+{{- define "adapy-viewer.garageSecretName" -}}
+{{- if .Values.garage.existingSecret -}}
+{{- .Values.garage.existingSecret -}}
+{{- else -}}
+{{- printf "%s-secret" (include "adapy-viewer.garageFullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 S3 endpoint used by the API. If garage.enabled, point at the in-cluster
 Garage service. Otherwise use the explicit endpoint from values.
 */}}

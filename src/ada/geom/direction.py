@@ -34,6 +34,14 @@ def _is_parallel_tuples(a_tup: tuple[float, ...], b_tup: tuple[float, ...], angl
     return abs(ang) < angle_tol or abs(abs(ang) - np.pi) < angle_tol
 
 
+def _as_tuples(a: Iterable[float], b: Iterable[float]) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Float tuples of two vectors; a 2D vector compared with a 3D one is padded with z=0."""
+    ta = tuple(float(c) for c in a)
+    tb = tuple(float(c) for c in b)
+    n = max(len(ta), len(tb))
+    return ta + (0.0,) * (n - len(ta)), tb + (0.0,) * (n - len(tb))
+
+
 class Direction(np.ndarray, ImmutableNDArrayMixin):
     # Slots for the two lazy caches drop the ~304 B per-instance __dict__; a
     # plate/beam holds several Directions, so this is the dominant saving.
@@ -85,14 +93,13 @@ class Direction(np.ndarray, ImmutableNDArrayMixin):
     def get_length(self) -> float:
         length = getattr(self, "_length", None)
         if length is None:
-            tup = (float(self[0]), float(self[1]), float(self[2]))
+            tup = tuple(float(c) for c in self)
             length = _length_cached(tup)  # your existing cached helper
             self._length = length
         return length
 
     def get_angle(self, other: Direction, as_degrees=False) -> float:
-        a = (float(self[0]), float(self[1]), float(self[2]))
-        b = (float(other[0]), float(other[1]), float(other[2]))
+        a, b = _as_tuples(self, other)
         result = _angle_between_tuples(a, b)
         if as_degrees:
             return np.degrees(result)
@@ -100,8 +107,7 @@ class Direction(np.ndarray, ImmutableNDArrayMixin):
             return result
 
     def is_parallel(self, other: Direction, angle_tol: float = 1e-1) -> bool:
-        a = (float(self[0]), float(self[1]), float(self[2]))
-        b = (float(other[0]), float(other[1]), float(other[2]))
+        a, b = _as_tuples(self, other)
         return _is_parallel_tuples(a, b, angle_tol)
 
     def is_equal(self, other: Direction, atol: float = 1e-6) -> bool:

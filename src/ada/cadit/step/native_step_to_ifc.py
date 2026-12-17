@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import pathlib
 
+from ada.cadit.step._native_audit import require_complete_native_output
 from ada.config import logger
 
 
@@ -46,8 +47,8 @@ def native_step_to_ifc(
     both. ``deflection`` / ``angular_deg`` (the ``ADA_STREAM_TESS_*`` envs) only drive the
     discretize→IfcPolyline fallback for curves with no analytic IFC entity (hyperbola/parabola/...).
     ``num_threads`` 0 = the cgroup-aware streaming allotment. Returns the losslessness audit dict
-    (solids_in/out, faces_in/out/dropped, drop_reasons); raises if adacpp is unavailable or no solid
-    converted.
+    (solids_in/out, faces_in/out/dropped, drop_reasons); raises if adacpp is unavailable, no solid
+    converted, or the output is incomplete (dropped faces or fewer solids out than in).
     """
     import adacpp
 
@@ -79,9 +80,7 @@ def native_step_to_ifc(
     )
     if not stats or stats.get("solids_out", 0) <= 0:
         raise RuntimeError(f"adacpp native stream_step_to_ifc produced no solids for {step_path}: {stats}")
-    if stats.get("faces_dropped", 0) or stats.get("drop_reasons"):
-        # Surface (never silently swallow) any geometry the writer couldn't represent.
-        logger.warning("native STEP->IFC dropped geometry: %s", stats.get("drop_reasons"))
+    require_complete_native_output(stats, "STEP->IFC", step_path)
     logger.info(
         "adacpp-native STEP->IFC (%s): solids %s/%s faces %s/%s -> %s (threads=%s)",
         schema,

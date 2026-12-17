@@ -50,11 +50,13 @@ def step_has_curve_set_roots(src_path: str | pathlib.Path, size_limit: int = 64_
 
 
 def _python_solids(src_path) -> Iterator[Geometry]:
-    # local_pool=False: random-access two-pass index (valid for any reference order);
-    # tolerant skips unsupported solids rather than raising.
+    # local_pool=False: random-access two-pass index (valid for any reference order).
+    # Strict: ``reader="auto"`` is documented as lossless, so a solid the reader cannot build
+    # raises ``StepStreamUnsupported`` instead of being dropped. Callers that accept losing
+    # unsupported solids ask for ``reader="tolerant"`` explicitly.
     from ada.cadit.step.read.stream_reader import stream_read_step
 
-    yield from stream_read_step(src_path, local_pool=False, tolerant=True)
+    yield from stream_read_step(src_path, local_pool=False, tolerant=False)
 
 
 def read_solids(src_path: str | pathlib.Path) -> Iterator[Geometry]:

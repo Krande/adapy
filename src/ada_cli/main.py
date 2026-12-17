@@ -638,7 +638,8 @@ def _add_build(sub: argparse._SubParsersAction) -> None:
 
     upload = build_sub.add_parser(
         "upload",
-        help="Upload artefacts under the output dir (needs ADAPY_VIEWER_URL + ADAPY_VIEWER_TOKEN).",
+        help="Upload artefacts under the output dir (needs ADAPY_API_BASE + ADAPY_API_TOKEN,"
+        " or the legacy ADAPY_VIEWER_URL + ADAPY_VIEWER_TOKEN).",
     )
     _add_common(upload)
     upload.set_defaults(func=_cmd_build_upload)

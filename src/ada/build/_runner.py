@@ -1,4 +1,5 @@
 """ada_config.toml reader and entrypoint dispatcher."""
+
 from __future__ import annotations
 
 import importlib
@@ -42,10 +43,7 @@ def load(config_path: pathlib.Path) -> ProjectConfig:
     entries = []
     for ep in raw.get("entrypoint", []):
         if "callable" not in ep and "script" not in ep:
-            raise ValueError(
-                f"entrypoint {ep.get('name')!r} must declare either "
-                f"'callable' or 'script'"
-            )
+            raise ValueError(f"entrypoint {ep.get('name')!r} must declare either " f"'callable' or 'script'")
         entries.append(
             EntrypointConfig(
                 name=ep["name"],
@@ -95,9 +93,7 @@ def _run_callable(
 ) -> list[BuildArtefact]:
     module_path, _, func_name = entry.callable.partition(":")
     if not func_name:
-        raise ValueError(
-            f"callable for entrypoint {entry.name!r} must be 'module.path:func'"
-        )
+        raise ValueError(f"callable for entrypoint {entry.name!r} must be 'module.path:func'")
 
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
@@ -124,23 +120,15 @@ def _run_script(
     output_dir: pathlib.Path,
 ) -> list[BuildArtefact]:
     if not entry.artefacts:
-        raise ValueError(
-            f"entrypoint {entry.name!r} in script mode must declare 'artefacts'"
-        )
+        raise ValueError(f"entrypoint {entry.name!r} in script mode must declare 'artefacts'")
     script_path = repo_root / entry.script
-    subprocess.run(
-        [sys.executable, str(script_path)], cwd=repo_root, check=True
-    )
+    subprocess.run([sys.executable, str(script_path)], cwd=repo_root, check=True)
 
     artefacts: list[BuildArtefact] = []
     for rel in entry.artefacts:
         p = (repo_root / rel).resolve()
         if not p.exists():
-            raise FileNotFoundError(
-                f"declared artefact missing after {entry.name}: {p}"
-            )
-        fmt = _FORMAT_BY_SUFFIX.get(
-            p.suffix.lower(), p.suffix.lstrip(".") or "bin"
-        )
+            raise FileNotFoundError(f"declared artefact missing after {entry.name}: {p}")
+        fmt = _FORMAT_BY_SUFFIX.get(p.suffix.lower(), p.suffix.lstrip(".") or "bin")
         artefacts.append(BuildArtefact(path=p, name=p.name, format=fmt))
     return artefacts

@@ -689,6 +689,11 @@ class Plane(Enum):
     YZ = "yz"
 
 
+def _as_array(value) -> np.ndarray:
+    """``value`` as a float array, unless it is an array already (a Direction or Point stays one)."""
+    return value if isinstance(value, np.ndarray) else np.asarray(value, dtype=float)
+
+
 @dataclass
 class EquationOfPlane:
     point_in_plane: tuple | list | np.ndarray
@@ -698,6 +703,12 @@ class EquationOfPlane:
     PLANE: ClassVar[Plane]
 
     def __post_init__(self):
+        # Accept tuples/lists: the maths below needs arrays (abs(), dot, cross). An array is kept as
+        # it is, so a Direction / Point passed in reads back as one.
+        self.point_in_plane = _as_array(self.point_in_plane)
+        self.normal = _as_array(self.normal)
+        if self.yvec is not None:
+            self.yvec = _as_array(self.yvec)
         point_in_plane = self.point_in_plane
         normal = self.normal
         x1, y1, z1 = point_in_plane
@@ -736,16 +747,18 @@ class EquationOfPlane:
 
     def get_lcsys(self):
         if self.yvec is None:
-            if sum(abs(self.normal) - np.array([0, 0, 1])) < 1e-5:
+            zvec = unit_vector(self.normal)
+            # Use global Z as helper vector unless the normal is (anti-)parallel to it.
+            if np.linalg.norm(np.cross(zvec, [0, 0, 1])) < 1e-5:
                 vec1 = np.array([1, 0, 0])
             else:
                 vec1 = np.array([0, 0, 1])
 
-            self.yvec = unit_vector(calc_yvec(vec1, self.normal))
+            self.yvec = unit_vector(calc_yvec(vec1, zvec))
 
         xvec = unit_vector(calc_xvec(self.yvec, self.normal))
 
-        return [xvec, self.yvec, self.normal]
+        return [xvec, self.yvec, unit_vector(self.normal)]
 
     def get_points_in_lcsys_plane(self, p_dist: float = 1, plane: Plane = Plane.XY):
         csys = self.get_lcsys()
@@ -767,7 +780,8 @@ class EquationOfPlane:
 
     def project_point_onto_plane(self, point: Iterable) -> ada.Point:
         p = np.array(point)
-        dist = p.dot(self.normal) + self.d
+        # Signed distance in units of |n| (the normal need not be a unit vector).
+        dist = (p.dot(self.normal) + self.d) / self.normal.dot(self.normal)
         return ada.Point(p - dist * self.normal)
 
     def project_point_along_direction(self, point: Iterable, direction: Direction) -> ada.Point:
