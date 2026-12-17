@@ -75,12 +75,14 @@ def select_all_and_load(page, collection: str, provider: str | None) -> str:
     page.wait_for_timeout(3000)
     rows.first.click()
     # The list is virtual: its last row exists once it is scrolled to.
-    page.evaluate("""() => {
+    page.evaluate(
+        """() => {
       let el = document.querySelector('div[title^="/"]');
       const scrolls = (e) => e.scrollHeight > e.clientHeight + 20 && getComputedStyle(e).overflowY !== "visible";
       while (el && !scrolls(el)) el = el.parentElement;
       if (el) el.scrollTop = el.scrollHeight;
-    }""")
+    }"""
+    )
     page.wait_for_timeout(800)
     rows.last.click(modifiers=["Shift"])
     name = re.compile(rf"^Load \d+ · {re.escape(provider)}" if provider else r"^Load \d+")
