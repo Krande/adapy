@@ -145,6 +145,19 @@ type Object3DLike = {
   parent?: { remove: (o: unknown) => void } | null;
 };
 
+// The model loader, imported on first use (it pulls in three + GLTFLoader, and this module is on
+// the boot path) and THE SAME PROMISE EVERY TIME AFTER. A fresh `import()` per load is a trip
+// through the task queue even for a module already evaluated, and whatever is queued runs first --
+// with a large scene on screen that is a frame's worth of work: 29 ms per model of a 144-model
+// bulk load, 4 s in all, spent waiting to start. An already-settled promise resumes at once.
+let loadModelModule: Promise<typeof import("@/components/viewer/sceneHelpers/loadModel")> | null = null;
+const importLoadModel = () =>
+  (loadModelModule ??= import("@/components/viewer/sceneHelpers/loadModel").catch((err) => {
+    // A chunk that failed to load is asked for again by the next load, not remembered as failed.
+    loadModelModule = null;
+    throw err;
+  }));
+
 function makeSceneHandle(): SceneHandle {
   return {
     add(owner, obj) {
@@ -208,7 +221,7 @@ function makeSceneHandle(): SceneHandle {
       // same), which hands the URL -- and the caller's headers -- to whichever viewport is on
       // screen, registers the source, and remembers the load for a switch of viewport.
       // Imported on use: the loader pulls in three + GLTFLoader, and this module is on the boot path.
-      const { loadModel } = await import("@/components/viewer/sceneHelpers/loadModel");
+      const { loadModel } = await importLoadModel();
       const sourceName =
         opts?.sourceName || url.split("?")[0].split("/").pop() || `${owner}-model`;
       await loadModel({
@@ -233,7 +246,7 @@ function makeSceneHandle(): SceneHandle {
     async loadModel(owner, source) {
       // Core's own loader, which hands the bytes to whichever viewport is on screen. Imported on
       // use, as `loadModelFromUrl` imports its loader: this module is on the boot path.
-      const { loadModel } = await import("@/components/viewer/sceneHelpers/loadModel");
+      const { loadModel } = await importLoadModel();
       const { bytes, url } = source;
       if (!bytes && !url) throw new Error(`[plugin:${owner}] loadModel needs bytes or a url`);
       await loadModel({
