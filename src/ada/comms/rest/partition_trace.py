@@ -38,7 +38,7 @@ ALGORITHMS: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "gap_overlap": (
         "Reconstruction: gaps and overlaps",
-        ("overlap_trim", "overlap_cut", "corner_intersection", "gap_closure"),
+        ("overlap_trim", "overlap_cut", "kink_miter", "corner_intersection", "gap_closure"),
     ),
     "face_cleanup": ("Reconstruction: face cleanup", ("collinear_removed", "sliver_face_removed")),
     "face_ops": (
