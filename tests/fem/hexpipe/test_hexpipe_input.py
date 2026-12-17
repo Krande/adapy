@@ -234,9 +234,9 @@ def test_kink_miter_plane():
 
 
 def test_kink_overlap_is_mitred(kernel):
-    """Two plates at a 20 deg kink: by default the overlap goes to one plate and the other is notched
-    around its square end (a strip a few millimetres wide on the first plate's face); with
-    ``kink_miter_deg`` both end at the mitre plane."""
+    """Two plates at a 20 deg kink: with ``kink_miter_deg`` 0 the overlap goes to one plate and the
+    other is notched around its square end (a strip a few millimetres wide on the first plate's face);
+    with a limit above the lean both end at the mitre plane."""
     from ada.fem.hexpipe.report.sliver_audit import audit_cells
 
     ang = math.radians(20.0)

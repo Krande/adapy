@@ -70,7 +70,7 @@ class ReconstructConfig:
     overlap_rule: str = _f("thicker", "RC_OVERLAP_RULE")
     resolve_overlaps: bool = _f(True, "RC_RESOLVE_OVERLAPS")
     kink_miter_deg: float = _f(
-        0.0,
+        40.0,
         None,
         "two plates that overlap at a kink share the overlap along the mitre plane (their outer line to their "
         "inner line) when each end then leans at most this many degrees from its plate's normal; 0: the overlap "

@@ -367,10 +367,10 @@ extends cutters past coplanar host faces, cuts them, optionally removes cut sliv
      and locally at contact sites for rigidly moved bodies).
 
 Two plates that meet at a kink are both extended to the line where their outer faces meet, so they
-overlap there. By default the overlap goes to one plate (`overlap_cut`) and the other is notched
+overlap there. When the overlap goes to one plate (`overlap_cut`), the other is notched
 around its square end: it laps `t * tan(angle / 2)` over the first plate's inner face, a strip a few
 millimetres wide that no sweep of the notched plate's end fits. With `reconstruct.kink_miter_deg`
-(0: off) the overlap is divided at the mitre plane instead, through the outer line and the line
+(default 40, 0: off) the overlap is divided at the mitre plane instead, through the outer line and the line
 where the inner faces meet, when each end then leans at most that many degrees from its plate's
 normal (`kink_miter`; a lean below `classify.topo_sweep.SIDE_TILT_DEG` is still a side face of the
 sweep). Where the first plate is wider than its partner (two partners with a web between them), what
