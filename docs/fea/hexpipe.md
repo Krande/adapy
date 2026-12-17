@@ -206,8 +206,20 @@ counts are balanced, `MeshConfig.even_caps` raises single chains by one interval
 the sweep ties to them: rails, storeys, bottom and top of a side face) wherever that leaves fewer
 caps with an odd count; caps of `even_caps_min` intervals or fewer are not targets, and one change
 adds at most `even_caps_max_added` intervals. The outcome is `stats["cap_parity"]` (`odd_before`,
-`raised`, `intervals_added`, `odd_after`, `odd_large_after`). Caps left odd keep a few triangles
-(wedge columns).
+`raised`, `intervals_added`, `odd_after`, `odd_large_after`). A free cap left odd gives up one
+triangle at a corner (`MeshConfig.odd_cap_ear`): the convex corner of its outer loop nearest to a
+right angle, with legs of like length. The rest of the cap then has an even boundary and an
+all-quad mesh, so the cap costs one wedge column (`stats["odd_cap_ears"]` counts them). Without it
+the recombination of an odd cap fails as a whole and leaves triangles all over the cap.
+
+A cell that cannot be swept along its body's direction is tried along others (its face normals and
+the straight edges between its non-parallel faces): when its caps meet in an edge, when a side face
+is a triangle, and when the cap it must be swept onto lies in several planes (a creased cap, which
+passes the topological test but not the sweep). The rails of the other direction may be chains of
+several edges. On the caps of that direction the cell keeps the seed equalities of its body
+direction: a cap that runs between the body direction's two cap planes as a four-sided face gets
+equal counts on its two chains and is meshed as a structured strip. Only when no direction sweeps
+is the cell refused and a cut proposed.
 
 The nodes of an edge sit at equal steps unless the edge faces, across a side face, a chain of
 several edges: a cell met by other cells on one cap only. The single edge then takes the positions

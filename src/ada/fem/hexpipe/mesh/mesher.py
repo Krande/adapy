@@ -20,7 +20,13 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..classify.prism import _max_side_tilt, best_prism, candidate_dirs
-from ..classify.topo_sweep import MAX_MOVE_REL, SweepRule, classify_rounds, topo_prism
+from ..classify.topo_sweep import (
+    MAX_MOVE_REL,
+    SweepRule,
+    _runs,
+    classify_rounds,
+    topo_prism,
+)
 from ..classify.topology import CellTopology
 from ..geom.facade import POINT_ON, Kernel
 from ..models import CellOutcome, Cut, CutSource, MeshReport
@@ -28,7 +34,7 @@ from .export import SECOND, raise_order, write_inp
 from .gmsh_session import gmsh_session
 from .quality import _EDGES, _fan_area, conformity, scaled_jacobian, skin_groups
 from .refusals import refine_cuts
-from .sweep_mesher import Mesher, _dist
+from .sweep_mesher import Mesher, _dist, cap_in_several_planes
 
 #: The record field naming the algorithm behind a mesher decision (as the partition's).
 ALGORITHM_FIELD = "algorithm"
@@ -163,6 +169,52 @@ def _refusal_class(kind, defect, why) -> str:
     if defect is not None or why:
         return "topology"
     return "other"
+
+
+_CREASED = "target cap in several planes"
+
+
+def _target_creased(vt, tp) -> bool:
+    """Whether the cap the cell must be swept onto (``source_top`` fixes it) lies in several planes."""
+    pr = tp.prism
+    if pr is None or tp.source_top is None:
+        return False
+    faces = pr.bottom if tp.source_top else pr.top
+    return bool(faces) and cap_in_several_planes(vt, pr, faces)
+
+
+def _body_chain_pairs(vt, tp_body, tp_alt) -> list:
+    """The seed equalities a cell swept in another direction keeps from its body direction: for each of its
+    caps that runs between the body direction's two cap planes as a four-sided face (bottom chain, rail, top
+    chain, rail), the two chains as a pair of equal count. Such a cap is then a structured strip, as it would
+    be as a side face of the body direction, and not a row of quads and triangles."""
+    pr = getattr(tp_body, "prism", None)
+    if pr is None:
+        return []
+    on = []
+    for faces in (pr.bottom, pr.top):
+        es = set()
+        for f in faces:
+            vf = vt.vface.get(f)
+            if vf is not None:
+                es.update(e for loop in vt.loops[vt.vf_face[vf]] for e, _ in loop)
+        on.append(es)
+    if not on[0] or not on[1] or on[0] & on[1]:
+        return []
+    pairs = []
+    for f in tp_alt.bottom + tp_alt.top:
+        loops = vt.loops[vt.vf_face[f]]
+        if len(loops) != 1:
+            continue
+        loop = loops[0]
+        labels = ["B" if e in on[0] else "T" if e in on[1] else "R" for e, _ in loop]
+        runs, _order = _runs(labels)
+        if runs is None or [r[0] for r in runs] != ["B", "R", "T", "R"]:
+            continue
+        b, t = (tuple(int(loop[i][0]) for i in runs[k][1]) for k in (0, 2))
+        if b != t and not set(b) & set(t):
+            pairs.append((b, t))
+    return pairs
 
 
 def _load(kernel: Kernel, bodies: dict):
@@ -465,9 +517,14 @@ def mesh_cells(
     # explicit plate normal.
     fallback_cids: set[int] = set()
     fallback_orig: dict[int, tuple] = {}
+    alt_pairs: dict[int, list] = {}
     do_fallback = bool(final_fallback or (o.tet_fallback and not o.refine_cuts))
     bevel_cap_lim = 12 if do_fallback else 4
-    for cid, why in list(why_not.items()):
+    # (a cell whose target cap is creased passes the topological test, but the sweep cannot morph onto that cap:
+    # another direction is looked for before it is left to the refine cuts)
+    creased = {cid: _CREASED for cid, tp_ in tps.items() if _target_creased(vt, tp_)}
+    for cid, why in list(why_not.items()) + sorted(creased.items()):
+        is_creased = cid in creased
         is_bevel_tri = ": TR at " in why or ": BR at " in why or ": loop RRR at " in why
         allow_alt = (
             by_id[cid].body not in dirs
@@ -475,6 +532,7 @@ def mesh_cells(
             or "no end faces along d" in why
             or "neither end nor side along d" in why
             or is_bevel_tri
+            or is_creased
         )
         if not allow_alt:
             continue
@@ -527,10 +585,10 @@ def mesh_cells(
         for u in uniq_dirs:
             tp_alt = topo_prism(vt, cid, u, vetoed=vetoed)
             if tp_alt.ok:
-                if is_bevel_tri and (
-                    not all(len(r) == 1 for r in tp_alt.rails)
-                    or max(len(tp_alt.bottom), len(tp_alt.top)) > bevel_cap_lim
-                ):
+                # (rails of several edges are fine: a rail takes the imprint vertices along it)
+                if (is_bevel_tri or is_creased) and max(len(tp_alt.bottom), len(tp_alt.top)) > bevel_cap_lim:
+                    continue
+                if _target_creased(vt, tp_alt):
                     continue
                 tilt = _max_side_tilt(topo, tp_alt.prism) if tp_alt.prism is not None else 0.0
                 cap_tilt = max(
@@ -553,12 +611,15 @@ def mesh_cells(
         if best_alt is not None:
             u, tp_alt = best_alt
             if by_id[cid].body in dirs:
+                tp_body = tps[cid] if is_creased else getattr(vt, "failed", {}).get(cid)
                 fallback_orig[cid] = (
                     by_id[cid].sweep_dir,
                     dir_of[cid],
-                    why_not.get(cid),
-                    getattr(vt, "failed", {}).get(cid),
+                    why if is_creased else why_not.get(cid),
+                    tp_body,
+                    {"kind": "planes"} if is_creased else None,
                 )
+                alt_pairs[cid] = _body_chain_pairs(vt, tp_body, tp_alt)
             by_id[cid].sweep_dir = tuple(float(x) for x in u)
             dir_of[cid] = (u, cid, None)
             tps[cid] = tp_alt
@@ -855,6 +916,9 @@ def mesh_cells(
         return [e_ for e_, c_ in cnt.items() if c_ >= 2]
 
     extra_pairs: dict[int, list[tuple[tuple[int, ...], tuple[int, ...]]]] = defaultdict(list)
+    for v, prs in alt_pairs.items():
+        if v in tps and prs:
+            extra_pairs[v] += prs
     ptol_bridge = max(4.0 * vt.tol, 2e-3)
     for v in sorted(tps):
         tp_v = tps[v]
@@ -1464,6 +1528,7 @@ def mesh_cells(
     ]
     stats["cap_repairs"] = dict(zip(("nodes_moved", "quads_split"), M.cap_repairs))
     stats["cap_parity"] = dict(getattr(M, "parity_info", None) or {})
+    stats["odd_cap_ears"] = M.odd_cap_ears
     stats["cap_retries"] = cap_retries
     stats["sweep_info"] = per_cell
     stats["mesher"] = "toposweep"
@@ -1496,13 +1561,15 @@ def mesh_cells(
             why_all = {v: why_not.get(v) for v in unmeshed}
             for v in unmeshed:
                 if v in fallback_orig and (fail_info.get(v) or {}).get("kind") == "capnodes":
-                    _orig_sd, orig_d, orig_why, orig_tp = fallback_orig[v]
+                    _orig_sd, orig_d, orig_why, orig_tp, orig_info = fallback_orig[v]
                     rc_dir[v] = orig_d
                     if orig_tp is not None:
                         rc_tps[v] = orig_tp
                     if orig_why is not None:
                         why_all[v] = orig_why
                     rc_fail.pop(v, None)
+                    if orig_info is not None:
+                        rc_fail[v] = orig_info
             stats.update(refine_cuts(vt, by_id, rc_tps, rc_dir, why_all, rc_fail, M, o, inside_of))
             for p in stats["refine_cuts"]:
                 p[ALGORITHM_FIELD] = f"{ALGORITHMS['refine']}.{p['source']}"

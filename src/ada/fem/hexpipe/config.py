@@ -307,6 +307,12 @@ class MeshConfig:
     ladder_caps_q: float = _f(0.7, None, "smallest corner sine of the ladder for it to be taken")
     even_caps_min: int = _f(8, None, "caps with this many boundary intervals or fewer keep an odd count")
     even_caps_max_added: int = _f(48, None, "largest number of intervals one parity change may add over all edges")
+    odd_cap_ear: bool = _f(
+        True,
+        None,
+        "a free cap left with an odd boundary count gives up one triangle at a square corner, so the rest has an "
+        "all-quad mesh",
+    )
     close_gap: bool = _f(True, "TOPO_CLOSE_GAP")
     side_stack: bool = _f(True, "TOPO_SIDE_STACK")
     refine_cuts: bool = _f(True, "TOPO_REFINE_CUTS", "turn mesher refusals into cut proposals")

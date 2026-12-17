@@ -370,6 +370,105 @@ def test_odd_free_cap_gets_an_even_seed_count_and_no_wedges(kernel):
     assert par["odd_before"] > 0 and par["odd_after"] == 0 and par["raised"] >= 1
 
 
+def test_odd_free_cap_gives_up_one_triangle_at_a_corner(kernel):
+    """A cap left with an odd boundary count has no all-quad mesh. One triangle is cut off at a square
+    corner and the rest is all quads: one wedge column, not triangles all over the cap."""
+    bk = kernel.backend
+    shape = bk.fuse_unify(_box(bk, 0.35, 0.15, 0.02), _box(bk, 0.15, 0.25, 0.02, at=(0.0, 0.15, 0.0)))
+    if shape is None:
+        pytest.skip("no fuse_unify in this backend")
+    out = {}
+    for ear in (True, False):
+        cfg = HexPipeConfig().replace(mesh={"even_caps": False, "odd_cap_ear": ear, "order": 1})
+        m = mesh_cells({"plate": [shape]}, kernel, cfg, dirs=Z, thickness=T)
+        assert m.meshed_fraction == pytest.approx(1.0)
+        assert m.stats["conformity"]["crack_area"] == pytest.approx(0.0, abs=1e-6)
+        out[ear] = m.stats
+    layers = next(iter(out[True]["sweep_info"].values()))["layers"]
+    assert out[True]["odd_cap_ears"] == 1 and out[False]["odd_cap_ears"] == 0
+    assert out[True]["elements"]["wedge6"] == layers < out[False]["elements"]["wedge6"]
+    assert out[True]["by_type"]["wedge6"]["scaled_jacobian"]["min"] > 0.5
+
+
+def _half_space(bk, p0, n, size=2.0):
+    """A box on the side of the plane through ``p0`` that ``n`` (in the xz plane) points to."""
+    n = np.asarray(n, float) / np.linalg.norm(n)
+    m = np.eye(4)
+    m[:3, 0], m[:3, 1], m[:3, 2] = np.cross([0.0, 1.0, 0.0], n), [0.0, 1.0, 0.0], n
+    m[:3, 3] = np.asarray(p0, float) + 0.5 * size * n
+    return bk.transform(bk.make_box(size, size, size), m)
+
+
+def _creased_bar(bk):
+    """A bar along y, 0.04 x 0.03 in section: the top of its second half (in x) slopes down, the bottom is in
+    two faces."""
+    from ada.geom.booleans import BoolOpEnum
+
+    sloped = bk.boolean(
+        BoolOpEnum.DIFFERENCE,
+        _box(bk, 0.02, 0.2, 0.03, at=(0.02, 0.0, 0.0)),
+        _half_space(bk, (0.02, 0.1, 0.03), (0.5, 0.0, 1.0)),
+    )
+    bar = bk.boolean(BoolOpEnum.UNION, _box(bk, 0.02, 0.2, 0.03), sloped)
+    return (bk.solids(bar) or [bar])[0]
+
+
+def test_creased_target_cap_is_swept_in_another_direction(kernel):
+    """A bar whose top is creased (a flat and a sloped face) and whose bottom carries an imprint must be swept
+    onto the top along its body direction, which the sweep refuses. Along its length it is a clean prism:
+    that direction is taken, and no cut is asked for."""
+    bar = _creased_bar(kernel.backend)
+    cfg = HexPipeConfig().replace(mesh={"order": 1})
+    m = mesh_cells({"plate": [bar]}, kernel, cfg, dirs=Z, thickness={"plate": 0.03})
+    assert m.meshed_fraction == pytest.approx(1.0)
+    assert np.abs(m.cells[0].sweep_dir) == pytest.approx([0.0, 1.0, 0.0], abs=1e-9)
+    assert not m.report().refine_proposals
+    assert m.stats["conformity"]["crack_area"] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_cell_swept_in_another_direction_keeps_the_chain_pairs_of_its_body_direction(kernel):
+    """The end faces of the bar are its caps along y. Each runs from the bottom to the top of the body
+    direction: its bottom and top edges are paired (equal seed counts), so the cap is a structured strip."""
+    from ada.fem.hexpipe.classify.topo_sweep import classify_rounds, topo_prism
+    from ada.fem.hexpipe.classify.topology import from_shapes
+    from ada.fem.hexpipe.mesh.mesher import _body_chain_pairs, _target_creased
+
+    topo = from_shapes(kernel, [_creased_bar(kernel.backend)], [0])
+    dz = {0: (np.array([0.0, 0.0, 1.0]), 0, None)}
+    vt, tps, _why, _, _ = classify_rounds(topo, dz, [0], 1e-4, 0.05, 0.05, 2, 3.0, 0.1, ())
+    assert 0 in tps and _target_creased(vt, tps[0])
+    along = topo_prism(vt, 0, np.array([0.0, 1.0, 0.0]))
+    assert along.ok and not _target_creased(vt, along)
+    pairs = _body_chain_pairs(vt, tps[0], along)
+    assert len(pairs) == 4  # (two faces on each end of the bar)
+    for b, t in pairs:
+        zb = [vt.rep[k][2] for e in b for k in (vt.ve_a[e], vt.ve_b[e])]
+        zt = [vt.rep[k][2] for e in t for k in (vt.ve_a[e], vt.ve_b[e])]
+        assert max(zb) == pytest.approx(0.0, abs=1e-9) and min(zt) >= 0.02 - 1e-9
+
+
+def test_other_direction_may_have_rails_of_several_edges(kernel):
+    """A bar whose end faces are split by a diagonal has triangular side faces along its body direction. Along
+    its length it sweeps, with one rail made of two edges (a vertex half way): rails take such vertices."""
+    from ada.geom.booleans import BoolOpEnum
+
+    bk = kernel.backend
+    w, h, length = 0.03, 0.02, 0.3
+    above = _half_space(bk, (0.0, 0.0, 0.0), (-h, 0.0, w))  # (above the diagonal of the section)
+    lower = bk.boolean(BoolOpEnum.DIFFERENCE, _box(bk, w, length, h), above)
+    upper = [
+        bk.boolean(BoolOpEnum.INTERSECTION, _box(bk, w, length / 2, h, at=(0.0, y0, 0.0)), above)
+        for y0 in (0.0, length / 2)
+    ]
+    bar = bk.boolean(BoolOpEnum.UNION, bk.boolean(BoolOpEnum.UNION, lower, upper[0]), upper[1])
+    bar = (bk.solids(bar) or [bar])[0]
+    cfg = HexPipeConfig().replace(mesh={"order": 1})
+    m = mesh_cells({"plate": [bar]}, kernel, cfg, dirs=Z, thickness={"plate": h})
+    assert m.meshed_fraction == pytest.approx(1.0)
+    assert np.abs(m.cells[0].sweep_dir) == pytest.approx([0.0, 1.0, 0.0], abs=1e-9)
+    assert sum(m.stats["elements"].values()) > 0 and not m.report().refine_proposals
+
+
 def test_plate_envelope_cross_cuts_of_thick_solids_are_opt_in():
     assert HexPipeConfig().partition.plate_envelope_beam_perp is False
     assert MeshConfig().even_caps is True

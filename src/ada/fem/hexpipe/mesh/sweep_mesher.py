@@ -73,6 +73,18 @@ def _min_weight_bijection(cost: np.ndarray) -> list[tuple[int, int]]:
     return [(int(p[j]) - 1, j - 1) for j in range(1, n + 1)]
 
 
+def cap_plane(vt, pr, faces):
+    """The plane (n, c) of a cap given by its real ``faces`` of the prism ``pr``: that of its largest face."""
+    return pr.planes[faces[int(np.argmax([vt.topo.face_area(f) for f in faces]))]]
+
+
+def cap_in_several_planes(vt, pr, faces) -> bool:
+    """Whether the cap's faces do not lie in one plane (a creased cap: the sweep cannot morph onto it)."""
+    nt, ct = cap_plane(vt, pr, faces)
+    lim = max(vt.tol, 1e-9)
+    return any(abs(abs(n @ nt) - 1) > 1e-6 or abs(abs(c) - abs(ct)) > lim for n, c in (pr.planes[f] for f in faces))
+
+
 def _info(exc, **kw):
     """A refusal with its structured data (what the refusal records turn into cut proposals)."""
     exc.info = kw
@@ -631,6 +643,7 @@ class Mesher:
         self.flat_splits = 0
         self.recombine_fallbacks = 0
         self.ladder_caps = 0
+        self.odd_cap_ears = 0
         self.N = _Nodes()
         self.cnode = {}
         self.enodes = {}
@@ -1499,6 +1512,75 @@ class Mesher:
         self.fkind[f] = "structured"
         return True
 
+    def _odd_cap_ear(self, loops, uv):
+        """The corner an odd cap gives up as one triangle: ((loop index, index of the edge before the corner), the
+        node before it, the corner node, the node after it), or None.
+
+        A cap whose boundary has an odd number of intervals has no all-quad mesh, and the full-quad recombination
+        fails on it as a whole (what is left is a mesh with triangles all over). With one triangle cut off at a
+        corner the rest has an even boundary. The corner is a convex one of the outer loop, the nearest to a
+        right angle with legs of like length (``MeshConfig.odd_cap_ear``; ties go by position)."""
+        if not getattr(self.opts, "odd_cap_ear", True):
+            return None
+        vt = self.vt
+        nb = sum(self.ndiv[e] for loop in loops for e, _ in loop)
+        if nb % 2 == 0 or nb < 5:
+            return None
+        used = defaultdict(int)
+        ends = defaultdict(int)
+        for loop in loops:
+            for e, _ in loop:
+                used[e] += 1
+                ends[vt.ve_a[e]] += 1
+                ends[vt.ve_b[e]] += 1
+        rings = []
+        for loop in loops:
+            Q = np.array([uv[n] for e, d in loop for n in (self.en(e) if d > 0 else self.en(e)[::-1])[:-1]])
+            rings.append(0.5 * abs(float(np.sum(Q[:, 0] * np.roll(Q[:, 1], -1) - np.roll(Q[:, 0], -1) * Q[:, 1]))))
+        li = int(np.argmax(rings))
+        loop = loops[li]
+        m = len(loop)
+        if m < 2:
+            return None
+        bn = sorted(uv)
+        B = np.array([uv[n] for n in bn], dtype=np.float64)
+        best = None
+        for k in range(m):
+            (ea, da), (eb, db) = loop[k], loop[(k + 1) % m]
+            if ea == eb or used[ea] != 1 or used[eb] != 1:
+                continue
+            if vt.ve_a[ea] == vt.ve_b[ea] or vt.ve_a[eb] == vt.ve_b[eb]:
+                continue
+            na = self.en(ea) if da > 0 else self.en(ea)[::-1]
+            nb_ = self.en(eb) if db > 0 else self.en(eb)[::-1]
+            p, c, n = na[-2], na[-1], nb_[1]
+            vc = vt.ve_b[ea] if da > 0 else vt.ve_a[ea]
+            if nb_[0] != c or p == n or ends[vc] != 2:
+                continue
+            P0, P1, P2 = (np.asarray(uv[x], float) for x in (p, c, n))
+            a, b = P1 - P0, P2 - P1
+            la, lb = float(np.hypot(*a)), float(np.hypot(*b))
+            cr = float(a[0] * b[1] - a[1] * b[0])
+            if min(la, lb) < 1e-12 or cr <= 0.0:
+                continue
+            ang = 180.0 - math.degrees(math.atan2(cr, float(a @ b)))
+            ratio = max(la, lb) / min(la, lb)
+            if not 60.0 <= ang <= 120.0 or ratio > 2.0:
+                continue
+            # (no other boundary node in or on the triangle)
+            w0 = (B[:, 0] - P0[0]) * a[1] - (B[:, 1] - P0[1]) * a[0]
+            w1 = (B[:, 0] - P1[0]) * b[1] - (B[:, 1] - P1[1]) * b[0]
+            ch = P0 - P2
+            w2 = (B[:, 0] - P2[0]) * ch[1] - (B[:, 1] - P2[1]) * ch[0]
+            eps = 1e-9 * max(la, lb) ** 2
+            inside = (w0 <= eps) & (w1 <= eps) & (w2 <= eps)
+            if int(inside.sum()) > 3:
+                continue
+            key = (round(abs(ang - 90.0) / 30.0 + (ratio - 1.0), 3), _ck(self.N.x[c]))
+            if best is None or key < best[0]:
+                best = (key, ((li, k), p, c, n))
+        return None if best is None else best[1]
+
     # -- free quad mesh of a planar virtual face on its boundary nodes
     def free(self, f, size):
         vt = self.vt
@@ -1548,6 +1630,8 @@ class Mesher:
                             self.ladder_caps += 1
                             return
         elems = []
+        ear = None if tri_only else self._odd_cap_ear(loops, uv)
+        trim = {}  # edge -> (intervals dropped at its start, at its end), in the order its curves are made
         with scratch_model("fb_free") as gmsh:
             geo = gmsh.model.geo
             pt = {}
@@ -1562,9 +1646,22 @@ class Mesher:
             segs = []
             rev = {}
             for e in sorted(ekey, key=ekey.get):
+                rev[e] = _reversed(self.N.x, self.en(e))
+            if ear is not None:
+                # the ear's corner node is left out: the edge before it loses its last interval, the one after it
+                # its first, and the chord between their neighbours closes the loop
+                (li, k), chord_nodes = ear[0], (ear[1], ear[3])
+                for (e, d), at_end in ((loops[li][k], True), (loops[li][(k + 1) % len(loops[li])], False)):
+                    last = at_end == ((d > 0) != rev[e])
+                    trim[e] = (0, 1) if last else (1, 0)
+            for e in sorted(ekey, key=ekey.get):
                 ns = self.en(e)
-                rev[e] = _reversed(self.N.x, ns)
                 ns = ns[::-1] if rev[e] else ns
+                if e in trim:
+                    ns = ns[trim[e][0] : len(ns) - trim[e][1]]
+                    if len(ns) < 2:
+                        lines[e] = []
+                        continue
                 if vt.ve_curve[e] is None and e not in self.eparam:
                     lt = geo.addLine(P(ns[0]), P(ns[-1]))
                     lines[e] = [lt]
@@ -1589,12 +1686,17 @@ class Mesher:
                         segs.append((lt, ns[i0 : i1 + 1]))
             cls = []
             polys = []
-            for loop in loops:
+            for li_, loop in enumerate(loops):
                 tags, poly = [], []
-                for e, d in loop:
+                for k_, (e, d) in enumerate(loop):
                     tags += lines[e] if (d > 0) != rev[e] else [-t for t in reversed(lines[e])]
                     ns = self.en(e) if d > 0 else self.en(e)[::-1]
-                    poly += [uv[n] for n in ns[:-1]]
+                    if ear is not None and ear[0] == (li_, k_):
+                        lt = geo.addLine(P(chord_nodes[0]), P(chord_nodes[1]))
+                        tags.append(lt)
+                        trans.append((lt, 2))
+                        segs.append((lt, list(chord_nodes)))
+                    poly += [uv[n] for n in ns[:-1] if ear is None or n != ear[2]]
                 poly = np.array(poly)
                 area = 0.5 * abs(np.sum(poly[:, 0] * np.roll(poly[:, 1], -1) - np.roll(poly[:, 0], -1) * poly[:, 1]))
                 if area < 1e-10:
@@ -1693,6 +1795,9 @@ class Mesher:
                     if nper:
                         for row in np.asarray(conn, dtype=np.int64).reshape(-1, nper):
                             elems.append(tuple(g2n[int(t)] for t in row))
+        if ear is not None and elems:
+            elems.append(tuple(ear[1:]))
+            self.odd_cap_ears += 1
         if ladder is not None and elems:
             # (gmsh's mesh and the ladder: the one with fewer corners under 45 degrees, then the better worst corner)
             def _score(els):
@@ -2200,9 +2305,8 @@ class Mesher:
         # target plane, base map along d
         pr = tp.prism
         tfaces = pr.bottom if src_top else pr.top
-        planes = [pr.planes[f] for f in tfaces]
-        nt, ct = planes[int(np.argmax([vt.topo.face_area(f) for f in tfaces]))]
-        if any(abs(abs(n @ nt) - 1) > 1e-6 or abs(abs(c) - abs(ct)) > max(vt.tol, 1e-9) for n, c in planes):
+        nt, ct = cap_plane(vt, pr, tfaces)
+        if cap_in_several_planes(vt, pr, tfaces):
             for f in fresh:
                 self.fmesh.pop(f, None)
                 self.fkind.pop(f, None)
