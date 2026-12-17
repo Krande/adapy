@@ -16,7 +16,9 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from .. import local_shutdown
+from ..config import WORKER_SCOPE_OWN
 from ..converter import legacy_convert_exts
+from ..local_runtime import local_runtime_info
 from .deps import (
     RestContext,
     convert_enabled,
@@ -110,6 +112,17 @@ async def api_config(request: Request, ctx: RestContext = Depends(rest_context))
             # (the user's own machine). The page names the engine by it; which engine runs first
             # comes from the execution policy in /api/me, never from this.
             "workerScope": settings.worker_scope,
+            # The python running this server, the viewer bundle it serves and its installed plugin
+            # packages (ada.comms.rest.local_runtime; Help -> About's "Running on"). An own worker
+            # only, never a shared pool's business to report, and even there only to a local page:
+            # this route is unauthenticated, so a remote page reverse-proxied to a local viewer must
+            # not read the server's python path or package list. The same loopback-client +
+            # loopback-Host check local_shutdown uses, for the same reason.
+            "localRuntime": (
+                local_runtime_info(settings.static_path)
+                if settings.worker_scope == WORKER_SCOPE_OWN and local_shutdown.request_is_local(request)
+                else None
+            ),
             "utilities": utilities,
             "auth": {
                 "enabled": settings.auth.enabled,
