@@ -137,6 +137,53 @@ export function downloadedAhead<P, C extends BulkLoadable<P, O>, O extends BulkL
     };
 }
 
+/** The bytes a bulk load may hold as models PREPARED for the renderer ahead of the scene (the
+ *  WebGPU viewport: viewport/native/glbPrepare.ts), counted apart from the files they were made
+ *  from. A prepared model is about four times its file. */
+export const PREPARED_AHEAD_BYTES = 512 * 1024 * 1024;
+
+/** What a prepared model is counted as, in sizes of its file: its size is known only once it is
+ *  made, and by then it is held. */
+export const PREPARED_PER_FILE_BYTE = 4;
+
+/** `control`, with its model prepared for the renderer as part of preparing it: work on another
+ *  thread, which like the download runs while the models before it go into the scene. What is
+ *  prepared is counted against `budget` from before the work starts until the model's load has
+ *  ended, so models waiting for their turn cannot pile up.
+ *
+ *  `bytesOf`: what the prepared model is counted as; undefined when this model is not prepared
+ *  ahead at all (another viewport, a module that cannot). `prepare` must not reject, and may
+ *  resolve before the model is prepared when the load must not wait for it. */
+export function preparedAhead<P, C extends BulkLoadable<P, O>, O extends BulkLoadOperation>(
+    control: C,
+    opts: { budget: ByteBudget; bytesOf: (prepared: P) => number | undefined; prepare: (prepared: P, op?: O) => Promise<void> },
+): C {
+    let release: (() => void) | null = null;
+    return {
+        ...control,
+        prepare: async (op?: O) => {
+            const prepared = await control.prepare(op);
+            const bytes = opts.bytesOf(prepared);
+            if (bytes === undefined) return prepared;
+            release = await opts.budget.take(bytes, op?.signal);
+            if (op?.signal.aborted) return prepared;
+            try {
+                await opts.prepare(prepared, op);
+            } catch {
+                // Not prepared: the load reads the file itself.
+            }
+            return prepared;
+        },
+        load: async (prepared?: Promise<P>, op?: O) => {
+            try {
+                await control.load(prepared, op);
+            } finally {
+                release?.();
+            }
+        },
+    };
+}
+
 /** THE NODES ARE PREPARED SIDE BY SIDE AND LOADED AS THEY ARE READY. Preparing a node is network
  *  and build work -- its delivery claim, and for a node not built yet a build that can take
  *  minutes, in the browser's asset-build workers or on the server's -- and nothing in it touches

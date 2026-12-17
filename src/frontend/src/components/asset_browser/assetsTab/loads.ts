@@ -8,7 +8,9 @@ import type { AssetView } from "@/assets/assetView";
 import { assetSourceName, LoadCancelled, loadPrepared, NothingToDraw, parseDeliveryClaim, prepareNode, type PreparedNode } from "@/assets/delivery";
 import { rowFacts, type RowBadge } from "@/assets/rowFacts";
 import { beginBulkLoad, endBulkLoad } from "@/utils/scene/loadingView";
-import { dropPrefetchedModels, prefetchModel } from "@/utils/scene/modelPrefetch";
+import { dropPrefetchedModels, peekPrefetchedModel, prefetchModel } from "@/utils/scene/modelPrefetch";
+import { beginGlbPreparing, dropPreparedGlbs, glbPreparingAvailable, prepareGlbAhead } from "@/viewport/native/glbPrepare";
+import { isNativeViewportActive } from "@/viewport/native/nativeModel";
 import { loadClock, loadPhase, timedPhase } from "@/utils/scene/loadTimeline";
 import { authHeader } from "@/services/api/client";
 import type { TreeNodeData } from "@/components/tree_view/CustomNode";
@@ -18,7 +20,17 @@ import { beginOperation, type Operation } from "@/services/operationTracking";
 import { providerName } from "@/state/providerNamesStore";
 import { useViewerStores } from "@/state/AdaViewerContext";
 import { requestRender } from "@/state/perfStore";
-import { ByteBudget, DOWNLOAD_AHEAD_BYTES, downloadedAhead, loadAsPrepared, prepareWindow } from "./bulkLoad";
+import {
+    ByteBudget,
+    DOWNLOAD_AHEAD_BYTES,
+    downloadedAhead,
+    loadAsPrepared,
+    PREPARED_AHEAD_BYTES,
+    PREPARED_PER_FILE_BYTE,
+    preparedAhead,
+    prepareWindow,
+    UNKNOWN_MODEL_BYTES,
+} from "./bulkLoad";
 import { selectTreeNode } from "@/utils/tree_view/treeNavigation";
 import { OWNER, loadedTreeRoot, realDeliveryDeps, refForBadge } from "./delivery";
 
@@ -434,7 +446,12 @@ async function loadEach(scope: string, collection: string, controls: readonly As
     // window below bounds how many downloads run, the budget what the models held ahead weigh.
     const ahead = new Set<string>();
     const budget = new ByteBudget(DOWNLOAD_AHEAD_BYTES);
-    const downloaded = controls.map((control) =>
+    // The WebGPU viewport takes a model prepared for its renderer in a worker (glbPrepare.ts): made
+    // from the downloaded file while the models before it go in, so the main thread only uploads.
+    const prepared = new ByteBudget(PREPARED_AHEAD_BYTES);
+    const endPreparing = beginGlbPreparing();
+    const preparesAhead = () => isNativeViewportActive() && glbPreparingAvailable();
+    const downloaded = controls.map((control) => preparedAhead<PreparedNode, AssetLoadControl, Operation>(
         downloadedAhead<PreparedNode, AssetLoadControl, Operation>(
             {
                 ...control,
@@ -452,7 +469,15 @@ async function loadEach(scope: string, collection: string, controls: readonly As
                 },
             },
         ),
-    );
+        {
+            budget: prepared,
+            bytesOf: (p) => (preparesAhead() ? (p.glbSize ?? UNKNOWN_MODEL_BYTES) * PREPARED_PER_FILE_BYTE : undefined),
+            prepare: async (p) => {
+                const glb = await peekPrefetchedModel(p.url);
+                if (glb) await prepareGlbAhead(p.url, glb, control.rowId);
+            },
+        },
+    ));
     try {
         // Prepared side by side and put into the scene one at a time in the order they are ready
         // (bulkLoad.ts).
@@ -460,6 +485,8 @@ async function loadEach(scope: string, collection: string, controls: readonly As
     } finally {
         // Cancelled part-way, or a node already in the scene: bytes nobody loaded are let go.
         dropPrefetchedModels(ahead);
+        dropPreparedGlbs(ahead);
+        endPreparing();
         endBulkLoad(session);
         loadPhase("bulk", began, `${collection} (${controls.length})`);
     }

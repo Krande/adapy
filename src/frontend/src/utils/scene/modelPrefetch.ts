@@ -60,6 +60,16 @@ export async function takePrefetchedModel(url: string): Promise<ArrayBuffer | nu
     }
 }
 
+/** The bytes downloaded ahead for `url`, LEFT where they are for the load to take: for work done
+ *  on them ahead of the load too (viewport/native/glbPrepare.ts). Null as `takePrefetchedModel`. */
+export async function peekPrefetchedModel(url: string): Promise<ArrayBuffer | null> {
+    try {
+        return (await pending.get(url)) ?? null;
+    } catch {
+        return null;
+    }
+}
+
 /** Forget what was downloaded ahead for `urls` and never loaded (a bulk load cancelled part-way):
  *  the bytes are otherwise held for as long as the page lives. */
 export function dropPrefetchedModels(urls: Iterable<string>): void {
