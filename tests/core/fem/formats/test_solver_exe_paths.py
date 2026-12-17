@@ -194,3 +194,25 @@ def test_abaqus_licensing_asks_the_configured_abaqus(tmp_path, monkeypatch):
     monkeypatch.setattr(licensing.subprocess, "run", fake_run)
     assert licensing.abaqus_token_status() is None
     assert asked and asked[0][0] == str(abaqus)
+
+
+def test_a_configured_sestra_path_with_nothing_there_raises(tmp_path):
+    write_config(tmp_path, '[fea]\nfem_exe_paths = { sestra = "/nothing/here" }\n')
+    with pytest.raises(FileNotFoundError, match="SESTRA"):
+        get_available_software()
+
+
+def test_a_stale_version_manager_default_leaves_sesam_out(tmp_path, monkeypatch):
+    """The version manager's default entry can name a version that is no longer installed."""
+    monkeypatch.setattr(
+        "ada.fem.formats.sesam.sesam_exe_locator._get_default_exe_path",
+        lambda name: str(tmp_path / "gone" / "Sestra.exe"),
+    )
+    assert get_sestra_default_exe_path() is not None
+    assert get_available_software() == ["calculix", "code_aster"]
+
+
+def test_an_installed_version_manager_default_lists_sesam(tmp_path, monkeypatch):
+    sestra = exe(tmp_path, "Sestra.exe")
+    monkeypatch.setattr("ada.fem.formats.sesam.sesam_exe_locator._get_default_exe_path", lambda name: str(sestra))
+    assert get_available_software() == ["calculix", "code_aster", "sesam"]

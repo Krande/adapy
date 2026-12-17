@@ -29,9 +29,17 @@ def register_stream_reader(suffix: str, factory: _StreamReaderFactory) -> None:
     ``factory(path)`` must return an object satisfying ``FEAStreamReader``.
     Registrations override built-ins for the same suffix — downstream
     packages (e.g. an Abaqus-aware worker registering ``.odb``) should
-    call this at startup before any bake call."""
+    call this at startup before any bake call.
 
-    _STREAM_READERS[suffix] = factory
+    ``suffix`` is normalised to lowercase with a leading dot (``"ODB"``, ``"odb"`` and
+    ``".odb"`` all register ``".odb"``), which is how :func:`make_stream_reader` looks it up."""
+
+    key = suffix.strip().lower()
+    if not key.lstrip("."):
+        raise ValueError(f"cannot register a stream reader for an empty suffix {suffix!r}")
+    if not key.startswith("."):
+        key = "." + key
+    _STREAM_READERS[key] = factory
 
 
 def _make_rmed_reader(path: pathlib.Path) -> "FEAStreamReader":

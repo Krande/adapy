@@ -767,10 +767,26 @@ class AcisToAdaConverter:
                 geometries = self.convert_body(body)
                 if geometries:
                     results.append((name, geometries))
-            except Exception as e:
-                logger.warning(f"Failed to convert body {body.index}: {e}")
+            except Exception as e:  # noqa: BLE001 - one bad body must not abort the import, but is reported
+                self._report_dropped_body(body, "ACIS body", e)
 
         return results
+
+    def _report_dropped_body(self, body: AcisBody, keyword: str, exc: Exception) -> None:
+        """Record a body that could not be converted (logged, and collected by a conversion report)."""
+        from ada.fem.formats import conversion_report
+
+        try:
+            name = self._get_body_name(body)
+        except Exception:  # noqa: BLE001 - the name lookup may be what failed
+            name = f"body {body.index}"
+        conversion_report.current().omitted(
+            "ACIS reader",
+            keyword,
+            name,
+            f"body {body.index} dropped: {type(exc).__name__}: {exc}",
+            body_index=body.index,
+        )
 
     def convert_body(self, body: AcisBody) -> List[geo_su.SURFACE_GEOM_TYPES]:
         """
@@ -841,7 +857,7 @@ class AcisToAdaConverter:
                 if curves:
                     results.append((self._get_body_name(body), curves))
             except Exception as e:  # noqa: BLE001 - a malformed wire shouldn't abort the import
-                logger.warning(f"Failed to extract wires from body {body.index}: {e}")
+                self._report_dropped_body(body, "ACIS wire body", e)
         return results
 
     def _polyline_to_curve(self, pts: List[Tuple[float, float, float]]):

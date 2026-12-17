@@ -175,7 +175,7 @@ jobs:
           DOCS_LAST_SHA: ${{ steps.last_deployed.outputs.docs_sha }}
         run: |
           # Capture run-start epoch up front. viewer-build later
-          # compares it against Harbor's push_time on the adacpp
+          # compares it against the registry's push time of the adacpp
           # base ``:latest`` tag to know whether the parallel
           # base-image rebuild has caught up.
           run_start_epoch=$(date +%s)
@@ -456,7 +456,7 @@ jobs:
               echo "Overlaying external plugins from $EXTRA_PLUGINS_GIT (ref ${EXTRA_PLUGINS_REF:-main})"
               rm -rf /tmp/extra-plugins
               # EXTRA_PLUGINS_GIT is host/path (no scheme); EXTRA_PLUGINS_SCHEME
-              # picks http (internal forgejo :3000) or https (external), default http.
+              # picks http or https for that host, default http.
               git clone --depth 1 --branch "${EXTRA_PLUGINS_REF:-main}" \
                 "${EXTRA_PLUGINS_SCHEME:-http}://x-access-token:${GITOPS_TOKEN}@${EXTRA_PLUGINS_GIT}" /tmp/extra-plugins
               mkdir -p src/frontend/packages/plugins
@@ -594,7 +594,7 @@ jobs:
       - name: Trigger downstream rebuild (optional)
         env:
           # Optional fan-out. When all three secrets are set, this
-          # POSTs a workflow_dispatch to a downstream forgejo repo
+          # POSTs a workflow_dispatch to a downstream repository
           # so an image that FROM's this worker can rebuild on top of
           # the freshly-pushed base. Keep the dispatch generic — the
           # URL / token / ref live in secrets so adapy itself doesn't
@@ -729,7 +729,7 @@ jobs:
           GITOPS_TOKEN: ${{ secrets.GITOPS_TOKEN }}
           GITOPS_BRANCH: ${{ secrets.GITOPS_BRANCH }}
           # Per-image manifest paths. Viewer + worker share the same
-          # Helm values file (workloads/adapy-viewer/values.yaml); docs
+          # Helm values file (path from a secret); docs
           # has its own deployment manifest. apply_bump operates on
           # whichever manifest is passed in.
           VIEWER_GITOPS_MANIFEST: ${{ secrets.VIEWER_GITOPS_MANIFEST }}

@@ -6,7 +6,12 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from ada.comms.fb_wrap_deserializer import deserialize_root_message
-from ada.comms.fb_wrap_model_gen import CommandTypeDC, FileObjectDC, MessageDC
+from ada.comms.fb_wrap_model_gen import (
+    CommandTypeDC,
+    FileObjectDC,
+    MessageDC,
+    TargetTypeDC,
+)
 from ada.comms.fb_wrap_serializer import serialize_root_message
 from ada.comms.msg_handling.command_registry import SHARED_COMMANDS, answer
 from ada.comms.msg_handling.delete_file_object import delete_file_object
@@ -89,6 +94,23 @@ WS_COMMANDS: dict[CommandTypeDC, Callable[[WebSocketAsyncServer, ConnectedClient
 }
 
 
+#: Commands only a local (Python-side) client may send. UPDATE_SERVER adds a file at a path the
+#: client names to the scene, and REGISTER_FEA_SOURCE lets every file under a directory the client
+#: names be read back with GET_FEA_BLOB: from a web page either would expose this machine's files.
+LOCAL_ONLY_COMMANDS: frozenset[CommandTypeDC] = frozenset(
+    {CommandTypeDC.UPDATE_SERVER, CommandTypeDC.REGISTER_FEA_SOURCE}
+)
+
+
+def is_web_sender(client: ConnectedClient, message: MessageDC) -> bool:
+    """Whether ``message`` may come from a web page: the connection is one (see
+    ``ConnectedClient.is_web``), or the message says it is."""
+    is_web = getattr(client, "is_web", None)
+    if is_web is None:  # a client object without the property: go by its declared type
+        is_web = client.group_type == TargetTypeDC.WEB
+    return bool(is_web) or message.client_type == TargetTypeDC.WEB
+
+
 def default_on_message(server: WebSocketAsyncServer, client: ConnectedClient, message_data: bytes) -> None:
     # Replies echo the request_id of the command they answer (see reply_to). The
     # parsed message is kept outside the try so the error path can still echo it
@@ -96,6 +118,15 @@ def default_on_message(server: WebSocketAsyncServer, client: ConnectedClient, me
     message = None
     try:
         message = deserialize_root_message(message_data)
+        if message.command_type in LOCAL_ONLY_COMMANDS and is_web_sender(client, message):
+            logger.warning(f"Refused {message.command_type.name} from web client {client.instance_id}")
+            on_error_reply(
+                server,
+                client,
+                error_message=f"{message.command_type.name} is only accepted from a local client",
+                request_message=message,
+            )
+            return
         own = WS_COMMANDS.get(message.command_type)
         if own is not None:
             own(server, client, message)

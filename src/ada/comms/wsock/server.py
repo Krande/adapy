@@ -50,6 +50,15 @@ class ConnectedClient:
     instance_id: int | None = None
     port: int = field(init=False, default=None, repr=False)
     last_heartbeat: int = None
+    #: The handshake's ``Origin``. A browser always sends one; adapy's own Python clients never do.
+    origin: str | None = None
+
+    @property
+    def is_web(self) -> bool:
+        """Whether this connection may be a web page. The client type is whatever the client claims
+        (a page can put ``client-type=local`` in its URL), so a connection that sent an Origin counts
+        as web whatever type it declares."""
+        return self.group_type == TargetTypeDC.WEB or self.origin is not None
 
     def __hash__(self):
         return hash(self.websocket)
@@ -64,7 +73,12 @@ async def process_client(websocket: ServerConnection) -> ConnectedClient:
     if group_type is not None:
         group_type = client_from_str(group_type)
 
-    client = ConnectedClient(websocket=websocket, group_type=group_type, instance_id=instance_id)
+    client = ConnectedClient(
+        websocket=websocket,
+        group_type=group_type,
+        instance_id=instance_id,
+        origin=websocket.request.headers.get("Origin"),
+    )
 
     if client.group_type is None and "instance-id" in path:
         # Parse query parameters from the path
@@ -107,15 +121,20 @@ MAX_MESSAGE_BYTES = 512 * 1024**2
 
 #: Who may connect, by the handshake's ``Origin`` (which a browser sets and a page cannot change).
 #: Without a check any web page the user visits could open ``ws://localhost:8765`` and drive this
-#: server. Allowed: no Origin (a native client, such as adapy's own), ``null`` (the viewer opened
-#: from a file on disk), a page served from this machine on any port (a local Jupyter, the dev
-#: server, the viewer adapy serves) and a VS Code notebook's webview. ``origins=`` adds to these.
+#: server. Allowed: no Origin (a native client, such as adapy's own), a page served from this
+#: machine on any port (a local Jupyter, the dev server, the viewer adapy serves) and a VS Code
+#: notebook's webview. ``origins=`` adds to these.
+#:
+#: Not :data:`FILE_PAGE_ORIGIN`: any web page can send it, from a sandboxed iframe. A server started
+#: for the viewer opened from a file on disk admits it with ``allow_file_origin=True``.
 DEFAULT_ORIGINS: tuple[str | re.Pattern[str] | None, ...] = (
     None,
-    "null",
     re.compile(r"https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?"),
     re.compile(r"vscode-webview://[A-Za-z0-9.-]+"),
 )
+
+#: The Origin a browser sends for a page opened from a file (and for any sandboxed iframe).
+FILE_PAGE_ORIGIN = "null"
 
 
 class WebSocketAsyncServer:
@@ -131,11 +150,14 @@ class WebSocketAsyncServer:
         ] = retry_message_sending,
         debug=False,
         origins: Sequence[str | re.Pattern[str] | None] = (),
+        allow_file_origin: bool = False,
     ):
         self.host = host
         self.port = port
-        #: The Origins a connection may come from: :data:`DEFAULT_ORIGINS` plus ``origins``.
-        self.origins = [*DEFAULT_ORIGINS, *origins]
+        #: The Origins a connection may come from: :data:`DEFAULT_ORIGINS`, :data:`FILE_PAGE_ORIGIN`
+        #: when ``allow_file_origin`` (the server is there for the viewer opened from a file), plus
+        #: ``origins``.
+        self.origins = [*DEFAULT_ORIGINS, *([FILE_PAGE_ORIGIN] if allow_file_origin else []), *origins]
         self.connected_clients: Set[ConnectedClient] = set()
         self.connected_web_clients: Set[ConnectedClient] = set()
         self.server: Optional[websockets.server.SERVER] = None

@@ -15,6 +15,7 @@ from __future__ import annotations
 import pathlib
 import re
 import subprocess
+import sys
 from typing import Optional
 
 
@@ -38,14 +39,14 @@ def get_abaqus_version(exe: Optional[pathlib.Path] = None) -> str:
     exe = exe or get_abaqus_exe()
     if exe is None:
         raise FileNotFoundError("abaqus was not found: set [fea] fem_exe_paths.abaqus in ada_config.toml")
+    # A .bat/.cmd wrapper only runs through the Windows shell. With shell=True on POSIX, a list
+    # argv runs just its first item as the command and drops "information=release".
+    needs_shell = sys.platform == "win32" and exe.suffix.lower() in (".bat", ".cmd")
     proc = subprocess.run(
         [exe.as_posix(), "information=release"],
         text=True,
         capture_output=True,
-        # The legacy probe used shell=True; keep that for compatibility
-        # — some Abaqus installs bundle a .bat wrapper that doesn't
-        # exec directly on Windows.
-        shell=True,
+        shell=needs_shell,
     )
     if proc.returncode != 0:
         raise RuntimeError(f"abaqus version probe failed: {proc.stderr}")

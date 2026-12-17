@@ -78,16 +78,14 @@ def bake(packages: list[str]) -> None:
     ctx = ada_build.current_context()
     if ctx is None:
         raise RuntimeError(
-            "ada.build.connections_bake.bake() must run inside an "
-            "ada-build context; invoke via `ada-build run`."
+            "ada.build.connections_bake.bake() must run inside an " "ada-build context; invoke via `ada-build run`."
         )
 
     out_dir = ctx.output_dir
     out_dir.mkdir(parents=True, exist_ok=True)
 
     registry = all_registered()
-    logger.info("connections-bake: %d registered specs across %d package(s)",
-                len(registry), len(packages))
+    logger.info("connections-bake: %d registered specs across %d package(s)", len(registry), len(packages))
 
     manifest: dict[str, Any] = {"specs": {}}
     capability = _resolve_capability(packages)
@@ -105,7 +103,9 @@ def bake(packages: list[str]) -> None:
         except Exception as ex:  # noqa: BLE001 — keep one bad spec from killing the batch
             logger.warning(
                 "  fail %s: build_component raised %s: %s",
-                name, type(ex).__name__, ex,
+                name,
+                type(ex).__name__,
+                ex,
             )
             continue
 
@@ -114,7 +114,10 @@ def bake(packages: list[str]) -> None:
             conn.to_gltf(glb_path)
         except Exception as ex:  # noqa: BLE001
             logger.warning(
-                "  fail %s: to_gltf raised %s: %s", name, type(ex).__name__, ex,
+                "  fail %s: to_gltf raised %s: %s",
+                name,
+                type(ex).__name__,
+                ex,
             )
             continue
 
@@ -131,7 +134,10 @@ def bake(packages: list[str]) -> None:
         ada_build.publish(glb_path)
         logger.info(
             "  ok   %s: beams=%d welds=%d plates=%d -> %s",
-            name, len(list(conn.beams)), len(conn.welds), len(list(conn.plates)),
+            name,
+            len(list(conn.beams)),
+            len(conn.welds),
+            len(list(conn.plates)),
             glb_path.name,
         )
 
@@ -140,7 +146,8 @@ def bake(packages: list[str]) -> None:
     ada_build.publish(manifest_path)
     logger.info(
         "connections-bake: wrote %d spec(s) to %s",
-        len(manifest["specs"]), manifest_path,
+        len(manifest["specs"]),
+        manifest_path,
     )
 
 
@@ -170,10 +177,7 @@ def _schema_for_json(schema: dict) -> dict:
     out: dict = {}
     for k, v in schema.items():
         if isinstance(v, list):
-            out[k] = [
-                {ik: _serialise(iv) for ik, iv in role.items()} if isinstance(role, dict) else role
-                for role in v
-            ]
+            out[k] = [{ik: _serialise(iv) for ik, iv in role.items()} if isinstance(role, dict) else role for role in v]
         else:
             out[k] = _serialise(v)
     return out

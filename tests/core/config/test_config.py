@@ -144,3 +144,46 @@ def test_known_list_entry_with_malformed_json_raises_config_error(monkeypatch, t
         monkeypatch.setenv("ADA_GENERAL_VALID_UNITS", "[1,2")
         with pytest.raises(ConfigError, match="not a valid JSON list"):
             Config()
+
+
+@pytest.mark.parametrize("raw", ["/runs/a,b", "/runs/[2024]/x"])
+def test_non_list_entry_keeps_commas_and_brackets_in_a_path(monkeypatch, tmp_path, raw):
+    """Only list-typed entries are split or parsed as JSON: a scratch path with a comma became a
+    list (and crashed on import), one with a '[' raised ConfigError."""
+    import pathlib
+
+    from ada.config import Config
+
+    with _bare_env(monkeypatch, tmp_path):
+        monkeypatch.setenv("ADA_FEA_SCRATCH_DIR", raw)
+        assert Config().fea_scratch_dir == pathlib.Path(raw)
+
+
+def test_string_entry_is_not_json_corrected(monkeypatch, tmp_path):
+    from ada.config import Config
+
+    with _bare_env(monkeypatch, tmp_path):
+        monkeypatch.setenv("ADA_GENERAL_PRECISION", "6")
+        monkeypatch.setenv("ADA_MESHING_OPEN_VIEWER_BREAKPOINT_NAMES", "a,b")
+        config = Config()
+        assert config.general_precision == 6
+        assert config.meshing_open_viewer_breakpoint_names == ["a", "b"]
+
+
+@pytest.mark.parametrize("raw", ['{"abaqus": "/opt/abq"}', "{'abaqus': '/opt/abq'}"])
+def test_dict_entry_accepts_a_json_object(monkeypatch, tmp_path, raw):
+    from ada.config import Config
+
+    with _bare_env(monkeypatch, tmp_path):
+        monkeypatch.setenv("ADA_FEA_FEM_EXE_PATHS", raw)
+        assert Config().fea_fem_exe_paths["abaqus"] == "/opt/abq"
+
+
+@pytest.mark.parametrize("raw", ["ab,cd", "[1, 2]", "just text", '"a string"', "{not json"])
+def test_dict_entry_rejects_anything_but_a_json_object(monkeypatch, tmp_path, raw):
+    from ada.config import Config, ConfigError
+
+    with _bare_env(monkeypatch, tmp_path):
+        monkeypatch.setenv("ADA_FEA_FEM_EXE_PATHS", raw)
+        with pytest.raises(ConfigError, match="ADA_FEA_FEM_EXE_PATHS"):
+            Config()

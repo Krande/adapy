@@ -94,6 +94,9 @@ class RendererManager:
             host=self.host,
             port=self.ws_port,
             run_in_thread=self.run_ws_in_thread,
+            # Outside a notebook the viewer is opened from a file (Origin "null"); a notebook's
+            # viewer is an iframe of the notebook page and carries that page's Origin.
+            allow_file_origin=not self.is_in_notebook(),
         )
 
     def is_in_notebook(self):

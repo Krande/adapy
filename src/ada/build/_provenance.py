@@ -7,6 +7,7 @@ the sidecar records. In particular no remote URL is ever recorded: a clone
 URL can carry credentials (``https://user:token@host/...``) and the sidecar
 is uploaded verbatim.
 """
+
 from __future__ import annotations
 
 import datetime as _dt
