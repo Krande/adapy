@@ -118,6 +118,7 @@ The rules, in the order a sweep job runs them (`partition.rules`):
 | `solid_levels` | a body without a sweep direction that is a layered prism: planes normal to its axis where a side face ends inside a cell | `solid_level_*` |
 | `refine` | the mesher's cut proposals for the cells it refused (whole plane, or a local rectangle with an `extent`) | `RefineConfig` |
 | `mirror` | the mirror twin's cuts, mirrored (`find_mirror_pairs`, `mirror_cut`) | `mirror_*`, `sweep_min` |
+| `cap_plan` | a cell whose two caps both carry imprints, planned in the plane across the sweep direction (`partition.cap_plan`): the faces of one cap are kept and cut apart along their own edges, each cut as long as its edge, all in one split | `cap_plan` (off by default), `many_to_one_cap` |
 | `sweep_loop` | per cell that is not a sweepable prism: cusp cuts, arc-block planes, cap-defect planes | `sweep_iters`, `sweep_min`, `arc_cuts`, `cusp_cuts`, `cusp_*`, `opt_budget`, `loop_seconds` |
 | `mesher_loop` | the cells the mesher's own classification refuses: side-face islands and steps, unmatched cap imprints, sharp cap corners | `side_*`, `cap_*`, `MeshConfig` sizes |
 | `journal` | the journal's `extend_face` planes and `partition_cells_by_plane` cuts (phase `"journal"`) | `extend_min` |
@@ -127,6 +128,30 @@ the plates that land on it (`plate_envelope_*`: thickness transitions, collars, 
 Its cross cuts of thick extruded solids (`plate_envelope_beam_perp`) are off by default: they slice
 the whole solid at every landing plate, whether or not a cell needs it, and the sweep and mesher
 loops cut only the cells that do.
+
+The plan of `cap_plan` (`partition.cap_plan.plan_cell`, no kernel) reads the two caps as two maps of
+one outline. A cut along the sweep direction draws its line on both maps, so the cuts that cost
+least are lines one map already has. For each cap as *base* it keeps the base's faces and decides
+which stay together: a base face with a line of the other cap inside it is a piece of its own (one
+face on the base, which the other cap sweeps onto); base faces without one stay together across
+edges the other cap has too (equal caps, at most 8 faces) or does not touch (the other cap is one
+face). The cuts are the base's edges between two pieces. The base with fewer pieces is taken, then
+the one with shorter cuts. The rule cuts with one rectangle per edge through the cell's height and
+takes the plan only when a trial split gives the planned pieces; a twin plans its own cell (the
+rectangles are not mirrored). The plan does not depend on the order or the orientation of the faces
+(a group over the face limit is divided starting from the faces far from the cap's centre, or from
+those with the shortest outline, whichever gives fewer parts), so the two cells of a mirrored pair
+get plans that mirror each other. A planned piece with one face on a cap that still does not sweep is
+held back by a side face: the sweep loop leaves it to the mesher loop.
+A side-face cut of the mesher loop is a plane along the sweep direction through a vertex of the
+refused side face. Where an oblique line crosses the side face, that vertex lies on one cap while
+the other cap carries an imprint line a few millimetres beside the plane (the edge of a plate
+landing there): the cut then leaves a strip between the two, and the landing plate is cut again at
+the strip's edge. With `partition.side_cut_beside` (a distance, 15 mm by default; 0: off) such a cut is made along the
+imprint line instead, when a straight cap edge inside the cell runs parallel to the plane, closer
+than that distance and beside the plane's section over more than that distance
+(`mesher_loop.cap_edge_beside`). An edge at the cell's own end does not count: there the cut is made
+as before.
 
 Each cut is recorded in `stats["cuts"]` with its plane, the points of its section pieces (where a
 mirror twin finds its cells) and a stable algorithm id in the `algorithm` field
@@ -195,7 +220,15 @@ Each cell is read with the `MESHER` sweep rule (`classify.topo_sweep`, the virtu
 `MeshConfig.vt`), its edges are seeded so that every side face balances, and the side faces are
 structured before any cap is meshed. A swept cell's source cap is meshed free by gmsh
 (`surface_algorithm`, `recombine_algorithm`) and swept layer by layer to the target cap; a cap a
-neighbour has meshed already is reused node for node. A cell whose swept elements fail the quality
+neighbour has meshed already is reused node for node. With `cap_size_from_boundary` (on by default)
+the inside of a free cap takes its element size from the seeds on its boundary; off, it is meshed at
+the cell's size, which gives fewer elements in a large cap with many short edges.
+
+The seed counts are only ever raised: a chain with fewer intervals than its partner gets more, on
+the edge with the longest intervals. An edge whose count is tied to the partner chain is left for
+last (`sweep_mesher._tied_edges`): where raising an edge raises, through the equalities of other
+cells, an edge of the partner by the same amount, the gap stays and every balancing round would add
+one more interval to it. A cell whose swept elements fail the quality
 gate (`min_scaled_jacobian`, `max_aspect_ratio`) is tried again from the other cap and then, with
 `cell_retry`, with the cap's bad elements repaired, another algorithm and a triangle cap
 (`cell_retry_tri`). The retries of a cell follow that cell's own attempts only: a sharp cap corner
@@ -206,8 +239,20 @@ counts are balanced, `MeshConfig.even_caps` raises single chains by one interval
 the sweep ties to them: rails, storeys, bottom and top of a side face) wherever that leaves fewer
 caps with an odd count; caps of `even_caps_min` intervals or fewer are not targets, and one change
 adds at most `even_caps_max_added` intervals. The outcome is `stats["cap_parity"]` (`odd_before`,
-`raised`, `intervals_added`, `odd_after`, `odd_large_after`). Caps left odd keep a few triangles
-(wedge columns).
+`raised`, `intervals_added`, `odd_after`, `odd_large_after`). A free cap left odd gives up one
+triangle at a corner (`MeshConfig.odd_cap_ear`): the convex corner of its outer loop nearest to a
+right angle, with legs of like length. The rest of the cap then has an even boundary and an
+all-quad mesh, so the cap costs one wedge column (`stats["odd_cap_ears"]` counts them). Without it
+the recombination of an odd cap fails as a whole and leaves triangles all over the cap.
+
+A cell that cannot be swept along its body's direction is tried along others (its face normals and
+the straight edges between its non-parallel faces): when its caps meet in an edge, when a side face
+is a triangle, and when the cap it must be swept onto lies in several planes (a creased cap, which
+passes the topological test but not the sweep). The rails of the other direction may be chains of
+several edges. On the caps of that direction the cell keeps the seed equalities of its body
+direction: a cap that runs between the body direction's two cap planes as a four-sided face gets
+equal counts on its two chains and is meshed as a structured strip. Only when no direction sweeps
+is the cell refused and a cut proposed.
 
 The nodes of an edge sit at equal steps unless the edge faces, across a side face, a chain of
 several edges: a cell met by other cells on one cap only. The single edge then takes the positions
@@ -321,6 +366,16 @@ extends cutters past coplanar host faces, cuts them, optionally removes cut sliv
    - `contact_check` verifies that no unmodified input contact opened into a gap (both pair-level
      and locally at contact sites for rigidly moved bodies).
 
+Two plates that meet at a kink are both extended to the line where their outer faces meet, so they
+overlap there. When the overlap goes to one plate (`overlap_cut`), the other is notched
+around its square end: it laps `t * tan(angle / 2)` over the first plate's inner face, a strip a few
+millimetres wide that no sweep of the notched plate's end fits. With `reconstruct.kink_miter_deg`
+(default 40, 0: off) the overlap is divided at the mitre plane instead, through the outer line and the line
+where the inner faces meet, when each end then leans at most that many degrees from its plate's
+normal (`kink_miter`; a lean below `classify.topo_sweep.SIDE_TILT_DEG` is still a side face of the
+sweep). Where the first plate is wider than its partner (two partners with a web between them), what
+it keeps beyond the mitre plane goes to the body it shares most face with, so its end is one plane.
+
 `fixtures.py` provides the four synthetic gate assemblies (`stiffened_panel`, `gusset_brace`,
 `tube_stub`, `tapered_splice`) built solely through `Kernel`.
 
@@ -359,5 +414,17 @@ pub = publish_run(out, DirFeedStore("feed"), tag="panel", validate_step=True)
      flattening and round-trip verification.
    - `report.validity` implements `input_validity@2` checks and safe tolerance tightening through
      `CadBackend` (no gmsh imports).
+   - `report.sliver_audit` audits a partition for the features no good element fits in, across all
+     bodies: `audit_cells(kernel, {body: cells}, dirs)` lists strips between two nearly parallel
+     edges of one face (closer than `tol`, default 15 mm, over more than `tol`), edges shorter than
+     `short`, faces narrower than `tol` and corners below `angle_deg`, each with its position, size,
+     length and bodies; a feature seen from two cells or two bodies is one finding. On a side face
+     of a body with a sweep direction only edges along the direction pair up (the face's height is
+     the plate's thickness). `attribute([(label, findings), ...], {label: cut records})` takes the
+     audits of a run's successive states (the fused model, after the envelope cuts, after the sweep
+     rounds, the final partition) and gives each finding of the last state its origin: the first
+     state that has it, and the cut of that stage whose plane holds one of its edges.
+     `origin_table(rows, bad_points)` sums findings and length per origin and counts the bad
+     elements within 30 mm of each.
 4. **CLI (`cli.py`):** `python -m ada.fem.hexpipe.cli --fixture stiffened_panel --feed-dir <dir> --publish`
    (or `--specs <path.json|pkl>`, `--config <cfg.json>`, `--from-env` via `HexPipeConfig.from_env()`).
