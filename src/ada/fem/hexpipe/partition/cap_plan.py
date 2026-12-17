@@ -179,15 +179,15 @@ def plan_base(base, other, name: str = "b", max_faces: int = 0, max_group: int =
                 adj[fs[0]].add(fs[1])
                 adj[fs[1]].add(fs[0])
         left, out = set(g), []
-        while left:
-            part = [min(left)]
-            left.discard(part[0])
-            i = 0
-            while i < len(part) and len(part) < limit:
-                for y in sorted(adj[part[i]] & left)[: limit - len(part)]:
-                    part.append(y)
-                    left.discard(y)
-                i += 1
+        while left:  # (depth first, so what is left of a ring or a chain stays in one part)
+            part, stack = [], [min(left)]
+            while stack and len(part) < limit:
+                x = stack.pop()
+                if x not in left:
+                    continue
+                left.discard(x)
+                part.append(x)
+                stack += sorted(adj[x] & left, reverse=True)
             out.append(sorted(part))
         return out
 
