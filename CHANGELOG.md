@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.209.2 (2026-12-17)
+
+### Bug Fixes
+
+- Local WebSocket server hardening, silent geometry drops, config and FEM edge cases
+  ([#694](https://github.com/Krande/adapy/pull/694),
+  [`2580ad4`](https://github.com/Krande/adapy/commit/2580ad4ca0c00c56226a2b6429eb41ad7a77edaf))
+
+
 ## v0.209.1 (2026-12-17)
 
 ### Bug Fixes
