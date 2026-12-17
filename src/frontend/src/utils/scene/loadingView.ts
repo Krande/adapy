@@ -23,6 +23,7 @@ import CameraControls from "camera-controls";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls";
 
 import { applyAdaptiveClipping } from "@/components/viewer/sceneHelpers/adaptiveClipping";
+import { setBulkLoadActive } from "@/state/bulkLoadStore";
 import { pinSceneFrame, sceneOffset as frameOffset } from "@/state/sceneFrameStore";
 import { useOptionsStore } from "@/state/optionsStore";
 import { requestRender } from "@/state/perfStore";
@@ -247,6 +248,7 @@ export function beginBulkLoad(
   // Taking over from a session still running: the camera was already placed for this scene.
   if (session || opts.hold) s.placed = true;
   session = s;
+  setBulkLoadActive(true);
   if (view && !s.placed) s.placed = applyLoadingView(view);
   return s;
 }
@@ -277,6 +279,7 @@ export function endBulkLoad(handle: object): void {
   if (session !== handle) return;
   const s = session;
   session = null;
+  setBulkLoadActive(false);
   // A view's frame no model arrived to take over (a load cancelled, nothing to draw) is let go.
   releaseViewFrame();
   if (!s.save || s.loaded === 0 || readLoadingView(s.scope, s.project)) return;
