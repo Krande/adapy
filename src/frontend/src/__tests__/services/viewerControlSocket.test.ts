@@ -67,6 +67,7 @@ function deps(): { deps: ViewerControlDeps; log: string[]; select(n: number): vo
       isSelectable: () => true,
       onSceneChange: () => () => {},
       settle: async () => {},
+      openFile: async () => {},
     },
   };
 }

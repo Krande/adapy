@@ -150,16 +150,23 @@ def test_every_feature_has_a_message_and_only_plugin_jobs_runs_locally():
     # `conversion`, `utilities` and `component_build` because the environment a local viewer is
     # started from has the converters a worker has: they run in a job process of that
     # environment, through the worker's own pipeline (local_runner).
+    # `bbox_inference` and the FEM partition, mesh and quality jobs through the worker's handlers
+    # too: with them every operation of the execution policy has a leg here
+    # (test_own_worker_policy.py walks the table).
     assert LOCAL_FEATURES == frozenset(
         {
             "asset_build",
             "asset_publish",
             "bake",
+            "bbox_inference",
             "clash_check",
             "clash_detail",
             "component_build",
             "conversion",
             "export_selection",
+            "fem_mesh",
+            "fem_partition",
+            "fem_quality",
             "plugin_jobs",
             "procedural_build",
             "procedural_export",
@@ -181,7 +188,6 @@ def test_every_feature_has_a_message_and_only_plugin_jobs_runs_locally():
 #: back out of FEATURE_UNAVAILABLE_DETAIL would pass for any rewrite of the
 #: table, which is the one thing this is guarding against.
 PREEXISTING_503 = {
-    "bbox_inference": "bbox inference disabled (no NATS configured)",
     # An admin audit sweep measures worker pools: the gate its routes always answered.
     "audit_conversion": "conversion disabled (no NATS configured)",
     "job_status_report": "no job queue configured",
@@ -232,11 +238,11 @@ async def test_submitting_an_unsupported_job_kind_refuses_it_by_feature():
     with pytest.raises(HTTPException) as exc:
         await LocalJobTransport(None).submit(
             JobRequest(
-                source_key="x.step", target_format="equipment_bbox", scope=Scope.shared(), feature="bbox_inference"
+                source_key="x.glb", target_format="geometry_compare", scope=Scope.shared(), feature="geometry_compare"
             )
         )
     assert exc.value.status_code == 503
-    assert exc.value.detail == "bbox inference disabled (no NATS configured)"
+    assert exc.value.detail == "geometry comparison disabled (no NATS configured)"
 
 
 # --------------------------------------------------------------------------

@@ -176,6 +176,22 @@ class FindObjects(_Command):
     file: str | None = Field(None, description="Look in this loaded model only.")
 
 
+class OpenFile(_Command):
+    """Load a file from storage into the scene, as opening it from Storage or a ``?file=`` link
+    does: a model through its conversion, a result file (and a result shown from Python) through
+    the streaming result viewer. With ``scope``, the viewer switches to that scope first. This is
+    how ``show()`` hands what it uploaded to a viewer that is already open."""
+
+    action: Literal["open_file"]
+    file: Annotated[str, Field(min_length=1, max_length=1024, examples=["model.glb"])]
+    scope: str | None = Field(None, description="The scope the file is in; default the viewer's own.")
+    replace: bool = Field(
+        False,
+        description="Clear the scene first (show() does, unless asked to add); else the file is added, and "
+        "read again when it is already loaded.",
+    )
+
+
 class GetState(_Command):
     """Answer with what the viewer shows now (the same state every command's answer carries)."""
 
@@ -183,7 +199,7 @@ class GetState(_Command):
 
 
 ViewerCommand = Annotated[
-    Union[FocusJoint, Select, ClearSelection, Camera, OpenDetailModel, LoadSavedGroup, FindObjects, GetState],
+    Union[FocusJoint, Select, ClearSelection, Camera, OpenDetailModel, LoadSavedGroup, FindObjects, OpenFile, GetState],
     Field(discriminator="action"),
 ]
 COMMAND_ADAPTER: TypeAdapter = TypeAdapter(ViewerCommand)

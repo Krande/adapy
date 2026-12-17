@@ -54,7 +54,12 @@ export function loadWorkerAccess(force = false): Promise<WorkerAccessPolicy | nu
                 useExecutionPolicyStore.getState().setPolicy(me.execution_policy ?? null);
                 return me.worker_access ?? null;
             })
-            .catch(() => null)
+            .catch(() => {
+                // No answer: routing keeps what it had (the defaults on a first read), and work
+                // that waited for the policy may go ahead on it.
+                useExecutionPolicyStore.getState().markLoaded();
+                return null;
+            })
             .then((policy) => {
                 loadedAt = Date.now();
                 useWorkerAccessStore.setState({policy, loaded: true});

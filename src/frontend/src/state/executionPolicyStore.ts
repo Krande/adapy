@@ -7,15 +7,21 @@ import {EXEC_OPERATIONS} from "@/services/compute/executionPolicyModel";
 // The caller's EFFECTIVE execution policy (`GET /api/me` -> `execution_policy`):
 // the administrator's global order overlaid by the user's admin-set override.
 // null until /api/me answered; the resolver uses the defaults meanwhile (and on a
-// deployment without an API, e.g. the embed).
+// deployment without an API, e.g. the embed). `loaded` turns true once /api/me has
+// answered or failed: from then on the policy in hand is the server's say (or, after a
+// failure, the defaults by its leave), so background work steered by it may start.
 interface ExecutionPolicyState {
     policy: ExecutionPolicyDoc | null;
+    loaded: boolean;
     setPolicy: (policy: ExecutionPolicyDoc | null) => void;
+    markLoaded: () => void;
 }
 
 export const useExecutionPolicyStore = create<ExecutionPolicyState>()((set) => ({
     policy: null,
-    setPolicy: (policy) => set({policy}),
+    loaded: false,
+    setPolicy: (policy) => set({policy, loaded: true}),
+    markLoaded: () => set({loaded: true}),
 }));
 
 // The user's own choice, WITHIN the policy: per operation, which of the engines

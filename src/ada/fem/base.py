@@ -424,7 +424,9 @@ class FEM:
         params_override: RenderParams = None,
         solid_beams=True,
         ping_timeout=1,
+        runtime: str | None = None,
     ) -> None:
+        """Show the mesh in the viewer; ``runtime`` as for ``Part.show()`` (default the local viewer)."""
         from ada.visit.render_params import FEARenderParams, RenderParams
         from ada.visit.renderer_manager import RendererManager
 
@@ -437,6 +439,7 @@ class FEM:
             server_args=server_args,
             run_ws_in_thread=run_ws_in_thread,
             ping_timeout=ping_timeout,
+            runtime=runtime,
         )
 
         if purpose is None:

@@ -4,10 +4,13 @@ The older path baked every nodal step into one GLB as animations and pushed it
 over the websocket in one message: element fields were not sent at all, and a
 large model outgrew the server's message limit. This bakes the result once
 (:func:`~ada.fem.results.artefacts.bake_artefacts`: manifest, mesh GLB, one blob
-per field), registers the bake with the websocket server, and asks the viewer to
-open it. The viewer then reads it with the same streaming loader it uses over
-REST -- the manifest, the mesh, then one step of one field at a time (see
-``ada.comms.msg_handling.fea_sources``).
+per field) and hands the bake to the local viewer (``ada.visit.local_runtime``):
+the files go into its storage as the artefacts of a ``<name>.feashow`` source, and
+the viewer opens that source with the same streaming loader it uses for any
+result -- the manifest, the mesh, then one step of one field at a time.
+
+With ``runtime="wsock"`` (deprecated) the bake is registered with the websocket
+server instead (``ada.comms.msg_handling.fea_sources``).
 
 Bakes are cached under the system temp directory, keyed by what they were made
 from, so showing the same result file again reuses its bake.
@@ -131,17 +134,34 @@ def show_streaming(
     run_ws_in_thread: bool = False,
     render_backend: RenderBackend | None = None,
     derived=None,
+    runtime: str = "local",
 ) -> None:
-    """Bake ``result``, start the websocket server and a viewer if needed, and open the result in it.
+    """Bake ``result`` and open it in the local viewer (started if needed).
 
     ``render_backend`` picks what draws in a viewer this opens (``"webgpu"``: the adacpp renderer); a
-    viewer already connected keeps its own."""
-    from ada.comms.wsock.client_sync import WebSocketClientSync
-    from ada.visit.renderer_manager import RendererManager
-
+    viewer already open keeps its own. ``runtime="wsock"`` (deprecated) uses the websocket viewer;
+    ``host``, ``port``, ``server_exe``, ``server_args`` and ``run_ws_in_thread`` only apply there."""
     if not getattr(result, "executed", True):
         raise ValueError(f"{result.name}: the analysis has not run; result.execute() runs it")
     bake_dir, bake_id = bake_for_show(result, derived)
+    if runtime != "wsock":
+        from ada.visit.local_runtime import connect, upload_fea_bake
+
+        viewer = connect()
+        key = upload_fea_bake(viewer, bake_dir, result.name or "fea", bake_id)
+        viewer.open(key, replace=True, render_backend=render_backend)
+        return
+    _show_on_websocket_viewer(
+        result, bake_dir, bake_id, host, port, server_exe, server_args, run_ws_in_thread, render_backend
+    )
+
+
+def _show_on_websocket_viewer(
+    result, bake_dir, bake_id, host, port, server_exe, server_args, run_ws_in_thread, render_backend
+) -> None:
+    from ada.comms.wsock.client_sync import WebSocketClientSync
+    from ada.visit.renderer_manager import RendererManager
+
     manager = RendererManager(
         renderer="react",
         host=host,
@@ -150,6 +170,7 @@ def show_streaming(
         server_args=server_args,
         run_ws_in_thread=run_ws_in_thread,
         render_backend=render_backend,
+        runtime="wsock",
     )
     manager.start_server()
     with WebSocketClientSync(host, port) as wc:

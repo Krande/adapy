@@ -33,7 +33,11 @@ async def _run_equipment_bbox(
     """Infer an equipment type's bounding box from its linked CAD asset and
     render a preview GLB. ``conversion_options`` carries ``{"type_id", "cad_key"}``;
     the inferred bbox is merged into the equipment doc (no revision bump) and the
-    preview lands at ``job.derived_key`` (``_equipment/{id}/preview.glb``)."""
+    preview lands at ``job.derived_key`` (``_equipment/{id}/preview.glb``).
+
+    On a worker the bbox is written to the database here. In a queue-less server's job process
+    it is the job's ``result``, which that server applies to its own catalog store before the job
+    reads done -- the same work either way, one handler."""
     job_id = job.job_id
     opts = job.conversion_options or {}
     type_id = opts.get("type_id")
@@ -49,11 +53,12 @@ async def _run_equipment_bbox(
     if not type_id or not cad_key:
         await _fail("build", "conversion_options.type_id and cad_key are required for equipment_bbox")
         return
-    if db_pool is None:
+    # In a queue-less server's job process there is no database, and the server applies the
+    # bbox itself through its own catalog store (``local_runner.PipeQueue.applies_results``).
+    report_result = db_pool is None and getattr(queue, "applies_results", False)
+    if db_pool is None and not report_result:
         await _fail("build", "equipment bbox inference requires DATABASE_URL on the worker")
         return
-
-    from .. import db as db_module
 
     try:
         data = await storage.get_bytes(scope, cad_key)
@@ -74,13 +79,17 @@ async def _run_equipment_bbox(
     try:
         await queue.update(job_id, stage="upload", progress=0.90)
         await storage.put_bytes(scope, job.derived_key, preview, content_encoding="gzip")
-        await db_module.apply_inferred_bbox(db_pool, type_id, bbox)
+        if not report_result:
+            from .. import db as db_module
+
+            await db_module.apply_inferred_bbox(db_pool, type_id, bbox)
     except Exception as exc:
         logger.exception("worker: equipment_bbox upload failed for %s", type_id)
         await _fail("upload", str(exc), tb_module.format_exc())
         return
 
-    await queue.update(job_id, status=JOB_STATUS_DONE, stage="ready", progress=1.0, error=None)
+    done: dict = {"result": {"type_id": type_id, "bbox": bbox}} if report_result else {}
+    await queue.update(job_id, status=JOB_STATUS_DONE, stage="ready", progress=1.0, error=None, **done)
     await _audit_done(db_pool, job_id, "done", None, started_at)
 
 

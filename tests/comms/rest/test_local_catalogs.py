@@ -157,7 +157,20 @@ def test_equipment_crud_round_trip(client: TestClient):
     assert client.post(EQ, json={"name": "Big Pump"}).status_code == 201
 
 
-def test_cad_link_and_in_process_bbox_inference(client: TestClient, tmp_path: pathlib.Path):
+def _wait_done(client: TestClient, job_id: str, *, timeout_s: float = 120.0) -> dict:
+    import time
+
+    status: dict = {}
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        status = client.get(f"/api/convert/{job_id}").json()
+        if status["status"] not in ("queued", "running"):
+            return status
+        time.sleep(0.1)
+    raise AssertionError(f"job {job_id} did not finish in {timeout_s}s: {status}")
+
+
+def test_cad_link_and_local_bbox_inference(client: TestClient, tmp_path: pathlib.Path):
     import trimesh
 
     tid = client.post(EQ, json={"name": "Meshed"}).json()["id"]
@@ -169,11 +182,14 @@ def test_cad_link_and_in_process_bbox_inference(client: TestClient, tmp_path: pa
     cad_key = r.json()["cad_key"]
     assert client.get(f"{EQ}/{tid}").json()["cad_key"] == cad_key
 
-    # No worker here: the route infers in-process and answers when it is done.
+    # No queue here: the worker's own equipment_bbox handler runs in a job process, and this server
+    # applies the bbox to its file catalog before the job reads done.
     r = client.post(f"{EQ}/{tid}/infer-bbox")
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["job_id"] is None and body["status"] == "done"
+    assert body["job_id"]
+    status = _wait_done(client, body["job_id"])
+    assert status["status"] == "done", status
     got = client.get(f"{EQ}/{tid}").json()
     assert got["doc"]["bbox"] == pytest.approx({"lx": 1.0, "ly": 2.0, "lz": 3.0})
     assert got["revision"] == 0  # inference does not race the user's commits

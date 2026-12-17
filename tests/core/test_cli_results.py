@@ -71,7 +71,9 @@ def test_view_shows_a_result_file_as_results(example_files, shown, capsys):
     rc = ada_cli.main.main(["view", str(example_files / _SIN), "--ws-port", "9999", "--stats"])
 
     assert rc == 0
-    assert shown == [("STATIC_SHELL_CANTILEVER_SESAMR1", {"renderer": "react", "host": "localhost", "port": 9999})]
+    assert shown == [
+        ("STATIC_SHELL_CANTILEVER_SESAMR1", {"renderer": "react", "host": "localhost", "port": 9999, "runtime": None})
+    ]
     assert "Fields (" in capsys.readouterr().out
 
 
@@ -143,7 +145,7 @@ def test_results_compare_prints_then_shows_the_difference(example_files, shown, 
     assert len(shown) == 1
     name, kw = shown[0]
     assert name == "STATIC_SHELL_CANTILEVER_SESAMR1 - STATIC_SHELL_CANTILEVER_SESAMR1"
-    assert kw == {"renderer": "react", "host": "localhost", "port": 9000}
+    assert kw == {"renderer": "react", "host": "localhost", "port": 9000, "runtime": None}
 
 
 def test_results_compare_no_show(example_files, shown):

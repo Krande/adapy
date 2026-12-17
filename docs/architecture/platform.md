@@ -2,8 +2,12 @@
 
 The same `ada` library runs behind two server set-ups:
 
-- **Local:** a single-process WebSocket server (`ada.comms.wsock`) that `obj.show()` starts
-  from any Python script, and that pushes scenes to the viewer as FlatBuffer messages.
+- **Local:** the same FastAPI service, run per user on `127.0.0.1` with local storage, no login
+  and no queue (jobs run on the machine). `obj.show()`, `ada view` and `ada desktop` start it
+  (`ada.visit.local_runtime`, `ada_cli/desktop.py`), put what they show into the user's scope
+  and open it in the viewer; a guard (`rest/local_access.py`) refuses foreign hosts, origins and
+  other users of the machine. The single-process WebSocket server (`ada.comms.wsock`) that
+  `obj.show()` used to start is a deprecated opt-in (`runtime="wsock"`).
 - **Hosted:** a FastAPI REST service (`ada.comms.rest`) with a NATS JetStream job queue, a pool
   of workers, object storage, an optional PostgreSQL database and OIDC login.
 
@@ -122,12 +126,17 @@ sequenceDiagram
   for a set of `LOCAL_FEATURES`. The light kinds run on threads of the API (asset
   build/publish, clash check/detail, export selection, plugin jobs, simulation runs,
   procedural builds). A worker's kinds (`conversion`, FEA `bake` / `result_meta`,
-  `utilities`, `component_build`) run in a child process of the same interpreter
+  `utilities`, `component_build`, `bbox_inference`, and FEM > Partition's `fem_partition` /
+  `fem_mesh` / `fem_quality`) run in a child process of the same interpreter
   (`local_jobs.start_worker_job` → `local_runner.py`): the worker's own `_process_one`
   with no database, a queue that is the child's stdout pipe, and storage reopened from
   `Storage.process_spec()`. The child inherits the environment and `sys.path` and loads the
-  same plugins (`plugin_registry.load_local_plugins`). Cancel terminates it, and its forked
-  conversion children die with it. A crash is a job error with the tail of its output. A
+  same plugins (`plugin_registry.load_local_plugins`). What a worker handler writes to the
+  database itself (an equipment type's inferred bbox) it reports instead as the job's result,
+  and the server applies it through its own store before the job reads done (`on_result`).
+  With these, every operation of the execution policy has a leg on such a server, so a user's
+  own computer can do without Pyodide (which operations go to it first there: see the worker
+  scope below). Cancel terminates it, and its forked conversion children die with it. A crash is a job error with the tail of its output. A
   filesystem store's source is linked into the job's temp dir, not copied. Such a server
   advertises its own conversion matrix, source extensions and utilities
   (`job_transport.local_advertisement`, the computation a worker's heartbeat uses), and a
@@ -189,7 +198,9 @@ sequenceDiagram
   child, so a crash or memory blow-up cannot take the worker down. RSS, CPU and IO are
   sampled for the audit records.
 
-## Desktop WebSocket server (`ada.comms.wsock`)
+## WebSocket server (`ada.comms.wsock`, deprecated)
+
+Only `show(runtime="wsock")`, `ADA_VIEWER_RUNTIME=wsock` and `ada viewer --via wsock` still use it.
 
 ```mermaid
 flowchart LR
@@ -358,6 +369,17 @@ the engines per operation (`convert`, `read`, `fea_bake`, `procedural_compile`, 
 judges only an explicit choice of the worker over a browser path (`X-Ada-Run-On: worker`), and
 refuses a worker job the user's policy does not allow. With every ordinary user's policy set to
 the browser engines, none of their work needs a worker, apart from the list below.
+
+Whose worker it is decides the defaults. `ADA_VIEWER_WORKER_SCOPE` is `shared` (the default: a
+hosted worker pool serving many users, so the browser goes first) or `own` (the user's own
+machine: `ada desktop`, `ada serve api`, `ada dev connections` and the local viewer `show()` starts
+set it). On an own worker every
+row of the defaults puts the installed Python first and the browser engines after it, for each
+operation whose jobs the server runs itself (a queue-less server runs them all).
+For `convert` / `read` of STEP and IFC that puts the worker ahead of native wasm too, by intent.
+An own row only reorders the shared row, so which engines are allowed does not depend on the scope. The server builds the table
+(`execution_policy.default_policy(scope)`) and the page gets it from `/api/me`; `/api/config`
+reports `workerScope` so the page can name the engine.
 
 The FEA bake follows the same rule. A result file (`.rmed`, `.med`, `.sif`, `.sin`, an exported
 `.sqlite`) and a FEM input deck opened in the viewer (`.inp`, `.fem`, baked mesh-only) are baked

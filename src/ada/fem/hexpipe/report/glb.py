@@ -453,6 +453,40 @@ def encode_mesh_vol(
     return head + b"\0" * (data_start - len(head)) + b"".join(parts)
 
 
+def decode_mesh_vol(data: bytes) -> dict[str, Any]:
+    """Read ``mesh.vol.bin`` (:func:`encode_mesh_vol`): ``{"header", "nodes" (n, 3) float64,
+    "blocks": [{"type", "cell", "count", "conn" (count, npe) int32, "ids" int32 or None}]}``, the
+    blocks in file order (the element order the browser's quality inspector numbers them in)."""
+    raw = bytes(data)
+    if raw[:8] != b"ADAMVOL1" or len(raw) < 12:
+        raise ValueError("not a mesh-vol file (no ADAMVOL1 magic)")
+    (jlen,) = struct.unpack_from("<I", raw, 8)
+    header = json.loads(raw[12 : 12 + jlen].decode("utf-8"))
+    if header.get("schema") != MESH_VOL_SCHEMA:
+        raise ValueError(f"unsupported mesh-vol schema {header.get('schema')!r}")
+    base = _align8(12 + jlen)
+
+    def view(offset: int, dtype: str, count: int) -> np.ndarray:
+        start = base + int(offset)
+        end = start + count * np.dtype(dtype).itemsize
+        if end > len(raw):
+            raise ValueError("mesh-vol file is truncated")
+        return np.frombuffer(raw, dtype=dtype, count=count, offset=start)
+
+    n_nodes = int(header["nodes"]["count"])
+    nodes = view(header["nodes"]["offset"], "<f8", n_nodes * 3).reshape(n_nodes, 3)
+    blocks: list[dict[str, Any]] = []
+    for b in header.get("blocks") or ():
+        etype = str(b["type"])
+        if etype not in _NPE:
+            raise ValueError(f"mesh-vol block of unknown element type {etype!r}")
+        count, npe = int(b["count"]), _NPE[etype]
+        conn = view(b["offset"], "<i4", count * npe).reshape(count, npe)
+        ids = view(b["ids"], "<i4", count) if b.get("ids") is not None else None
+        blocks.append({"type": etype, "cell": int(b["cell"]), "count": count, "conn": conn, "ids": ids})
+    return {"header": header, "nodes": nodes, "blocks": blocks}
+
+
 def mesh_vol_bytes(
     mesh: HexMesh,
     build: str | None = None,

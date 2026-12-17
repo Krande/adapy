@@ -63,7 +63,11 @@ websocket carrying the same FlatBuffer `Message` the desktop viewer and its webs
   The socket is one session of the ticket's user, for as long as it is open; it is opened again
   with a new ticket when it drops. A refused ticket, or a server with viewer control off, closes
   the handshake.
-* **Desktop viewer.** It already holds a websocket to its `ada` websocket server. A local client
+* **Local viewer.** The viewer `show()`, `ada view` and `ada desktop` run is the same REST server on
+  `127.0.0.1`, started with `ADA_VIEWER_CONTROL=auto`, so its tabs connect as above. Its guard
+  (`ada.comms.rest.local_access`) refuses foreign `Host`s and `Origin`s on the socket as on every
+  route, and wants the user's access token (the page has it as a cookie).
+* **Websocket viewer (deprecated).** It already holds a websocket to its `ada` websocket server. A local client
   (a script) sends `VIEWER_COMMAND` with `target_group` WEB and the viewer's `target_id` (from
   `LIST_WEB_CLIENTS`); the server relays it, and the viewer answers `VIEWER_ANSWER` to that client
   (`target_group` LOCAL, `target_id` the sender's instance id), or refuses while its external
@@ -131,6 +135,7 @@ One object per command, discriminated by `action`. Unknown fields are refused.
 | `open_detail_model` | `detail_id`, `scope?`, `joint_id?`, `frame` (true), `with_source` (false) | Loads a kept detail model, as its Load button does (it must be `done`). With `joint_id`: selects that joint's connection in it and frames it; a joint the model does not hold (declined, failed) is focused in the clash run the model was made from instead, so its members are still on screen. `with_source` also loads the saved group the model's run was made on (`load_saved_group`), so the welds sit in their structure; the answer then has `source_group` (null when the run was not on a group). | `{detail_id, glb_key}` or `{detail_id, joint_id, shown_in: "detail_model", connections}` or `{..., shown_in: "source_model", run_key, selected}` |
 | `load_saved_group` | `group_id` or `name`, `scope?`, `select` (false), `frame` (false) | Loads a saved group (the Scene panel's Groups) into the scene as its "Load into scene" does: each member's model, only the members showing. `name` is matched case-insensitively; an unknown or ambiguous name is an error naming the candidates. The load selects the members: `select` keeps that, `frame` fits the camera to them. | `{groupId, groupName, loaded, already, hidden, failed, selected, notFound, framed, bounds, text, tone}` |
 | `find_objects` | `names: [str]`, `file?` | Looks names up in the loaded models without changing anything (the selection is put back). | `{found: [{name, file, objects, centre, bounds}], missing: [name]}` |
+| `open_file` | `file`, `scope?`, `replace` (false) | Loads a stored file into the scene, as opening it from Storage or a `?file=` link does: a result (`.sin`, `.rmed`, a `.feashow` shown from Python, ...) through the streaming result loader, anything else through its GLB. Switches to `scope` first. `replace` clears the scene first; otherwise a file already loaded is read again, so one uploaded again under the same name shows its new state. This is how `show()` hands a model to a viewer already open. | `{file, scope, loaded}` |
 | `get_state` | | Nothing; the answer's `state` is the point. | `null` |
 
 **Loading, then using what was loaded.** `open_detail_model` and `load_saved_group` (and `with_source`) answer only once what they loaded can be found by name -- the model is in the scene, its Scene-tree rows are built and its objects indexed -- so the next command of a batch can select in it; one that does not get there within 60 s is the command's error. `select`, `find_objects` and `focus_joint` wait (up to 20 s) for a loaded model that is not yet selectable instead of finding nothing in it.
@@ -209,16 +214,18 @@ POST /api/viewer/commands  {"command": {"action": "open_detail_model", "detail_i
 
 `ada viewer` (`ada_cli/viewer.py`; the full reference is in the [CLI page](../cli.md)) wraps all of
 the above: `sessions`, `state`, `focus-joint`, `select`, `clear-selection`, `camera`, `open-detail`,
-`load-group`, `find`, `run` (a command or a batch from JSON, the same body as `POST /api/viewer/commands`),
-`schema`, and the read-outs `joints`, `groups` and `detail`.
+`load-group`, `find`, `run` (a command or a batch from JSON, the same body as `POST /api/viewer/commands`;
+`open_file` goes this way), `schema`, and the read-outs `joints`, `groups` and `detail`.
 
 **Where it goes.** `--via auto` (the default) talks to a hosted viewer's REST API when a viewer URL
 is configured -- `--url`, or `ADAPY_API_BASE` (`ADAPY_BASE_URL`, `ADAPY_VIEWER_URL`) with the token
-in `ADAPY_API_TOKEN`, as every remote `ada` command reads them -- and otherwise to the desktop
-viewer's websocket server (`--ws-host` / `--ws-port`, default `localhost:8765`): there it lists the
-viewers (`LIST_WEB_CLIENTS`; a session is a viewer's instance id), sends `VIEWER_COMMAND` to them
-and waits for each `VIEWER_ANSWER` by request id. `--via remote` / `--via local` force one. `joints`
-and `detail` read stored documents and need the hosted server.
+in `ADAPY_API_TOKEN`, as every remote `ada` command reads them -- and otherwise to the user's local
+viewer: the same REST API on `127.0.0.1`, found on the user's port (`--port`, `$ADA_DESKTOP_PORT`) and
+reached with the user's access token, so `joints`, `groups` and `detail` work there too.
+`--via remote` / `--via local` force one. `--via wsock` (deprecated) is the websocket viewer's
+server (`--ws-host` / `--ws-port`, default `localhost:8765`): there it lists the viewers
+(`LIST_WEB_CLIENTS`; a session is a viewer's instance id), sends `VIEWER_COMMAND` to them and waits
+for each `VIEWER_ANSWER` by request id; the read-outs are not available that way.
 
 A short summary is printed by default, `--json` prints the raw answer. The exit code is 0 when every
 targeted tab answered `done`, 1 when the server refused (no viewer open, viewer control disabled --

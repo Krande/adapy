@@ -38,7 +38,9 @@ test("compile and compile preview route through the execution policy before the 
 test("the policy order decides; server-only builds stay unjudged worker jobs", () => {
   const start = jobs.indexOf("const routeBuild = async");
   assert.ok(start >= 0);
-  const b = jobs.slice(start, jobs.indexOf("  return {", start));
+  // Bounded by the slice's own returned object (`return {\n    autoCompile:`), not a bare
+  // "  return {": routeBuild's worker branch has an indented `return {...}` of its own.
+  const b = jobs.slice(start, jobs.indexOf("  return {\n    autoCompile:", start));
   // The detail LOD asks browserEngineRoute first; with no browser path it is an unjudged worker job.
   assert.match(
     b,
@@ -46,7 +48,11 @@ test("the policy order decides; server-only builds stay unjudged worker jobs", (
   );
   assert.ok(b.indexOf("browserEngineRoute(") < b.indexOf("refreshAccessIfStale()"), "detail is judged before the policy");
   assert.match(b, /planExecution\("procedural_compile", get\(\)\.selectedEngine \|\| "\*"/);
-  assert.match(b, /if \(engine === "worker"\) return \{ runOnWorker: plan\.browserPath \};/);
+  // A compile logs the engine it ran on, named by the worker scope (executionPolicyModel.ts's engineLabel).
+  assert.match(
+    b,
+    /if \(engine === "worker"\) \{[\s\S]*?console\.info\([\s\S]*?engineLabel\("worker", \{ workerScope \}\)[\s\S]*?return \{ runOnWorker: plan\.browserPath \};/,
+  );
   assert.match(b, /await runBrowserCompile\(label, lod\)/);
   assert.match(b, /if \(outcome === "server-only"\) return \{ runOnWorker: false \};/);
 });

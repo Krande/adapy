@@ -144,6 +144,12 @@ def _use_viewer_bundle(name: str | None) -> None:
 def _cmd_serve_api(args: argparse.Namespace) -> int:
     _use_local_job_opts(args)  # a bad value is refused before the server stack is imported
     from ada.comms.rest.__main__ import run
+    from ada.comms.rest.config import ENV_WORKER_SCOPE, WORKER_SCOPE_OWN
+
+    # `ada serve api` is a server the user starts on their own machine, so its worker is theirs
+    # (installed Python first). A hosted deployment runs `python -m ada.comms.rest` (shared by
+    # default), and an explicit ADA_VIEWER_WORKER_SCOPE still wins here.
+    os.environ.setdefault(ENV_WORKER_SCOPE, WORKER_SCOPE_OWN)
 
     _use_viewer_bundle(args.viewer)
     run()
@@ -502,8 +508,18 @@ def _add_viewers(sub: argparse._SubParsersAction) -> None:
 
 def _add_viewer_opts(p: argparse.ArgumentParser, renderers: tuple[str, ...]) -> None:
     p.add_argument("--renderer", default="react", choices=renderers)
-    p.add_argument("--host", default="localhost")
-    p.add_argument("--ws-port", type=int, default=8765)
+    p.add_argument(
+        "--runtime",
+        choices=("local", "static", "wsock"),
+        default=None,
+        help=(
+            "The viewer: local (default; the per-user local viewer, started if needed, as `ada desktop` "
+            "runs it), static (the viewer page with the model inlined) or wsock (the websocket viewer, "
+            "deprecated). Default: $ADA_VIEWER_RUNTIME, else local."
+        ),
+    )
+    p.add_argument("--host", default="localhost", help="--runtime wsock only: the websocket server's host.")
+    p.add_argument("--ws-port", type=int, default=8765, help="--runtime wsock only: the websocket port.")
 
 
 def _add_view(sub: argparse._SubParsersAction) -> None:

@@ -110,6 +110,13 @@ def ensure_playwright_installed():
             subprocess.run(["playwright", "install"], check=True)
 
 
+@pytest.fixture(autouse=True)
+def _websocket_viewer(monkeypatch):
+    """These tests drive the websocket viewer (``ada.comms.wsock``), which show() only uses when asked:
+    the default is the local REST viewer (``ada.visit.local_runtime``)."""
+    monkeypatch.setenv("ADA_VIEWER_RUNTIME", "wsock")
+
+
 @pytest.fixture(scope="function")
 def ws_server() -> MockWSClient:
     """Start a fresh WebSocket server per test on an ephemeral port.

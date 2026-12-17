@@ -160,6 +160,6 @@ Some sources never become an `Assembly`:
 
 | Renderer | Where | Used for |
 |---|---|---|
-| `renderer_manager` | `visit/renderer_manager.py` | What `obj.show()` calls, from any script. In a plain script it starts the local `wsock` server and opens the viewer in a browser tab. In Jupyter it embeds the viewer in the cell output instead. |
+| `renderer_manager` | `visit/renderer_manager.py` | What `obj.show()` calls, from any script. In a plain script it puts the GLB into the user's local viewer (`visit/local_runtime.py`, started if needed) and opens it there; without the server's packages it serves the viewer page with the GLB inlined. In Jupyter it embeds the viewer in the cell output instead. |
 | `RendererReact` | `visit/rendering/renderer_react.py` | The viewer bundle (`resources/index.zip`): served to the browser, or inlined with the GLB in an `<iframe srcdoc>` in Jupyter. |
 | Offscreen | `visit/rendering/offscreen.py`, `adacpp_offscreen.py`, `fea_offscreen.py` | Headless PNG posters and thumbnails (for example the FEA verification report's mode shapes), drawn by adacpp's WebGPU renderer (`adacpp._render`), the renderer Ada Studio's WebGPU mode uses. `chromium_offscreen_utils.py` renders through the real embed as the visual oracle for tests. |

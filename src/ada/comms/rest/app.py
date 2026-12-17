@@ -60,6 +60,7 @@ from .routes.equipment_types import router as equipment_types_router
 from .routes.export_selection import router as export_selection_router
 from .routes.fea import router as fea_router
 from .routes.fea_objects import router as fea_objects_router
+from .routes.fem_jobs import router as fem_jobs_router
 from .routes.job_storage import router as job_storage_router
 from .routes.local_bridge import public_router as local_bridge_public_router
 from .routes.local_bridge import router as local_bridge_router
@@ -670,6 +671,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # (routes/equipment_types.py, routes/system_templates.py, routes/procedural_engines.py).
     api.include_router(equipment_types_router)
     api.include_router(fea_objects_router)
+    api.include_router(fem_jobs_router)
     api.include_router(system_templates_router)
     api.include_router(procedural_engines_router)
     # Help > Report an issue (routes/issue_reports.py): one fixed path, ``/issue-reports``.
@@ -755,7 +757,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else:
             _wire_spa_fallback(app, static_dir)
 
+    # Last, so it is the outermost layer: a local viewer refuses foreign hosts, origins and (with
+    # an access token) clients before anything else runs (local_access.py).
+    install_local_access(app, settings)
     return app
+
+
+def install_local_access(app: FastAPI, settings: Settings) -> None:
+    """Put the local viewer's guard in front of ``app``, and say so when it has none it needs."""
+    from .local_access import LocalAccessMiddleware, is_loopback
+
+    if settings.local_access.enabled:
+        app.add_middleware(LocalAccessMiddleware, access=settings.local_access, port=settings.port)
+        return
+    if not settings.auth.enabled and not is_loopback(settings.host):
+        logger.warning(
+            "auth is off and the server listens on %s: anyone who can reach port %s is an admin here "
+            "and can run jobs on this machine. Bind to 127.0.0.1 (ADA_VIEWER_HOST) unless a proxy in "
+            "front authenticates every request.",
+            settings.host,
+            settings.port,
+        )
 
 
 def _wire_spa_fallback(app: FastAPI, static_dir: pathlib.Path) -> None:

@@ -30,7 +30,7 @@ const GLOBAL: Access = { enabled: true, allowed_capabilities: [], effective_all:
 const CAP: Access = { enabled: false, allowed_capabilities: ["example-cap"], effective_all: false };
 
 afterEach(() => {
-  useExecutionPolicyStore.setState({ policy: null });
+  useExecutionPolicyStore.setState({ policy: null, loaded: false });
   useExecutionPreferenceStore.setState({ preferred: {} });
   useWorkerAccessStore.setState({ policy: null, loaded: false });
 });
@@ -47,7 +47,7 @@ describe("policy model", () => {
       assert.deepEqual(d[op], { "*": ["pyodide", "worker"] });
     }
     // Mesh quality runs in the browser's native wasm module only.
-    assert.deepEqual(d.core_job, { "*": ["pyodide", "worker"], fem_quality: ["native"] });
+    assert.deepEqual(d.core_job, { "*": ["pyodide", "worker"], fem_quality: ["native", "worker"] });
     // The record index reads the whole file: the worker first (over the store's network).
     assert.deepEqual(d.fea_index, { "*": ["worker", "pyodide"] });
     d.convert["*"].push("native");
@@ -89,6 +89,15 @@ describe("policy model", () => {
     assert.equal(model.sourceQualifier("dir.v2/noext"), "*");
     assert.equal(model.sourceQualifier("x.step"), ".step");
   });
+
+  it("names the worker after whose it is: a server pool, or this computer's installed Python", () => {
+    assert.equal(model.engineLabel("worker"), "Server worker");
+    assert.equal(model.engineLabel("worker", { workerScope: "shared" }), "Server worker");
+    assert.equal(model.engineLabel("worker", { workerScope: "own" }), "This computer (installed Python)");
+    // The browser engines keep their names; "native" is adacpp's wasm module, never the own worker.
+    assert.equal(model.engineLabel("pyodide", { workerScope: "own" }), "Pyodide");
+    assert.equal(model.engineLabel("native", { workerScope: "own" }), "Native wasm");
+  });
 });
 
 describe("resolver", () => {
@@ -104,6 +113,22 @@ describe("resolver", () => {
   it("uses the defaults until /api/me answered", () => {
     assert.deepEqual(ep.engineOrder("read", ".step", { workerAccess: GLOBAL }), ["native", "pyodide", "worker"]);
     assert.deepEqual(ep.engineOrder("read", ".obj", { workerAccess: NONE }), ["pyodide"]);
+  });
+
+  it("keeps no worker-scope rule of its own: before /api/me answers, the shared defaults", () => {
+    const g = globalThis as unknown as { window?: { ADA_WORKER_SCOPE?: string } };
+    const hadWindow = "window" in globalThis;
+    const previous = g.window;
+    try {
+      g.window = { ADA_WORKER_SCOPE: "own" };
+      assert.deepEqual(ep.effectivePolicy().procedural_compile, { "*": ["pyodide", "worker"] });
+      // The own worker's order arrives from the server, and is then what routes.
+      useExecutionPolicyStore.setState({ policy: { procedural_compile: { "*": ["worker", "pyodide"] } } });
+      assert.deepEqual(ep.engineOrder("procedural_compile", "*", { workerAccess: GLOBAL }), ["worker", "pyodide"]);
+    } finally {
+      if (hadWindow) g.window = previous;
+      else delete g.window;
+    }
   });
 
   it("puts the user's preferred engine first, only among the allowed ones", () => {
@@ -249,5 +274,15 @@ describe("runWithFallback", () => {
     // An engine without a runner is skipped.
     const res = await ep.runWithFallback(plan(["native", "pyodide"]), { pyodide: async () => "ok" }, { log: () => {} });
     assert.equal(res.engine, "pyodide");
+  });
+});
+
+describe("admin tab", () => {
+  it("compares against the server's defaults for this deployment, not the TypeScript copy", async () => {
+    const { readFileSync } = await import("node:fs");
+    const tab = readFileSync(new URL("../../components/admin/execution/ExecutionPolicyTab.tsx", import.meta.url), "utf8");
+    assert.doesNotMatch(tab, /defaultExecutionPolicy/);
+    assert.match(tab, /setDefaults\(body\.defaults\)/);
+    assert.match(tab, /samePolicy\(policyFromRows\(rows\), defaults\)/);
   });
 });

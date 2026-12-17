@@ -52,6 +52,10 @@ declare global {
         CONVERT_ENABLED?: boolean;
         // A queue-less server: it runs every job itself, through a queue whose limits the user sets.
         LOCAL_JOBS?: boolean;
+        // Whose worker "worker" is (ADA_VIEWER_WORKER_SCOPE): absent = "shared" (a hosted pool),
+        // "own" = the user's own machine (ada desktop, ada serve api). For the engine's label only:
+        // the order the engines run in comes from the server's policy (/api/me).
+        ADA_WORKER_SCOPE?: string;
         // OIDC bootstrap (REST mode). When AUTH_ENABLED is false the
         // others are unused; the SPA renders without an auth gate.
         AUTH_ENABLED?: boolean;
@@ -157,6 +161,13 @@ const w = (): Window => (typeof window !== "undefined" ? window : ({} as Window)
 /** ADA_VIEWER_CONTROL's modes, as /config.js tells them. */
 export type ViewerControlMode = "off" | "opt-in" | "auto";
 
+export type WorkerScope = "shared" | "own";
+
+/** `window.ADA_WORKER_SCOPE` as a scope: anything but "own" is the shared default. */
+export function workerScopeOf(raw: unknown): WorkerScope {
+    return raw === "own" ? "own" : "shared";
+}
+
 export function viewerControlModeOf(raw: unknown): ViewerControlMode {
     if (raw === "auto") return "auto";
     if (raw === "opt-in" || raw === true) return "opt-in";
@@ -177,6 +188,9 @@ export const runtime = {
 
     // A server with no job queue, which runs jobs itself (see services/api/localJobs.ts).
     localJobs: (): boolean => w().LOCAL_JOBS === true,
+
+    // Whose worker "worker" is: a hosted pool ("shared") or the user's own machine ("own").
+    workerScope: (): WorkerScope => workerScopeOf(w().ADA_WORKER_SCOPE),
 
     // A connection library served live by `ada dev connections` (see services/devConnections).
     devConnections: (): boolean => w().ADA_DEV_CONNECTIONS === true,

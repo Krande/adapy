@@ -268,6 +268,15 @@ hides an omission just as well as no log at all.
 
 Open the built-in web viewer on a model or a result file.
 
+The model is read here and shown in your local viewer, as `show()` does: the same server
+`ada desktop` runs (local storage, no login), on your fixed port, started in the background if it
+is not running yet and left running for the next `ada view` (stop it from its page). The model is
+put into the personal scope; a viewer tab already open loads it, otherwise a browser tab opens. A
+viewer started this way prefers this machine's Python for its jobs, and only you can use it: it
+listens on 127.0.0.1 and wants your access token (see `ada serve api`). Without the server's
+packages (`fastapi`, `uvicorn`, `obstore`, `pyjwt`, `httpx`) and with no viewer of yours running, the
+viewer page is served with the model inlined instead.
+
 A result file is recognised by its extension and shown with its results, every
 field and step selectable in the viewer, as `ada.from_fem_res(path).show()`
 would:
@@ -297,11 +306,14 @@ ada view run.rmed --from code_aster              # the mesh alone
 `--renderer`
 :   `react` (default) or `trimesh`. Results are shown with `react`.
 
-`--host`
-:   Host to bind the viewer websocket to. Default `localhost`.
+`--runtime`
+:   `local` (default), `static` (the viewer page with the model inlined, served from this
+    process until Ctrl+C) or `wsock` (the websocket viewer, deprecated). Default
+    `$ADA_VIEWER_RUNTIME`, else `local`. The port of the local viewer is `$ADA_DESKTOP_PORT`, else
+    your fixed port, as for `ada desktop`.
 
-`--ws-port`
-:   Websocket port. Default `8765`.
+`--host`, `--ws-port`
+:   `--runtime wsock` only: the websocket server's host (`localhost`) and port (`8765`).
 
 `--split`, `--limit`, `--log-file`
 :   As for `ada convert`.
@@ -498,6 +510,29 @@ environment; `api` also takes `--viewer`, `--max-jobs` and `--cpu-budget`.
 :   Run the REST API under uvicorn. `--viewer NAME` serves an installed viewer
     bundle instead of the built-in viewer (see `ada viewers`); an explicit
     `ADA_VIEWER_STATIC_PATH` still wins.
+    The server runs as the user's own (`ADA_VIEWER_WORKER_SCOPE=own`, unless
+    set otherwise): every operation tries the installed Python before the
+    browser's engines.
+
+    It listens on `127.0.0.1` unless `ADA_VIEWER_HOST` says otherwise. With
+    auth off (the default) every request is an admin, and without a job queue
+    the server runs jobs on this machine, so a wider bind is for a server
+    behind a proxy that authenticates every request; one with auth off logs a
+    warning at startup. The container images set `ADA_VIEWER_HOST=0.0.0.0`
+    themselves.
+
+    On a loopback bind with auth off, the server only answers requests that
+    name a loopback `Host` (`127.0.0.1`, `localhost`), and refuses any
+    `Origin` except its own and cross-site subresource requests. This keeps
+    web pages in your browser (DNS rebinding included) from using it.
+    `ADA_VIEWER_LOCAL_ALLOWED_ORIGINS` adds origins (comma-separated, e.g. a
+    dev server's `http://localhost:39000`); `ADA_VIEWER_LOCAL_GUARD=off`
+    turns the checks off, and `on` keeps them on any bind. With
+    `ADA_VIEWER_LOCAL_ACCESS_TOKEN` set, every request must also carry that
+    token: programs send it as the `X-Ada-Local-Token` header, and a
+    browser gets it as a cookie from a link with `?ada_token=TOKEN`.
+    `show()`, `ada view` and `ada desktop` set it up for you, from a per-user
+    file only you can read. This keeps other users of the machine out.
 
 `--max-jobs N` / `--cpu-budget CORES`
 :   Only without a job queue (`ADA_VIEWER_NATS_URL` unset), where the API runs
@@ -746,10 +781,12 @@ and read what the clash pipeline stored. See the
 
 **Where it goes.** `--via auto` (the default) uses a hosted viewer's REST API when a viewer URL
 is configured (`--url`, or `ADAPY_API_BASE` / `ADAPY_BASE_URL` / `ADAPY_VIEWER_URL`, with the
-token from `--token` / `ADAPY_API_TOKEN`), and otherwise the desktop viewer's websocket server
-(`--ws-host`, `--ws-port`; default `localhost:8765`, what `ada view` starts). `--via remote` or
-`--via local` forces one. A hosted server must allow it (`ADA_VIEWER_CONTROL`), and a tab takes
-part only with its *External controls* switch on.
+token from `--token` / `ADAPY_API_TOKEN`), and otherwise your local viewer (the one `ada view`,
+`ada desktop` and `show()` run; `--port`, else `$ADA_DESKTOP_PORT`, else your fixed port), with your
+access token. `--via remote` or `--via local` forces one; `--via wsock` (deprecated) is the
+websocket viewer's server (`--ws-host`, `--ws-port`; default `localhost:8765`). A hosted server must
+allow it (`ADA_VIEWER_CONTROL`; the local viewer does), and a tab takes part only with its
+*External controls* switch on.
 
 Every command takes `--json` for the raw answer instead of a summary. Those that drive a tab take
 `--session` (one tab; locally a viewer's instance id; default every tab) and `--wait` (seconds to
