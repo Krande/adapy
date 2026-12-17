@@ -44,6 +44,7 @@ import argparse
 import os
 import sys
 
+from ada_cli.build_args import add_provenance_args
 from ada_cli.formats import (
     DEFAULT_WRITE_BY_EXT,
     READ_FORMATS,
@@ -629,6 +630,7 @@ def _add_build(sub: argparse._SubParsersAction) -> None:
         p.add_argument("--config", default="ada_config.toml", help="Path to ada_config.toml.")
         p.add_argument("--entrypoint", default=None, help="Run only the named entrypoint.")
         p.add_argument("--output-dir", default=".ada-build", help="Where to stage produced artefacts.")
+        add_provenance_args(p)
 
     run = build_sub.add_parser("run", help="Run entrypoints declared in ada_config.toml.")
     _add_common(run)

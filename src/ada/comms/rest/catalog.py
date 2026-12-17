@@ -508,12 +508,14 @@ def _engine_doc_model():
         model_config = ConfigDict(extra="allow")
 
         # ``builtin`` = the in-repo adapy engine (no external code); ``wheel`` = an
-        # external engine cloned+built into a pyodide wheel; ``server`` = an engine
+        # external engine fetched+built into a pyodide wheel; ``server`` = an engine
         # with native deps that only runs in a server worker (never in the browser).
         kind: Literal["builtin", "wheel", "server"] = "builtin"
-        # Source repo + git ref an external engine is built from (required for
-        # non-builtin kinds). The deploy KEY is never stored here — only the name
-        # of a Vault-backed secret the build worker reads.
+        # Source repo (an https:// URL; the build worker fetches its source archive)
+        # + ref an external engine is built from (required for non-builtin kinds).
+        # The access token is never stored here — only the name of a Vault-backed
+        # secret the build worker reads (``deploy_key_secret``, name kept for
+        # compatibility with stored manifests).
         repo_url: Optional[str] = None
         ref: Optional[str] = None
         deploy_key_secret: Optional[str] = None

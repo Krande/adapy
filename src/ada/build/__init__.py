@@ -2,8 +2,9 @@
 
 Lets a downstream project declare which files an entrypoint produces.
 The ``ada-build`` CLI sets up a build context, calls the entrypoint,
-collects whatever it ``publish()``-es, then computes git provenance and
-(eventually) uploads to adapy-viewer.
+collects whatever it ``publish()``-es, records the provenance its caller
+supplies (commit, branch; adapy runs no ``git`` itself) and uploads to
+adapy-viewer.
 
 Outside an active ``ada-build`` context, ``publish()`` is a no-op with a
 warning so entrypoints stay runnable as plain scripts during dev.
