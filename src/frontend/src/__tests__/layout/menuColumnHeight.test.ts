@@ -43,7 +43,7 @@ test("the box over the viewport is never taller than the window, and its column 
   assert.match(classic, /className=\{CLASSIC_MENU_CLASS\}/);
   assert.match(classic, /className=\{CLASSIC_COLUMN_CLASS\}/);
   // The top bar keeps its height: the column is what gives way.
-  assert.match(classic, /"flex flex-row items-center gap-2 px-2 max-w-full min-w-0 shrink-0 pointer-events-auto/);
+  assert.match(read("layout/presets/classicToolbar.tsx"), /"flex flex-row items-center gap-2 px-2 max-w-full min-w-0 shrink-0 pointer-events-auto/);
 });
 
 test("the menu-column panels bring a row into view in their own scroll box, not the page", () => {

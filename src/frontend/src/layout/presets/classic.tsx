@@ -27,17 +27,15 @@ import CanvasWrapper from "@/components/viewer/CanvasWrapper";
 import {SceneMenuHost} from "@/components/tree_view/SceneTreeMenu";
 import ErrorBoundary from "@/components/common/ErrorBoundary";
 import {CellBuilderOverlays} from "../CellBuilderOverlays";
-import {WebsocketStatusMenu} from "@/components/WebsocketStatusMenu";
 import {ViewerWindow, VIEWER_PANEL_TITLE, viewerPanelExternal} from "@/components/ViewerWindow";
-import {navBtnClass} from "@/components/navButton";
-import {PluginPanelRegion, PluginTopBarButtons} from "@/plugins";
+import {PluginPanelRegion} from "@/plugins";
 import {hasEmbeddedDoc, useCellBuilderStore} from "@/state/cellBuilderStore";
 import {useObjectInfoStore} from "@/state/objectInfoStore";
 import {useTreeViewStore} from "@/state/treeViewStore";
 import {useViewerPanelStore, type ViewerPanel} from "@/state/viewerPanelStore";
-import {isToolbarButtonShown, useToolbarButtonsStore} from "@/state/toolbarButtonsStore";
-import {TOOLBAR_BUTTON_ATTR, ToolbarButtonMenu, toolbarButtonAt} from "./toolbarButtonMenu";
 import {useIsWide} from "@/utils/useIsMobile";
+import {runtime} from "@/runtime/config";
+import {useFeedbackConfig} from "@/utils/feedback/draftStore";
 
 import {PanelFrame, PanelHeaderActionsProvider} from "@/components/ui/PanelFrame";
 import {panelBodyAttrsFor} from "@/components/ui/panelChrome";
@@ -52,17 +50,17 @@ import {layoutStore} from "../layoutStore";
 import {viewerLayoutPersistence} from "../viewerPersistence";
 import type {PanelAction, PanelEnv, PanelId, PanelProps, RegisteredPanel} from "../panel";
 import type {PanelState} from "../panelStates";
-import {PLUGIN_MENU_COLUMN_ORDER, PLUGIN_TOOLBAR_ORDER} from "../pluginPanels";
-import {getPanel, listPanels, listToolbarPanels} from "../registry";
-import {hide, isPanelOpen, reveal, toggle} from "../reveal";
-import {CLASSIC_TOOLBAR, CLASSIC_ZONE_DEFS, classicDefaults, classicMounts, toolbarPresence} from "./classicRules";
-import {PANEL_TOGGLE_ATTR, ZONE_ATTR} from "../zoneKeys";
+import {PLUGIN_MENU_COLUMN_ORDER} from "../pluginPanels";
+import {getPanel, listPanels} from "../registry";
+import {hide, isPanelOpen, reveal} from "../reveal";
+import {CLASSIC_ZONE_DEFS, classicDefaults, classicMounts} from "./classicRules";
+import {ZONE_ATTR} from "../zoneKeys";
 import {endDockDragAt, moveDockDrag} from "../dockDrag";
 import {gridOf} from "../reducers";
 import {gridPanels, shownGrid, type Rect} from "../splitTree";
 import {useIsNarrow} from "@/utils/useIsMobile";
 import type {WindowDock} from "@/components/ui/PanelFrame";
-import {ClassicZoneKeys, ColumnDropTarget, MinimisedTray, UndockedLayer, columnActions} from "./classicUndock";
+import {ClassicZoneKeys, ColumnDropTarget, UndockedLayer, columnActions} from "./classicUndock";
 import {GridView, ViewportDropTarget} from "./classicGrid";
 import {ColumnSlot} from "./columnSlot";
 import {setPlacedElsewhere} from "../placedElsewhere";
@@ -96,6 +94,10 @@ import {
   useCustomisablePanels,
 } from "./classicPlace";
 
+import {ClassicToolbar} from "./classicToolbar";
+
+export {ClassicToolbar, ToolbarButton} from "./classicToolbar";
+
 const RestModeUI = React.lazy(() => import("@/components/rest_mode/RestModeUI"));
 
 export function useProceduralActive(): boolean {
@@ -104,92 +106,7 @@ export function useProceduralActive(): boolean {
 
 const mounts = classicMounts;
 
-// ---------------------------------------------------------------------------
-// The top bar.
-// ---------------------------------------------------------------------------
-
-export function ToolbarButton({
-  panel,
-  state,
-  env,
-  customisable = false,
-}: {
-  panel: RegisteredPanel;
-  state: PanelState;
-  env: PanelEnv;
-  customisable?: boolean;
-}) {
-  const recipe = CLASSIC_TOOLBAR[panel.id];
-  if (toolbarPresence(panel, state, env) === "omit") return null;
-  if (recipe.statusMenu) {
-    return (
-      <div className={navBtnClass(state.open)} {...{[TOOLBAR_BUTTON_ATTR]: panel.id}}>
-        <WebsocketStatusMenu />
-      </div>
-    );
-  }
-  return (
-    <button
-      className={navBtnClass(state.open, "", !state.available)}
-      hidden={!state.available}
-      onClick={() => void toggle(panel.id)}
-      title={recipe.title(state.open)}
-      aria-label={recipe.ariaLabel?.(state.open)}
-      aria-pressed={state.open}
-      {...{[TOOLBAR_BUTTON_ATTR]: panel.id}}
-      {...(customisable ? {[PANEL_TOGGLE_ATTR]: panel.id} : {})}
-    >
-      {recipe.content}
-    </button>
-  );
-}
-
-function ClassicToolbar() {
-  const {env} = useLayout();
-  const customisable = useCustomisablePanels();
-  // Core's buttons; plugin buttons are drawn by their own host at their slot,
-  // where activation predicates (which need a plugin context) are evaluated.
-  // Buttons the user turned off (Settings > Theme) leave the row; their panels stay as they are.
-  const hidden = useToolbarButtonsStore((s) => s.hidden);
-  const shown = (id: PanelId) => isToolbarButtonShown(hidden, id);
-  const panels = listToolbarPanels().filter((p) => p.owner === CORE_PANEL_OWNER && shown(p.id));
-  const states = usePanelStates(panels, env);
-  // Pinned, outside the scrolling row: the Options button (the way to Settings) at the start, and
-  // the connection status menu (its dropdown would be clipped by a scroll box) and the minimised
-  // tray at the end. Everything else scrolls sideways when the bar is wider than the screen.
-  const pinStart = (p: RegisteredPanel) => p.id === CORE_PANEL_IDS.options;
-  const pinEnd = (p: RegisteredPanel) => !!CLASSIC_TOOLBAR[p.id]?.statusMenu;
-  const scrolling = panels.filter((p) => !pinStart(p) && !pinEnd(p));
-  const before = scrolling.filter((p) => p.toolbar!.order < PLUGIN_TOOLBAR_ORDER);
-  const after = scrolling.filter((p) => p.toolbar!.order >= PLUGIN_TOOLBAR_ORDER);
-  const button = (p: RegisteredPanel) => <ToolbarButton key={p.id} panel={p} state={states.get(p.id)!} env={env} customisable={customisable} />;
-  const start = panels.filter(pinStart);
-  const end = panels.filter(pinEnd);
-  // Right-click on the row: hide the button under the pointer, or put back one that was hidden.
-  const [menuAt, setMenuAt] = React.useState<{x: number; y: number; panelId: string | null} | null>(null);
-  return (
-    <div
-      onContextMenu={(e) => {
-        e.preventDefault();
-        setMenuAt({x: e.clientX, y: e.clientY, panelId: toolbarButtonAt(e.target)});
-      }}
-      className={"flex flex-row items-center gap-2 px-2 max-w-full min-w-0 shrink-0 pointer-events-auto [&>*]:shrink-0"}
-      {...(customisable ? {[ZONE_ATTR]: "toolbar"} : {})}
-    >
-      {start.map(button)}
-      {/* The row scrolls (swipe / trackpad) rather than wrapping or running off-screen, with no scrollbar. */}
-      <div className="flex flex-row items-center gap-2 min-w-0 shrink! overflow-x-auto overflow-y-hidden overscroll-x-contain scrollbar-none [&>*]:shrink-0" data-toolbar-scroll="">
-        {before.map(button)}
-        <PluginTopBarButtons navBtnClass={(active) => navBtnClass(active)} isShown={shown} />
-        {after.map(button)}
-      </div>
-      {end.map(button)}
-      {/* No palette button: Ctrl+K opens it, and the shortcuts dialog lists it. */}
-      {customisable && <MinimisedTray />}
-      {menuAt && <ToolbarButtonMenu at={menuAt} close={() => setMenuAt(null)} />}
-    </div>
-  );
-}
+// The top bar: `./classicToolbar`.
 
 // ---------------------------------------------------------------------------
 // The menu column.
@@ -683,6 +600,10 @@ export default function ClassicLayout() {
   const context = useClassicContext();
   React.useEffect(() => {
     if (!layoutStore.getState().hydrated) void layoutStore.getState().hydrate(viewerLayoutPersistence());
+  }, []);
+  // Whether the server offers the Feedback panel, for its palette command (the top bar may be hidden).
+  React.useEffect(() => {
+    if (runtime.isRestMode()) void useFeedbackConfig.getState().load();
   }, []);
   return <LayoutHost preset={classicPreset} env={env} context={context} />;
 }
