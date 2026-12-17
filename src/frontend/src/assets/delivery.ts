@@ -675,7 +675,9 @@ export async function prepareNode(
     await pollToTerminal(deps, built.job_id, built.capability);
   }
 
-  const doc = await deps.api.getBuildSummary(scope, built.derived_key);
+  // A cached answer brings its summary along; it is validated below like one fetched.
+  const doc =
+    built.cached && built.summary != null ? built.summary : await deps.api.getBuildSummary(scope, built.derived_key);
   const summary = parseBuildSummary(doc);
   const derivedPrefix = built.derived_key.slice(0, built.derived_key.lastIndexOf("/"));
   validateBuildSummary(summary, {
