@@ -9,6 +9,7 @@ import { assetSourceName, LoadCancelled, loadPrepared, NothingToDraw, parseDeliv
 import { rowFacts, type RowBadge } from "@/assets/rowFacts";
 import { beginBulkLoad, endBulkLoad } from "@/utils/scene/loadingView";
 import { dropPrefetchedModels, prefetchModel } from "@/utils/scene/modelPrefetch";
+import { loadClock, loadPhase, timedPhase } from "@/utils/scene/loadTimeline";
 import { authHeader } from "@/services/api/client";
 import type { TreeNodeData } from "@/components/tree_view/CustomNode";
 import { makePluginContextStandalone } from "@/plugins";
@@ -17,7 +18,7 @@ import { beginOperation, type Operation } from "@/services/operationTracking";
 import { providerName } from "@/state/providerNamesStore";
 import { useViewerStores } from "@/state/AdaViewerContext";
 import { requestRender } from "@/state/perfStore";
-import { loadAsPrepared, prepareWindow } from "./bulkLoad";
+import { ByteBudget, DOWNLOAD_AHEAD_BYTES, downloadedAhead, loadAsPrepared, prepareWindow } from "./bulkLoad";
 import { selectTreeNode } from "@/utils/tree_view/treeNavigation";
 import { OWNER, loadedTreeRoot, realDeliveryDeps, refForBadge } from "./delivery";
 
@@ -428,30 +429,39 @@ async function loadEach(scope: string, collection: string, controls: readonly As
         return;
     }
     const session = beginBulkLoad(scope, `assets:${collection}`);
-    // A node is "prepared" once its model's bytes are HERE, not once its URL is known: the models
-    // go into the scene one at a time, and a download that only started at a model's turn left the
-    // network idle while the model before it was parsed (utils/scene/modelPrefetch.ts). The window
-    // below therefore also bounds how many downloads run, and how many models' bytes are held.
+    const began = loadClock();
+    // Each model is downloaded as part of preparing its node (bulkLoad.ts `downloadedAhead`): the
+    // window below bounds how many downloads run, the budget what the models held ahead weigh.
     const ahead = new Set<string>();
-    const downloaded = controls.map(
-        (control): AssetLoadControl => ({
-            ...control,
-            prepare: async (o) => {
-                const p = await control.prepare(o);
-                ahead.add(p.url);
-                await prefetchModel(p.url, {headers: p.headers ?? (p.viaBlobRoute ? authHeader() : undefined), signal: o?.signal});
-                return p;
+    const budget = new ByteBudget(DOWNLOAD_AHEAD_BYTES);
+    const downloaded = controls.map((control) =>
+        downloadedAhead<PreparedNode, AssetLoadControl, Operation>(
+            {
+                ...control,
+                prepare: (o) => timedPhase("prepare", control.rowId, () => control.prepare(o)),
+                load: (prepared, o) => timedPhase("insert", control.rowId, () => control.load(prepared, o)),
             },
-        }),
+            {
+                budget,
+                bytesOf: (p) => p.glbSize,
+                download: async (p, o) => {
+                    ahead.add(p.url);
+                    await timedPhase("download", control.rowId, () =>
+                        prefetchModel(p.url, {headers: p.headers ?? (p.viaBlobRoute ? authHeader() : undefined), signal: o?.signal}),
+                    );
+                },
+            },
+        ),
     );
     try {
-        // Prepared side by side, as many as the build workers can take, and put into the scene
-        // one at a time in the order they are ready (bulkLoad.ts).
+        // Prepared side by side and put into the scene one at a time in the order they are ready
+        // (bulkLoad.ts).
         await loadAsPrepared<PreparedNode, AssetLoadControl, Operation>(downloaded, op, prepareWindow());
     } finally {
         // Cancelled part-way, or a node already in the scene: bytes nobody loaded are let go.
         dropPrefetchedModels(ahead);
         endBulkLoad(session);
+        loadPhase("bulk", began, `${collection} (${controls.length})`);
     }
 }
 

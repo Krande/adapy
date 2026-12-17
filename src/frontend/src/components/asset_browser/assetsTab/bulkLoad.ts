@@ -17,13 +17,124 @@ export interface BulkLoadOperation {
     signal: AbortSignal;
 }
 
-/** How many nodes a bulk load prepares at once without asking (PREPARE_AHEAD + the one loading). */
-const PREPARE_AHEAD = 3;
+/** How many nodes a bulk load prepares at once without asking (PREPARE_AHEAD + the one loading).
+ *
+ *  SEVEN, NOT THREE, BECAUSE THE MAIN THREAD IS THE BOTTLENECK. Putting a model into the scene
+ *  holds the main thread for a few hundred ms, and every step of a node's preparation (its claim,
+ *  its build, the summary, the download) continues only when the thread is free -- so one node's
+ *  chain of four or five requests advances about one step per model loaded, however fast the
+ *  server answers. With four chains the scene took models faster than they arrived: measured on a
+ *  144-model load of cached builds, the time lost outside the scene's own work was about 8 s with
+ *  four and 6 s with eight. What bounds memory is not this count but the bytes held (`ByteBudget`
+ *  below). */
+const PREPARE_AHEAD = 7;
 
 /** How many nodes of a bulk load are prepared at once: at least PREPARE_AHEAD + 1, and one more
  *  than the browser's asset-build workers, so none of them waits idle for the next node. */
 export function prepareWindow(buildWorkers: number = assetBuildPoolSize()): number {
     return Math.max(PREPARE_AHEAD + 1, buildWorkers + 1);
+}
+
+/** The bytes a bulk load may hold downloaded ahead of the scene. A model is a few MB as a rule and
+ *  tens of MB now and then: a window of nodes bounds the count, this bounds what they weigh. */
+export const DOWNLOAD_AHEAD_BYTES = 256 * 1024 * 1024;
+
+/** What a model of unknown size is counted as (a `mesh` claim has no build summary to say). */
+export const UNKNOWN_MODEL_BYTES = 16 * 1024 * 1024;
+
+/** A budget of bytes held at once, taken in the order asked. `take` resolves with the release
+ *  once the bytes fit -- or at once when nothing is held, so a model larger than the whole budget
+ *  still loads, alone. A release is good once; later calls do nothing. */
+export class ByteBudget {
+    private held = 0;
+    private readonly waiting: { bytes: number; grant: () => void }[] = [];
+
+    constructor(readonly limit: number) {}
+
+    /** Bytes held now. */
+    get inUse(): number {
+        return this.held;
+    }
+
+    /** `signal` aborted: the wait ends at once (nothing is counted, the release does nothing) --
+     *  whoever was waiting goes on to find its own work cancelled. */
+    take(bytes: number, signal?: AbortSignal): Promise<() => void> {
+        const size = Math.max(0, bytes);
+        if (signal?.aborted) return Promise.resolve(() => undefined);
+        return new Promise((resolve) => {
+            let granted = false;
+            const entry = {
+                bytes: size,
+                grant: () => {
+                    granted = true;
+                    signal?.removeEventListener("abort", onAbort);
+                    this.held += size;
+                    let released = false;
+                    resolve(() => {
+                        if (released) return;
+                        released = true;
+                        this.held -= size;
+                        this.drain();
+                    });
+                },
+            };
+            const onAbort = () => {
+                if (granted) return;
+                const at = this.waiting.indexOf(entry);
+                if (at >= 0) this.waiting.splice(at, 1);
+                resolve(() => undefined);
+                this.drain();
+            };
+            signal?.addEventListener("abort", onAbort, { once: true });
+            this.waiting.push(entry);
+            this.drain();
+        });
+    }
+
+    /** Grant from the front for as long as the next one fits: in order, so a large model is not
+     *  overtaken for ever by small ones. */
+    private drain(): void {
+        while (this.waiting.length && (this.held === 0 || this.held + this.waiting[0].bytes <= this.limit)) {
+            this.waiting.shift()!.grant();
+        }
+    }
+}
+
+/** `control`, with its model downloaded as part of preparing it. A NODE IS "PREPARED" ONCE ITS
+ *  MODEL'S BYTES ARE HERE, not once its URL is known: the models go into the scene one at a time,
+ *  and a download that only started at a model's turn left the network idle while the model before
+ *  it was parsed. The bytes are counted against `budget` from before the download starts until the
+ *  model's load has ended (in the scene, failed or cancelled), so the window of nodes prepared at
+ *  once bounds how many downloads run and the budget bounds what is held.
+ *
+ *  `bytesOf`: the model's size where it is known. `download` must not reject for a failed
+ *  download (the load then fetches the model itself and reports the failure). */
+export function downloadedAhead<P, C extends BulkLoadable<P, O>, O extends BulkLoadOperation>(
+    control: C,
+    opts: { budget: ByteBudget; bytesOf: (prepared: P) => number | undefined; download: (prepared: P, op?: O) => Promise<void> },
+): C {
+    let release: (() => void) | null = null;
+    return {
+        ...control,
+        prepare: async (op?: O) => {
+            const prepared = await control.prepare(op);
+            release = await opts.budget.take(opts.bytesOf(prepared) ?? UNKNOWN_MODEL_BYTES, op?.signal);
+            try {
+                await opts.download(prepared, op);
+            } catch (err) {
+                release();
+                throw err;
+            }
+            return prepared;
+        },
+        load: async (prepared?: Promise<P>, op?: O) => {
+            try {
+                await control.load(prepared, op);
+            } finally {
+                release?.();
+            }
+        },
+    };
 }
 
 /** THE NODES ARE PREPARED SIDE BY SIDE AND LOADED AS THEY ARE READY. Preparing a node is network

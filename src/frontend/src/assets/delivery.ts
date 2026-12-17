@@ -556,6 +556,9 @@ export interface PreparedNode {
   revision: string;
   provider: string;
   glbKey?: string;
+  /** The model's size in bytes, when the build's summary says: what a bulk load budgets the
+   *  models it downloads ahead by. */
+  glbSize?: number;
   counts?: Readonly<Record<string, number>>;
   warnings?: readonly string[];
   /** A build's `overrides` (and the scope to load them in), loaded after the build itself. */
@@ -691,6 +694,7 @@ export async function prepareNode(
     revision: built.revision,
     provider: built.provider,
     glbKey: summary.glbKey,
+    ...(summary.glbSize ? { glbSize: summary.glbSize } : {}),
     counts: summary.counts,
     warnings: summary.warnings.length ? summary.warnings : undefined,
     ...(built.overrides?.length ? { scope, overrides: built.overrides } : {}),
