@@ -33,6 +33,8 @@ import {takeClashClick} from "@/utils/scene/clashOverlayPicks";
 import {linearHexText} from "@/utils/scene/sceneColor";
 import {describeScenePick, modelPoint, offerScenePick, scenePicksHeld} from "@/plugins/scenePicks";
 import {offerSceneClick, sceneClicksHeld} from "@/viewport/api/sceneClicks";
+import {offerSceneContextClick} from "@/viewport/api/sceneContextClick";
+import {useBBoxSelectionStore} from "@/state/bboxSelectionStore";
 
 const NativeViewport: React.FC = () => {
     const hostRef = React.useRef<HTMLDivElement>(null);
@@ -111,6 +113,21 @@ const NativeViewport: React.FC = () => {
                     point: hit ? modelPoint(hit.world, scene.sceneOffset) : null,
                     additive,
                 });
+            };
+            // A right-click on an object: the Scene's menu, the one its tree row has. An object already in
+            // the selection keeps the selection; anything else is selected first, as a left click would.
+            // Nothing under the cursor: no menu, and the selection stays.
+            scene.contextClick = (clientX, clientY) => {
+                void (async () => {
+                    const hit = await scene.pickHit(clientX, clientY);
+                    // A selection box in front of the geometry has opened its own menu meanwhile.
+                    if (useBBoxSelectionStore.getState().menu) return;
+                    const key = scene.objectOver?.(clientX, clientY, hit?.world ?? null) ?? hit?.id ?? null;
+                    if (!key) return;
+                    if (!scene.isSelected(key)) scene.pickSelect(key, false, hit && hit.id === key ? hit.world : null);
+                    const ref = splitObjectKey(key);
+                    offerSceneContextClick({model: ref.model, id: ref.id, x: clientX, y: clientY});
+                })();
             };
             // The viewport's keys (hide, show all, fit, named views, orbit and pan by key), while it is
             // up. The viewer's own keys (Shift+Enter compiling the builder's model, ...) reach three.js

@@ -2341,6 +2341,10 @@ export class NativeScene {
      *  picked; a click it answers true to is its own, and nothing is picked or selected for it. */
     clickFirst: ((clientX: number, clientY: number, additive: boolean) => Promise<boolean>) | null = null;
 
+    /** A right-click that stayed put (a right drag moves the camera): the viewport opens the Scene's menu
+     *  for what is under it. */
+    contextClick: ((clientX: number, clientY: number) => void) | null = null;
+
     /** The object (its key) drawn at a client position that the renderer's own pick does not see,
      *  given the world point that pick found there (null for empty space); null when there is none. */
     objectOver: ((clientX: number, clientY: number, surface: [number, number, number] | null) => string | null) | null = null;
@@ -2826,6 +2830,7 @@ export class NativeScene {
             else if (kind === "pan") this.dragCamera("pan", dx * px, dy * px);
             else if (kind === "zoom") camera.cameraZoom(Math.exp(dy * 0.005 * mapping().zoomSpeed));
         };
+        let rightDown: {x: number; y: number} | null = null;
         const on = <K extends keyof HTMLElementEventMap>(type: K, fn: (e: HTMLElementEventMap[K]) => void, opts?: AddEventListenerOptions) => {
             el.addEventListener(type, fn as EventListener, opts);
             this.cleanups.push(() => el.removeEventListener(type, fn as EventListener, opts));
@@ -2837,6 +2842,7 @@ export class NativeScene {
             pointers.set(e.pointerId, {x: e.clientX, y: e.clientY});
             lastPinch = 0;
             tap = pointers.size === 1 && e.button === 0 ? {id: e.pointerId, x: e.clientX, y: e.clientY} : null;
+            if (e.button === 2) rightDown = {x: e.clientX, y: e.clientY};
             const button = e.pointerType === "mouse" ? mouseButtonOf(e.button) : null;
             action = button ? dragAction(mapping(), button, e) : mapping().touch.one;
             this.dragHeld = true;
@@ -2907,7 +2913,14 @@ export class NativeScene {
             this.dragHeld = pointers.size > 0;
             lastPinch = 0;
         });
-        on("contextmenu", (e) => e.preventDefault());
+        on("contextmenu", (e) => {
+            e.preventDefault();
+            // On Windows a right drag ends in a contextmenu event too: only a click that stayed put asks for a menu.
+            const down = rightDown;
+            rightDown = null;
+            if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > TAP_SLOP_PX) return;
+            this.contextClick?.(e.clientX, e.clientY);
+        });
         on("wheel", (e) => {
             e.preventDefault();
             const factor = wheelZoomFactor(mapping(), e.deltaY);
