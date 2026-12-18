@@ -68,7 +68,7 @@ export interface PerfState {
     nativeFramesInFlight: number;
     /** How the next frame starts once the GPU has room: `eager` (the default) the moment the GPU's done-signal
      *  arrives, `raf` at the next animation frame. As many frames either way where the GPU is the limit; the
-     *  slowest ones come sooner with `eager`. */
+     *  slowest ones come sooner with `eager`, which never draws two frames within one display interval. */
     nativePacing: "raf" | "eager";
 
     // FEA material gating ----------------------------------------------------

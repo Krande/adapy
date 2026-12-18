@@ -2518,8 +2518,14 @@ export class NativeScene {
         return !this.captureSize && (this.cssWidth <= 0 || this.cssHeight <= 0);
     }
 
-    private tick(frameTime = 0): void {
+    private tick(frameTime = 0, eager = false): void {
         this.raf = 0;
+        // Two animation frames in a row are one display interval apart: the smallest gap seen is the display's.
+        if (!eager) {
+            const gap = frameTime - this.lastRafAt;
+            this.lastRafAt = frameTime;
+            if (gap > 0.5 && gap < this.displayInterval) this.displayInterval = gap;
+        }
         if (flushingFrame) {
             const p = this._prepareFrame(frameTime);
             if (p) this._drawPreparedFrame(p.now, p.keepMoving);
@@ -2592,6 +2598,7 @@ export class NativeScene {
         const now = performance.now();
         const dt = this.lastFrame ? Math.min((now - this.lastFrame) / 1000, MAX_FRAME_SECONDS) : 0;
         this.lastFrame = now;
+        this.lastDrawStart = performance.now();
         try {
             this.syncSize();
             const dragging = this.applyDragSmoothing(now);
@@ -2666,6 +2673,14 @@ export class NativeScene {
     /** Frames submitted whose GPU work has not finished (see the wait in `_prepareFrame`). */
     private framesInFlight = 0;
 
+    /** The display's frame interval as the animation frames show it (ms), and when the last frame began: `eager`
+     *  pacing never draws two frames within one interval, since the display would show only one of them. That
+     *  matters for a view that keeps itself moving (an animation playing, a camera glide) over a light scene,
+     *  where the GPU is done long before the next display frame. */
+    private displayInterval = 1000 / 60;
+    private lastRafAt = 0;
+    private lastDrawStart = 0;
+
     /** performance.now() of the newest camera input (pointer move or replayed camera): what the frame recorder measures lag against. */
     private lastInputAt = 0;
 
@@ -2676,13 +2691,15 @@ export class NativeScene {
         const settle = (): void => {
             this.framesInFlight = Math.max(0, this.framesInFlight - 1);
             if (this.disposed) return;
-            // A frame asked for while waiting is drawn now: at once (`eager`), or at the next animation frame.
-            if (this.dirty && usePerfStore.getState().nativePacing === "eager" && this.framesInFlight < framesInFlightAllowed()) {
+            // A frame asked for while waiting is drawn now: at once (`eager`, when the last one began a display
+            // interval ago or more), or at the next animation frame.
+            const behind = performance.now() - this.lastDrawStart >= this.displayInterval - 1;
+            if (this.dirty && behind && usePerfStore.getState().nativePacing === "eager" && this.framesInFlight < framesInFlightAllowed()) {
                 if (this.raf) {
                     cancelAnimationFrame(this.raf);
                     this.raf = 0;
                 }
-                this.tick(performance.now());
+                this.tick(performance.now(), true);
             } else if (this.dirty && !this.raf) this.raf = requestAnimationFrame((t) => this.tick(t));
         };
         void done.then(settle, settle);
