@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 512d4192c61dbf968e36a6d1d11ba8d278c2568181351ba2553d7035c8e9fc70
-bundle-sha256 5dac7ee4a108d548605b4305da5850ca7d67638a6b5229ad746d33035710b232
+inputs-sha256 5ca82bd5bbf064757fff56545ba73fdc3438625921902d08481c7f0a5ad90552
+bundle-sha256 ec54a798d702a2327de0c32704381639e67e23ebc8db9e2e966e5c43ac61890a
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.5
 pin:ADACPP_RENDER_REF e4e732e13061a445932a4c5b902a1f8b98fc0b6e
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -504,7 +504,7 @@ src/frontend/src/components/tree_view/CustomNode.tsx 925c2b86b42a626bfe77d486f35
 src/frontend/src/components/tree_view/FeaSceneMenu.tsx 5ea25ec3be4e32539e12f1fca063aaafd2c5ae96
 src/frontend/src/components/tree_view/MirroredSceneMenu.tsx 1276a519e93ce2211f919587f6aa265052ac375e
 src/frontend/src/components/tree_view/ResizableTreeView.tsx 8aa51897e2323a4ce81ff8cc944ab292f10ed7c9
-src/frontend/src/components/tree_view/SceneTreeMenu.tsx bf0193845d02709004a5cfc430dfb6bf1c158593
+src/frontend/src/components/tree_view/SceneTreeMenu.tsx c42bffb42793a10df90caa3e687723f7a844fa16
 src/frontend/src/components/tree_view/SceneTreeRow.tsx 21412a935d67ee521916de3cb3043e00f39ba728
 src/frontend/src/components/tree_view/TreeViewComponent.tsx efa25e2816c946542c623e30575de466a202441f
 src/frontend/src/components/tree_view/feaRowMenu.ts a7f6f27333563af4f5a62c212b11e345ae096b0b
@@ -735,9 +735,9 @@ src/frontend/src/layout/commandIcons.tsx 4d7d03832c99e5156a186611c7c0f8c4aa77266
 src/frontend/src/layout/commands.ts 643ef0eded3f66c786b1c6b5d56467abf7c59a72
 src/frontend/src/layout/connectionsTabActions.ts 275800809774b2f370d8bfc7d1f049830e71c2df
 src/frontend/src/layout/controller.ts 2cc17aac57a2408dfc3cf7d8398bead42f4a6951
-src/frontend/src/layout/coreCommandIds.ts edf76f46b87b5a14216ca0b374ad72d106e60875
+src/frontend/src/layout/coreCommandIds.ts 90a17ff3211799b5068d54084c671e24b8aed1c0
 src/frontend/src/layout/coreCommandModes.ts 0eb37fc5139c40b67da102545543bec67999be36
-src/frontend/src/layout/coreCommands.ts 3ac26f0b0f7e5606c0a5a79fdbcb13f01dbae5bc
+src/frontend/src/layout/coreCommands.ts 9a739ed3e0bb4fe975e09b31173f0350686d43d8
 src/frontend/src/layout/coreDialogs.ts c307df03188b83ed8dc244b70d391b569cc4a7c3
 src/frontend/src/layout/corePanelIds.ts cafe67e1a0e75f81115768fdc7ad90cf83d266ac
 src/frontend/src/layout/corePanels.ts 831efc8eab8775350e780bce9771c9664e36780f
@@ -874,6 +874,7 @@ src/frontend/src/services/api/elementLinks.ts 169e91397557f618ecfd3edbedd9f3b23a
 src/frontend/src/services/api/equipmentTypes.ts fae2a1072c784acdc6e62bfdc946b6373d24f844
 src/frontend/src/services/api/fea.ts aaebbf81dbfb3bdad82d1726ecfe0710f7d51eac
 src/frontend/src/services/api/feedback.ts 5bc8708e4beee5056c97cb84d32c97e28206ebb5
+src/frontend/src/services/api/femPartition.ts 26a71d0b95cc58119a9a96652ab31f7863e440e6
 src/frontend/src/services/api/files.ts f9ca0545d8854958c806c1d7ffbd629e8d783c4f
 src/frontend/src/services/api/geometryCompare.ts 130336a08b2439cafc55e46b70e1c7e4fba24f84
 src/frontend/src/services/api/issueReports.ts de8af1ca5bd79e3b6d4885715baafe4fca280364
@@ -1293,6 +1294,8 @@ src/frontend/src/utils/feaSetup/exportInp.ts ba90af0da5c0ca876f388d422d23188b270
 src/frontend/src/utils/feaSetup/glyphs.ts 9fc3a5d6a2035bf56bdb3c6e798a449af9aa1878
 src/frontend/src/utils/feaSetup/meshPick.ts 3a9ac33eff2c3353a90bf96dab56f0f1dc99fa2b
 src/frontend/src/utils/feaSetup/openFeaObject.ts 6c6598ebce7456f02c42bdecdb0a953f7b4f9a95
+src/frontend/src/utils/feaSetup/openSelectionInFeaStudio.ts 444e458c2287b4072593429c72ff739091e8e84b
+src/frontend/src/utils/feaSetup/partitionSelection.ts 0377d470b31eb11bd8145c9d44822c495fed5769
 src/frontend/src/utils/feaSetup/resolveTargets.ts 4bc332ea666fff8d93dad9f1f0fabc5994a352fa
 src/frontend/src/utils/feaSetup/types.ts 69942d7fc90f487c70c3e3c0314a69d54c55ecd9
 src/frontend/src/utils/feedback/draftStore.ts 582edceebdf5602b32ba1603337e00f1dcc01ebe
