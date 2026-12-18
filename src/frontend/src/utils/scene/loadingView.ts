@@ -23,7 +23,7 @@ import CameraControls from "camera-controls";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls";
 
 import { applyAdaptiveClipping } from "@/components/viewer/sceneHelpers/adaptiveClipping";
-import { setBulkLoadActive } from "@/state/bulkLoadStore";
+import { setBulkLoadActive, type BulkLoadInfo } from "@/state/bulkLoadStore";
 import { pinSceneFrame, sceneOffset as frameOffset } from "@/state/sceneFrameStore";
 import { useOptionsStore } from "@/state/optionsStore";
 import { requestRender } from "@/state/perfStore";
@@ -241,14 +241,16 @@ export function bulkLoadActive(): boolean {
 export function beginBulkLoad(
   scope: string,
   project: string,
-  opts: { view?: LoadingView | null; save?: boolean; hold?: boolean } = {},
+  opts: { view?: LoadingView | null; save?: boolean; hold?: boolean; progress?: BulkLoadInfo } = {},
 ): object {
   const view = opts.view !== undefined ? opts.view : readLoadingView(scope, project);
   const s: Session = { scope, project, box: new THREE.Box3(), placed: false, loaded: 0, save: opts.save ?? true };
   // Taking over from a session still running: the camera was already placed for this scene.
   if (session || opts.hold) s.placed = true;
   session = s;
-  setBulkLoadActive(true);
+  // `progress`: how many models the load brings, for the loading screen; the caller reports each one
+  // (state/bulkLoadStore `noteBulkLoadStep`).
+  setBulkLoadActive(true, opts.progress);
   if (view && !s.placed) s.placed = applyLoadingView(view);
   return s;
 }

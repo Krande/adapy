@@ -16,7 +16,7 @@ import type { SourceNodesAnswer } from "@/assets/changes";
 import { parseHierarchySlice } from "@/assets/projection";
 import { levelKey, type LevelRequest } from "@/assets/spines";
 import type { TreeViewHints } from "@/assets/treeView";
-import type { AssetIndex, AssetNode, WireAssetIndex, WireGeometryRollup, WireHierarchySlice } from "@/assets/types";
+import type { AssetIndex, AssetNode, WireAssetIndex, WireGeometryRollup, WireGeometrySection, WireHierarchySlice } from "@/assets/types";
 import { sortProjects } from "@/utils/sortProjects";
 
 import { localAssetTreeCache, type AssetTreeCache } from "./assetBrowserCache";
@@ -62,6 +62,12 @@ const PROVIDER = "published";
 
 function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+/** Whether any provider in `rollup` has geometry somewhere in the collection. */
+export function hasProviderGeometry(rollup: WireGeometryRollup): boolean {
+  const has = (p: WireGeometrySection | undefined) => (p?.here?.length ?? 0) > 0 || (p?.below?.length ?? 0) > 0;
+  return has(rollup.any) || Object.values(rollup.providers ?? {}).some(has);
 }
 
 export function createAssetBrowserLoader(
@@ -145,9 +151,30 @@ export function createAssetBrowserLoader(
 
   /** The collection names, sorted; `all` is the unscoped index when it had to be read for them. */
   async function collectionNames(scope: string): Promise<{ names: string[]; all: AssetIndex | null }> {
-    if (api.listCollections) return { names: sortProjects(await api.listCollections(scope)), all: null };
+    if (api.listCollections) return { names: await sourceCollections(scope, sortProjects(await api.listCollections(scope))), all: null };
     const all = indexFromWire(await api.getAssetIndex(scope));
-    return { names: sortProjects([...all.collections.keys()]), all };
+    return { names: await sourceCollections(scope, sortProjects([...all.collections.keys()])), all };
+  }
+
+  /** The Sources tab lists projects a source provider (web3d, external-csg, ...) published geometry
+   *  for, and nothing else kept under `assets/`: a robot library, a hand-uploaded database. Asked
+   *  of each collection's geometry roll-up (the one the tab reads when it opens a collection, and
+   *  which the server caches); a collection is kept when any provider has geometry in it, at a row
+   *  or below one. A roll-up that cannot be read keeps its collection: a hiccup must not hide a
+   *  project. Without the route nothing is left out. */
+  async function sourceCollections(scope: string, names: string[]): Promise<string[]> {
+    const rollup = api.getGeometryRollup?.bind(api);
+    if (!rollup) return names;
+    const keep = await Promise.all(
+      names.map(async (name) => {
+        try {
+          return hasProviderGeometry(await rollup(scope, name));
+        } catch {
+          return true;
+        }
+      }),
+    );
+    return names.filter((_, i) => keep[i]);
   }
 
   async function loadCollections(scope: string): Promise<void> {

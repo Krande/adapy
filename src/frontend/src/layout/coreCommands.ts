@@ -54,6 +54,7 @@ import {useColorByStore} from "@/state/colorByStore";
 import {useColorStore} from "@/state/colorLegendStore";
 import {useFemConceptsStore} from "@/state/femConceptsStore";
 import {useMassOverlayStore} from "@/state/massStore";
+import {sceneExtentsHost, sceneExtentsUnavailable, toggleSceneExtents, useSceneExtentsStore} from "@/state/sceneExtentsStore";
 import {useTableNavStore} from "@/state/tableNavStore";
 import {clearMeasurements, useMeasureStore} from "@/state/measureStore";
 import {feedbackOffered} from "@/utils/feedback/draftStore";
@@ -605,6 +606,32 @@ export function coreCommandSpecs(): CommandSpec[] {
         const o = useOptionsStore.getState();
         o.setShowPerf(!o.showPerf);
       },
+    },
+    {
+      id: ID.sceneExtents,
+      label: "Scene extents",
+      group: "View",
+      keywords: ["stray", "outlier", "bounds", "fit"],
+      checked: () => useSceneExtentsStore.getState().enabled,
+      watch: (onChange) => useSceneExtentsStore.subscribe(onChange),
+      disabledReason: () => sceneExtentsUnavailable(),
+      run: () => toggleSceneExtents(),
+    },
+    {
+      id: ID.sceneExtentsDetect,
+      label: "Detect scene extents",
+      group: "View",
+      keywords: ["stray", "outlier", "bounds"],
+      disabledReason: () => sceneExtentsUnavailable(),
+      run: () => sceneExtentsHost()?.detect(),
+    },
+    {
+      id: ID.sceneExtentsEdit,
+      label: "Edit scene extents",
+      group: "View",
+      keywords: ["stray", "outlier", "bounds", "box"],
+      disabledReason: () => sceneExtentsUnavailable(),
+      run: () => sceneExtentsHost()?.edit(),
     },
     {
       id: ID.gallery,

@@ -258,6 +258,13 @@ export interface WebRendererApi {
     cameraSetUpAxis(axis: "z" | "y"): void;
     /** The share of a drag's speed kept per 1/60 s after it is released; 0 stops dead. */
     cameraSetDamping(inertia: number): void;
+    /** Feature-edge chunks under this radius on screen (px) are drawn as plain lines instead of the
+     *  depth-exact strips (12 vertices an edge for 2). 0: strips everywhere. Renderer default 48.
+     *  Missing on a module before it. */
+    setEdgeLod?(farRadiusPx: number): void;
+    /** Feature edges whose faces are both under this width on screen (px) are left out. 0: every edge
+     *  is drawn. Renderer default 1.5. Missing on a module before it. */
+    setEdgeMinFace?(minFacePx: number): void;
     /** Advance transitions and glides by `dtSeconds`; true while the camera is still moving. */
     cameraUpdate(dtSeconds: number): boolean;
     cameraMoving(): boolean;

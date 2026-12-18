@@ -50,7 +50,7 @@ import TreeSetsPanel from "./TreeSetsPanel";
 import TreeViewPanel, { type TreeViewChange } from "./TreeViewPanel";
 import { BTN_QUIET, Banner, CONTROL, IconButton, ModePicker, Orphans, PendingChip } from "./assetsTab/chrome";
 import type { RequestMissing } from "./assetsTab/loads";
-import { SetLoad } from "./assetsTab/LoadControls";
+import { LoadAll, SetLoad } from "./assetsTab/LoadControls";
 import { ChangedByFilter } from "./assetsTab/ChangedByFilter";
 import { Detail } from "./assetsTab/Detail";
 import { AssetRowMenu } from "./assetsTab/AssetRowMenu";
@@ -619,6 +619,11 @@ const AssetsTab: React.FC = () => {
                 <div className="px-2 pt-2 shrink-0">
                     <SourcesSearchBox value={searchTerm} onChange={setSearchTerm} className={CONTROL} />
                 </div>
+                {view && !activeSet && (
+                    <div className="px-2 pt-2 shrink-0">
+                        <LoadAll view={view} scope={scope} />
+                    </div>
+                )}
                 {display && (display.hiddenRoots > 0 || viewSettings.outOfScope.size > 0 || display.rootFilterStoodDown || providerFilter || view?.hasChangeOwners || (view?.pending.length ?? 0) > 0) && (
                     <div className="px-2 pt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-gray-400 shrink-0">
                         {view && <ChangedByFilter view={view} selected={selected} onSelect={select} />}

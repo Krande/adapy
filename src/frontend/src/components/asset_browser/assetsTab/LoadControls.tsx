@@ -13,6 +13,7 @@ import { useViewerStores } from "@/state/AdaViewerContext";
 import { formatRevision } from "../format";
 import { NOTHING_TO_LOAD, NOTHING_TO_LOAD_ANY, loadGroups, loadKey, loadSelection, plural, requestLoadsFor, requestThenLoadInto, useAssetLoads, type AssetLoadControl, type LoadGroup, type NodeRequestControl, type RequestLoadControl, type RequestMissing } from "./loads";
 import { BTN_PRIMARY, BTN_QUIET, BTN_SECONDARY } from "./chrome";
+import { loadAllTargets } from "./loadAll";
 
 /** "Load set": every member's geometry, from the providers the member chose, as ONE bulk load.
  *
@@ -203,6 +204,77 @@ export const SetLoad: React.FC<{ view: AssetView; set: TreeSet; scope: string; r
                         >
                             Load the {toLoad.length} available
                         </button>
+                        <button type="button" className={BTN_QUIET} onClick={() => setAsking(false)}>
+                            Cancel
+                        </button>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+};
+
+/** "Load all": every top-level loadable row of the tree, from ONE provider's geometry, as one bulk
+ *  load (`loadAllTargets`: the topmost rows with a claim, so a parent and its children are never
+ *  both loaded). Asks which provider when several have rows to load; with one, loads at once.
+ *  Rows already in the scene, busy or answered "nothing to draw" are left out of the counts. */
+export const LoadAll: React.FC<{ view: AssetView; scope: string }> = ({ view, scope }) => {
+    const pn = useProviderName();
+    const [asking, setAsking] = useState(false);
+    const targets = useMemo(
+        () =>
+            loadAllTargets({
+                roots: view.hierarchy.roots,
+                childrenOf: view.hierarchy.childrenOf,
+                providers: view.contentProviders,
+                claimedBy: (id) => (rowFacts(view, id)?.claims ?? []).filter((b) => b.weight !== "below").map((b) => b.provider),
+            }),
+        [view],
+    );
+    const ids = useMemo(() => [...new Set([...targets.values()].flat())], [targets]);
+    const controls = useAssetLoads(view, ids, scope);
+    const choices = [...targets.entries()]
+        .map(([provider, rows]) => {
+            const mine = new Set(rows);
+            const group = loadGroups(controls.filter((c) => c.provider === provider && mine.has(c.rowId)))[0];
+            const kinds = new Set(rows.map((id) => view.hierarchy.byId.get(id)?.data.kind ?? ""));
+            const kind = kinds.size === 1 && [...kinds][0] ? [...kinds][0] : "node";
+            return { provider, group, kind };
+        })
+        .filter((c) => c.group && c.group.toLoad.length + c.group.loaded.length + c.group.busy > 0);
+    const startable = choices.filter((c) => c.group.toLoad.length > 0);
+    const start = (provider: string) => {
+        setAsking(false);
+        const group = choices.find((c) => c.provider === provider)?.group;
+        if (group?.toLoad.length) void loadSelection(scope, view.collection, group.toLoad);
+    };
+    if (!choices.length) return null;
+    return (
+        <div className="space-y-1.5 text-xs">
+            <button
+                type="button"
+                className={BTN_PRIMARY}
+                disabled={!startable.length}
+                title={startable.length ? "Load every top-level node with geometry, from one provider" : "Nothing left to load"}
+                onClick={() => (startable.length === 1 ? start(startable[0].provider) : setAsking(true))}
+            >
+                {startable.length ? "Load all" : "All loaded"}
+            </button>
+            {asking && (
+                <div role="alertdialog" aria-label="Load all from" className="rounded-md border border-blue-700/70 bg-blue-950/40 p-2 space-y-1.5">
+                    <div className="text-blue-100">Load all from which provider?</div>
+                    <div className="flex flex-wrap gap-1.5">
+                        {startable.map((c) => (
+                            <button
+                                key={c.provider}
+                                type="button"
+                                className={BTN_PRIMARY}
+                                title={`${providerIdTitle(c.provider)}\n${c.group.loaded.length} already in the scene`}
+                                onClick={() => start(c.provider)}
+                            >
+                                {pn(c.provider)} — {plural(c.group.toLoad.length, c.kind)}
+                            </button>
+                        ))}
                         <button type="button" className={BTN_QUIET} onClick={() => setAsking(false)}>
                             Cancel
                         </button>

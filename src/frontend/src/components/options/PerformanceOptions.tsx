@@ -1,5 +1,6 @@
 import React from "react";
 import {usePerfStore, requestRender} from "@/state/perfStore";
+import {EdgeLodControls, LoadingScreenSelect} from "./EdgeLodControls";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useViewMetricsStore} from "@/state/viewMetricsStore";
 import {useAdacppRenderStatus} from "@/viewport/adacpp/adacppViewport";
@@ -122,6 +123,8 @@ const RendererBackendOptions: React.FC = () => {
                         title="Feature edges"
                         blurb="The black outline on boundaries and folds. Every edge is drawn every frame, hidden or not, so on very large scenes it costs more than the faces. Takes effect on the next loaded model."
                     />
+                    {nativeFeatureEdges && <EdgeLodControls/>}
+                    <LoadingScreenSelect/>
                     <div className="h-1"/>
                 </div>
             )}

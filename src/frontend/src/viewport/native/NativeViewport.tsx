@@ -16,10 +16,13 @@ import {runBeforeDraw} from "@/viewport/api/beforeDraw";
 import {viewportShortcutHandlers} from "@/viewport/api/viewportShortcuts";
 import {NativeOrientationGizmo} from "./NativeOrientationGizmo";
 import {NativeStats} from "./NativeStats";
+import {BulkLoadScreen} from "./BulkLoadScreen";
+import {bindBenchHook} from "./benchHook";
 import {NativeScene, objectKey, splitObjectKey} from "./nativeScene";
 import {objectAt} from "@/viewport/api/objectAt";
 import {bindSectionGizmo} from "./sectionGizmo";
 import {bindBoxSelectionGizmo} from "./boxSelectionGizmo";
+import {bindSceneExtents} from "./sceneExtentsBinding";
 import {createNativeViewportApi} from "./nativeViewportApi";
 import {bindNativeHistory} from "./nativeViewportHistory";
 import {nativeLoadOptions, useNativeViewport} from "./nativeModel";
@@ -133,14 +136,20 @@ const NativeViewport: React.FC = () => {
             const unbindGizmo = bindSectionGizmo(scene);
             // Selection boxes: the same store the three.js viewport's controller draws.
             const unbindBoxes = bindBoxSelectionGizmo(scene);
+            // Scene extents: hides the geometry stray from the model's body, with a box gizmo to edit.
+            const unbindExtents = bindSceneExtents(scene);
             // Undo and Redo: their keys, and a history that never outlives the scene it names.
             const unbindHistory = bindNativeHistory(scene);
+            // Benchmark scripts' replay hook (dev server only).
+            const unbindBench = bindBenchHook(scene);
             // The clock starts playing: the frame loop, which runs only while something changes, wakes up.
             const unwake = playbackClock.onWake(() => scene.invalidate());
             bindModelAnimationTrack();
             release = () => {
                 unwake();
+                unbindBench();
                 unbindHistory();
+                unbindExtents();
                 unbindBoxes();
                 unbindGizmo();
                 uncut();
@@ -203,6 +212,7 @@ const NativeViewport: React.FC = () => {
         <div ref={hostRef} className="w-full h-full relative" data-native-viewport-host="true">
             {scene && state === "active" && <NativeOrientationGizmo scene={scene}/>}
             {scene && state === "active" && <NativeStats scene={scene}/>}
+            {scene && state === "active" && <BulkLoadScreen scene={scene}/>}
         </div>
     );
 };

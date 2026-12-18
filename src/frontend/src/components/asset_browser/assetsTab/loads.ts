@@ -18,7 +18,8 @@ import { makePluginContextStandalone } from "@/plugins";
 import { assetsApi } from "@/services/api/assets";
 import { beginOperation, type Operation } from "@/services/operationTracking";
 import { providerName } from "@/state/providerNamesStore";
-import { useViewerStores } from "@/state/AdaViewerContext";
+import { getSingletonViewerStores, useViewerStores } from "@/state/AdaViewerContext";
+import { noteBulkLoadStep } from "@/state/bulkLoadStore";
 import { requestRender } from "@/state/perfStore";
 import {
     bulkLoadWidth,
@@ -443,7 +444,9 @@ async function loadEach(scope: string, collection: string, controls: readonly As
         await controls[0]?.load(undefined, op);
         return;
     }
-    const session = beginBulkLoad(scope, `assets:${collection}`);
+    const session = beginBulkLoad(scope, `assets:${collection}`, {
+        progress: {total: controls.length, label: `${plural(controls.length, "model")} · ${collection}`, opKey: op.key},
+    });
     const began = loadClock();
     // Each model is downloaded as part of preparing its node (bulkLoad.ts `downloadedAhead`): the
     // window below bounds how many downloads run, the budget what the models held ahead weigh.
@@ -465,7 +468,12 @@ async function loadEach(scope: string, collection: string, controls: readonly As
                 {
                     ...control,
                     prepare: (o) => timedPhase("prepare", control.rowId, () => control.prepare(o)),
-                    load: (prepared, o) => timedPhase("insert", control.rowId, () => control.load(prepared, o)),
+                    load: async (prepared, o) => {
+                        await timedPhase("insert", control.rowId, () => control.load(prepared, o));
+                        // The row's load records its own failure (it does not throw): in the scene or not, read back.
+                        const s = getSingletonViewerStores().useAssetBrowserStore.getState();
+                        noteBulkLoadStep(!s.loadErrors.has(loadKey(control.rowId, control.provider)) && !s.loadEmpty.has(loadKey(control.rowId, control.provider)));
+                    },
                 },
                 { claims, held },
             ),
