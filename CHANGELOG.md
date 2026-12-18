@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.210.2 (2026-12-18)
+
+### Bug Fixes
+
+- Job cancel on queue-less and contended servers, CAD/FEM/IFC edge cases, deprecated shims warn,
+  dead modules removed ([#699](https://github.com/Krande/adapy/pull/699),
+  [`cd2a044`](https://github.com/Krande/adapy/commit/cd2a0440aeb97a24c45fe57ee7ce6e272b7526a2))
+
+
 ## v0.210.1 (2026-12-18)
 
 ### Bug Fixes
