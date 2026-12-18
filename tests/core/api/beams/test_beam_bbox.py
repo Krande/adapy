@@ -1,3 +1,5 @@
+import pytest
+
 from ada import Assembly, Beam, Part, PrimBox
 
 
@@ -20,11 +22,13 @@ def test_bbox_viz():
     _ = a.to_ifc(file_obj_only=True)
 
 
-def test_iprofiles_bbox():
-    bm = Beam("my_beam", (0, 0, 0), (0, 0, 1), "IPE300")
-    assert bm.bbox().minmax == ((-0.075, -0.15, 0.0), (0.075, 0.15, 1.0))
-
-
-def test_tubular_bbox():
-    bm = Beam("my_beam", (0, 0, 0), (0, 0, 1), "TUB300x30")
-    assert bm.bbox().minmax == ((-0.3, -0.3, 0.0), (0.3, 0.3, 1.0))
+@pytest.mark.parametrize(
+    "sec, minmax",
+    [
+        ("IPE300", ((-0.075, -0.15, 0.0), (0.075, 0.15, 1.0))),
+        ("TUB300x30", ((-0.3, -0.3, 0.0), (0.3, 0.3, 1.0))),
+    ],
+)
+def test_beam_bbox(sec, minmax):
+    bm = Beam("my_beam", (0, 0, 0), (0, 0, 1), sec)
+    assert bm.bbox().minmax == minmax

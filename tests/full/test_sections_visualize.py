@@ -1,37 +1,12 @@
+import pytest
+
 from ada import Section
 
 
-def test_box():
-    sec = Section("MyBG", from_str="BG800x400x30x40")
-    html_str = sec.show(return_as_html_str=True)
-    assert html_str is not None
-
-
-def test_ig():
-    sec = Section("MyIG", from_str="IG800x400x30x40")
-    html_str = sec.show(return_as_html_str=True)
-    assert html_str is not None
-
-
-def test_angular():
-    sec = Section("MyHP", from_str="HP180x10")
-    html_str = sec.show(return_as_html_str=True)
-    assert html_str is not None
-
-
-def test_tubular():
-    sec = Section("MyTUB", from_str="TUB200x10")
-    html_str = sec.show(return_as_html_str=True)
-    assert html_str is not None
-
-
-def test_channel():
-    sec = Section("MyUNP", from_str="UNP200x10")
-    html_str = sec.show(return_as_html_str=True)
-    assert html_str is not None
-
-
-def test_circular():
-    sec = Section("MyCirc", from_str="CIRC200")
+@pytest.mark.parametrize(
+    "sec_str", ["BG800x400x30x40", "IG800x400x30x40", "HP180x10", "TUB200x10", "UNP200x10", "CIRC200"]
+)
+def test_section_shows_as_html(sec_str):
+    sec = Section("MySec", from_str=sec_str)
     html_str = sec.show(return_as_html_str=True)
     assert html_str is not None
