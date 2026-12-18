@@ -99,6 +99,8 @@ register(fea_object.FeaObjectExportHandler())
 # Synthetic: FEM > Partition's partition run (its source is a specs document it reads itself) and
 # the quality of a run's mesh.
 register(fem_partition.FemPartitionHandler())
+# The same run, its bodies taken from a selection of loaded models.
+register(fem_partition.FemPartitionSelectionHandler())
 register(fem_partition.FemQualityHandler())
 register(parity.ParityHandler())
 register(clash_check.ClashCheckHandler())

@@ -74,6 +74,8 @@ CHAIN_KINDS = [
     # Synthetic: FEM > Partition's run reads its specs document, its quality job a run's mesh,
     # each through storage itself.
     ("fem_partition", True),
+    # Synthetic: a partition run of a selection reads the selection's sources itself.
+    ("fem_partition_selection", True),
     ("fem_quality", True),
     ("parity", False),
     ("clash_check", False),
