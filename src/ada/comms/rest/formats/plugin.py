@@ -71,7 +71,7 @@ async def _run_plugin_job(
     import importlib
     import json
 
-    from ada.plugins import plugin_backend_spec
+    from ..plugin_registry import locally_registered_spec
 
     job_id = job.job_id
     opts = job.conversion_options or {}
@@ -86,7 +86,7 @@ async def _run_plugin_job(
         await _audit_done(db_pool, job_id, "error", "missing plugin_id", started_at)
         return
 
-    spec = plugin_backend_spec(plugin_id)
+    spec = locally_registered_spec(plugin_id)
     entry = (spec or {}).get("job_entrypoint")
     if not spec or not entry:
         msg = (

@@ -499,6 +499,38 @@ async def test_an_update_that_keeps_losing_its_race_is_still_written(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_a_cancel_landing_during_the_update_fallback_stays_cancelled(monkeypatch):
+    """After the retry budget the write is still conditional on the revision, so a cancel written
+    between its read and its write is re-read, not overwritten by the stale record."""
+    q, kv = _queue()
+    monkeypatch.setattr(JobQueue, "_UPDATE_BUDGET_S", 0.0)
+    monkeypatch.setattr(JobQueue, "_UPDATE_BACKOFF_S", (0.001, 0.002))
+    await _job(q)
+    await q.update("job-1", status="running", lease_owner="w#1", lease_at=1.0)
+
+    real_update = kv.update
+    calls = {"n": 0}
+
+    async def racing(key, value, last=None):
+        calls["n"] += 1
+        if calls["n"] <= JobQueue._CAS_ATTEMPTS:
+            await q._kv.put(key, kv.store[key][0])  # budget phase: always out-raced
+        elif calls["n"] == JobQueue._CAS_ATTEMPTS + 1:
+            cancelled = Job.from_json(kv.store[key][0])
+            cancelled.status = "cancelled"
+            cancelled.error = "cancelled by user"
+            await q._kv.put(key, cancelled.to_json())  # the cancel lands before the fallback's write
+        return await real_update(key, value, last=last)
+
+    kv.update = racing
+    job = await q.update("job-1", status="done", stage="done", progress=1.0)
+    kv.update = real_update
+    assert job is not None and job.status == "cancelled"
+    stored = await q.get("job-1")
+    assert (stored.status, stored.error, stored.progress) == ("cancelled", "cancelled by user", 1.0)
+
+
+@pytest.mark.asyncio
 async def test_update_if_still_answers_none_when_it_gives_up():
     q, kv = _queue()
     await _job(q)

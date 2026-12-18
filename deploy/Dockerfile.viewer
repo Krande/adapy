@@ -221,9 +221,10 @@ COPY --from=adacpp-render /out/adacpp_render.js /out/adacpp_render.wasm /out/ada
 # an ADACPP_BASE_IMAGE that predates one of them builds green all the way to a pushed image, and the
 # browser merely console.warns and degrades in silence. That is how the pin sat at a base without
 # adacpp_extrude while the viewer drew every compact-baked beam as a line.
-# Keep the list in step with `grep -rn '/wasm/adacpp_' src/frontend/src`.
+# Keep the list in step with `grep -rn '/wasm/adacpp_' src/frontend/src` (adacpp_render is copied
+# and checked on its own above); tests/core/test_deploy_pins.py compares the two.
 RUN set -eu; \
-    for m in adacpp_step_glb adacpp_ifc_glb adacpp_brep_writer adacpp_glb_diff adacpp_extrude adacpp_fea adacpp_clash adacpp_sin; do \
+    for m in adacpp_step_glb adacpp_ifc_glb adacpp_brep_writer adacpp_glb_diff adacpp_extrude adacpp_fea adacpp_clash adacpp_sin adacpp_meshq; do \
         for f in "/build/dist/wasm/$m.js" "/build/dist/wasm/$m.wasm"; do \
             [ -f "$f" ] && continue; \
             echo "ERROR: $f is missing — the adacpp wasm base image (ADACPP_BASE_IMAGE, see the" >&2; \

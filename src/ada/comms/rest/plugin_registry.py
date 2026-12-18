@@ -31,6 +31,21 @@ def local_plugin_registry() -> ModuleType | None:
     return plugins
 
 
+def plugin_entry_point_group() -> str:
+    """The entry-point group plugins register under (``ada.plugins.PLUGIN_ENTRY_POINT_GROUP``)."""
+    registry = local_plugin_registry()
+    return getattr(registry, "PLUGIN_ENTRY_POINT_GROUP", "ada.plugins")
+
+
+def in_tree_worker_capability() -> str | None:
+    """The pool name of adapy's own external-models plugin, or None when this build lacks it."""
+    try:
+        from ada.plugins.external_models import WORKER_CAPABILITY
+    except Exception:  # noqa: BLE001 - a build without the plugin names no pool
+        return None
+    return WORKER_CAPABILITY
+
+
 def discover_local_plugins(role: Literal["api", "worker", "local-runner"]) -> None:
     """Run the ``ada.plugins`` entry-point discovery, logging (not raising) on
     failure. Isolated per plugin inside ``discover_plugins`` itself; this wraps

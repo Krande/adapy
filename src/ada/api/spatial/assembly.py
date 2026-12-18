@@ -350,7 +350,10 @@ class Assembly(Part):
             If this proves to create issues regarding performance this should be evaluated further.
 
         """
-        from ada.fem.formats.execute import execute_fem
+        from ada.fem import formulations as fem_formulations
+        from ada.fem.exceptions.fea_execution import FEASolveFailed
+        from ada.fem.formats import conversion_report
+        from ada.fem.formats.execute import check_previous_run, execute_fem
         from ada.fem.formats.general import (
             FEATypes,
             get_fem_converters,
@@ -362,65 +365,69 @@ class Assembly(Part):
         requested = fem_format
         if isinstance(fem_format, str):
             fem_format = FEATypes.from_str(fem_format)
-        if fem_format is None or get_fem_converters("", fem_format, fem_converter)[1] is None:
-            raise ValueError(
-                f'No FEM writer for format "{getattr(requested, "value", requested)}" using "{fem_converter}". '
-                f"Formats with a writer: {[x.value for x in get_fem_exports()]}"
-            )
 
         scratch_dir = Config().fea_scratch_dir if scratch_dir is None else pathlib.Path(scratch_dir)
-        job = FemJob(
-            self,
-            name,
-            fem_format,
-            scratch_dir,
-            dict(
-                metadata=metadata,
-                run_ext=run_ext,
-                cpus=cpus,
-                gpus=gpus,
-                fem_converter=fem_converter,
-                exit_on_complete=exit_on_complete,
-                run_in_shell=run_in_shell,
-                make_zip_file=make_zip_file,
-                return_fea_results=return_fea_results,
-                model_data_only=model_data_only,
-                report_file=report_file,
-                formulations=formulations,
-                lazy=lazy,
-                timeout=timeout,
-            ),
-        )
+        report_header = dict(output=str(scratch_dir / name), name=name, to_format=_format_name(fem_format or requested))
 
-        from ada.fem.formats import conversion_report
-
-        report_header = dict(output=str(scratch_dir / name), name=name, to_format=_format_name(fem_format))
-
-        # Gather results
-        fem_res_files = default_fem_res_path(name, scratch_dir=scratch_dir)
-        res_path = fem_res_files.get(fem_format, None)
-
-        has_result = res_path is not None and res_path.exists()  # meshio can write formats with no result file
-        if has_result and overwrite is False and return_fea_results is True and write_input_files_only is False:
-            # A failed run can leave a result file (a partial MED file, a .frd header): reused only when the run that
-            # wrote it said it finished. Otherwise the model is written and run again, or, not to be run, refused.
-            from ada.fem.exceptions.fea_execution import FEASolveFailed
-            from ada.fem.formats.execute import check_previous_run
-
-            try:
-                check_previous_run(name, fem_format, scratch_dir)
-            except FEASolveFailed as err:
-                if not execute:
-                    raise
-                logger.warning(
-                    f"The run that wrote {res_path} did not finish (<{err.code}>): writing and running again"
+        # One report for every way out of the writing step -- a refused format, a failed earlier run, a
+        # reused result, a written deck -- so a stale report from an earlier call is never left standing
+        # as if it described this one, and a failure is recorded in it.
+        with conversion_report.to_file(report_file, **report_header) as report:
+            if fem_format is None or get_fem_converters("", fem_format, fem_converter)[1] is None:
+                raise ValueError(
+                    f'No FEM writer for format "{getattr(requested, "value", requested)}" using "{fem_converter}". '
+                    f"Formats with a writer: {[x.value for x in get_fem_exports()]}"
                 )
-                overwrite = True
-            else:
-                logger.info(f"FEM result file already exists: {res_path}")
-                # The report is written on this path too: a stale one from another run must not be
-                # left standing as if it described this call.
-                with conversion_report.to_file(report_file, **report_header) as report:
+
+            if execute and fem_format == FEATypes.USFOS:
+                raise NotImplementedError(
+                    "Usfos runs are not supported: Usfos input decks can be written, not executed"
+                )
+
+            job = FemJob(
+                self,
+                name,
+                fem_format,
+                scratch_dir,
+                dict(
+                    metadata=metadata,
+                    run_ext=run_ext,
+                    cpus=cpus,
+                    gpus=gpus,
+                    fem_converter=fem_converter,
+                    exit_on_complete=exit_on_complete,
+                    run_in_shell=run_in_shell,
+                    make_zip_file=make_zip_file,
+                    return_fea_results=return_fea_results,
+                    model_data_only=model_data_only,
+                    report_file=report_file,
+                    formulations=formulations,
+                    lazy=lazy,
+                    timeout=timeout,
+                ),
+            )
+
+            # Gather results
+            fem_res_files = default_fem_res_path(name, scratch_dir=scratch_dir)
+            res_path = fem_res_files.get(fem_format, None)
+
+            has_result = res_path is not None and res_path.exists()  # meshio can write formats with no result file
+            reuse = False
+            if has_result and overwrite is False and return_fea_results is True and write_input_files_only is False:
+                # A failed run can leave a result file (a partial MED file, a .frd header): reused only when the
+                # run that wrote it said it finished. Otherwise the model is written and run again, or, not to be
+                # run, refused.
+                try:
+                    check_previous_run(name, fem_format, scratch_dir)
+                except FEASolveFailed as err:
+                    if not execute:
+                        raise
+                    logger.warning(
+                        f"The run that wrote {res_path} did not finish (<{err.code}>): writing and running again"
+                    )
+                    overwrite = True
+                else:
+                    logger.info(f"FEM result file already exists: {res_path}")
                     if report_file is not None:
                         report.note(
                             "to_fem",
@@ -429,17 +436,24 @@ class Assembly(Part):
                             "the result of a finished run was reused; the model was not written again",
                             result=str(res_path),
                         )
-                return job.read(executed=True)
+                    reuse = True
 
-        from ada.fem import formulations as fem_formulations
+            if not reuse:
+                with fem_formulations.use(formulations):
+                    write_to_fem(
+                        self,
+                        name,
+                        fem_format,
+                        overwrite,
+                        fem_converter,
+                        scratch_dir,
+                        metadata,
+                        make_zip_file,
+                        model_data_only,
+                    )
 
-        with (
-            conversion_report.to_file(report_file, **report_header),
-            fem_formulations.use(formulations),
-        ):
-            write_to_fem(
-                self, name, fem_format, overwrite, fem_converter, scratch_dir, metadata, make_zip_file, model_data_only
-            )
+        if reuse:
+            return job.read(executed=True)
 
         if write_input_files_only or not execute:
             # Written, not run: the result says so, and runs it on ``execute()``.
@@ -469,6 +483,15 @@ class Assembly(Part):
         # then an empty one that says the analysis ran (``FemJob.read``).
         return job.read(executed=True)
 
+    def shapes_losing_geometry_on_pickle(self) -> list[str]:
+        """Names of the shapes that would come back from a pickle with no geometry (see
+        :meth:`ada.api.primitives.base.Shape.loses_geometry_on_pickle`)."""
+        return [
+            obj.name
+            for obj in self.get_all_physical_objects()
+            if getattr(obj, "loses_geometry_on_pickle", None) is not None and obj.loses_geometry_on_pickle()
+        ]
+
     def to_pickle(self, pickle_file: str | pathlib.Path) -> pathlib.Path:
         """Serialize this Assembly to a pickle file (round-trips via :func:`ada.from_pickle`).
 
@@ -478,6 +501,17 @@ class Assembly(Part):
         """
         import pickle
         import tempfile
+
+        from ada.config import logger
+
+        lost = self.shapes_losing_geometry_on_pickle()
+        if lost:
+            logger.warning(
+                "to_pickle: %d shape(s) hold only a raw CAD body, which is not pickled; they will have no "
+                "geometry when loaded (e.g. %s)",
+                len(lost),
+                ", ".join(repr(n) for n in lost[:5]),
+            )
 
         pickle_file = pathlib.Path(pickle_file)
         pickle_file.parent.mkdir(parents=True, exist_ok=True)

@@ -14,33 +14,13 @@ native reader does not cover yet. So the fix is to defer the import to first att
 * with OCC installed, ``from ada.cadit.step.store import StepStore`` behaves exactly as before;
 * without it, importing the shim succeeds and only touching an OCC-backed name fails -- with the
   real ImportError naming the missing module, at the line that actually needed it.
+
+The shims are deprecated: the first access of each name emits a ``DeprecationWarning`` naming the
+new import path (:func:`ada.deprecation.lazy_reexport`, where the implementation lives).
 """
 
 from __future__ import annotations
 
-import importlib
-import sys
-from typing import Callable, Iterable
+from ada.deprecation import lazy_reexport
 
-
-def lazy_reexport(
-    module_name: str, target: str, names: Iterable[str]
-) -> tuple[Callable[[str], object], Callable[[], list[str]]]:
-    """Build a module-level ``(__getattr__, __dir__)`` pair re-exporting ``names`` from ``target``.
-
-    Resolved values are cached into the shim's namespace, so the import runs once and later
-    lookups are plain attribute reads.
-    """
-    exported = frozenset(names)
-
-    def __getattr__(name: str) -> object:
-        if name not in exported:
-            raise AttributeError(f"module {module_name!r} has no attribute {name!r}")
-        value = getattr(importlib.import_module(target), name)
-        setattr(sys.modules[module_name], name, value)
-        return value
-
-    def __dir__() -> list[str]:
-        return sorted(set(vars(sys.modules[module_name])) | exported)
-
-    return __getattr__, __dir__
+__all__ = ["lazy_reexport"]

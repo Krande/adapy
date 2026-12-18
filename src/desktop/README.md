@@ -301,9 +301,13 @@ licenses with `cargo-bundle-licenses`, installs `ada-desktop.exe` to `%LIBRARY_B
 
 * Windows only so far; macOS/Linux would need their HID backends enabled and testing (WebKit there
   has no WebGPU or WebHID in most versions).
-* The viewer runs without a job queue: conversions that need a worker are unavailable, as in any
-  local viewer without one. Files the page can read itself (glTF/GLB, and what the in-browser
-  converters handle) open fine.
+* The viewer runs without a job queue, and runs most jobs itself: conversions, bakes, asset builds,
+  clash checks, FEM meshing and partitioning, procedural builds and exports, plugin jobs and
+  simulations run in this machine's own Python environment (`/api/config` reports `localJobs: true`).
+  What is unavailable without a queue is search-result export, FEA object export, geometry
+  comparison, engine wheel builds, an admin audit sweep's conversions, job status reports and the
+  worker registry; those answer 503. Files the page can read itself (glTF/GLB, and what the
+  in-browser converters handle) open fine.
 * FILE is uploaded (a copy in the local storage), not opened in place; uploads are subject to the
   server's direct-upload size limit.
 * `--native-drop` only logs the dropped paths; nothing consumes them yet.

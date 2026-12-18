@@ -19,7 +19,8 @@ import sys
 from importlib.metadata import Distribution, distributions
 
 from ada.comms.viewer_bundles import ViewerBundle, resolve_viewer_bundle
-from ada.plugins import PLUGIN_ENTRY_POINT_GROUP
+
+from .plugin_registry import plugin_entry_point_group
 
 
 def _resolved_bundle_quiet() -> ViewerBundle | None:
@@ -56,7 +57,7 @@ def _scan_installed_plugin_packages() -> list[dict]:
     try:
         for dist in distributions():
             try:
-                eps = dist.entry_points.select(group=PLUGIN_ENTRY_POINT_GROUP)
+                eps = dist.entry_points.select(group=plugin_entry_point_group())
             except Exception:  # noqa: BLE001 -- one bad distribution must not hide the rest
                 continue
             if not eps:
