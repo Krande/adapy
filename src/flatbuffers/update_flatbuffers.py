@@ -31,7 +31,7 @@ def add_to_git():
 
 
 def main():
-    # Clean wsock directory and generated directory
+    # Clean the generated directories
     shutil.rmtree(_GEN_DIR, ignore_errors=True)
     shutil.rmtree(_COMMS_DIR, ignore_errors=True)
 

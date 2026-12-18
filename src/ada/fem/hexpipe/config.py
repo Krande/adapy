@@ -69,6 +69,13 @@ class ReconstructConfig:
     overlap: float = _f(0.006, "RC_OVERLAP")
     overlap_rule: str = _f("thicker", "RC_OVERLAP_RULE")
     resolve_overlaps: bool = _f(True, "RC_RESOLVE_OVERLAPS")
+    kink_miter_deg: float = _f(
+        40.0,
+        None,
+        "two plates that overlap at a kink share the overlap along the mitre plane (their outer line to their "
+        "inner line) when each end then leans at most this many degrees from its plate's normal; 0: the overlap "
+        "goes to one plate and the other is notched around it",
+    )
     fit_solids: bool = _f(True, "RC_FIT_SOLIDS", "exact arc refit of faceted bodies")
     condition_solids: bool = _f(True, "RC_CONDITION_SOLIDS")
     contact_check: bool = _f(True, "RC_CONTACT_CHECK")
@@ -148,6 +155,12 @@ class PartitionConfig:
     cap_imprint_cuts: bool = _f(True, "CAE_CAP_IMPRINT_CUTS")
     side_iters: int = _f(4, "CAE_SIDE_ITERS")
     side_min: float = _f(5e-3, "CAE_SIDE_MIN")
+    side_cut_beside: float = _f(
+        0.015,
+        None,
+        "a side-face cut of the mesher loop that would run closer than this beside a parallel cap edge of "
+        "its cell (an imprint line inside the cell, not the cell's end) is made along that edge instead; 0: off",
+    )
     side_min_vol: float = _f(2e-6, "CAE_SIDE_MIN_VOL")
     side_seconds: float = _f(300.0, "CAE_SIDE_SECONDS")
     solid_levels: bool = _f(True, "CAE_SOLID_LEVELS")
@@ -162,6 +175,18 @@ class PartitionConfig:
         64,
         None,
         "source-cap face limit for clean many-to-one prisms (single target face) during partitioning",
+    )
+    cap_minority: bool = _f(
+        True,
+        None,
+        "a cell whose two caps both carry imprints is cut along the imprints of the cap with fewer unmatched "
+        "vertices only; False: along the edges of either cap, most unmatched vertices first",
+    )
+    cap_plan: bool = _f(
+        False,
+        None,
+        "a cell whose two flat caps both carry imprints is cut in one split along the imprint edges of one cap, "
+        "each cut as long as its edge (partition.cap_plan), before the sweep loop",
     )
     plate_envelope_cuts: bool = _f(
         True,
@@ -301,12 +326,26 @@ class MeshConfig:
     ladder_caps_q: float = _f(0.7, None, "smallest corner sine of the ladder for it to be taken")
     even_caps_min: int = _f(8, None, "caps with this many boundary intervals or fewer keep an odd count")
     even_caps_max_added: int = _f(48, None, "largest number of intervals one parity change may add over all edges")
+    odd_cap_ear: bool = _f(
+        True,
+        None,
+        "a free cap left with an odd boundary count gives up one triangle at a square corner, so the rest has an "
+        "all-quad mesh",
+    )
     close_gap: bool = _f(True, "TOPO_CLOSE_GAP")
     side_stack: bool = _f(True, "TOPO_SIDE_STACK")
     refine_cuts: bool = _f(True, "TOPO_REFINE_CUTS", "turn mesher refusals into cut proposals")
     order: int = _f(2, None, "2: second order (hex20 / wedge15, serendipity); 1: linear")
     surface_algorithm: int = _f(6, None, "gmsh Mesh.Algorithm of the free cap meshes")
     recombine_algorithm: int = _f(2, None, "gmsh Mesh.RecombinationAlgorithm of the free cap meshes")
+    cap_size_from_boundary: bool = _f(
+        True,
+        None,
+        "A free cap mesh takes its inner element size from the seeds on its boundary (gmsh "
+        "Mesh.MeshSizeExtendFromBoundary). Off: the inside of a cap is meshed at the cell's size whatever its "
+        "boundary carries, which gives fewer elements in a large cap with many short edges and a faster change "
+        "of size next to them.",
+    )
     threads: int = _f(1, None, "gmsh threads")
     interface_check: typing.Literal["geometric", "shared_face"] = _f(
         "geometric",

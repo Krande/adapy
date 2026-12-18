@@ -62,7 +62,7 @@ def call_py_flatbuffers(flatc_exe: pathlib.Path, schema_files: list[str]):
 
 
 def run_flatc():
-    # Clean wsock directory and generated directory
+    # Clean the generated directories
     shutil.rmtree(_GEN_DIR, ignore_errors=True)
     shutil.rmtree(_COMMS_DIR, ignore_errors=True)
     flatc_exe = shutil.which("flatc") or shutil.which("flatc.exe")

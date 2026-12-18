@@ -19,6 +19,41 @@ if TYPE_CHECKING:
 
 Renderer = Literal["react", "trimesh"]
 
+#: The keyword arguments of ``show()`` that only the removed websocket viewer used. Still accepted, and
+#: ignored, so a script written for it keeps running.
+REMOVED_WEBSOCKET_ARGUMENTS: frozenset[str] = frozenset(
+    {
+        "host",
+        "ws_port",
+        "port",
+        "server_exe",
+        "server_args",
+        "run_ws_in_thread",
+        "unique_viewer_id",
+        "unique_id",
+        "liveness_timeout",
+        "ping_timeout",
+        "force_ws",
+        "add_ifc_backend",
+    }
+)
+
+
+def ignore_removed_websocket_arguments(where: str, kwargs: dict, stacklevel: int = 3) -> None:
+    """Ignore the arguments in ``kwargs`` that belonged to the websocket viewer, with one
+    DeprecationWarning naming them; any other keyword is a TypeError, as for an unknown argument."""
+    unknown = [k for k in kwargs if k not in REMOVED_WEBSOCKET_ARGUMENTS]
+    if unknown:
+        raise TypeError(f"{where}() got an unexpected keyword argument {unknown[0]!r}")
+    if kwargs:
+        names = ", ".join(sorted(kwargs))
+        warnings.warn(
+            f"{where}(): {names} only applied to the websocket viewer, which is gone; the argument is ignored "
+            "(show() opens the local viewer, or runtime='static' for a page with the model inlined)",
+            DeprecationWarning,
+            stacklevel=stacklevel,
+        )
+
 
 def resolve_renderer(renderer: str) -> Renderer:
     """``renderer`` with the removed ``"pygfx"`` desktop viewer mapped to ``"react"`` (with a warning)."""
@@ -47,13 +82,48 @@ class RendererManager:
         embed_glb: bool = False,
         render_backend: RenderBackend | None = None,
         runtime: str | None = None,
+        **deprecated_kwargs,
     ):
+        ignore_removed_websocket_arguments("RendererManager", deprecated_kwargs)
         self.renderer = resolve_renderer(renderer)
         self.runtime = runtime
         # The viewer's draw backend for a viewer this opens; None keeps the one it last used.
         self.render_backend = render_backend
         self._is_in_notebook = None
         self.embed_glb = embed_glb
+
+    def start_server(self, **deprecated_kwargs) -> None:
+        """Make sure the local viewer runs, starting it if it does not. Kept for compatibility with code
+        written for the websocket viewer's ``start_server()``; ``show()`` and
+        :meth:`send_glb_file_to_viewer` start the viewer themselves, so calling this first is optional."""
+        ignore_removed_websocket_arguments("RendererManager.start_server", deprecated_kwargs)
+        from ada.visit.local_runtime import connect
+
+        connect()
+
+    def send_glb_file_to_viewer(self, name, glb_file: str | pathlib.Path, target_id=None, params: RenderParams = None):
+        """Open the GLB file ``glb_file`` (plain or gzip) in the local viewer as ``name``, the way ``show()``
+        does; returns the key it is stored under. Kept for compatibility with code written for the
+        websocket viewer: ``target_id`` named one of its viewers and is ignored (with a DeprecationWarning
+        when given). ``params.scene`` asks for the model to be added to what is shown rather than
+        replacing it."""
+        import gzip
+
+        from ada.comms.fb_wrap_model_gen import SceneOperationsDC
+        from ada.visit.local_runtime import show_glb
+        from ada.visit.rendering.render_backend import is_gzip_file
+
+        if target_id is not None:
+            warnings.warn(
+                "send_glb_file_to_viewer(): target_id named a websocket viewer and is ignored; "
+                "the file is opened in the local viewer",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+        path = pathlib.Path(glb_file)
+        glb = gzip.decompress(path.read_bytes()) if is_gzip_file(path) else path.read_bytes()
+        replace = params is None or params.scene is None or params.scene.operation != SceneOperationsDC.ADD
+        return show_glb(glb, name, replace=replace, render_backend=self.render_backend)
 
     def is_in_notebook(self):
         if self._is_in_notebook is None:
@@ -70,6 +140,7 @@ class RendererManager:
         auto_embed_glb_in_notebook=True,
         force_embed_glb=False,
         always_use_external_viewer=False,
+        **deprecated_kwargs,
     ) -> HTML | None:
         """
         Render the given object using the specified renderer.
@@ -84,6 +155,7 @@ class RendererManager:
         """
         from ada.visit.glb_export import export_env
 
+        ignore_removed_websocket_arguments("RendererManager.render", deprecated_kwargs)
         # Tessellate as adapy's GLB export does (the stream engine, the CDT seam weld), whichever
         # writer draws it below.
         with export_env(obj):

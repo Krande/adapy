@@ -19,10 +19,8 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 
 import ada
-from ada.comms.web.serve import start_serving
-from ada.comms.wsock.client_async import WebSocketClientAsync
 
-from ._live import capture_console, wait_until_live
+from ._live import add_model, capture_console, wait_for_tab
 
 # WebGPU in headless Chromium, with or without a GPU in the machine: Vulkan on the bundled software
 # implementation (SwiftShader). Without `--use-vulkan=swiftshader` a machine with no GPU (a CI runner)
@@ -164,8 +162,10 @@ BASE_LOOK = """if (!localStorage.getItem('ada-appearance')) localStorage.setItem
     JSON.stringify({state: {brightness: 1, shadeResults: false}, version: 2}));"""
 
 
-async def _open_viewer(playwright, ws_server, backend: str, init_script: str | None = None, empty_pixels: int = 500000):
-    """A viewer page on `backend`, connected to the websocket server; skips when WebGPU has no adapter here.
+async def _open_viewer(
+    playwright, local_viewer, backend: str, init_script: str | None = None, empty_pixels: int = 500000
+):
+    """A viewer page on `backend`, on the local viewer; skips when WebGPU has no adapter here.
     `init_script` runs in the page before the viewer starts (stored settings); `empty_pixels` is how much
     of the page the empty viewport shows (less in a UI with panels docked around it)."""
     query, perf, state = BACKENDS.get(backend, (backend, {}, "off"))
@@ -179,25 +179,22 @@ async def _open_viewer(playwright, ws_server, backend: str, init_script: str | N
     if perf:
         stored = json.dumps({"state": perf, "version": 1})
         await page.add_init_script(f"localStorage.setItem('ada-perf', JSON.stringify({stored}))")
-    server, _ = start_serving(web_port=0, ws_port=ws_server.port, unique_id=1, non_blocking=True)
-    await page.goto(f"http://localhost:{server.server_address[1]}/?renderer={query}", timeout=20000)
+    await page.goto(f"{local_viewer.url()}&renderer={query}", timeout=30000)
     if query != "three" and not await page.evaluate(HAS_ADAPTER):
         await browser.close()
         pytest.skip("this Chromium offers no WebGPU adapter")
-    await _until_ready_for_a_scene(page, ws_server, empty_pixels, f"the {backend} viewer", console)
+    await _until_ready_for_a_scene(page, local_viewer, empty_pixels, f"the {backend} viewer", console)
     return browser, page, state
 
 
 async def _until_ready_for_a_scene(
-    page: Page, ws_server, empty_pixels: int = 500000, what: str = "the viewer", console: list[str] | None = None
+    page: Page, local_viewer, empty_pixels: int = 500000, what: str = "the viewer", console: list[str] | None = None
 ) -> None:
-    """Wait until the viewer page is live on the websocket and its viewport is up: after it opens, and
-    again after a reload, whose page has to connect anew before a model sent to it reaches it. `what`
+    """Wait until the viewer tab has registered for viewer control and its viewport is up: after it opens,
+    and again after a reload, whose page has to register anew before a model sent to it reaches it. `what`
     names the page in a timeout's message, which `console` (the page's, `capture_console`) follows."""
-    async with WebSocketClientAsync(ws_server.host, ws_server.port, "local") as ws_client:
-        await wait_until_live(ws_client, what, target_id=1, console=console)
-    # Live on the socket is not yet ready for a scene: the viewport (grid, gizmo) has to be up, or the
-    # first model sent is dropped.
+    await asyncio.to_thread(wait_for_tab, local_viewer, console or [])
+    # Registered is not yet ready for a scene: the viewport (grid, gizmo) has to be drawn.
     await _until(page, lambda: _viewport_ready(page, empty_pixels), "the empty viewport")
 
 
@@ -214,15 +211,13 @@ async def _assert_backend(page: Page, backend: str, state: str) -> None:
 
 
 @pytest.mark.parametrize("backend", list(BACKENDS))
-async def test_load_select_hide_section_and_pick(ws_server, backend):
+async def test_load_select_hide_section_and_pick(local_viewer, backend):
     async with async_playwright() as playwright:
-        browser, page, state = await _open_viewer(playwright, ws_server, backend)
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend)
         try:
-            # Off the event loop: show() talks to the websocket server synchronously, and the page needs
+            # Off the event loop: show() talks to the local viewer synchronously, and the page needs
             # the loop to answer it.
-            await asyncio.to_thread(
-                lambda: _model().show(ws_port=ws_server.port, unique_viewer_id=1, liveness_timeout=10)
-            )
+            await asyncio.to_thread(lambda: _model().show())
 
             # load: the model is on screen, drawn by the backend asked for
             await _until(page, lambda: _model_on_screen(page), "the model to be drawn")
@@ -270,13 +265,13 @@ async def _assert_drawing_with(page: Page, backend: str, state: str) -> None:
 
 
 @pytest.mark.parametrize("backend", [*BACKENDS, NATIVE])
-async def test_fea_field_and_warp_playback(ws_server, backend, fem_files):
+async def test_fea_field_and_warp_playback(local_viewer, backend, fem_files):
     result_file = fem_files / "cantilever/calculix/eigen_shell_cantilever_calculix.frd"
     async with async_playwright() as playwright:
-        browser, page, state = await _open_viewer(playwright, ws_server, backend)
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend)
         try:
             result = ada.from_fem_res(result_file)
-            await asyncio.to_thread(lambda: result.show(port=ws_server.port, unique_id=1, ping_timeout=10))
+            await asyncio.to_thread(lambda: result.show())
 
             # field: the result is painted with a colour map
             async def coloured():
@@ -313,13 +308,11 @@ async def test_fea_field_and_warp_playback(ws_server, backend, fem_files):
             await browser.close()
 
 
-async def test_three_free_viewport_draws_without_webgl(ws_server):
+async def test_three_free_viewport_draws_without_webgl(local_viewer):
     async with async_playwright() as playwright:
-        browser, page, _ = await _open_viewer(playwright, ws_server, NATIVE)
+        browser, page, _ = await _open_viewer(playwright, local_viewer, NATIVE)
         try:
-            await asyncio.to_thread(
-                lambda: _model().show(ws_port=ws_server.port, unique_viewer_id=1, liveness_timeout=10)
-            )
+            await asyncio.to_thread(lambda: _model().show())
             await _until(page, lambda: _model_on_screen(page), "the model to be drawn")
             assert await page.evaluate("document.documentElement.dataset.nativeViewport") == "active"
             assert (
@@ -332,16 +325,14 @@ async def test_three_free_viewport_draws_without_webgl(ws_server):
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_scene_tree_and_object_info_follow_whichever_viewport_is_on_screen(ws_server, backend):
+async def test_scene_tree_and_object_info_follow_whichever_viewport_is_on_screen(local_viewer, backend):
     """The viewer's own Scene tree and object info, not a second set for the three.js-free viewport:
     the tree lists the model, a click in 3D selects its row and names the object, and a click on a row
     selects in 3D."""
     async with async_playwright() as playwright:
-        browser, page, _ = await _open_viewer(playwright, ws_server, backend)
+        browser, page, _ = await _open_viewer(playwright, local_viewer, backend)
         try:
-            await asyncio.to_thread(
-                lambda: _model().show(ws_port=ws_server.port, unique_viewer_id=1, liveness_timeout=10)
-            )
+            await asyncio.to_thread(lambda: _model().show())
             await _until(page, lambda: _model_on_screen(page), "the model to be drawn")
             await _command(page, "Selection tree")
             rows = page.get_by_role("treeitem")
@@ -374,15 +365,13 @@ async def test_scene_tree_and_object_info_follow_whichever_viewport_is_on_screen
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_commands_and_keys_reach_whichever_viewport_is_on_screen(ws_server, backend):
+async def test_commands_and_keys_reach_whichever_viewport_is_on_screen(local_viewer, backend):
     """Hide, show all and the camera, from the palette and from the keyboard: one set of commands and
     keys, answered by the three.js viewport and by the three.js-free one."""
     async with async_playwright() as playwright:
-        browser, page, _ = await _open_viewer(playwright, ws_server, backend)
+        browser, page, _ = await _open_viewer(playwright, local_viewer, backend)
         try:
-            await asyncio.to_thread(
-                lambda: _model().show(ws_port=ws_server.port, unique_viewer_id=1, liveness_timeout=10)
-            )
+            await asyncio.to_thread(lambda: _model().show())
             await _until(page, lambda: _model_on_screen(page), "the model to be drawn")
             if backend == NATIVE:
                 assert await page.evaluate("document.documentElement.dataset.nativeViewport") == "active"
@@ -466,17 +455,15 @@ async def test_commands_and_keys_reach_whichever_viewport_is_on_screen(ws_server
             await browser.close()
 
 
-async def test_undo_reaches_past_a_model_shown_again_on_the_three_free_viewport(ws_server):
+async def test_undo_reaches_past_a_model_shown_again_on_the_three_free_viewport(local_viewer):
     """A model that replaces the scene keeps the undo history, and a step taken before it works in the
     model that is on screen again: a step names a model by where it came from, not by one load of it."""
     async with async_playwright() as playwright:
-        browser, page, _ = await _open_viewer(playwright, ws_server, NATIVE)
+        browser, page, _ = await _open_viewer(playwright, local_viewer, NATIVE)
         try:
 
             async def show() -> None:
-                await asyncio.to_thread(
-                    lambda: _model().show(ws_port=ws_server.port, unique_viewer_id=1, liveness_timeout=10)
-                )
+                await asyncio.to_thread(lambda: _model().show())
 
             await show()
             await _until(page, lambda: _model_on_screen(page), "the model to be drawn")
@@ -521,15 +508,13 @@ def _is_label(px) -> bool:  # a name label's amber text and border: no model, se
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_name_labels_are_drawn_by_whichever_viewport_is_on_screen(ws_server, backend):
+async def test_name_labels_are_drawn_by_whichever_viewport_is_on_screen(local_viewer, backend):
     """One switch, "Object names", labels the selected object on the three.js viewport and on the
     three.js-free one: the label appears over the selection, follows it, and goes when switched off."""
     async with async_playwright() as playwright:
-        browser, page, _ = await _open_viewer(playwright, ws_server, backend)
+        browser, page, _ = await _open_viewer(playwright, local_viewer, backend)
         try:
-            await asyncio.to_thread(
-                lambda: _model().show(ws_port=ws_server.port, unique_viewer_id=1, liveness_timeout=10)
-            )
+            await asyncio.to_thread(lambda: _model().show())
             await _until(page, lambda: _model_on_screen(page), "the model to be drawn")
             if backend == NATIVE:
                 assert await page.evaluate("document.documentElement.dataset.nativeViewport") == "active"
@@ -558,13 +543,11 @@ async def test_name_labels_are_drawn_by_whichever_viewport_is_on_screen(ws_serve
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_take_screenshot_saves_the_view_of_whichever_viewport_is_on_screen(ws_server, backend):
+async def test_take_screenshot_saves_the_view_of_whichever_viewport_is_on_screen(local_viewer, backend):
     async with async_playwright() as playwright:
-        browser, page, _ = await _open_viewer(playwright, ws_server, backend)
+        browser, page, _ = await _open_viewer(playwright, local_viewer, backend)
         try:
-            await asyncio.to_thread(
-                lambda: _model().show(ws_port=ws_server.port, unique_viewer_id=1, liveness_timeout=10)
-            )
+            await asyncio.to_thread(lambda: _model().show())
             await _until(page, lambda: _model_on_screen(page), "the model to be drawn")
             async with page.expect_download(timeout=20000) as download:
                 await _command(page, "Take screenshot")
@@ -576,46 +559,21 @@ async def test_take_screenshot_saves_the_view_of_whichever_viewport_is_on_screen
             await browser.close()
 
 
-def _second_model_message(instance_id: int, tmp_path) -> bytes:
-    """A websocket message that adds another model beside the one on screen."""
-    from ada.comms.fb_wrap_model_gen import (
-        CommandTypeDC,
-        FileObjectDC,
-        FilePurposeDC,
-        FileTypeDC,
-        MessageDC,
-        SceneDC,
-        SceneOperationsDC,
-        TargetTypeDC,
-    )
-    from ada.comms.fb_wrap_serializer import serialize_root_message
-
+def _second_model_glb(tmp_path) -> bytes:
+    """A GLB that adds another model beside the one on screen."""
     part = ada.Part("annex")
     part.add_shape(ada.PrimBox("tower", (1.5, 2.5, 0.0), (2.5, 3.5, 2.0)))
     glb = tmp_path / "annex.glb"
     (ada.Assembly("b") / part).to_gltf(glb)
-    file_object = FileObjectDC(
-        name="annex.glb", file_type=FileTypeDC.GLB, purpose=FilePurposeDC.DESIGN, filedata=glb.read_bytes()
-    )
-    return serialize_root_message(
-        MessageDC(
-            instance_id=instance_id,
-            command_type=CommandTypeDC.UPDATE_SCENE,
-            target_group=TargetTypeDC.WEB,
-            target_id=1,
-            scene=SceneDC(operation=SceneOperationsDC.ADD, current_file=file_object),
-        )
-    )
+    return glb.read_bytes()
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_a_second_model_joins_the_first_on_whichever_viewport_is_on_screen(ws_server, backend, tmp_path):
+async def test_a_second_model_joins_the_first_on_whichever_viewport_is_on_screen(local_viewer, backend, tmp_path):
     async with async_playwright() as playwright:
-        browser, page, _ = await _open_viewer(playwright, ws_server, backend)
+        browser, page, _ = await _open_viewer(playwright, local_viewer, backend)
         try:
-            await asyncio.to_thread(
-                lambda: _model().show(ws_port=ws_server.port, unique_viewer_id=1, liveness_timeout=10)
-            )
+            await asyncio.to_thread(lambda: _model().show())
             await _until(page, lambda: _model_on_screen(page), "the model to be drawn")
             await _command(page, "Selection tree")
             roots = page.locator("[role=treeitem][aria-level='1']")
@@ -626,13 +584,12 @@ async def test_a_second_model_joins_the_first_on_whichever_viewport_is_on_screen
             await _until(page, one_root, "the Scene tree to list the first model")
             first = _count(await _pixels(page), _is_model)
 
-            async with WebSocketClientAsync(ws_server.host, ws_server.port, "local") as client:
-                await client.websocket.send(_second_model_message(client.instance_id, tmp_path))
+            await add_model(local_viewer, "annex.glb", _second_model_glb(tmp_path))
 
-                async def two_roots():
-                    return await roots.count() == 2
+            async def two_roots():
+                return await roots.count() == 2
 
-                await _until(page, two_roots, f"{backend}: the second model's root in the Scene tree")
+            await _until(page, two_roots, f"{backend}: the second model's root in the Scene tree")
             await _command(page, "Fit all")
             await page.wait_for_timeout(1500)
             both = _count(await _pixels(page), _is_model)
@@ -686,17 +643,15 @@ def _x_handles(image: Image.Image) -> list[tuple[int, int]]:
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_box_selection_on_whichever_viewport_is_on_screen(ws_server, backend):
+async def test_box_selection_on_whichever_viewport_is_on_screen(local_viewer, backend):
     """A selection box, on the three.js viewport and on the three.js-free one: made around the selected
     object from the palette, it is drawn and selects what it holds; dragging a face's handle outwards
     takes in the neighbour; its right-click menu switches it to "fully within", which lets the neighbour
     go again; and a rectangle dragged with Shift selects everything inside it."""
     async with async_playwright() as playwright:
-        browser, page, _ = await _open_viewer(playwright, ws_server, backend)
+        browser, page, _ = await _open_viewer(playwright, local_viewer, backend)
         try:
-            await asyncio.to_thread(
-                lambda: _row_of_boxes().show(ws_port=ws_server.port, unique_viewer_id=1, liveness_timeout=10)
-            )
+            await asyncio.to_thread(lambda: _row_of_boxes().show())
             await _until(page, lambda: _model_on_screen(page), "the model to be drawn")
             if backend == NATIVE:
                 assert await page.evaluate("document.documentElement.dataset.nativeViewport") == "active"
@@ -757,10 +712,10 @@ async def test_box_selection_on_whichever_viewport_is_on_screen(ws_server, backe
             await browser.close()
 
 
-async def _show_result(page: Page, ws_server, result_file, painted_pixels: int = 5000) -> None:
+async def _show_result(page: Page, local_viewer, result_file, painted_pixels: int = 5000) -> None:
     """Send an FEA result to the viewer and wait for its first field to be painted."""
     result = ada.from_fem_res(result_file)
-    await asyncio.to_thread(lambda: result.show(port=ws_server.port, unique_id=1, ping_timeout=10))
+    await asyncio.to_thread(lambda: result.show())
 
     async def coloured():
         return _count(await _pixels(page), _is_coloured) > painted_pixels
@@ -782,14 +737,14 @@ async def _select_field(page: Page, name: str) -> None:
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_fea_element_fields_and_result_points(ws_server, backend, fem_files):
+async def test_fea_element_fields_and_result_points(local_viewer, backend, fem_files):
     """A field that lives on the elements, not the nodes: each element in its own colour, and a marker
     for each result point of a field that has them, on whichever viewport is on screen."""
     result_file = fem_files / "cantilever/sesam/static/shell/STATIC_SHELL_CANTILEVER_SESAMR1.SIF"
     async with async_playwright() as playwright:
-        browser, page, state = await _open_viewer(playwright, ws_server, backend)
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend)
         try:
-            await _show_result(page, ws_server, result_file)
+            await _show_result(page, local_viewer, result_file)
             await _assert_drawing_with(page, backend, state)
 
             # an element field: painted, and named by the legend
@@ -836,15 +791,15 @@ def _point_on_result(image: Image.Image) -> tuple[int, int]:
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_fea_elements_are_picked_listed_and_hidden(ws_server, backend, fem_files):
+async def test_fea_elements_are_picked_listed_and_hidden(local_viewer, backend, fem_files):
     """The elements of a result are objects like any other: the Scene tree lists them, a click on the
     result selects one and its row, and it is hidden and shown again with the viewer's own commands."""
     result_file = fem_files / "cantilever/sesam/static/shell/STATIC_SHELL_CANTILEVER_SESAMR1.SIF"
     model = (300, 250, 1030, 780)  # the view between the panels and the legend
     async with async_playwright() as playwright:
-        browser, page, state = await _open_viewer(playwright, ws_server, backend)
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend)
         try:
-            await _show_result(page, ws_server, result_file)
+            await _show_result(page, local_viewer, result_file)
             await _command(page, "Selection tree")
             rows = page.get_by_role("treeitem")
 
@@ -889,7 +844,7 @@ async def test_fea_elements_are_picked_listed_and_hidden(ws_server, backend, fem
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_fea_beams_are_drawn_as_their_sections(ws_server, backend, fem_files):
+async def test_fea_beams_are_drawn_as_their_sections(local_viewer, backend, fem_files):
     """Beam elements as their solid cross-sections: switched on they take the place of the beams'
     lines, carry the field's colours, and each is the element it stands for when clicked."""
     if backend == "three":
@@ -897,9 +852,9 @@ async def test_fea_beams_are_drawn_as_their_sections(ws_server, backend, fem_fil
     result_file = fem_files / "cantilever/sesam/static/line/STATIC_LINE_CANTILEVER_SESAMR1.SIF"
     model = (300, 280, 1030, 780)  # the view between the panels and the legend
     async with async_playwright() as playwright:
-        browser, page, state = await _open_viewer(playwright, ws_server, backend)
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend)
         try:
-            await _show_result(page, ws_server, result_file, painted_pixels=500)
+            await _show_result(page, local_viewer, result_file, painted_pixels=500)
             await _command(page, "Selection tree")
             await _select_field(page, "sesam.element_average.b_stress")
             as_lines = _count((await _pixels(page)).crop(model), _is_coloured)
@@ -976,16 +931,16 @@ async def test_fea_beams_are_drawn_as_their_sections(ws_server, backend, fem_fil
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_fea_number_labels_follow_whichever_viewport_is_on_screen(ws_server, backend, fem_files):
+async def test_fea_number_labels_follow_whichever_viewport_is_on_screen(local_viewer, backend, fem_files):
     """Element and node numbers over a result: drawn over the model where the viewport on screen puts
     its elements, and placed again when the camera moves."""
     result_file = fem_files / "cantilever/sesam/static/shell/STATIC_SHELL_CANTILEVER_SESAMR1.SIF"
     async with async_playwright() as playwright:
         # The number labels are part of the desktop UI's view (the classic one has no overlays).
         desktop = "localStorage.setItem('ada:ui', 'desktop')"
-        browser, page, state = await _open_viewer(playwright, ws_server, backend, desktop, empty_pixels=300000)
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend, desktop, empty_pixels=300000)
         try:
-            await _show_result(page, ws_server, result_file)
+            await _show_result(page, local_viewer, result_file)
             await _command(page, "Element numbers")
             labels = page.locator("[data-number-labels] [data-label-kind=element]")
 

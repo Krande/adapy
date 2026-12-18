@@ -112,7 +112,7 @@ def _dedupe(cands, keys: list | None = None) -> list:
     return out
 
 
-def cap_features(cg: CellGeom, pr, d, tol: float, keys: list | None = None) -> list:
+def cap_features(cg: CellGeom, pr, d, tol: float, keys: list | None = None, minority: bool = False) -> list:
     """Cut planes from the cell's own sweep defects along ``d``: cap edges whose end vertices have no
     partner on the other cap (best: through most unmatched vertices), then the kink edges of the
     faces that are neither ends nor sides. ``keys``: filled with each plane's tie key (candidates of
@@ -151,7 +151,18 @@ def cap_features(cg: CellGeom, pr, d, tol: float, keys: list | None = None) -> l
         un_all = (
             np.vstack([np.asarray(unb).reshape(-1, 3), apply(mi, np.asarray(unt).reshape(-1, 3))]) if len(un) else un
         )
+
+        def flat(ids):  # (one plane: the cap's faces differ by imprints only, not by a step)
+            n0, c0 = pr.planes[ids[0]]
+            return all(abs(float(pr.planes[f][0] @ n0)) > 1 - 1e-9 and abs(pr.planes[f][1] - c0) < 1e-6 for f in ids)
+
+        only = None  # (the cap whose edges propose; None: both)
+        if minority and unb and unt and flat(pr.bottom) and flat(pr.top):
+            only = set(pr.bottom if len(unb) <= len(unt) else pr.top)
+            un = np.asarray(unb if len(unb) <= len(unt) else unt).reshape(-1, 3)
         for f in pr.bottom + pr.top:
+            if only is not None and f not in only:
+                continue
             for e in faces[f]["edges"]:
                 if e["kind"] != "line":
                     continue

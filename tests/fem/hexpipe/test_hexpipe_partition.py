@@ -191,3 +191,95 @@ def test_import_rules():
                 names = [node.module or ""]
             bad += [f"{py.name}: {n}" for n in names if n.split(".")[0] in ("gmsh", "OCC", "OCP", "adacpp")]
     assert not bad
+
+
+def test_sweep_loop_cuts_along_the_cap_with_fewer_imprints(kernel):
+    """A plate with three long ribs on its top and a short one across them on its bottom: the cuts follow the
+    bottom rib's two imprint lines only (three cells, each with a plain bottom that the top sweeps
+    onto); without the rule the top's imprints are cut as well."""
+    from ada.fem.hexpipe.config import HexPipeConfig
+    from ada.fem.hexpipe.conform.imprint import ImprintJob, run_imprint
+
+    bk = kernel.backend
+    plate = kernel.cells_to_brep([_box(bk, 0.6, 1.0, 0.02)])
+    nbs = [
+        (i + 1, f"top{i}", kernel.cells_to_brep([_box(bk, 0.02, 1.0, 0.2, at=(x, 0.0, 0.02))]))
+        for i, x in enumerate((0.15, 0.3, 0.45))
+    ]
+    nbs.append((4, "bottom", kernel.cells_to_brep([_box(bk, 0.6, 0.02, 0.2, at=(0.0, 0.49, -0.2))])))
+    imp = run_imprint(ImprintJob("plate", plate, nbs, 0, "imprint", 0.0, 1e-5), kernel)
+
+    def cut(**pc):
+        cfg = HexPipeConfig().replace(partition=pc) if pc else HexPipeConfig()
+        res = run_plate_job(PlateJob("plate", [imp.cells], (0.0, 0.0, 1.0)), kernel, cfg)
+        return res, [np.abs(np.asarray(c["plane"]["normal"], float)).round(6).tolist() for c in res.stats["cuts"]]
+
+    res, normals = cut()
+    assert len(res.cells) == 3
+    assert normals == [[0.0, 1.0, 0.0]] * 2
+    res_old, _ = cut(cap_minority=False)
+    assert len(res_old.cells) > 3
+
+
+def test_cap_plan_boxes_a_short_rib_in(kernel):
+    """A plate with three long ribs on its top and one short rib on its bottom that starts at the
+    plate's edge and crosses the first of them: the plan cuts the short rib's footprint out along its
+    own three edges (two cells: each has one face on the bottom and sweeps onto it). The sweep loop
+    cuts whole planes along those edges instead."""
+    from ada.fem.hexpipe.config import HexPipeConfig
+    from ada.fem.hexpipe.conform.imprint import ImprintJob, run_imprint
+
+    bk = kernel.backend
+    plate = kernel.cells_to_brep([_box(bk, 0.6, 1.0, 0.02)])
+    nbs = [
+        (i + 1, f"top{i}", kernel.cells_to_brep([_box(bk, 0.6, 0.02, 0.2, at=(0.0, y, 0.02))]))
+        for i, y in enumerate((0.2, 0.6, 0.8))
+    ]
+    nbs.append((4, "bottom", kernel.cells_to_brep([_box(bk, 0.02, 0.4, 0.2, at=(0.29, 0.0, -0.2))])))
+    imp = run_imprint(ImprintJob("plate", plate, nbs, 0, "imprint", 0.0, 1e-5), kernel)
+
+    def cut(**pc):
+        cfg = HexPipeConfig().replace(partition=pc) if pc else HexPipeConfig()
+        return run_plate_job(PlateJob("plate", [imp.cells], (0.0, 0.0, 1.0)), kernel, cfg)
+
+    res = cut(cap_plan=True)
+    assert len(res.cells) == 2
+    assert _algos(res) == [ALGORITHMS["cap_plan"]] * 3
+    assert res.stats["cap_plan"]["cuts"] == 1 and res.stats["cap_plan"]["pieces"] == 2
+    assert res.stats["sweep_loop"]["leftovers"] == 0
+    assert res.volume_out == pytest.approx(res.volume_in, rel=1e-6)
+    lengths = sorted(
+        round(float(np.linalg.norm(np.subtract(c["rect"][1], c["rect"][0]))), 6) for c in res.stats["cuts"]
+    )
+    assert lengths == [0.02, 0.4, 0.4]  # (each cut as long as the edge it follows)
+    assert len(cut().cells) > 2
+
+
+def test_side_cut_beside_a_cap_edge(kernel):
+    """A plane along d that would run 6 mm beside a parallel cap edge of the cell is found with the
+    edge's offset (the mesher loop cuts along the edge instead); 12 mm away with a 10 mm limit is not."""
+    from ada.fem.hexpipe.partition.rules.mesher_loop import cap_edge_beside
+
+    bk = kernel.backend
+    # (a 20 mm plate, 0.2 x 0.1, with a 5 mm step in its top face at x = 0.106)
+    prof = [
+        (0.0, 0.0, 0.0),
+        (0.2, 0.0, 0.0),
+        (0.2, 0.0, 0.02),
+        (0.106, 0.0, 0.02),
+        (0.106, 0.0, 0.015),
+        (0.0, 0.0, 0.015),
+    ]
+    cell = bk.extrude(bk.polygon_face(prof), (0.0, 0.1, 0.0))
+    d, n = (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)
+    got = cap_edge_beside(kernel, cell, (0.1, 0.05, 0.0), n, d, 0.015)
+    assert got is not None and got[0] == pytest.approx(0.006, abs=1e-9) and got[1][0] == pytest.approx(0.106)
+    assert cap_edge_beside(kernel, cell, (0.094, 0.05, 0.0), n, d, 0.010) is None
+    assert cap_edge_beside(kernel, cell, (0.106, 0.05, 0.0), n, d, 0.015) is None  # (through the edge itself)
+    assert cap_edge_beside(kernel, cell, (0.05, 0.05, 0.0), n, d, 0.015) is None
+    # (beside the cell's own end: found from the edges alone, not when only an edge inside the cell counts)
+    end = cap_edge_beside(kernel, cell, (0.19, 0.05, 0.0), n, d, 0.015)
+    assert end is not None and end[0] == pytest.approx(0.01, abs=1e-9)
+    pts = np.asarray(bk.vertex_points(cell), float).reshape(-1, 3)
+    assert cap_edge_beside(kernel, cell, (0.19, 0.05, 0.0), n, d, 0.015, pts, 0.005) is None
+    assert cap_edge_beside(kernel, cell, (0.1, 0.05, 0.0), n, d, 0.015, pts, 0.005)[0] == pytest.approx(0.006, abs=1e-9)

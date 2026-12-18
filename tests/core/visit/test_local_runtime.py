@@ -188,6 +188,37 @@ def test_a_notebook_keeps_the_inlined_page(recorded, monkeypatch):
     assert recorded["local"] == []
 
 
+@pytest.mark.parametrize(
+    "runtime, env, streams",
+    [
+        ("static", None, False),
+        (None, "static", False),
+        ("local", None, True),
+        (None, "local", True),
+        (None, None, True),
+    ],
+)
+def test_a_results_show_takes_the_path_its_runtime_names(monkeypatch, runtime, env, streams):
+    """``runtime="static"`` (or ``$ADA_VIEWER_RUNTIME=static``) shows one inlined GLB; the local runtime streams the bake."""
+    from ada.fem.results import show_streaming
+    from ada.fem.results.common import FEAResult
+
+    monkeypatch.delenv(lr.ENV_RUNTIME, raising=False)
+    if env:
+        monkeypatch.setenv(lr.ENV_RUNTIME, env)
+    monkeypatch.setattr(lr, "missing_server_modules", lambda: [])
+    streamed, rendered = [], []
+    monkeypatch.setattr(show_streaming, "show_streaming", lambda *a, **kw: streamed.append(kw))
+    monkeypatch.setattr(RendererManager, "render", lambda self, obj, params, **kw: rendered.append(kw))
+
+    class _Result:
+        name = "r"
+
+    FEAResult.show(_Result(), runtime=runtime)
+    assert bool(streamed) is streams
+    assert rendered == ([] if streams else [{"force_embed_glb": True}])
+
+
 def test_a_result_without_the_server_stack_is_shown_inlined(monkeypatch):
     """``FEAResult.show()`` with only the static page available: one GLB, not the streamed bake."""
     from ada.fem.results import show_streaming
@@ -224,3 +255,186 @@ def test_what_a_click_shows_travels_in_the_glb(recorded):
     meta = {k: v for o in objects for k, v in (o.get("object_metadata") or {}).items()}
     assert meta["bm1"]["type"] == "Beam"
     assert "IPE300" in json.dumps(meta["bm1"])
+
+
+# ── no file:// page ───────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def opened(monkeypatch, no_env):
+    """The URLs show() hands the browser. A ``file://`` page (``RendererReact.show``) has Origin
+    "null", which the local server refuses; only the deprecated websocket viewer opens one."""
+    urls: list[str] = []
+    monkeypatch.setattr("webbrowser.open", urls.append)
+
+    def file_page(self, *a, **kw):
+        raise AssertionError("show() opened a file:// page")
+
+    monkeypatch.setattr(RendererReact, "show", file_page)
+    return urls
+
+
+class _ViewerWithoutTab(lr.LocalViewer):
+    def put(self, key, data, scope=lr.SCOPE):
+        return key
+
+    def open_in_tab(self, file_key, scope=lr.SCOPE, replace=True):
+        return False
+
+
+def test_show_opens_the_local_viewer_over_http(opened, monkeypatch):
+    monkeypatch.setattr(lr, "connect", lambda port=None, **kw: _ViewerWithoutTab(38600, "t0k"))
+    _manager().render(_box(), RenderParams())
+    (url,) = opened
+    assert url.startswith("http://127.0.0.1:38600/?") and url.endswith("&ada_token=t0k")
+
+
+def test_a_results_show_opens_the_local_viewer_over_http(opened, monkeypatch, tmp_path):
+    from ada.fem.results import show_streaming
+
+    bake = tmp_path / "bake"
+    bake.mkdir()
+    monkeypatch.setattr(show_streaming, "bake_for_show", lambda result, derived=None: (bake, "b1"))
+    monkeypatch.setattr(lr, "connect", lambda port=None, **kw: _ViewerWithoutTab(38600, "t0k"))
+    monkeypatch.setattr(lr, "upload_fea_bake", lambda viewer, bake_dir, name, bake_id: "r.feashow")
+
+    class _Result:
+        name = "r"
+        executed = True
+
+    show_streaming.show_streaming(_Result())
+    (url,) = opened
+    assert url.startswith("http://127.0.0.1:38600/?") and "file=r.feashow" in url
+
+
+def test_the_fallback_page_is_served_over_http_too(opened, monkeypatch):
+    def unreachable(*a, **kw):
+        raise lr.LocalViewerError("no")
+
+    monkeypatch.setattr(lr, "show_glb", unreachable)
+    served = _manager().render(_box(), RenderParams(serve_web_port=0))
+    server, thread = served
+    try:
+        (url,) = opened
+        assert url == f"http://localhost:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        thread.join(10)
+
+
+# ── kept for code written for the removed websocket viewer ────────────────
+
+
+def test_start_server_makes_sure_the_local_viewer_runs(monkeypatch):
+    connected = []
+    monkeypatch.setattr(lr, "connect", lambda port=None, **kw: connected.append(port))
+    _manager().start_server()
+    assert connected == [None]
+
+
+@pytest.fixture
+def shown(monkeypatch):
+    calls = []
+
+    def fake_show_glb(glb, name, *, replace=True, render_backend=None, **kw):
+        calls.append({"glb": glb, "name": name, "replace": replace})
+        return f"{name}.glb"
+
+    monkeypatch.setattr(lr, "show_glb", fake_show_glb)
+    return calls
+
+
+def test_a_glb_file_is_opened_in_the_local_viewer(shown, tmp_path):
+    import gzip
+
+    plain, packed = tmp_path / "a.glb", tmp_path / "b.glb"
+    plain.write_bytes(b"glTF-plain")
+    packed.write_bytes(gzip.compress(b"glTF-packed"))
+    m = _manager()
+    assert m.send_glb_file_to_viewer("a", plain) == "a.glb"
+    m.send_glb_file_to_viewer("b", str(packed))
+    assert shown == [
+        {"glb": b"glTF-plain", "name": "a", "replace": True},
+        {"glb": b"glTF-packed", "name": "b", "replace": True},
+    ]
+
+
+def test_a_glb_file_can_be_added_to_what_is_shown(shown, tmp_path):
+    from ada.comms.fb_wrap_model_gen import SceneDC, SceneOperationsDC
+
+    glb = tmp_path / "a.glb"
+    glb.write_bytes(b"glTF")
+    _manager().send_glb_file_to_viewer("a", glb, params=RenderParams(scene=SceneDC(operation=SceneOperationsDC.ADD)))
+    assert shown[0]["replace"] is False
+
+
+def test_a_target_id_is_ignored_with_a_deprecation_warning(shown, tmp_path):
+    glb = tmp_path / "a.glb"
+    glb.write_bytes(b"glTF")
+    with pytest.warns(DeprecationWarning, match="target_id"):
+        _manager().send_glb_file_to_viewer("a", glb, target_id=7)
+    assert len(shown) == 1
+
+
+WS_ARGS = {
+    "host": "localhost",
+    "ws_port": 8765,
+    "port": 8765,
+    "server_exe": None,
+    "server_args": None,
+    "run_ws_in_thread": True,
+    "unique_viewer_id": 1,
+    "unique_id": 1,
+    "liveness_timeout": 10,
+    "ping_timeout": 10,
+    "force_ws": True,
+    "add_ifc_backend": True,
+}
+
+
+@pytest.fixture
+def rendering(monkeypatch):
+    rendered = []
+    monkeypatch.setattr(RendererManager, "render", lambda self, obj, params, **kw: rendered.append(obj))
+    return rendered
+
+
+def _shows():
+    from ada.fem import FEM
+    from ada.fem.results.common import FEAResult
+
+    class _Result:
+        name = "r"
+
+    return {
+        "Part.show": lambda **kw: _box().show(**kw),
+        "FEM.show": lambda **kw: FEM.show(object(), **kw),
+        "FEAResult.show": lambda **kw: FEAResult.show(_Result(), stream=False, **kw),
+    }
+
+
+@pytest.mark.parametrize("which", ["Part.show", "FEM.show", "FEAResult.show"])
+def test_the_websocket_viewers_arguments_are_ignored_with_one_warning(which, rendering, no_env):
+    show = _shows()[which]
+    with pytest.warns(DeprecationWarning) as record:
+        show(**WS_ARGS)
+    (w,) = [r for r in record if issubclass(r.category, DeprecationWarning) and "websocket" in str(r.message)]
+    for name in WS_ARGS:
+        assert name in str(w.message)
+    assert len(rendering) == 1
+
+
+@pytest.mark.parametrize("which", ["Part.show", "FEM.show", "FEAResult.show"])
+def test_any_other_keyword_is_still_a_type_error(which, rendering, no_env):
+    with pytest.raises(TypeError, match="not_an_argument"):
+        _shows()[which](not_an_argument=1)
+    with pytest.raises(TypeError, match="not_an_argument"):
+        _shows()[which](host="localhost", not_an_argument=1)
+    assert rendering == []
+
+
+def test_the_renderer_manager_accepts_them_too(no_env):
+    with pytest.warns(DeprecationWarning, match="ws_port"):
+        RendererManager(host="localhost", ws_port=8765)
+    with pytest.raises(TypeError):
+        RendererManager(nope=1)

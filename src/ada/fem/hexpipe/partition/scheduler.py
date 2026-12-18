@@ -293,7 +293,9 @@ def partition(
         cs = st.get("cuts") or []
         for c in cs[ncut[0] :]:
             s = c.get("plate")
-            if s in twin and c.get(ALGORITHM_FIELD) != ALGORITHMS["mirror"]:
+            # (a planned cap cut is one of several rectangles that divide a cell only together: the twin
+            # plans its own)
+            if s in twin and c.get(ALGORITHM_FIELD) not in (ALGORITHMS["mirror"], ALGORITHMS["cap_plan"]):
                 o, ax, cc = twin[s]
                 pending.setdefault(o, []).append(mirror_cut(c, ax, cc, o))
         ncut[0] = len(cs)
@@ -507,6 +509,7 @@ def _merge_stats(st: dict, results: dict, phase: str) -> None:
             for key, fields in (
                 ("refine", ("asked", "cuts", "already", "no_cell", "refused", "small")),
                 ("mirror", ("asked", "cuts", "already", "no_cell", "refused")),
+                ("cap_plan", ("cells", "cuts", "pieces", "edges", "curved", "mismatch", "refused")),
             ):
                 if w.get(key):
                     acc = st.setdefault(key, {f: 0 for f in fields})

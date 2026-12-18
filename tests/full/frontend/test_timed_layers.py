@@ -227,11 +227,11 @@ async def _orbit(page: Page, dx: int) -> None:
 
 
 @pytest.mark.parametrize("backend", WAYS)
-async def test_a_models_node_animation_plays_and_scrubs_on_the_playback_clock(ws_server, backend):
+async def test_a_models_node_animation_plays_and_scrubs_on_the_playback_clock(local_viewer, backend):
     """A GLB whose node moves over time is a track of the playback clock as soon as it is loaded: the
     transport appears, scrubbing shows the moment, and playing moves the part."""
     async with async_playwright() as playwright:
-        browser, page, state = await _open_viewer(playwright, ws_server, backend, SCRIPTED_SCENE)
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend, SCRIPTED_SCENE)
         try:
             transport = page.locator("[data-playback-transport]")
             assert await transport.count() == 0, "a transport with nothing to play"
@@ -357,12 +357,12 @@ ADD_LAYERS = f"""() => {{
 
 
 @pytest.mark.parametrize("backend", WAYS)
-async def test_layers_change_over_time_on_whichever_viewport_is_on_screen(ws_server, backend):
+async def test_layers_change_over_time_on_whichever_viewport_is_on_screen(local_viewer, backend):
     """An image on the ground, a line and points, replaced by a track of the playback clock as its time
     changes; the Layers panel switches them; a double-click sets what the camera orbits about; and all
     of it goes when the plugin's overlays are released."""
     async with async_playwright() as playwright:
-        browser, page, state = await _open_viewer(playwright, ws_server, backend, SCRIPTED_SCENE)
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend, SCRIPTED_SCENE)
         try:
             await _load_model(page, _animated_glb(), "sliding.glb")
             await _until(page, lambda: _block_on_screen(page), "the model to be drawn")
@@ -536,11 +536,11 @@ async def test_layers_change_over_time_on_whichever_viewport_is_on_screen(ws_ser
 
 
 @pytest.mark.parametrize("backend", WAYS)
-async def test_a_draco_compressed_model_loads_from_the_bundle_alone(ws_server, backend):
+async def test_a_draco_compressed_model_loads_from_the_bundle_alone(local_viewer, backend):
     """A GLB whose mesh is Draco-compressed is decoded by what the viewer's bundle carries (three.js'
     decoder, or the renderer's own reader): the page asks no other host for anything."""
     async with async_playwright() as playwright:
-        browser, page, _ = await _open_viewer(playwright, ws_server, backend, SCRIPTED_SCENE)
+        browser, page, _ = await _open_viewer(playwright, local_viewer, backend, SCRIPTED_SCENE)
         try:
             elsewhere: list[str] = []
             page.on(
@@ -598,11 +598,11 @@ async def _marker_at(page: Page, x: float, y: float) -> tuple[float, float]:
 
 
 @pytest.mark.parametrize("backend", WAYS)
-async def test_an_image_in_the_world_has_its_first_row_at_its_origin_and_each_pixels_own_alpha(ws_server, backend):
+async def test_an_image_in_the_world_has_its_first_row_at_its_origin_and_each_pixels_own_alpha(local_viewer, backend):
     """A large image on the ground: its rows and columns lie where the rectangle says, a clear pixel
     shows what is under it, a half-clear one is blended, and new pixels replace the old in place."""
     async with async_playwright() as playwright:
-        browser, page, state = await _open_viewer(playwright, ws_server, backend, SCRIPTED_SCENE)
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend, SCRIPTED_SCENE)
         try:
             await _load_model(page, _animated_glb(), "sliding.glb")
             await _until(page, lambda: _block_on_screen(page), "the model to be drawn")
@@ -656,11 +656,11 @@ async def test_an_image_in_the_world_has_its_first_row_at_its_origin_and_each_pi
 
 
 @pytest.mark.parametrize("backend", WAYS)
-async def test_layers_added_to_an_empty_viewport_are_drawn_after_the_first_model_loads(ws_server, backend):
+async def test_layers_added_to_an_empty_viewport_are_drawn_after_the_first_model_loads(local_viewer, backend):
     """A run is opened in an empty viewer: its layers are added first and its model loaded after. The
     layers are then drawn with the model, and keep following the clock."""
     async with async_playwright() as playwright:
-        browser, page, state = await _open_viewer(playwright, ws_server, backend, SCRIPTED_SCENE)
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend, SCRIPTED_SCENE)
         complaints: list[str] = []
         page.on("console", lambda m: complaints.append(m.text) if m.type in ("warning", "error") else None)
         try:

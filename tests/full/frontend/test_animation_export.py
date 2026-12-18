@@ -100,13 +100,11 @@ async def _export(page: Page) -> bytes:
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_a_camera_animation_exports_through_the_camera_on_either_viewport(ws_server, backend, tmp_path):
+async def test_a_camera_animation_exports_through_the_camera_on_either_viewport(local_viewer, backend, tmp_path):
     async with async_playwright() as playwright:
-        browser, page, state = await _open_viewer(playwright, ws_server, backend, SEED)
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend, SEED)
         try:
-            await asyncio.to_thread(
-                lambda: _model().show(ws_port=ws_server.port, unique_viewer_id=1, liveness_timeout=10)
-            )
+            await asyncio.to_thread(lambda: _model().show())
             await _until(page, lambda: _model_on_screen(page), "the model to be drawn")
             await _assert_drawing_with(page, backend, state)
 
@@ -134,15 +132,15 @@ def _coloured(px) -> bool:  # a result colour map: clearly not grey
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_an_fea_result_exports_on_either_viewport(ws_server, backend, fem_files, tmp_path):
+async def test_an_fea_result_exports_on_either_viewport(local_viewer, backend, fem_files, tmp_path):
     """A mode shape exports one cycle of its deformation sweep from the Simulation panel: painted
     with its colour map in every frame, and moving."""
     result_file = fem_files / "cantilever/calculix/eigen_shell_cantilever_calculix.frd"
     async with async_playwright() as playwright:
-        browser, page, state = await _open_viewer(playwright, ws_server, backend, SEED)
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend, SEED)
         try:
             result = ada.from_fem_res(result_file)
-            await asyncio.to_thread(lambda: result.show(port=ws_server.port, unique_id=1, ping_timeout=10))
+            await asyncio.to_thread(lambda: result.show())
 
             async def coloured():
                 return _share(await _pixels(page), _coloured) > 0.005

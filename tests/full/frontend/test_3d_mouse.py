@@ -39,13 +39,11 @@ SETTINGS = {"state": {"enabled": True, "chosen": True}, "version": 0}
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_a_3d_mouse_turns_the_view_of_whichever_viewport_is_on_screen(ws_server, backend):
+async def test_a_3d_mouse_turns_the_view_of_whichever_viewport_is_on_screen(local_viewer, backend):
     async with async_playwright() as playwright:
-        browser, page, _ = await _open_viewer(playwright, ws_server, backend, PAD % json.dumps(SETTINGS))
+        browser, page, _ = await _open_viewer(playwright, local_viewer, backend, PAD % json.dumps(SETTINGS))
         try:
-            await asyncio.to_thread(
-                lambda: _model().show(ws_port=ws_server.port, unique_viewer_id=1, liveness_timeout=10)
-            )
+            await asyncio.to_thread(lambda: _model().show())
             await _until(page, lambda: _model_on_screen(page), "the model to be drawn")
             await page.wait_for_timeout(800)
             still = await _view(page)

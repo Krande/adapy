@@ -192,6 +192,7 @@ class BackendGeom(Root):
         auto_embed_glb_in_notebook=True,
         always_use_external_viewer=False,
         runtime: str | None = None,
+        **deprecated_kwargs,
     ):
         """
         Show the model in the viewer (``renderer="react"``) or in trimesh's window.
@@ -212,10 +213,18 @@ class BackendGeom(Root):
         :param always_use_external_viewer: Whether to always use an external viewer for rendering.
         :param runtime: ``"local"`` (the local viewer, the default), ``"static"`` (the viewer page with
             the model inlined, served from this process). None reads ``$ADA_VIEWER_RUNTIME``.
+        :param deprecated_kwargs: ``host``, ``ws_port``, ``server_exe``, ``server_args``, ``run_ws_in_thread``,
+            ``unique_viewer_id``, ``liveness_timeout``, ``force_ws`` and ``add_ifc_backend`` belonged to the
+            removed websocket viewer: accepted, ignored, with a DeprecationWarning.
         """
         from ada.comms.fb_wrap_model_gen import SceneDC, SceneOperationsDC
-        from ada.visit.renderer_manager import RendererManager, RenderParams
+        from ada.visit.renderer_manager import (
+            RendererManager,
+            RenderParams,
+            ignore_removed_websocket_arguments,
+        )
 
+        ignore_removed_websocket_arguments("show", deprecated_kwargs)
         renderer_manager = RendererManager(renderer=renderer, embed_glb=embed_glb, runtime=runtime)
 
         if params_override is None:

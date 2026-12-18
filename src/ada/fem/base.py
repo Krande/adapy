@@ -417,10 +417,18 @@ class FEM:
         params_override: RenderParams = None,
         solid_beams=True,
         runtime: str | None = None,
+        **deprecated_kwargs,
     ) -> None:
-        """Show the mesh in the viewer; ``runtime`` as for ``Part.show()`` (default the local viewer)."""
+        """Show the mesh in the viewer; ``runtime`` as for ``Part.show()`` (default the local viewer).
+        The websocket viewer's arguments (``host``, ``port``, ``unique_id``, ``ping_timeout``, ...) are
+        accepted and ignored, with a DeprecationWarning."""
         from ada.visit.render_params import FEARenderParams, RenderParams
-        from ada.visit.renderer_manager import RendererManager
+        from ada.visit.renderer_manager import (
+            RendererManager,
+            ignore_removed_websocket_arguments,
+        )
+
+        ignore_removed_websocket_arguments("show", deprecated_kwargs)
 
         renderer_manager = RendererManager(renderer=renderer, runtime=runtime)
 

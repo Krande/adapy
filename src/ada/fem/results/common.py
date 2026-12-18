@@ -1057,8 +1057,12 @@ class FEAResult:
         render_backend: RenderBackend | None = None,
         derived: "Iterable[str] | dict[str, dict] | None" = None,
         runtime: str | None = None,
+        **deprecated_kwargs,
     ):
         """Show the result in the viewer.
+
+        The websocket viewer's arguments (``host``, ``port``, ``unique_id``, ``ping_timeout``, ...) are
+        accepted and ignored, with a DeprecationWarning.
 
         ``derived``: quantities worked out from the role fields to show beside the file's own fields, one step
         per load case, e.g. ``["von_mises"]`` (``ada.fem.results.derived.DERIVED``), or with options as in
@@ -1080,8 +1084,13 @@ class FEAResult:
         default, the local viewer), ``"static"`` (the page with the result inlined, not streamed); None reads
         ``$ADA_VIEWER_RUNTIME``.
         """
-        from ada.visit.renderer_manager import RendererManager, resolve_renderer
+        from ada.visit.renderer_manager import (
+            RendererManager,
+            ignore_removed_websocket_arguments,
+            resolve_renderer,
+        )
 
+        ignore_removed_websocket_arguments("show", deprecated_kwargs)
         renderer = resolve_renderer(renderer)
         if stream is None:
             from ada.visit.utils import in_notebook

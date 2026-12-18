@@ -7,21 +7,9 @@ import sys
 import pytest
 from playwright.sync_api import sync_playwright
 
-#: Browser tests that drove the removed websocket viewer (the ``ws_server`` / ``http_server`` fixtures,
-#: ``show(ws_port=...)``, a websocket client waiting for the page to come live). They need porting to a
-#: viewer served by the REST app before they can run again; until then they are not collected.
-collect_ignore = [
-    "_live.py",
-    "test_3d_mouse.py",
-    "test_analysis_concepts.py",
-    "test_animation_export.py",
-    "test_appearance.py",
-    "test_camera_controls.py",
-    "test_overlays_and_sets.py",
-    "test_render_backends.py",
-    "test_timed_layers.py",
-    "test_undo_and_boxes.py",
-]
+from ada.visit import local_runtime as lr
+
+from ._live import ENV_SERVER_PYTHON, isolate_home, server_python
 
 
 def _shard_durations() -> dict[str, float]:
@@ -84,3 +72,46 @@ def ensure_playwright_installed():
         except Exception as e:
             print(f"Playwright browsers are missing [{e}]. Installing them now...")
             subprocess.run(["playwright", "install"], check=True)
+
+
+@pytest.fixture
+def local_viewer(tmp_path, monkeypatch):
+    """A local viewer of this test's own: its own home, port and token, stopped afterwards."""
+    python = server_python()
+    if python is None:
+        why = f"no Python with the local viewer's stack: set ${ENV_SERVER_PYTHON}"
+        if os.environ.get("CI"):
+            pytest.fail(why)
+        pytest.skip(why)
+    isolate_home(tmp_path, monkeypatch)
+    monkeypatch.setenv(lr.ENV_RUNTIME, "local")
+    for var in ("ADA_VIEWER_CONTROL", "ADA_VIEWER_STATIC_PATH"):
+        monkeypatch.delenv(var, raising=False)
+
+    d = lr._desktop()
+    port = d.free_port()
+    monkeypatch.setenv("ADA_DESKTOP_PORT", str(port))
+    token = d.local_access_token()
+    log_path = tmp_path / "local-viewer.log"
+    with open(log_path, "wb") as log:
+        proc = subprocess.Popen(
+            [python, "-m", "ada.comms.rest"],
+            env=lr.server_environment(port, token),
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+    viewer = lr.LocalViewer(port, token)
+    try:
+        try:
+            d.wait_healthy(viewer.base, proc, timeout=180, token=token, log_hint=f"see {log_path}")
+        except d.DesktopError as e:
+            pytest.fail(f"{e}\n{log_path.read_text(errors='replace')[-4000:]}")
+        yield viewer
+    finally:
+        try:
+            viewer.stop()
+            proc.wait(timeout=30)
+        except Exception:  # noqa: BLE001 - whatever went wrong, the server must not outlive the test
+            proc.kill()
+            proc.wait(timeout=10)

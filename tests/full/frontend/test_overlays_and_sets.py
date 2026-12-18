@@ -44,14 +44,14 @@ async def _coloured(page: Page) -> int:
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_plugin_overlays_are_drawn_by_whichever_viewport_is_on_screen(ws_server, backend, fem_files):
+async def test_plugin_overlays_are_drawn_by_whichever_viewport_is_on_screen(local_viewer, backend, fem_files):
     """Lines, the outline of elements, colours painted over elements and labels pinned to them: each
     appears when a plugin asks for it and goes when it is removed."""
     result_file = fem_files / "cantilever/sesam/static/shell/STATIC_SHELL_CANTILEVER_SESAMR1.SIF"
     async with async_playwright() as playwright:
-        browser, page, state = await _open_viewer(playwright, ws_server, backend, SCRIPTED_SCENE)
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend, SCRIPTED_SCENE)
         try:
-            await _show_result(page, ws_server, result_file)
+            await _show_result(page, local_viewer, result_file)
             await _assert_drawing_with(page, backend, state)
             # (the result is painted a moment before it is registered as what overlays are drawn on)
             await _until(
@@ -143,7 +143,7 @@ def _sets(sets: dict[str, range]) -> list[dict]:
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
 async def test_fea_sets_are_listed_and_isolated_on_whichever_viewport_is_on_screen(
-    ws_server, backend, fem_files, tmp_path
+    local_viewer, backend, fem_files, tmp_path
 ):
     """The element sets of a result: the Scene tree lists them, isolating one leaves its elements on
     screen, and clearing the isolation brings the rest back."""
@@ -153,9 +153,9 @@ async def test_fea_sets_are_listed_and_isolated_on_whichever_viewport_is_on_scre
     # the first half of the elements, and the rest
     result.sesam_groups = _sets({"lowerhalf": range(1, 181), "upperhalf": range(181, 361)})
     async with async_playwright() as playwright:
-        browser, page, state = await _open_viewer(playwright, ws_server, backend)
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend)
         try:
-            await asyncio.to_thread(lambda: result.show(port=ws_server.port, unique_id=1, ping_timeout=10))
+            await asyncio.to_thread(lambda: result.show())
 
             async def painted():
                 return await _coloured(page) > 5000
@@ -193,7 +193,7 @@ async def test_fea_sets_are_listed_and_isolated_on_whichever_viewport_is_on_scre
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_fea_beam_sections_have_their_edges_drawn(ws_server, backend, fem_files):
+async def test_fea_beam_sections_have_their_edges_drawn(local_viewer, backend, fem_files):
     """Beams drawn as their sections carry the sections' edges, which "Solid edges" takes away and
     brings back."""
     if backend == "three":
@@ -201,9 +201,9 @@ async def test_fea_beam_sections_have_their_edges_drawn(ws_server, backend, fem_
     result_file = fem_files / "cantilever/sesam/static/line/STATIC_LINE_CANTILEVER_SESAMR1.SIF"
     model = (300, 280, 1030, 780)  # the view between the panels and the legend
     async with async_playwright() as playwright:
-        browser, page, state = await _open_viewer(playwright, ws_server, backend)
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend)
         try:
-            await _show_result(page, ws_server, result_file, painted_pixels=500)
+            await _show_result(page, local_viewer, result_file, painted_pixels=500)
             await _select_field(page, "sesam.element_average.b_stress")
             await page.get_by_label("Beams as solid").check()
             edges = page.get_by_label("Solid edges")

@@ -133,5 +133,5 @@ if __name__ == "__main__":
     tmp_dir.mkdir(exist_ok=True)
 
     generate_deserialization_code(
-        "schemas/commands.fbs", tmp_dir / "fb_deserializer.py", "ada.comms.wsock", "fb_model_gen"
+        "schemas/commands.fbs", tmp_dir / "fb_deserializer.py", "ada.comms.fb.commands", "fb_model_gen"
     )
