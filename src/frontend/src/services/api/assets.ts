@@ -162,11 +162,24 @@ export const assetsApi = {
     // runOnWorker: the user (or the policy's fallback) chose the worker over the browser build.
     opts?: { runOnWorker?: boolean },
   ): Promise<WireBuildAssetResponse> {
-    const r = await authedFetch(`${base(scope)}/build`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...runOnWorkerHeaders(opts?.runOnWorker) },
-      body: JSON.stringify(body),
-    });
+    const send = () =>
+      authedFetch(`${base(scope)}/build`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...runOnWorkerHeaders(opts?.runOnWorker) },
+        body: JSON.stringify(body),
+      });
+    // A request that got no answer at all ("Failed to fetch": the connection was reset, most often a
+    // keep-alive connection the server closed as the browser reused it) is sent once more. The browser
+    // retries a GET that meets a closed connection itself, but not a POST. Such a request never reached
+    // the server, so the retry is the only ask. Should the first have got there after all, the build is
+    // queued twice for the same key: wasted work, not a wrong answer (the second finds the first's output).
+    let r: Response;
+    try {
+      r = await send();
+    } catch (e) {
+      if (!(e instanceof TypeError)) throw e;
+      r = await send();
+    }
     return jsonOrThrow<WireBuildAssetResponse>(r, `buildAssetNode(${body.collection}/${body.node})`);
   },
 
