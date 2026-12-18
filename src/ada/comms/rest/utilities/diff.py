@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ada.comms.rest.utility import utility
+from ada.config import logger
 from ada.core.file_system import new_temp_path
 
 # Diff colours (hex). Common semantics: green add, red remove, orange modify.
@@ -571,7 +572,10 @@ def diff(
                 compare_ref,
                 summary,
             )
-        except Exception:  # noqa: BLE001 - any native failure degrades to pure-Python
+        except Exception as exc:  # noqa: BLE001 - any native failure degrades to pure-Python
+            # A current adacpp raises with the reason for a GLB it cannot read; an older build returns an
+            # empty result instead (handled in _diff_native). Either way the Python diff runs, but say why.
+            logger.warning("native glb_diff failed (%s); falling back to the Python diff", exc)
             res = None
         if res is not None:
             on_progress("done", 1.0)

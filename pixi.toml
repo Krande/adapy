@@ -804,7 +804,14 @@ build-desktop = { cmd = "cargo build --release --locked --manifest-path src/desk
 
 [feature.test-pyodide.tasks]
 install-pyodide = { cmd = "npm install", cwd = "scripts/testing/pyodide-test", outputs = ["scripts/testing/pyodide-test/node_modules"] }
-test-pyodide-cad = { cmd = "node test_pyodide_cad.js", cwd = "scripts/testing/pyodide-test", depends-on = ["install-pyodide"] }
+# Checks that need only real Pyodide and the adapy wheel ($ADAPY_WHEEL, or one built with
+# scripts/packaging/build_pyodide_adapy_wheel.py): the worker's install heartbeat, the FEM/SAT import chains,
+# and the SIN reader and streamed SIN -> GLB / FEA bake entrypoints on the committed cantilever deck.
+test-pyodide-heartbeat = { cmd = "node test_pyodide_heartbeat.js", cwd = "scripts/testing/pyodide-test", depends-on = ["install-pyodide"] }
+test-pyodide-fem = { cmd = "node test_pyodide_fem.js", cwd = "scripts/testing/pyodide-test", depends-on = ["install-pyodide"] }
+test-pyodide-sin = { cmd = "node test_pyodide_sin.js", cwd = "scripts/testing/pyodide-test", depends-on = ["install-pyodide"] }
+test-pyodide-sin-stream-glb = { cmd = "node test_pyodide_sin_stream_glb.js", cwd = "scripts/testing/pyodide-test", depends-on = ["install-pyodide"] }
+test-pyodide-sin-stream-bake = { cmd = "node test_pyodide_sin_stream_bake.js", cwd = "scripts/testing/pyodide-test", depends-on = ["install-pyodide"] }
 # Genie curved shell -> GLB through the browser's conversion entry under node-Pyodide; writes the GLB
 # to the path given. tests/core/cadit/test_genie_curved_shell_glb.py compares it with the worker's
 # (ADA_WASM_GENIE_GLB). Wheels from $ADACPP_WHEEL / $ADAPY_WHEEL; see the script.

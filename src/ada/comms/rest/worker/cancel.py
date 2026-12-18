@@ -34,6 +34,14 @@ async def is_cancelled(queue: Any, db_pool: Any, job_id: str) -> bool:
                 return True
         except Exception:  # noqa: BLE001 - see the module docstring
             logger.debug("worker: audit cancel check failed for %s", job_id, exc_info=True)
+    local = getattr(queue, "is_job_cancelled", None)
+    if local is not None:
+        # A queue-less server's own job (``local_jobs._LocalJobQueue``): its cancel is an event on the job.
+        try:
+            if local(job_id):
+                return True
+        except Exception:  # noqa: BLE001 - see the module docstring
+            logger.debug("worker: local cancel check failed for %s", job_id, exc_info=True)
     if queue is not None and getattr(queue, "enabled", False):
         try:
             job = await queue.get(job_id)

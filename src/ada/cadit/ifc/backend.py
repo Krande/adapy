@@ -334,7 +334,7 @@ def ifcopenshell_ifc_to_glb_bytes(src: str, stats: dict | None = None) -> bytes:
     left out, counted and logged at WARNING. ``stats``, when given, is filled with
     ``{"solids", "total", "skipped", "empty", "skipped_names"}``: products drawn, products met,
     products left out by an error, products with no triangles (curves / axes), and the names of
-    the first skipped ones."""
+    the first skipped ones. Raises ``RuntimeError`` when the world-coordinates setting is refused."""
     import ifcopenshell
     import ifcopenshell.geom
     import numpy as np
@@ -344,10 +344,18 @@ def ifcopenshell_ifc_to_glb_bytes(src: str, stats: dict | None = None) -> bytes:
 
     ifc = open_ifc_file(src)
     settings = ifcopenshell.geom.settings()
-    try:
-        settings.set("use-world-coords", True)
-    except Exception:
-        pass
+    # Without world coordinates every product is meshed in its local frame and they pile up at the origin.
+    for setting_name in ("use-world-coords", "USE_WORLD_COORDS"):
+        try:
+            settings.set(setting_name, True)
+            break
+        except Exception:  # noqa: BLE001 - this ifcopenshell names it differently: try the next name
+            continue
+    else:
+        raise RuntimeError(
+            "The installed ifcopenshell does not accept the 'use-world-coords' geometry setting, so products "
+            "would be meshed in local coordinates and stacked at the origin"
+        )
     iterator = ifcopenshell.geom.iterator(settings, ifc)
     scene = trimesh.Scene()
     n = 0

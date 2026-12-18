@@ -141,7 +141,7 @@ Grants, writes, uploads and presigned downloads leave audit rows with `user_sub 
 | `ADA_VIEWER_WORKER_GRANT_READ_PREFIXES` | `{}` | JSON, provider id -> extra read prefixes |
 | `ADA_VIEWER_NATS_PUBLIC_URL` | (unset) | the NATS URL remote workers are told to use (`wss://...`) |
 | `ADA_VIEWER_WORKER_MIN_ADA_PY` | (unset) | the oldest ada-py a remote worker should run |
-| `ADA_VIEWER_WORKER_BOOTSTRAP_EXTRA` | `{}` | JSON object, capability -> the deployment's own settings for it; served as is (or the `worker_bootstrap_extra` app setting) |
+| `ADA_VIEWER_WORKER_BOOTSTRAP_EXTRA` | `{}` | JSON object, capability -> the deployment's own settings for it; served as is (or the `worker_bootstrap_extra` app setting). **Public**: `GET /api/workers/bootstrap` needs no sign-in, so put no secret here; a key named `token`, `password`, `secret` or `key` (as a word, at any depth) is dropped from the response, with a warning in the API log |
 
 The responder needs the queue: with a secret and no `ADA_VIEWER_NATS_URL` it logs that it is not
 answering. The API's own NATS principal needs to subscribe `ada.viewer.grants.*.*` and create and

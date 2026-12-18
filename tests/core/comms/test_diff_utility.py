@@ -183,3 +183,28 @@ def test_resolve_ref_glb_missing_arbitrary_key_errors_clearly():
     st = _MockStorage({"debug/present.glb": _scene()})
     with pytest.raises(ValueError, match="compare file not found"):
         diffmod.resolve_ref_glb(st, "debug/missing.glb")
+
+
+def test_a_native_glb_diff_that_raises_falls_back_to_python_and_logs_why(tmp_path, monkeypatch):
+    scene_glb = _scene()
+    sp = tmp_path / "scene.glb"
+    sp.write_bytes(scene_glb)
+    storage = _FakeStorage(scene_glb)
+
+    def broken(*a, **k):
+        raise RuntimeError("glb_diff: bad magic in scene.glb")
+
+    monkeypatch.setattr(diffmod, "_native_glb_diff", lambda: broken)
+    warnings = []
+    monkeypatch.setattr(diffmod.logger, "warning", lambda msg, *a: warnings.append(msg % a))
+
+    payload = diffmod.diff(
+        str(sp),
+        storage=storage,
+        scope=None,
+        on_progress=lambda *_: None,
+        compare_ref="main",
+        diff_type="byName",
+    )
+    assert payload["ops"][0]["op"] == "color_elements"  # the Python diff ran
+    assert any("bad magic" in w for w in warnings)

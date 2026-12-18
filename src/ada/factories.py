@@ -9,7 +9,6 @@ attached to the returned assembly, so a downstream conversion (e.g.
 
 from __future__ import annotations
 
-import contextlib
 import os
 import pathlib
 from typing import TYPE_CHECKING, Literal
@@ -604,99 +603,3 @@ def from_dexpi(
     if cad_config is not None:
         assembly.cad_config = cad_config
     return assembly
-
-
-@contextlib.contextmanager
-def _dexpi_build_warnings():
-    """Collect the warnings the procedural compiler drops systems with.
-
-    ``_wire_systems`` and ``run_design(skip_failed=True)`` both report a lost run with nothing but
-    ``logger.warning``, which is right for a compiler and useless to someone who asked for their
-    P&ID. adapy's logger does not propagate to the root, so this attaches to it directly rather
-    than going through ``logging.capture``.
-    """
-    import logging
-
-    records: list[logging.LogRecord] = []
-
-    class _Collector(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:
-            records.append(record)
-
-    ada_logger = logging.getLogger("ada")
-    handler = _Collector(level=logging.WARNING)
-    previous = ada_logger.level
-    ada_logger.addHandler(handler)
-    if previous > logging.WARNING or previous == logging.NOTSET:
-        ada_logger.setLevel(logging.WARNING)
-    try:
-        yield records
-    finally:
-        ada_logger.removeHandler(handler)
-        ada_logger.setLevel(previous)
-
-
-def _collect_build_issues(assembly: Assembly, doc: dict, records, report) -> None:
-    """Record every system that asked for geometry and did not get it.
-
-    Presence of geometry is the check, not the log line: a run is in the model or it is not, and
-    that survives any rewording of the compiler's warnings. The captured warnings only supply the
-    *reason*, and a system with no matching warning still gets an entry.
-    """
-    routed: set[str] = set()
-    for part in assembly.get_all_parts_in_assembly(include_self=True):
-        if part.name != "Systems":
-            continue
-        for obj in part.get_all_physical_objects():
-            routed.add(str(obj.name).rsplit("_route", 1)[0])
-
-    reasons: dict[str, str] = {}
-    for record in records:
-        message = str(record.msg)
-        if "skipping system" not in message and "skipping geometry for system" not in message:
-            continue
-        args = record.args if isinstance(record.args, tuple) else (record.args,)
-        if not args:
-            continue
-        reasons.setdefault(str(args[0]), str(args[-1]) if len(args) > 1 else "no route found")
-
-    for spec in doc.get("systems") or []:
-        system_name = spec.get("NAME")
-        if system_name in routed:
-            continue
-        stage = "wiring" if system_name in reasons and "unknown" in reasons[system_name] else "routing"
-        report.add("system", system_name, stage, reasons.get(system_name, "no routed geometry was produced"))
-
-
-def _dexpi_schematic_assembly(name: str, doc: dict, catalog: dict) -> Assembly:
-    """The schematic-only assembly: placed equipment with their ports, and unrouted systems.
-
-    No structure, no grid, no routing -- the model a write-back path needs, and the fastest way to
-    look at what a P&ID resolved to before committing to a 3D build.
-    """
-    from ada.api.spatial.equipment import Equipment
-    from ada.topo_model.compile import (
-        _equipment_to_object,
-        _wire_systems,
-        equipment_space_offset,
-    )
-    from ada.topology.entities import TopoEquipment, TopoSpace
-
-    spaces = {row["NAME"]: TopoSpace(**_strip_none(row)) for row in doc.get("spaces") or []}
-    objects = []
-    for row in doc.get("equipments") or []:
-        entity = TopoEquipment(**_strip_none(row))
-        offset = equipment_space_offset(entity, spaces.get(entity.SPACE_NAME))
-        objects.append(_equipment_to_object(entity, catalog.get, offset))
-
-    a = Assembly(name=name) / (Part("Equipment") / objects)
-    equipment_map = {obj.name: obj for obj in objects if isinstance(obj, Equipment)}
-    a.systems.extend(_wire_systems(doc.get("systems") or [], equipment_map))
-    return a
-
-
-def _strip_none(row: dict) -> dict:
-    """Drop explicit nulls before ``Topo*(**row)`` -- a field typed ``float`` with a ``None``
-    default accepts the default but rejects ``None`` as an argument (mirrors
-    ``ada.topo_model.builder._strip_none``)."""
-    return {k: v for k, v in row.items() if v is not None}

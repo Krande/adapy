@@ -91,11 +91,11 @@ def test_ui_default_is_json_encoded(tmp_path):
     assert 'window.ADA_UI_DEFAULT = "we\\"ird";' in body
 
 
-def test_pyodide_index_url_is_emitted_only_when_set(monkeypatch, tmp_path):
-    monkeypatch.delenv("ADA_VIEWER_PYODIDE_INDEX_URL", raising=False)
+def test_pyodide_index_url_is_emitted_only_when_set(tmp_path):
     assert "PYODIDE_INDEX_URL" not in _config_js(tmp_path)
-    monkeypatch.setenv("ADA_VIEWER_PYODIDE_INDEX_URL", " /pyodide/v0.29.4/full/ ")
-    assert 'window.PYODIDE_INDEX_URL = "/pyodide/v0.29.4/full/";' in _config_js(tmp_path)
+    assert 'window.PYODIDE_INDEX_URL = "/pyodide/v0.29.4/full/";' in _config_js(
+        tmp_path, pyodide_index_url=" /pyodide/v0.29.4/full/ "
+    )
 
 
 def test_ui_default_reads_ada_viewer_ui_default(monkeypatch, tmp_path):
@@ -106,3 +106,12 @@ def test_ui_default_reads_ada_viewer_ui_default(monkeypatch, tmp_path):
 
     monkeypatch.delenv("ADA_VIEWER_UI_DEFAULT")
     assert load_settings().ui_default == ""
+
+
+def test_load_settings_reads_the_pyodide_index_url(monkeypatch, tmp_path):
+    monkeypatch.setenv("ADA_VIEWER_STORAGE_KIND", "local")
+    monkeypatch.setenv("ADA_VIEWER_LOCAL_PATH", str(tmp_path))
+    monkeypatch.setenv("ADA_VIEWER_PYODIDE_INDEX_URL", "  https://mirror.example/pyodide/  ")
+    assert load_settings().pyodide_index_url == "https://mirror.example/pyodide/"
+    monkeypatch.delenv("ADA_VIEWER_PYODIDE_INDEX_URL")
+    assert load_settings().pyodide_index_url == ""

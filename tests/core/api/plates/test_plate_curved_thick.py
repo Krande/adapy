@@ -396,14 +396,13 @@ def test_fused_shell_is_still_topologically_shared():
     assert use and all(v == 2 for v in use.values())
 
 
-def test_failed_thick_build_falls_back_visibly(monkeypatch):
+def test_failed_thick_build_falls_back_visibly(monkeypatch, pinned_backend):
     """When the thick shell cannot be built the plate still yields its bare face, but the loss of
     thickness is logged at WARNING and readable from ``thickness_fallback``."""
     import ada.api.plates.base_pl as base_pl
-    from ada.cad import active_backend
 
     _, pl = _thick_assembly()
-    be = active_backend()
+    be = pinned_backend
     assert pl.thickness_fallback is None
     real_build = type(be).build
 

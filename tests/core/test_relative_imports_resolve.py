@@ -24,16 +24,70 @@ def _module_exists(parts: list[str]) -> bool:
     return base.with_suffix(".py").is_file() or (base / "__init__.py").is_file()
 
 
+def _defined_names(init: pathlib.Path) -> tuple[set[str], bool]:
+    """Names a package ``__init__`` binds at module level (parsed, not imported), and whether it can
+    provide others dynamically (a module ``__getattr__`` or a star import)."""
+    names: set[str] = set()
+    dynamic = False
+
+    def visit(stmts):
+        nonlocal dynamic
+        for st in stmts:
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(st.name)
+                dynamic = dynamic or st.name == "__getattr__"
+            elif isinstance(st, (ast.Import, ast.ImportFrom)):
+                for alias in st.names:
+                    if alias.name == "*":
+                        dynamic = True
+                    else:
+                        names.add(alias.asname or alias.name.split(".")[0])
+            elif isinstance(st, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                targets = st.targets if isinstance(st, ast.Assign) else [st.target]
+                for t in targets:
+                    for n in ast.walk(t):
+                        if isinstance(n, ast.Name):
+                            names.add(n.id)
+            elif isinstance(st, ast.If):
+                visit(st.body)
+                visit(st.orelse)
+            elif isinstance(st, ast.Try):
+                visit(st.body)
+                for h in st.handlers:
+                    visit(h.body)
+                visit(st.orelse)
+                visit(st.finalbody)
+            elif isinstance(st, (ast.With, ast.For, ast.While)):
+                visit(st.body)
+
+    visit(ast.parse(init.read_text(encoding="utf-8")).body)
+    return names, dynamic
+
+
+def _name_available(target: list[str], name: str) -> bool:
+    if _module_exists(target + [name]):
+        return True
+    init = ADA_ROOT.parent.joinpath(*target) / "__init__.py"
+    if not init.is_file():
+        return False
+    names, dynamic = _defined_names(init)
+    return dynamic or name in names
+
+
 def _resolves(package: list[str], node: ast.ImportFrom) -> bool:
     up = node.level - 1
     if up > len(package):
         return False
     base = package[: len(package) - up] if up else package
     target = base + (node.module.split(".") if node.module else [])
+    names = [alias.name for alias in node.names if alias.name != "*"]
+    if node.module is None:
+        # ``from . import x``: the package always exists; what must exist is each ``x``, as a
+        # submodule or a name its ``__init__`` binds.
+        return all(_name_available(target, n) for n in names)
     if _module_exists(target):
         return True
     # ``from .pkg import name`` may name submodules rather than attributes.
-    names = [alias.name for alias in node.names if alias.name != "*"]
     return bool(names) and all(_module_exists(target + [n]) for n in names)
 
 
