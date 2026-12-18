@@ -17,11 +17,6 @@ def isotropic_mass():
     return Mass("IsotropicMass", None, 10)
 
 
-@pytest.fixture
-def anisotropic_mass():
-    return Mass("AnIsotropicMass", None, [0, 0, 10], Mass.PTYPES.ANISOTROPIC)
-
-
 @pytest.mark.parametrize("fem_format", [str(x.value) for x in FEATypes.get_solvers_only()])
 def test_beam_with_isotropic_mass(beam_model_line, isotropic_mass: Mass, fem_format, tmp_path):
     bm = beam_model_line.get_by_name("Bm")

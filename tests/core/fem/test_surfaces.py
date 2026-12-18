@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 import ada
 from ada.base.types import GeomRepr
 
@@ -37,39 +39,16 @@ def build_box_model(geom_repr: str | GeomRepr, use_hex_quad):
     return a
 
 
-def test_surface_box_solid_tet(tmp_path):
-    a = build_box_model("solid", False)
+@pytest.mark.parametrize(
+    "geom_repr, use_hex_quad, n_members",
+    [("solid", False, 8), ("solid", True, 4), ("shell", False, 24), ("shell", True, 16)],
+    ids=["solid-tet", "solid-hex", "shell-tri", "shell-quad"],
+)
+def test_surface_box(geom_repr, use_hex_quad, n_members):
+    a = build_box_model(geom_repr, use_hex_quad)
     surface = a.parts["MyBoxPart"].fem.surfaces["FrontSurface"]
-    assert len(surface.fem_set) == 8
-
-    # a.to_fem("MyFemBox_so_tet", "abaqus", overwrite=True, scratch_dir=tmp_path)
-
-
-def test_surface_box_solid_hex(tmp_path):
-    a = build_box_model("solid", True)
-    surface = a.parts["MyBoxPart"].fem.surfaces["FrontSurface"]
-
-    assert len(surface.fem_set) == 4
-
-    # a.to_fem("MyFemBox_so_hex", "abaqus", overwrite=True, scratch_dir=tmp_path)
-
-
-def test_surface_box_shell_tri(tmp_path):
-    a = build_box_model("shell", False)
-    surface = a.parts["MyBoxPart"].fem.surfaces["FrontSurface"]
-
-    assert len(surface.fem_set.members) == 24
-
-    # a.to_fem("MyFemBox_sh_tri", "abaqus", overwrite=True, scratch_dir=tmp_path)
-
-
-def test_surface_box_shell_quad(tmp_path):
-    a = build_box_model("shell", True)
-    surface = a.parts["MyBoxPart"].fem.surfaces["FrontSurface"]
-
-    assert len(surface.fem_set.members) == 16
-
-    # a.to_fem("MyFemBox_sh_quad", "abaqus", overwrite=True, scratch_dir=tmp_path)
+    members = surface.fem_set if geom_repr == "solid" else surface.fem_set.members
+    assert len(members) == n_members
 
 
 def test_surface_beam(tmp_path):
