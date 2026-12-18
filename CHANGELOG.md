@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.210.1 (2026-12-18)
+
+### Bug Fixes
+
+- Confine output folders a page names to the local bridge's work root, and refuse unsafe storage
+  keys ([#698](https://github.com/Krande/adapy/pull/698),
+  [`39bdc2d`](https://github.com/Krande/adapy/commit/39bdc2d7252c33e825781365d62ccda33c057a85))
+
+
 ## v0.210.0 (2026-12-17)
 
 ### Features
