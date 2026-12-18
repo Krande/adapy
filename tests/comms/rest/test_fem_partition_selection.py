@@ -97,7 +97,12 @@ class _BoxConcepts:
 
 def _publish(scope_dir: Path, subject: str, *, delivery: str) -> None:
     from ada.assets.keys import asset_key
-    from ada.assets.manifest import MANIFEST_FILENAME, ArtefactEntry, AssetManifest, BuildSpec
+    from ada.assets.manifest import (
+        MANIFEST_FILENAME,
+        ArtefactEntry,
+        AssetManifest,
+        BuildSpec,
+    )
 
     source_key = asset_key(COLLECTION, SUBJECT, REVISION, "boxes.txt")
     _stage(scope_dir, source_key, SOURCE)
@@ -323,8 +328,7 @@ def test_beams_and_plates_of_an_imported_file_become_solids(client_and_scope, tm
     _write(_deck_model(), src)
     key = _stage(scope_dir, f"models/deck{ext}", src.read_bytes())
     members = [
-        {"target": {"kind": "file", "source_key": key}, "element": n, "path": _path_in(src, n)}
-        for n in ("bm1", "pl1")
+        {"target": {"kind": "file", "source_key": key}, "element": n, "path": _path_in(src, n)} for n in ("bm1", "pl1")
     ]
     r = client.post(URL, json={**RUN, "group": {"name": "deck", "members": members}})
     assert r.status_code == 200, r.text
@@ -378,7 +382,9 @@ def test_a_malformed_request_is_400(client_and_scope, body, fragment):
 
 def test_a_selection_whose_element_is_not_there_fails_with_the_reason(client_and_scope, published_boxes):
     client, _ = client_and_scope
-    r = client.post(URL, json={**RUN, "collection": COLLECTION, "subject": SUBJECT, "element": "nope", "path": ["nope"]})
+    r = client.post(
+        URL, json={**RUN, "collection": COLLECTION, "subject": SUBJECT, "element": "nope", "path": ["nope"]}
+    )
     assert r.status_code == 200, r.text
     status = _wait_done(client, r.json()["job_id"])
     assert status["status"] == "error"

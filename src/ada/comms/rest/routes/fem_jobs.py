@@ -237,7 +237,12 @@ async def api_fem_partition_from_selection(
     from ada.clash.options import ClashOptions
 
     from ..selection_partition import specs_key_for
-    from .clash_check import _geometry_options_token, _reads, _resolve_group, _route_with_reader
+    from .clash_check import (
+        _geometry_options_token,
+        _reads,
+        _resolve_group,
+        _route_with_reader,
+    )
 
     body = await request.json()
     if not isinstance(body, dict):
