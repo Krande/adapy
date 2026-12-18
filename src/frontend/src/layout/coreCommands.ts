@@ -1191,6 +1191,17 @@ export function coreCommandSpecs(): CommandSpec[] {
       disabledReason: noViewport,
       run: () => openCoreDialog({kind: "object-colour"}),
     },
+    {
+      // The Scene menu's item of the same name, for the viewport's selection: its exact solid
+      // bodies partitioned on the server, the run opened in FEM > Partition.
+      id: ID.openInFeaStudio,
+      label: "Open in FEA Studio",
+      group: "Edit",
+      keywords: ["fem", "fea", "partition", "mesh", "selection", "solids", "studio"],
+      disabledReason: () =>
+        noViewport() ?? (activeViewport()?.selectionCount() ? null : "Select the objects to partition first"),
+      run: () => void import("@/utils/feaSetup/openSelectionInFeaStudio").then((m) => m.openSelectionInFeaStudio()),
+    },
     // The procedural builder (the Build mode's toolbar)
     {
       id: ID.builderNew,

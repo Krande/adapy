@@ -14,6 +14,13 @@ user's own computer needs neither a worker pool nor the browser's runtimes for t
     meshes) the bodies and publishes the run's contract files (``partition_feed.RUN_FILES``) next
     to ``job.derived_key``, which is the run's ``report.json``; ``DONE`` is written last.
 
+``fem_partition_selection``
+    The same run, its bodies taken from a SELECTION of loaded models: ``conversion_options``
+    carries a normalised ``group`` (``ada.clash.group.normalise_group``), ``geometry_provider``
+    and ``specs_key`` beside the run options. The members are assembled as a selection export
+    assembles them, each solid body written into the specs document at ``specs_key``
+    (``selection_partition``), then partitioned as above.
+
 ``fem_quality``
     The source is a run's ``mesh.vol.bin``. The job writes, at ``job.derived_key``, every element's
     scaled Jacobian, aspect ratio and inverted flag, in the mesh-vol element order the browser's
@@ -38,6 +45,8 @@ from .registry import JobContext, SyntheticFormatHandler
 
 FEM_PARTITION_KIND = "fem_partition"
 FEM_QUALITY_KIND = "fem_quality"
+#: A partition run of a selection of loaded models (``routes/fem_jobs.py``'s ``from-selection``).
+FEM_PARTITION_SELECTION_KIND = "fem_partition_selection"
 MESH_QUALITY_SCHEMA = "ada.hexpipe/mesh-quality@1"
 
 
@@ -214,6 +223,107 @@ async def _run_fem_partition(job: Job, ctx: JobContext) -> None:
     await _audit_done(ctx.db_pool, job.job_id, "done", None, ctx.started_at)
 
 
+def partition_selection(
+    group: Mapping[str, Any],
+    options: Mapping[str, Any],
+    *,
+    storage: Any,
+    put: Callable[[str, bytes], None],
+    run_prefix: str,
+    specs_key: str,
+    geometry_provider: str | None = None,
+    attributes: Any = None,
+    on_progress: Callable[[str, float], None] | None = None,
+) -> dict[str, Any]:
+    """Partition a selection: assemble the NORMALISED ``group``'s members as a selection export
+    does, write each solid body into a specs document at ``specs_key``, then :func:`run_partition`
+    it under ``run_prefix``. Returns ``run_partition``'s answer plus ``specs_key``, ``bodies`` and
+    ``warnings`` (members and objects left out)."""
+    from ..selection_export import group_selection_model
+    from ..selection_partition import solid_specs_from_model
+
+    progress = on_progress or (lambda stage, frac: None)
+    progress("read selection", 0.02)
+    built = group_selection_model(
+        dict(group), storage=storage, geometry_provider=geometry_provider, attributes=attributes, action="try again"
+    )
+    progress("solids", 0.06)
+    specs, solid_warnings = solid_specs_from_model(built.model)
+    put(specs_key, json.dumps(specs).encode("utf-8"))
+    published = run_partition(specs, options, put=put, run_prefix=run_prefix, on_progress=on_progress)
+    return {
+        **published,
+        "specs_key": specs_key,
+        "bodies": [s["name"] for s in specs["solids"]],
+        "warnings": list(built.warnings) + solid_warnings,
+    }
+
+
+async def _run_fem_partition_selection(job: Job, ctx: JobContext) -> None:
+    from ..selection_export import SelectionExportError
+    from .export_selection import _attribute_lookup
+
+    opts = dict(job.conversion_options or {})
+    group = opts.get("group")
+    specs_key = str(opts.get("specs_key") or "")
+    if not isinstance(group, dict) or not group.get("members") or not specs_key.endswith(".json"):
+        await _fail(ctx, job, "read", f"{FEM_PARTITION_SELECTION_KIND} needs 'group' and 'specs_key' in its options")
+        return
+    if posixpath.basename(job.derived_key) != "report.json":
+        await _fail(ctx, job, "build", "a partition run's derived key is its report.json")
+        return
+
+    loop = asyncio.get_running_loop()
+    # A group's provider-published members are read through the scope's grants.
+    sync_storage = _SyncStorageFacade(ctx.storage, ctx.scope, loop, ctx.db_pool)
+    attributes = _attribute_lookup(ctx)
+
+    def _progress(stage: str, frac: float) -> None:
+        try:
+            asyncio.run_coroutine_threadsafe(ctx.queue.update(job.job_id, stage=stage, progress=frac), loop)
+        except Exception:  # noqa: BLE001 -- progress must never sink the run
+            pass
+
+    try:
+        published = await loop.run_in_executor(
+            None,
+            lambda: partition_selection(
+                group,
+                opts,
+                storage=sync_storage,
+                put=lambda k, b: sync_storage.put_bytes(k, b),
+                run_prefix=posixpath.dirname(job.derived_key),
+                specs_key=specs_key,
+                geometry_provider=opts.get("geometry_provider") or None,
+                attributes=attributes,
+                on_progress=_progress,
+            ),
+        )
+    except SelectionExportError as exc:
+        # The selection's own problem (not found, no solid body): worded for the user.
+        await _fail(ctx, job, "read", str(exc))
+        return
+    except Exception as exc:  # noqa: BLE001 -- the engine's message is what the user needs
+        logger.exception("worker: %s failed for job %s", FEM_PARTITION_SELECTION_KIND, job.job_id)
+        await _fail(ctx, job, "build", f"{type(exc).__name__}: {exc}", tb_module.format_exc())
+        return
+    await ctx.queue.update(
+        job.job_id,
+        status=JOB_STATUS_DONE,
+        stage="ready",
+        progress=1.0,
+        error=None,
+        result={
+            "run_id": published.get("run_id"),
+            "files": list(published.get("files") or ()),
+            "specs_key": specs_key,
+            "bodies": published.get("bodies") or [],
+            "warnings": published.get("warnings") or [],
+        },
+    )
+    await _audit_done(ctx.db_pool, job.job_id, "done", None, ctx.started_at)
+
+
 async def _run_fem_quality(job: Job, ctx: JobContext) -> None:
     try:
         data = await ctx.storage.get_bytes(ctx.scope, job.source_key)
@@ -246,6 +356,16 @@ class FemPartitionHandler(SyntheticFormatHandler):
 
     async def run(self, job: Job, ctx: JobContext) -> None:
         await _run_fem_partition(job, ctx)
+
+
+class FemPartitionSelectionHandler(SyntheticFormatHandler):
+    """A partition run of a SELECTION: synthetic like ``export_selection_group``, the members'
+    sources are read through the storage facade, each once."""
+
+    kind = FEM_PARTITION_SELECTION_KIND
+
+    async def run(self, job: Job, ctx: JobContext) -> None:
+        await _run_fem_partition_selection(job, ctx)
 
 
 class FemQualityHandler(SyntheticFormatHandler):

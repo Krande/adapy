@@ -38,6 +38,11 @@ import {AddToGroupPromptHost, addToGroupBlocker, useAddToGroupPromptStore} from 
 import {BBoxSelectionMenuHost} from "@/components/viewer/BBoxSelectionMenu";
 import {addBoxAroundSelection} from "@/utils/bboxSelection/applyBoxSelection";
 import {useRelatedActions} from "@/hooks/useRelatedActions";
+import {
+    OPEN_IN_FEA_STUDIO_LABEL,
+    openInFeaStudioBlocker,
+    openSelectionInFeaStudio,
+} from "@/utils/feaSetup/openSelectionInFeaStudio";
 import type {RelatedAction} from "@/utils/systems/relatedActions";
 
 /** The related actions as menu items: one block, after a separator; a disabled line while reading. */
@@ -125,6 +130,7 @@ const SceneTreeMenu: React.FC<SceneMenuState & {onClose: () => void}> = ({row, r
     const what = rows.length === 1 ? "" : ` ${rows.length} rows`;
     const noGeometry = total === 0 ? "Nothing under the selection is drawn in the scene" : undefined;
     const groupBlocker = useMemo(() => addToGroupBlocker(rows), [selection]); // eslint-disable-line react-hooks/exhaustive-deps
+    const feaBlocker = useMemo(() => openInFeaStudioBlocker(rows), [selection]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const items: KebabMenuItem[] = [
         {
@@ -205,6 +211,14 @@ const SceneTreeMenu: React.FC<SceneMenuState & {onClose: () => void}> = ({row, r
             onClick: () => useAddToGroupPromptStore.getState().open({rows, x, y}),
             disabled: groupBlocker !== null,
             title: groupBlocker ?? "Put the selection in a saved group -- an existing one, or a new one",
+        },
+        {
+            key: "open-in-fea-studio",
+            label: OPEN_IN_FEA_STUDIO_LABEL,
+            onClick: () => void openSelectionInFeaStudio(rows),
+            disabled: feaBlocker !== null,
+            title: feaBlocker ?? "Partition the selection's solid bodies on the server and open the run in FEM > Partition",
+            separatorBefore: true,
         },
     ];
     // What the element is related to: its system and run, and the elements it names.
