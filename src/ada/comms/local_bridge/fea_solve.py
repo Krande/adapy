@@ -28,10 +28,18 @@ PARAMS_SCHEMA: dict = {
         "memory_gb": {"type": "integer", "minimum": 2, "maximum": 256, "default": 32},
         "hex_type": {"type": "string", "enum": ["C3D20R", "C3D20"], "default": "C3D20R"},
         "ca_solver": {"type": "string", "enum": ["MUMPS", "GCPC", "MULT_FRONT"], "default": "MUMPS"},
-        "output_dir": {"type": "string", "default": ""},
+        # A folder on this computer: confined to the bridge's work root (actions.prepare_params).
+        "output_dir": {"type": "string", "default": "", "format": "local-dir"},
     },
     "additionalProperties": False,
 }
+
+
+def _folder_name(raw: str | None) -> str:
+    """``raw`` as one safe folder name: anything but letters, digits, ``-``, ``_`` and ``.`` becomes
+    ``_``, and no name of dots only. ``fea_run`` when nothing is left."""
+    name = "".join(c if c.isalnum() or c in "-_." else "_" for c in str(raw or "")).strip(".")[:120]
+    return name or "fea_run"
 
 
 def _now_iso() -> str:
@@ -111,9 +119,11 @@ def _run_fea_solve(params: dict, ctx: ActionContext) -> dict:
                 raise ActionError(f"Could not fetch FEA object {fea_object_key!r}: {exc}") from None
 
     if out_raw:
+        # Already confined to the bridge's work root by prepare_params.
         work_root = pathlib.Path(out_raw).expanduser().resolve()
     else:
-        work_root = pathlib.Path(tempfile.gettempdir()) / "ada_fea_solve" / (result_folder or "fea_run")
+        # run_id comes from the page and the object's id from the studio: a folder name, never a path.
+        work_root = pathlib.Path(tempfile.gettempdir()) / "ada_fea_solve" / _folder_name(result_folder)
     work_root.mkdir(parents=True, exist_ok=True)
 
     ctx.check_cancelled()

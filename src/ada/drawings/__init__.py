@@ -19,7 +19,7 @@ lines), :mod:`.linework` (hidden-line removal and cuts, pluggable backends), :mo
 :mod:`.anchors` (points on objects), :mod:`.svg` (the writer), :mod:`.drawing` (the facade).
 
 The geometry comes from adapy's own CAD backend (``ada.cad.active_backend()``); nothing here
-depends on IFC tooling. ``ada.drawings.export`` keeps the older IFC-file helper.
+depends on IFC tooling.
 """
 
 from ada.drawings.annotations import (

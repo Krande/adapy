@@ -496,10 +496,11 @@ def _scoped_backend(name: str) -> CadBackend:
 
 def reset_active_backend() -> None:
     """Drop the memoized backend so the next :func:`active_backend` call
-    re-selects. For tests and for switching ``ADAPY_CAD_BACKEND`` at
+    re-selects (and the backends used to recognise bodies are rebuilt). For tests and for switching ``ADAPY_CAD_BACKEND`` at
     runtime."""
     global _ACTIVE_BACKEND
     _ACTIVE_BACKEND = None
+    _BODY_BACKENDS.clear()
 
 
 def build_solids(
@@ -618,19 +619,22 @@ def is_cad_body(obj: Any) -> bool:
     return backend_for_body(obj) is not None
 
 
+_BODY_BACKENDS: dict[str, CadBackend] = {}
+
+
 def backend_for_body(obj: Any) -> "CadBackend | None":
     """The available backend whose body type ``obj`` is (see :func:`is_cad_body`), or None."""
     from ada.cad.registry import CadBackendName, backend_available
 
     for name in (CadBackendName.OCC, CadBackendName.ADACPP):
         if not backend_available(name):
-            continue
-        try:
-            backend = select_backend(prefer=name.value)
-            if backend.is_handle(obj):
-                return backend
-        except Exception:
-            continue
+            continue  # not installed: nothing of this kind can be the body
+        backend = _BODY_BACKENDS.get(name.value)
+        if backend is None:
+            # A backend that is installed but fails to construct is a real fault: let it raise.
+            backend = _BODY_BACKENDS[name.value] = select_backend(prefer=name.value)
+        if backend.is_handle(obj):
+            return backend
     return None
 
 

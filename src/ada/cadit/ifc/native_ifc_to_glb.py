@@ -127,16 +127,26 @@ def native_ifc_to_glb(
             )
         kwargs["include_guids"] = list(include_guids)
 
-    n = adacpp.cad.stream_ifc_to_glb(str(ifc_path), str(glb_path), **kwargs)
+    # An older ada-cpp returns -1 (and writes no GLB) when the conversion fails; a newer one raises
+    # RuntimeError with its own reason. Both come out as the same adapy error, the native reason kept.
+    try:
+        n = adacpp.cad.stream_ifc_to_glb(str(ifc_path), str(glb_path), **kwargs)
+        native_reason = None
+    except RuntimeError as exc:
+        n, native_reason = -1, exc
     if n < 0:
         if include_guids:
-            # The C++ side returns -1 (and writes no GLB) when a filter matches nothing, which for a
-            # subset build is the interesting failure: the spine disagrees with the file.
-            raise RuntimeError(
+            # A filter that matches nothing is, for a subset build, the interesting failure: the spine
+            # disagrees with the file.
+            message = (
                 f"adacpp native stream_ifc_to_glb failed for {ifc_path} — none of the "
                 f"{len(include_guids)} requested GlobalId(s) matched a product with geometry"
             )
-        raise RuntimeError(f"adacpp native stream_ifc_to_glb failed for {ifc_path}")
+        else:
+            message = f"adacpp native stream_ifc_to_glb failed for {ifc_path}"
+        if native_reason is not None:
+            raise RuntimeError(f"{message} ({native_reason})") from native_reason
+        raise RuntimeError(message)
 
     logger.info(
         "adacpp-native IFC->GLB: %s products -> %s (deflection=%s, angular=%s, meshopt=%s)",

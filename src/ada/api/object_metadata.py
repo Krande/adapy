@@ -3,7 +3,7 @@
 What the viewer's Properties panel shows for a clicked beam or plate, what a connection library
 records for its members, and what FEM writers put in their sidecars. Model -> dict only, so the
 model and FEM layers can use it without importing the viewer's server package
-(``ada.comms.msg_handling.object_metadata`` registers these dicts in a scene).
+(``ada.comms.msg_handling.object_metadata`` re-exports them for older imports).
 
 The serialization pattern mirrors ``ada.fem.formats.code_aster.write.beams_sidecar``
 (profile fields walked via ``getattr(..., None)`` then float-coerced) but
@@ -14,9 +14,7 @@ Beam/plate/shape metadata also carries an optional ``mass`` (kg) and ``cog`` ([x
 see :func:`_mass_cog_fields` -- when the caller resolved them at compile time (a procedural
 model's own GLB export, :mod:`ada.visit.scene_handling.scene_from_part`). The viewer's mass
 overlay reads these two keys to total and locate the selection's mass without a server
-round-trip; a loaded IFC/FEM file's metadata (built here too, by :func:`populate_for_file_object`)
-leaves them unset -- the extra per-object cost is deliberately avoided for a path that already
-rebuilds the whole index from scratch on every file load.
+round-trip; a metadata dict built without them leaves the two keys unset.
 """
 
 from __future__ import annotations

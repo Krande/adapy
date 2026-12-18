@@ -6,11 +6,7 @@ import pytest
 
 import ada
 from ada.api.curves import CurvePoly2d
-from ada.comms.msg_handling.object_metadata import (
-    beam_metadata,
-    outline_rectangle,
-    section_to_dict,
-)
+from ada.api.object_metadata import beam_metadata, outline_rectangle, section_to_dict
 from ada.sections.categories import BaseTypes
 
 

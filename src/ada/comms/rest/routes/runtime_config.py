@@ -233,7 +233,7 @@ async def config_js(request: Request, ctx: RestContext = Depends(rest_context)) 
     # Where the in-browser Python engine loads Pyodide from, for a deployment that
     # serves it itself (an offline site, a mirror). Emitted only when set: absent,
     # the page uses a runtime staged next to its wheels, else the public CDN.
-    pyodide_index_url = os.environ.get("ADA_VIEWER_PYODIDE_INDEX_URL", "").strip()
+    pyodide_index_url = (settings.pyodide_index_url or "").strip()
     if pyodide_index_url:
         body += f"window.PYODIDE_INDEX_URL = {_json.dumps(pyodide_index_url)};\n"
 

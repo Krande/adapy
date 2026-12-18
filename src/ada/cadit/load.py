@@ -147,6 +147,12 @@ def load_source(
         model = ada.from_acis(src_path)
 
     if cache_path is not None:
+        lost = model.shapes_losing_geometry_on_pickle() if hasattr(model, "shapes_losing_geometry_on_pickle") else []
+        if lost:
+            # A cached copy would hand back empty shapes on the next load: read the source again instead.
+            logger.debug("assembly not cached (%s): %d shape(s) would lose their geometry", cache_path, len(lost))
+            cache_path = None
+    if cache_path is not None:
         try:
             model.to_pickle(cache_path)
         except Exception as exc:  # noqa: BLE001 - caching is best-effort; never fail the read

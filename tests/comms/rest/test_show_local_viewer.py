@@ -126,6 +126,28 @@ def test_an_open_tab_is_told_to_load_it(viewer, monkeypatch):
     assert opened == []
 
 
+def test_a_ticket_alone_does_not_open_the_socket(viewer):
+    """The ticketed viewer-control socket of a started viewer wants the launch token as well, and
+    refuses a page opened from a file (Origin "null") even with it."""
+    from websockets.exceptions import InvalidStatus
+    from websockets.sync.client import connect
+
+    def ticket() -> str:
+        status, raw = viewer.request("POST", "api/viewer/ws-ticket", json_body={"client": {"title": "tab"}})
+        assert status == 200, raw
+        return json.loads(raw)["ticket"]
+
+    url = f"ws://127.0.0.1:{viewer.port}/api/viewer/ws?ticket="
+    token = {"X-Ada-Local-Token": viewer.token}
+    for headers in ({}, {"Origin": viewer.base.rstrip("/")}, {**token, "Origin": "null"}):
+        with pytest.raises(InvalidStatus) as refused:
+            with connect(url + ticket(), additional_headers=headers, open_timeout=20):
+                pass
+        assert refused.value.response.status_code == 403, headers
+    with connect(url + ticket(), additional_headers=token, open_timeout=20) as ws:
+        ws.ping().wait(5)
+
+
 def test_a_results_bake_is_served_as_its_markers_artefacts(viewer, tmp_path):
     bake = tmp_path / "bake"
     bake.mkdir()

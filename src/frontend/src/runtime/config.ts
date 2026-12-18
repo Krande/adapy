@@ -38,16 +38,14 @@ export interface ConversionOption {
 
 //
 //   - /config.js (REST mode)        : COMMS_MODE, API_BASE, CONVERT_ENABLED
-//   - embedded index.html           : WEBSOCKET_ID, WEBSOCKET_PORT, B64GLTF,
-//                                     DEACTIVATE_WS,
-//                                     UNIQUE_VERSION_ID, TARGET_INSTANCE_ID
+//   - embedded index.html (static)  : B64GLTF, DEACTIVATE_WS, UNIQUE_VERSION_ID
 //
 // Read everything through `runtime.*` so we can change the source of
 // truth (env, query string, postMessage, etc.) in one place.
 
 declare global {
     interface Window {
-        COMMS_MODE?: "rest" | "ws" | string;
+        COMMS_MODE?: "rest" | string;
         API_BASE?: string;
         CONVERT_ENABLED?: boolean;
         // A queue-less server: it runs every job itself, through a queue whose limits the user sets.
@@ -140,9 +138,6 @@ declare global {
         // for a deployment that serves Pyodide from its own origin or a mirror. Absent =
         // a runtime staged next to the wheels, else jsDelivr (utils/pyodide/pluginWheels.ts).
         PYODIDE_INDEX_URL?: string;
-        WEBSOCKET_ID?: number | string;
-        WEBSOCKET_PORT?: number | string;
-        TARGET_INSTANCE_ID?: number | string;
         UNIQUE_VERSION_ID?: number;
         // adapy package version (server-injected via config.js) + the frontend bundle's git
         // sha (build-time, embed-script.cjs). Shown in the Options panel.
@@ -175,7 +170,7 @@ export function viewerControlModeOf(raw: unknown): ViewerControlMode {
 }
 
 export const runtime = {
-    // Transport
+    // Transport: "rest" when a server serves the page, absent on the static page with the model inlined
     commsMode: (): string | undefined => w().COMMS_MODE,
     isRestMode: (): boolean => w().COMMS_MODE === "rest",
     apiBase: (): string => (w().API_BASE || "/api").replace(/\/+$/, ""),
@@ -257,11 +252,8 @@ export const runtime = {
     // API-audienced access token (see oidc.signIn).
     authScope: (): string => (w().AUTH_SCOPE || "").trim(),
 
-    // WebSocket / desktop bundle
-    websocketPort: (): number => Number(w().WEBSOCKET_PORT ?? 8765),
-    websocketId: (): number | string | undefined => w().WEBSOCKET_ID,
+    // The static page with the model inlined (B64GLTF) has no server to connect to.
     websocketDeactivated: (): boolean => w().DEACTIVATE_WS === true,
-    targetInstanceId: (): number | string | undefined => w().TARGET_INSTANCE_ID,
 
     // Embedded payloads
     b64Gltf: (): string | undefined => w().B64GLTF,

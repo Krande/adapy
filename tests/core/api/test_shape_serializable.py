@@ -67,7 +67,7 @@ def test_prim_box_pickles_after_units_change():
     _assert_picklable(b)
 
 
-def test_shape_constructed_with_cad_body_pickles():
+def test_shape_constructed_with_cad_body_pickles(pinned_backend):
     """The Shape constructor's CAD-body detect branch routes a raw backend
     shape handle to ``_occ_cache`` so the object stays picklable. The
     parametric ``_geom`` is None — the honest answer (no parametric
@@ -75,9 +75,8 @@ def test_shape_constructed_with_cad_body_pickles():
     can be sent to a worker. Built via the active backend so the invariant holds
     under pythonocc and adacpp alike."""
     from ada import Shape
-    from ada.cad import active_backend
 
-    body = active_backend().make_box(1.0, 1.0, 1.0)
+    body = pinned_backend.make_box(1.0, 1.0, 1.0)
     shape = Shape("from-step", geom=body)
     # Sanity: the raw body should be in the transient slot, not _geom.
     assert shape._occ_cache is body

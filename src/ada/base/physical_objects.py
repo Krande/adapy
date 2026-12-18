@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import pathlib
 from typing import TYPE_CHECKING, Callable, Iterable, Literal
 
 from ada.api.transforms import Placement
@@ -184,24 +183,16 @@ class BackendGeom(Root):
     def show(
         self,
         renderer: Literal["react", "trimesh"] = "react",
-        host="localhost",
-        ws_port=8765,
-        server_exe: pathlib.Path = None,
-        server_args: list[str] = None,
-        run_ws_in_thread=True,
-        unique_viewer_id=None,
         stream_from_ifc_store=False,
         append_to_scene=False,
-        add_ifc_backend=False,
         auto_sync_ifc_store=True,
         params_override: RenderParams = None,
         apply_transform=False,
-        liveness_timeout: int = 1,
         embed_glb: bool = False,
         auto_embed_glb_in_notebook=True,
-        force_ws=False,
         always_use_external_viewer=False,
         runtime: str | None = None,
+        **deprecated_kwargs,
     ):
         """
         Show the model in the viewer (``renderer="react"``) or in trimesh's window.
@@ -212,57 +203,40 @@ class BackendGeom(Root):
         the model inlined in its output instead.
 
         :param renderer: The renderer to use, 'react' or 'trimesh' ('pygfx' is removed and shows with 'react').
-        :param host: The host to run the WebSocket server on.
-        :param ws_port: The port for the WebSocket server.
-        :param server_exe: Path to the WebSocket server executable.
-        :param server_args: Additional arguments for the WebSocket server.
-        :param run_ws_in_thread: Whether to run the WebSocket server in a separate thread.
-        :param unique_viewer_id: Unique ID for the viewer, used for synchronization.
         :param stream_from_ifc_store: Whether to stream the geometry from the IFC store.
         :param append_to_scene: Whether to append this geometry to the existing scene.
-        :param add_ifc_backend: Whether to add the IFC backend to the scene.
         :param auto_sync_ifc_store: Whether to automatically synchronize the IFC store.
         :param params_override: Override parameters for rendering.
         :param apply_transform: Whether to apply the placement transform to the geometry.
-        :param liveness_timeout: Timeout for checking the WebSocket connection.
-        :param embed_glb: Whether to embed the GLB file in the WebSocket server.
+        :param embed_glb: Whether to serve the viewer page with the GLB inlined.
         :param auto_embed_glb_in_notebook: Whether to automatically embed the GLB in Jupyter Notebook.
-        :param force_ws: Whether to force the use of WebSocket for rendering.
         :param always_use_external_viewer: Whether to always use an external viewer for rendering.
         :param runtime: ``"local"`` (the local viewer, the default), ``"static"`` (the viewer page with
-            the model inlined, served from this process) or ``"wsock"`` (the websocket viewer,
-            deprecated; ``host``, ``ws_port``, ``server_exe``, ``server_args``, ``run_ws_in_thread``,
-            ``liveness_timeout`` and ``force_ws`` only apply to it). None reads ``$ADA_VIEWER_RUNTIME``.
+            the model inlined, served from this process). None reads ``$ADA_VIEWER_RUNTIME``.
+        :param deprecated_kwargs: ``host``, ``ws_port``, ``server_exe``, ``server_args``, ``run_ws_in_thread``,
+            ``unique_viewer_id``, ``liveness_timeout``, ``force_ws`` and ``add_ifc_backend`` belonged to the
+            removed websocket viewer: accepted, ignored, with a DeprecationWarning.
         """
         from ada.comms.fb_wrap_model_gen import SceneDC, SceneOperationsDC
-        from ada.visit.renderer_manager import RendererManager, RenderParams
-
-        renderer_manager = RendererManager(
-            renderer=renderer,
-            host=host,
-            ws_port=ws_port,
-            server_exe=server_exe,
-            server_args=server_args,
-            run_ws_in_thread=run_ws_in_thread,
-            ping_timeout=liveness_timeout,
-            embed_glb=embed_glb,
-            runtime=runtime,
+        from ada.visit.renderer_manager import (
+            RendererManager,
+            RenderParams,
+            ignore_removed_websocket_arguments,
         )
+
+        ignore_removed_websocket_arguments("show", deprecated_kwargs)
+        renderer_manager = RendererManager(renderer=renderer, embed_glb=embed_glb, runtime=runtime)
 
         if params_override is None:
             params_override = RenderParams(
-                unique_id=unique_viewer_id,
                 auto_sync_ifc_store=auto_sync_ifc_store,
-                add_ifc_backend=add_ifc_backend,
                 scene=SceneDC(operation=SceneOperationsDC.REPLACE if not append_to_scene else SceneOperationsDC.ADD),
                 apply_transform=apply_transform,
             )
         params_override.stream_from_ifc_store = stream_from_ifc_store
-        # Set up the renderer and WebSocket server
         renderer_instance = renderer_manager.render(
             self,
             params_override,
-            force_ws=force_ws,
             auto_embed_glb_in_notebook=auto_embed_glb_in_notebook,
             always_use_external_viewer=always_use_external_viewer,
         )

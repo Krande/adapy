@@ -176,7 +176,7 @@ def export_env(model, *, glb_tess_engine: str | None = None, strict_tess: bool |
     (``tess_settings_scope``) rather than written to the process environment. Plus the
     thick-curved-shell CDT seam weld, which adacpp reads from its environment.
     :func:`export_glb` runs inside it; a caller that builds a scene writer's scene itself (the
-    viewer's websocket path) wraps that in it too, so it tessellates as the export would."""
+    static page's scene writer) wraps that in it too, so it tessellates as the export would."""
     from ada.cad.tess_settings import TessSettings, tess_settings_scope
 
     pipeline = resolve_stream_pipeline(glb_tess_engine)
@@ -227,12 +227,8 @@ _NATIVE_PARAM_FIELDS = {
     "purpose",
     "scene",
     "fea_params",
-    "unique_id",
     "serve_web_port",
-    "serve_ws_port",
     "serve_html",
-    "add_ifc_backend",
-    "backend_file_dir",
     "gltf_export_to_file",
 }
 
@@ -571,8 +567,7 @@ def _write_scene(model, params, merge_meshes: bool, extra_meshes=None) -> bytes:
 
 def native_glb_bytes(model, params: RenderParams | None = None, *, meshopt: bool = False) -> bytes | None:
     """The record writer's GLB of ``model`` under ``params``, or None where only the scene writer
-    can draw it (the caller then builds its trimesh scene as before). Plain buffers by default:
-    the viewer's websocket server reads the scene it is sent with trimesh."""
+    can draw it (the caller then builds its trimesh scene as before). Plain buffers by default."""
     from ada import Part
 
     if not isinstance(model, Part):

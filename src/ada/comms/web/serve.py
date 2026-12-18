@@ -12,25 +12,17 @@ class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(
         self,
         *args,
-        unique_id,
-        ws_port,
-        target_instance=None,
         directory=None,
         embed_trimesh_scene=None,
         embed_base64_glb: bytes = None,
         renderer_obj: RendererReact = None,
-        force_ws=False,
         gltf_buffer_postprocessor=None,
         gltf_tree_postprocessor=None,
         **kwargs,
     ):
-        self.unique_id = unique_id
-        self.ws_port = ws_port  # Use the actual WebSocket port
-        self.target_instance = target_instance
         self.embed_trimesh_scene = embed_trimesh_scene
         self.embed_base64_glb = embed_base64_glb
         self.renderer_obj = renderer_obj
-        self.force_ws = force_ws
         self.gltf_buffer_postprocessor = gltf_buffer_postprocessor
         self.gltf_tree_postprocessor = gltf_tree_postprocessor
         super().__init__(*args, directory=directory, **kwargs)
@@ -41,12 +33,8 @@ class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
             # Serve the index.html file with replacements
             try:
                 modified_html_content = self.renderer_obj.get_html_with_injected_data(
-                    self.unique_id,
-                    self.ws_port,
                     embed_trimesh_scene=self.embed_trimesh_scene,
                     embed_base64_glb=self.embed_base64_glb,
-                    force_ws=self.force_ws,
-                    target_instance=self.target_instance,
                 )
                 # Send response
                 self.send_response(200)
@@ -62,15 +50,11 @@ class CustomHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
 
 def start_serving(
     web_port=5174,
-    ws_port=8765,
-    unique_id=None,
-    target_instance=None,
     non_blocking=False,
     auto_open=False,
     embed_trimesh_scene=None,
     embed_base64_glb: str = None,
     renderer_obj: RendererReact = None,
-    force_ws=False,
     gltf_buffer_postprocessor=None,
     gltf_tree_postprocessor=None,
     daemon: bool = True,
@@ -85,14 +69,10 @@ def start_serving(
     # Create a partial function to pass the directory to the handler
     handler = functools.partial(
         CustomHTTPRequestHandler,
-        ws_port=ws_port,
-        unique_id=unique_id,
-        target_instance=target_instance,
         directory=str(web_dir),
         embed_trimesh_scene=embed_trimesh_scene,
         embed_base64_glb=embed_base64_glb,
         renderer_obj=renderer_obj,
-        force_ws=force_ws,
         gltf_buffer_postprocessor=gltf_buffer_postprocessor,
         gltf_tree_postprocessor=gltf_tree_postprocessor,
     )
@@ -103,9 +83,7 @@ def start_serving(
     # Use port 0 to have the OS assign an available port
     server = ThreadingTCPServer(("localhost", web_port), handler)
     port = server.server_address[1]
-    print(
-        f"Web UI server started on port {port} with WebSocket port {ws_port} and unique ID {unique_id} and target instance {target_instance}"
-    )
+    print(f"Web UI server started on port {port}")
 
     # Open the default web browser
     if auto_open:

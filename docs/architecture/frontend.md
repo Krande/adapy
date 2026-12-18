@@ -51,8 +51,7 @@ flowchart TB
     end
     subgraph services["Services"]
         API["services/api/*.ts<br/>typed REST client"]
-        TR["services/transport.ts<br/>REST ↔ WebSocket"]
-        WS["utils/comms/ws_comms.ts · rest_comms.ts"]
+        WS["utils/comms/rest_comms.ts<br/>services/capabilities/"]
         FB["flatbuffers/ (generated)"]
     end
     subgraph scene["Scene (three.js)"]
@@ -72,8 +71,8 @@ flowchart TB
     COMP --> CORE
     SHELL --> CORE
     PLUG --> CORE
-    ST --> API & TR
-    TR --> WS --> FB
+    ST --> API & WS
+    WS --> FB
     HANDLERS --> LOAD --> CORE
     HANDLERS --> FEA
     ST --> MW
@@ -85,8 +84,7 @@ flowchart TB
     click ST href "https://github.com/Krande/adapy/tree/main/src/frontend/src/state" "zustand stores"
     click MW href "https://github.com/Krande/adapy/blob/main/src/frontend/src/state/model_worker/modelCache.worker.ts" "IndexedDB model cache worker"
     click API href "https://github.com/Krande/adapy/tree/main/src/frontend/src/services/api" "Typed REST client"
-    click TR href "https://github.com/Krande/adapy/blob/main/src/frontend/src/services/transport.ts" "REST / WebSocket transport switch"
-    click WS href "https://github.com/Krande/adapy/tree/main/src/frontend/src/utils/comms" "WebSocket and REST comms"
+    click WS href "https://github.com/Krande/adapy/tree/main/src/frontend/src/utils/comms" "REST comms"
     click FB href "https://github.com/Krande/adapy/tree/main/src/frontend/src/flatbuffers" "Generated FlatBuffers bindings"
     click CORE href "https://github.com/Krande/adapy/tree/main/src/frontend/src/viewer-core" "Stable viewer API"
     click LOAD href "https://github.com/Krande/adapy/tree/main/src/frontend/src/components/viewer/sceneHelpers" "Model loading"

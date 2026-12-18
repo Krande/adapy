@@ -5,10 +5,10 @@ Pinned here:
 * ``load_settings`` binds loopback by default and turns the guard on for a loopback bind with auth
   off; a deployment's ``0.0.0.0`` (or auth on) leaves it off, and a non-loopback bind with auth off
   logs a warning;
-* a foreign ``Host`` (DNS rebinding), a foreign ``Origin`` and a cross-site subresource request
+* a foreign ``Host`` (DNS rebinding), a foreign ``Origin`` (``null`` too: a ``file://`` page) and a cross-site subresource request
   are refused, over HTTP and on the websocket;
 * the page's own origin, an allowed origin and a same-origin page pass;
-* with a token, a request needs the header or the cookie; a launch link swaps the token for an
+* with a token, a request needs the header or the cookie, the ticketed websocket too; a launch link swaps the token for an
   HttpOnly SameSite=Strict cookie and a redirect without it;
 * ``/healthz`` stays open.
 """
@@ -181,6 +181,37 @@ def test_the_guard_covers_websockets(tmp_path):
             with c.websocket_connect(ws_url, headers={"Origin": BASE}):
                 pass
         assert judged.value.code != 1008
+        # A page opened from a file (Origin "null") is refused like any foreign one.
+        with pytest.raises(WebSocketDisconnect) as null_page:
+            with c.websocket_connect(ws_url, headers={"Origin": "null"}):
+                pass
+        assert null_page.value.code == 1008
+
+
+def test_the_token_covers_the_websocket_too(tmp_path):
+    """A ticket is not enough: the socket's handshake needs the launch token (header or cookie) as
+    every HTTP request does, so a ticket that leaked cannot be used from anywhere else."""
+    ws_url = f"ws://127.0.0.1:{PORT}/api/viewer/ws?ticket=x"
+    with _client(tmp_path, GUARD_TOKEN, viewer_control="auto") as c:
+        for headers in ({}, {local_access.HEADER: "wrong"}, {"Origin": BASE}):
+            with pytest.raises(WebSocketDisconnect) as refused:
+                with c.websocket_connect(ws_url, headers=headers):
+                    pass
+            assert refused.value.code == 1008, headers
+        with pytest.raises(WebSocketDisconnect) as judged:
+            with c.websocket_connect(ws_url, headers={local_access.HEADER: TOKEN}):
+                pass
+        assert judged.value.code != 1008
+        c.cookies.set(local_access.cookie_name(PORT), TOKEN)
+        with pytest.raises(WebSocketDisconnect) as judged:
+            with c.websocket_connect(ws_url, headers={"Origin": BASE}):
+                pass
+        assert judged.value.code != 1008
+        # The token does not let a file:// page in.
+        with pytest.raises(WebSocketDisconnect) as null_page:
+            with c.websocket_connect(ws_url, headers={"Origin": "null"}):
+                pass
+        assert null_page.value.code == 1008
 
 
 # ── the access token ──────────────────────────────────────────────────────

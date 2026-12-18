@@ -320,4 +320,6 @@ if __name__ == "__main__":
     tmp_dir = pathlib.Path("temp")
     tmp_dir.mkdir(exist_ok=True)
 
-    generate_serialization_code("schemas/commands.fbs", tmp_dir / "fb_serializer.py", "ada.comms.wsock", "fb_model_gen")
+    generate_serialization_code(
+        "schemas/commands.fbs", tmp_dir / "fb_serializer.py", "ada.comms.fb.commands", "fb_model_gen"
+    )

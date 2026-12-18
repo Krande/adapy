@@ -48,8 +48,7 @@ for itself. `GET /api/viewer/sessions` lists them, most recently heard from firs
 pick one.
 
 **Transport: the websocket envelope.** Agents talk REST (below); the server relays to the tab over a
-websocket carrying the same FlatBuffer `Message` the desktop viewer and its websocket server use
-(`src/flatbuffers/schemas`), with three verbs (`ada.comms.viewer_wire`):
+websocket carrying the FlatBuffer `Message` (`src/flatbuffers/schemas`), with three verbs (`ada.comms.viewer_wire`):
 
 | `command_type` | Direction | `request_id` | `payload_json` |
 |---|---|---|---|
@@ -67,12 +66,6 @@ websocket carrying the same FlatBuffer `Message` the desktop viewer and its webs
   `127.0.0.1`, started with `ADA_VIEWER_CONTROL=auto`, so its tabs connect as above. Its guard
   (`ada.comms.rest.local_access`) refuses foreign `Host`s and `Origin`s on the socket as on every
   route, and wants the user's access token (the page has it as a cookie).
-* **Websocket viewer (deprecated).** It already holds a websocket to its `ada` websocket server. A local client
-  (a script) sends `VIEWER_COMMAND` with `target_group` WEB and the viewer's `target_id` (from
-  `LIST_WEB_CLIENTS`); the server relays it, and the viewer answers `VIEWER_ANSWER` to that client
-  (`target_group` LOCAL, `target_id` the sender's instance id), or refuses while its external
-  controls are off. `VIEWER_STATE` sent to the server is kept per viewer
-  (`ada.comms.msg_handling.viewer_control`).
 
 **Deployment.** The ingress in front of the API must pass websocket upgrades on `/api/viewer/ws`
 and keep an idle connection open (uvicorn pings it every 20 s; an idle timeout of a minute or more
@@ -222,10 +215,7 @@ is configured -- `--url`, or `ADAPY_API_BASE` (`ADAPY_BASE_URL`, `ADAPY_VIEWER_U
 in `ADAPY_API_TOKEN`, as every remote `ada` command reads them -- and otherwise to the user's local
 viewer: the same REST API on `127.0.0.1`, found on the user's port (`--port`, `$ADA_DESKTOP_PORT`) and
 reached with the user's access token, so `joints`, `groups` and `detail` work there too.
-`--via remote` / `--via local` force one. `--via wsock` (deprecated) is the websocket viewer's
-server (`--ws-host` / `--ws-port`, default `localhost:8765`): there it lists the viewers
-(`LIST_WEB_CLIENTS`; a session is a viewer's instance id), sends `VIEWER_COMMAND` to them and waits
-for each `VIEWER_ANSWER` by request id; the read-outs are not available that way.
+`--via remote` / `--via local` force one.
 
 A short summary is printed by default, `--json` prints the raw answer. The exit code is 0 when every
 targeted tab answered `done`, 1 when the server refused (no viewer open, viewer control disabled --

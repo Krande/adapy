@@ -1,7 +1,6 @@
 """The FlatBuffers commands both transports answer, written once.
 
-The viewer sends the same commands over the local websocket server and over the REST API's
-``POST /api/rpc``. A command both serve has one handler here, ``handler(message, ctx) -> MessageDC |
+The viewer sends its commands over the REST API's ``POST /api/rpc``. A command it serves has one handler here, ``handler(message, ctx) -> MessageDC |
 None``. The :class:`CommandContext` supplies what differs between the transports: where the files
 come from, how the server names itself, and whom a reply is addressed to. Each transport
 deserializes the message, calls :func:`answer` and delivers what it returns.

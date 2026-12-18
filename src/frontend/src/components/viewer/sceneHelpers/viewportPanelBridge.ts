@@ -11,7 +11,6 @@ import {useObjectInfoStore} from "@/state/objectInfoStore";
 import {setScenePickDescriber} from "@/plugins/scenePicks";
 import {clearSourceExtensions, setSourceExtension} from "@/state/sourceExtensions";
 import {useTreeViewStore} from "@/state/treeViewStore";
-import {query_ws_server_mesh_info} from "@/utils/mesh_select/handlers/send_mesh_selected_info_callback";
 import {registerLineageFromExtension} from "@/utils/lineage/registerLineageFromExtension";
 import {describeObject, sourceOfModel} from "@/utils/tree_view/modelSource";
 import {revealPickInTrees} from "@/utils/tree_view/revealPick";
@@ -78,7 +77,6 @@ function showPick(pick: ViewportPick): void {
     const activeFile = sourceOfModel(pick.ref.model) ?? useModelState.getState().loadedSourceName;
     info.setFileName(activeFile);
     info.setJsonData(null);
-    void query_ws_server_mesh_info(node.name, 0, activeFile);
 }
 
 let installed = false;

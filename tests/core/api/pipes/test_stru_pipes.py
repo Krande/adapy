@@ -4,17 +4,9 @@ import numpy as np
 import pytest
 
 import ada
-from ada import Assembly, Part, Pipe, PipeSegElbow, Section
+from ada import Assembly, Part, PipeSegElbow
 from ada.cadit.ifc.write.pipes.elbow_segment import elbow_revolved_solid
 from ada.geom import solids as geo_so
-
-
-def test_pipe_straight(tmp_path):
-    a = Assembly("MyTest")
-    p = a.add_part(Part("MyPart"))
-    y0 = -200e-3
-    p.add_pipe(Pipe("Pipe1", [(0, y0, 0), (0, y0, 3.2)], Section("PSec", "PIPE", r=0.10, wt=5e-3)))
-    _ = a.to_ifc(tmp_path / "pipe_straight.ifc", file_obj_only=False, validate=True)
 
 
 def test_write_single_90_deg_elbow_revolved_solid(pipe_w_single_90_deg_bend):

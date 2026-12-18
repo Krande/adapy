@@ -8,7 +8,7 @@ from ada.comms.fb_wrap_model_gen import MessageDC
 def reply_to(message: MessageDC | None, **fields: Any) -> MessageDC:
     """Build the reply to ``message``, echoing its ``request_id``.
 
-    Every reply the websocket server sends in answer to a command is built here
+    Every reply the server sends in answer to a command is built here
     so the client can match it to the pending request that produced it. Pass
     ``None`` when the reply does not answer a specific command (or the command
     could not even be parsed); the field is then left unset, which is what an

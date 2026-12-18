@@ -1,5 +1,4 @@
 import { useWebsocketStatusStore } from "@/state/websocketStatusStore";
-import { runtime } from "@/runtime/config";
 import { getAccessToken } from "@/services/auth/oidc";
 import { scopeUrlPart, useScopeStore } from "@/state/scopeStore";
 import type { Message } from "@/flatbuffers/wsock/message";
@@ -27,10 +26,10 @@ function normalizeInstanceId(id: number): number {
   return id;
 }
 
-// HTTP transport for the same Message envelope used by WSComms. Each
+// HTTP transport for the same Message envelope used by the flatbuffer handlers. Each
 // sendCommand is a POST to <apiBase>/rpc whose response body is a
 // serialized Message that we feed back through onMessage handlers, so
-// dispatch is identical to the WS path. Used by the hosted viewer mode.
+// dispatch is the same for every message.
 // The FastAPI ``{"detail": ...}`` of an error response, as ": <detail>", or "" when there is none.
 async function errorDetail(resp: Response): Promise<string> {
   try {
@@ -51,7 +50,7 @@ export class RESTComms implements Comms {
   private connectHandlers: CommsConnectHandler[] = [];
   // Pending request() calls, keyed by request_id; see wsRequests.ts. The
   // /rpc response is already tied to its POST, but it is fed through the
-  // same handler path as a WS message, so the same correlation applies.
+  // same handler path as any pushed message, so the same correlation applies.
   private readonly requests = new RequestCorrelator((payload) => this.sendCommand(payload));
 
   isConnected(): boolean {
@@ -79,11 +78,6 @@ export class RESTComms implements Comms {
   }
 
   async connect(url: string): Promise<void> {
-    const overrideId = runtime.websocketId();
-    if (overrideId !== undefined && overrideId !== "") {
-      this.instance_id = normalizeInstanceId(Number(overrideId));
-    }
-
     // Trim trailing slash; an empty url falls back to /api.
     this.apiBase = (url || "/api").replace(/\/+$/, "") || "/api";
     this.connected = true;
@@ -216,7 +210,6 @@ export class RESTComms implements Comms {
     if (newId <= 0) newId = Math.max(1, Math.abs(newId));
 
     this.instance_id = newId;
-    window.WEBSOCKET_ID = newId;
     useWebsocketStatusStore.getState().setFrontendId(newId);
     // REST is connectionless; no reconnect needed. The next sendCommand
     // will use the new id (callers read it from getInstanceId() at build time).

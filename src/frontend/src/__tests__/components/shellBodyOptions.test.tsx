@@ -72,8 +72,8 @@ test("a shell's own Settings window: core's open-a-setting commands open it on t
 test("Settings: one tab per available section, in the classic order, the first open, the build line below", () => {
   const html = renderToStaticMarkup(React.createElement(SettingsBody));
   const tabs = [...html.matchAll(/role="tab"[^>]*>([^<]+)</g)].map((m) => m[1]);
-  // The REST-only sections (Session restore, Conversion engine) are left out outside REST mode; the
-  // desktop viewer offers External controls (a local script driving it through its websocket server).
+  // The REST-only sections (Session restore, Conversion engine) and External controls (which the
+  // server must allow) are left out outside REST mode.
   assert.deepEqual(tabs, [
     "Scene config",
     "Appearance",
@@ -84,7 +84,6 @@ test("Settings: one tab per available section, in the classic order, the first o
     "Settings profiles",
     "3D mouse",
     "Grid &amp; snapping",
-    "External controls",
   ]);
   assert.match(html, /aria-selected="true"[^>]*>Scene config</);
   assert.match(html, /role="tabpanel" aria-label="Scene config"/);

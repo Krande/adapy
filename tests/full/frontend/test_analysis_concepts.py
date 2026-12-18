@@ -10,8 +10,8 @@ from PIL import Image
 from playwright.async_api import Page, async_playwright
 
 import ada
-from ada.comms.wsock.client_async import WebSocketClientAsync
 
+from ._live import add_model
 from .test_render_backends import (
     CENTRE,
     NATIVE,
@@ -49,35 +49,8 @@ def _with_extension(glb: bytes, **blocks) -> bytes:
     )
 
 
-def _model_message(instance_id: int, name: str, glb: bytes) -> bytes:
-    """A websocket message that adds a model, called `name`, to what is on screen."""
-    from ada.comms.fb_wrap_model_gen import (
-        CommandTypeDC,
-        FileObjectDC,
-        FilePurposeDC,
-        FileTypeDC,
-        MessageDC,
-        SceneDC,
-        SceneOperationsDC,
-        TargetTypeDC,
-    )
-    from ada.comms.fb_wrap_serializer import serialize_root_message
-
-    file_object = FileObjectDC(name=name, file_type=FileTypeDC.GLB, purpose=FilePurposeDC.DESIGN, filedata=glb)
-    return serialize_root_message(
-        MessageDC(
-            instance_id=instance_id,
-            command_type=CommandTypeDC.UPDATE_SCENE,
-            target_group=TargetTypeDC.WEB,
-            target_id=1,
-            scene=SceneDC(operation=SceneOperationsDC.ADD, current_file=file_object),
-        )
-    )
-
-
-async def _send(ws_server, name: str, glb: bytes) -> None:
-    async with WebSocketClientAsync(ws_server.host, ws_server.port, "local") as client:
-        await client.websocket.send(_model_message(client.instance_id, name, glb))
+async def _send(local_viewer, name: str, glb: bytes) -> None:
+    await add_model(local_viewer, name, glb)
 
 
 def _glb(assembly: ada.Assembly, tmp_path, name: str) -> bytes:
@@ -111,7 +84,7 @@ async def _in_model(page: Page, predicate) -> int:
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_concept_glyphs_are_drawn_and_clicked_on_whichever_viewport_is_on_screen(ws_server, backend, tmp_path):
+async def test_concept_glyphs_are_drawn_and_clicked_on_whichever_viewport_is_on_screen(local_viewer, backend, tmp_path):
     """A model that carries analysis concepts shows them as glyphs over the model, a click on a glyph
     selects the concept in place of the model's objects, and a click on the model gives it back."""
     # A mass above the deck, clear of the box in the middle of the view.
@@ -120,11 +93,14 @@ async def test_concept_glyphs_are_drawn_and_clicked_on_whichever_viewport_is_on_
         _glb(_model(), tmp_path, "topside.glb"), design_objects=[{"name": "demo", "fem_concepts": concepts}]
     )
     async with async_playwright() as playwright:
-        browser, page, _ = await _open_viewer(playwright, ws_server, backend)
+        browser, page, _ = await _open_viewer(playwright, local_viewer, backend)
         try:
-            # A concept model by its name: its concepts are switched on as it arrives.
-            await _send(ws_server, "topside.xml", glb)
+            # What show() sends is a GLB, and the viewer switches concepts on by themselves only for a
+            # GeniE concept model (an .xml/.gnx source), so a user opens the FEM concepts and ticks Masses.
+            await _send(local_viewer, "topside.glb", glb)
             await _until(page, lambda: _model_on_screen(page), "the model to be drawn")
+            await _command(page, "FE model (FEM concepts)")
+            await page.get_by_label("Masses").check()
             if backend == NATIVE:
                 assert await page.evaluate("document.documentElement.dataset.nativeViewport") == "active"
 
@@ -156,7 +132,9 @@ async def test_concept_glyphs_are_drawn_and_clicked_on_whichever_viewport_is_on_
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_design_and_analysis_models_are_linked_on_whichever_viewport_is_on_screen(ws_server, backend, tmp_path):
+async def test_design_and_analysis_models_are_linked_on_whichever_viewport_is_on_screen(
+    local_viewer, backend, tmp_path
+):
     """Two models made from one design: an object of the design model names what it was meshed as,
     and the button beside it selects that in the other model."""
     design = _with_extension(
@@ -178,13 +156,13 @@ async def test_design_and_analysis_models_are_linked_on_whichever_viewport_is_on
         ],
     )
     async with async_playwright() as playwright:
-        browser, page, _ = await _open_viewer(playwright, ws_server, backend)
+        browser, page, _ = await _open_viewer(playwright, local_viewer, backend)
         try:
-            await _send(ws_server, "design.glb", design)
+            await _send(local_viewer, "design.glb", design)
             await _until(page, lambda: _model_on_screen(page), "the design model to be drawn")
             await _command(page, "Selection tree")
             roots = page.locator("[role=treeitem][aria-level='1']")
-            await _send(ws_server, "analysis.glb", analysis)
+            await _send(local_viewer, "analysis.glb", analysis)
 
             async def two_roots():
                 return await roots.count() == 2

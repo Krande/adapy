@@ -130,8 +130,6 @@ export function optionDescriptors(): OptionDescriptor[] {
       setters: ["setAutoFit"], get: () => opts().autoFit, set: (v) => opts().setAutoFit(v)},
     {kind: "toggle", id: "lock-translation", title: "Lock translation", group: "Display", keywords: ["move", "offset", "camera", ...GEN],
       setters: ["setLockTranslation"], get: () => opts().lockTranslation, set: (v) => opts().setLockTranslation(v)},
-    {kind: "toggle", id: "websocket", title: "Enable websocket", group: "Display", keywords: ["connection", "server", "live", ...GEN],
-      setters: ["setEnableWebsocket"], get: () => opts().enableWebsocket, set: (v) => opts().setEnableWebsocket(v)},
     {kind: "toggle", id: "z-is-up", title: "Z is up", group: "Display", keywords: ["axis", "orientation", "y up", "camera", ...GEN],
       setters: ["setZIsUp"], get: () => useModelState.getState().zIsUp, set: (v) => useModelState.getState().setZIsUp(v)},
     {kind: "toggle", id: "default-orbit", title: "Use default orbit controller", group: "Display", keywords: ["camera", "controls", "rotate", ...GEN],

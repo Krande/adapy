@@ -179,7 +179,7 @@ _WRITES_PART_STEPS = frozenset({FEATypes.ABAQUS, FEATypes.SESAM, FEATypes.CALCUL
 def write_to_fem(
     assembly: Assembly,
     name: str,
-    fem_format: FEATypes,
+    fem_format: FEATypes | str,
     overwrite: bool,
     fem_converter: str,
     scratch_dir,
@@ -188,6 +188,12 @@ def write_to_fem(
     model_data_only=False,
 ) -> None:
     from ada.fem.formats.utils import default_fem_res_path, folder_prep, should_convert
+
+    if isinstance(fem_format, str):
+        requested = fem_format
+        fem_format = FEATypes.from_str(fem_format)
+        if fem_format is None:
+            raise ValueError(f'Unrecognized fem_format "{requested}". Valid values: {[x.value for x in FEATypes]}')
 
     fem_res_files = default_fem_res_path(name, scratch_dir=scratch_dir)
 

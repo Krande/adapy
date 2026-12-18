@@ -1,6 +1,6 @@
 import { runtime } from "@/runtime/config";
 import { RESTCapabilities } from "./rest_capabilities";
-import { WSCapabilities } from "./ws_capabilities";
+import { EmbeddedCapabilities } from "./embedded_capabilities";
 import type { ViewerCapabilities } from "./types";
 
 export type {
@@ -62,7 +62,7 @@ export {
   RESTModelStatsCapability,
   RESTProceduralModelCapability,
 } from "./rest_capabilities";
-export { WSCapabilities, WSModelStatsCapability, WSProceduralModelCapability } from "./ws_capabilities";
+export { EmbeddedCapabilities, EmbeddedModelStatsCapability, embeddedProceduralModelCapability } from "./embedded_capabilities";
 // ---- seams 3 ----
 export {
   RESTCatalogCapability,
@@ -73,20 +73,9 @@ export {
   RESTFilesCapability,
   RESTMetricsCapability,
 } from "./rest_capabilities";
-export {
-  WSCatalogCapability,
-  WSComponentsCapability,
-  WSComputeCapability,
-  WSConversionCapability,
-  WSFeaCapability,
-  WSFilesCapability,
-  WSMetricsCapability,
-} from "./ws_capabilities";
 
-// Singleton capability set, selected the same way and by the same signal as the
-// `comms` transport singleton (`utils/comms/index.ts`): WS for desktop / dev
-// (`assembly.show()`), REST for the hosted viewer, which injects
-// window.COMMS_MODE = "rest". Same artifact, runtime-selected implementation.
+// Singleton capability set: REST for a page a server serves (it injects window.COMMS_MODE = "rest"),
+// the embedded set for the static page with the model inlined, which has no server.
 //
 // Selection is deferred to first use rather than done at module evaluation:
 // `runtime.isRestMode()` reads `window`, and this module sits under stores that
@@ -96,13 +85,13 @@ let selected: ViewerCapabilities | null = null;
 
 export function getCapabilities(): ViewerCapabilities {
   if (selected === null) {
-    selected = runtime.isRestMode() ? new RESTCapabilities() : new WSCapabilities();
+    selected = runtime.isRestMode() ? new RESTCapabilities() : new EmbeddedCapabilities();
   }
   return selected;
 }
 
 // Depend on `capabilities.<name>` from stores and panels — never on
-// `viewerApi` directly for anything that must also work on the websocket path.
+// `viewerApi` directly for anything that must also work on the static page.
 export const capabilities: ViewerCapabilities = {
   get transport() {
     return getCapabilities().transport;

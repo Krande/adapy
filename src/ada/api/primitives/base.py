@@ -356,6 +356,11 @@ class Shape(BackendGeom):
         self._occ_cache = None
         invalidate(self.guid)
 
+    def loses_geometry_on_pickle(self) -> bool:
+        """True if this shape is only a raw backend body: no ``ada.geom`` tree and no parametric form
+        of its own to rebuild it from, so pickling (which drops the body) leaves it with no geometry."""
+        return self._geom is None and self._occ_cache is not None and type(self).solid_geom is Shape.solid_geom
+
     def __getstate__(self):
         """Drop transient OCC state when pickling.
 

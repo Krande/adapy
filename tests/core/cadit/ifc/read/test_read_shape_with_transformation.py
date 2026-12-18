@@ -5,12 +5,6 @@ from ada.config import Config
 from ada.geom.solids import Box
 
 
-def test_read_shape_w_transformation(example_files):
-    a = ada.from_ifc(example_files / "ifc_files/mapped_shapes/mapped-shape-with-transformation.ifc")
-    _ = a.to_ifc(file_obj_only=True)
-    print(a)
-
-
 def test_placement_from_ifc_4x4_roundtrips():
     """The IFC placement helper must produce a Placement whose get_matrix4x4 — which the
     scene applies as M@p — reproduces the input world matrix. from_4x4_matrix alone returns

@@ -113,3 +113,73 @@ def test_every_dockerfile_builds_the_same_renderer():
     }
     assert all(len(found) == 1 for found in pins.values()), f"expected one ARG ADACPP_RENDER_REF in each: {pins}"
     assert len({found[0] for found in pins.values()}) == 1, f"ADACPP_RENDER_REF differs between Dockerfiles: {pins}"
+
+
+_FRONTEND_SRC = _REPO / "src" / "frontend" / "src"
+_WASM_URL = re.compile(r"/wasm/(adacpp_[a-z0-9_]*[a-z0-9])")
+_GUARD_LOOP = re.compile(r"for m in ([a-z0-9_ ]+); do")
+
+
+def _frontend_wasm_modules() -> set[str]:
+    found: set[str] = set()
+    for path in _FRONTEND_SRC.rglob("*"):
+        if path.suffix in {".ts", ".tsx", ".js", ".mjs"} and "node_modules" not in path.parts:
+            found.update(_WASM_URL.findall(path.read_text(encoding="utf-8", errors="replace")))
+    return found
+
+
+@_needs_repo
+@pytest.mark.skipif(not _FRONTEND_SRC.is_dir(), reason="no frontend sources in this tree")
+def test_dockerfile_guards_every_wasm_module_the_frontend_fetches():
+    """The build fails on a missing /wasm/ module only for the ones it lists, so a module the frontend
+    starts fetching and the list lacks would ship a base that silently degrades the viewer."""
+    loops = _GUARD_LOOP.findall(_DOCKERFILE.read_text(encoding="utf-8"))
+    guarded = {m for loop in loops for m in loop.split() if m.startswith("adacpp_")}
+    # adacpp_render comes from its own stage and has its own check in the Dockerfile.
+    wanted = _frontend_wasm_modules() - {"adacpp_render"}
+    assert wanted, "found no /wasm/adacpp_* module in the frontend: the pattern no longer matches"
+    assert guarded == wanted, (
+        f"Dockerfile.viewer guards {sorted(guarded)} but the frontend fetches {sorted(wanted)}: "
+        f"missing from the guard {sorted(wanted - guarded)}, not fetched by the frontend {sorted(guarded - wanted)}"
+    )
+
+
+#: Features whose ada-cpp pin deliberately lags: pyocc8 stays on the last ada-cpp that shares
+#: pythonocc-core's occt (explained beside the pin in pixi.toml), so it does not follow the image.
+_LAGGING_ADACPP_FEATURES = {"pyocc8"}
+
+
+def _version(text: str) -> tuple[int, ...]:
+    return tuple(int(p) for p in text.split("."))
+
+
+def _in_range(version: str, spec: str) -> bool:
+    for clause in (c.strip() for c in spec.split(",")):
+        m = re.fullmatch(r"(>=|<=|>|<|==)?\s*(\d+(?:\.\d+)*)(\.\*)?", clause)
+        assert m, f"cannot read the ada-cpp constraint {clause!r} in {spec!r}"
+        op, bound = m.group(1) or "==", _version(m.group(2))
+        v = _version(version)[: len(bound)] if op == "==" else _version(version)
+        ok = {">=": v >= bound, "<=": v <= bound, ">": v > bound, "<": v < bound, "==": v == bound}[op]
+        if not ok:
+            return False
+    return True
+
+
+@_needs_repo
+def test_the_pixi_adacpp_pins_admit_the_viewer_images_adacpp_version():
+    """The environments the tests run in and the image the viewer ships must be on the same ada-cpp line."""
+    import tomllib
+
+    image = _CONCRETE_PIN.search(_dockerfile_pin())
+    assert image, "the Dockerfile pin has no concrete version"
+    manifest = tomllib.loads((_REPO / "pixi.toml").read_text(encoding="utf-8"))
+    pins = {
+        name: deps["ada-cpp"]
+        for name, feature in manifest.get("feature", {}).items()
+        if name not in _LAGGING_ADACPP_FEATURES
+        for deps in [feature.get("dependencies", {})]
+        if "ada-cpp" in deps
+    }
+    assert pins, "found no ada-cpp pin in pixi.toml"
+    off = {name: spec for name, spec in pins.items() if not _in_range(image.group(1), str(spec))}
+    assert not off, f"pixi.toml ada-cpp pins {off} do not admit the image's adacpp {image.group(1)}"

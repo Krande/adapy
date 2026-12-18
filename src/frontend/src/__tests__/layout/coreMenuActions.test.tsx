@@ -169,8 +169,6 @@ const baseAbout = {
   adapyBuildRef: "",
   rest: false,
   apiBase: "/api",
-  websocketOff: false,
-  websocketPort: 8765,
   shellLabel: "Desktop",
   server: null,
 };
@@ -183,9 +181,8 @@ test("About: the build, the API versions, the UI and the connection; the server'
   assert.equal(rows.get("Viewer core API"), VIEWER_CORE_API_VERSION);
   assert.equal(rows.get("Plugin API"), PLUGIN_API_VERSION);
   assert.equal(rows.get("User interface"), "Desktop");
-  assert.equal(rows.get("Connection"), "Local (WebSocket, port 8765)");
+  assert.equal(rows.get("Connection"), "None (no server)");
   assert.equal(rows.has("Server"), false, "no server row off REST");
-  assert.equal(new Map(aboutRows({ ...baseAbout, websocketOff: true })).get("Connection"), "None (no server)");
   const rest = { ...baseAbout, rest: true };
   assert.equal(new Map(aboutRows(rest)).get("Server"), "asking…");
   assert.equal(new Map(aboutRows({ ...rest, server: "error" })).get("Server"), "did not answer /config");

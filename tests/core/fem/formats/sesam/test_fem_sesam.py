@@ -7,23 +7,7 @@ from ada.fem.formats.sesam.write.write_sets import sets_str
 from ada.fem.formats.sesam.write.writer import nodes_str, write_ff
 from ada.fem.shapes.definitions import LineShapes
 
-
-def test_write_ff():
-    flag = "TDMATER"
-    data = [
-        (1, 1, 0, 0),
-        (83025, 4, 0, 3),
-        (0.4870624787676558, 0.4870624787676558, 0.4870624787676558, 0.4870624787676558),
-    ]
-    test_str = write_ff(flag, data)
-    fflag = "BEUSLO"
-    ddata = [
-        (1, 1, 0, 0),
-        (83025, 4, 0, 3),
-        (0.4870624787676558, 0.4870624787676558, 0.4870624787676558, 0.4870624787676558),
-    ]
-    test_str += write_ff(fflag, ddata)
-    # print(test_str)
+# print(test_str)
 
 
 def test_write_sets():

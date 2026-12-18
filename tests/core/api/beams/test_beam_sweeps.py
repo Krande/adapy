@@ -36,13 +36,10 @@ def _j_points():
     return [(0, 0, LEG + R), (0, 0, 0, R), (LEG + R, 0, 0)]
 
 
-def _stream_mesh(obj):
+def _stream_mesh(obj, be):
     """Tessellate through the NGEOM stream kernel, the default engine of the GLB conversions."""
     import trimesh
 
-    from ada.cad import active_backend
-
-    be = active_backend()
     if not hasattr(be, "tessellate_stream"):
         pytest.skip("active CAD backend has no stream tessellator")
     bm = be.tessellate_stream([("0", obj.solid_geom())], pipeline="libtess2")
@@ -77,9 +74,9 @@ def test_quarter_circle_tube_frames_follow_the_arc():
     np.testing.assert_allclose(np.abs(plane_axis[:, 1]), 1.0, atol=1e-12)
 
 
-def test_quarter_circle_tube_mesh_volume_and_extent():
+def test_quarter_circle_tube_mesh_volume_and_extent(pinned_backend):
     bm = BeamSweep("bend", _quarter_arc(), SEC_TUBE)
-    mesh = _stream_mesh(bm)
+    mesh = _stream_mesh(bm, pinned_backend)
     assert mesh.is_watertight
     expected = TUBE_AREA * (math.pi * R / 2)
     assert mesh.volume == pytest.approx(expected, rel=0.015)
@@ -98,12 +95,10 @@ def test_quarter_circle_tube_mesh_volume_and_extent():
     assert radii.min() == pytest.approx(RI, abs=1e-6) and radii.max() == pytest.approx(RO, abs=1e-6)
 
 
-def test_quarter_circle_tube_brep_is_hollow_and_open_ended():
+def test_quarter_circle_tube_brep_is_hollow_and_open_ended(pinned_backend):
     """The CAD-kernel build (B-rep for STEP/booleans/clash checks): the bore is cut through,
     not sealed off at the ends -- a sealed cavity has the same volume, so check the area."""
-    from ada.cad import active_backend
-
-    be = active_backend()
+    be = pinned_backend
     bm = BeamSweep("bend", _quarter_arc(), SEC_TUBE)
     shape = be.build(bm.solid_geom())
     length = math.pi * R / 2
@@ -128,7 +123,7 @@ def test_quarter_circle_tube_brep_is_hollow_and_open_ended():
         ),
     ],
 )
-def test_straight_arc_straight_tube(path):
+def test_straight_arc_straight_tube(path, pinned_backend):
     bm = BeamSweep("jt", path, SEC_TUBE)
     np.testing.assert_allclose(bm.n1.p, (0, 0, LEG + R))
     np.testing.assert_allclose(bm.n2.p, (LEG + R, 0, 0))
@@ -138,7 +133,7 @@ def test_straight_arc_straight_tube(path):
     np.testing.assert_allclose(tangents[0], (0, 0, -1), atol=1e-12)
     np.testing.assert_allclose(tangents[-1], (1, 0, 0), atol=1e-12)
 
-    mesh = _stream_mesh(bm)
+    mesh = _stream_mesh(bm, pinned_backend)
     assert mesh.is_watertight
     assert mesh.volume == pytest.approx(TUBE_AREA * (2 * LEG + math.pi * R / 2), rel=0.015)
     np.testing.assert_allclose(mesh.bounds, [(-RO, -RO, -RO), (LEG + R, RO, LEG + R)], atol=2e-3)
@@ -158,7 +153,7 @@ def test_corner_radius_and_explicit_arcs_give_the_same_stations():
         np.testing.assert_allclose(x, y, atol=1e-9)
 
 
-def test_i_section_bent_in_plan_stays_upright():
+def test_i_section_bent_in_plan_stays_upright(pinned_backend):
     """An I-section rolled about its strong axis in a horizontal plane: the web stays vertical
     (the section's local z keeps to global Z) all the way round."""
     s = math.sqrt(0.5)
@@ -168,7 +163,7 @@ def test_i_section_bent_in_plan_stays_upright():
     np.testing.assert_allclose(dir_y, np.tile((0, 0, 1), (len(dir_y), 1)), atol=1e-12)
     np.testing.assert_allclose(dir_x[:, 2], 0.0, atol=1e-12)
 
-    mesh = _stream_mesh(bm)
+    mesh = _stream_mesh(bm, pinned_backend)
     assert mesh.is_watertight
     assert mesh.volume > 0  # outward-facing
     h = bm.section.h
@@ -177,14 +172,14 @@ def test_i_section_bent_in_plan_stays_upright():
     assert mesh.volume == pytest.approx(bm.section.properties.Ax * (math.pi * R / 2), rel=0.02)
 
 
-def test_i_section_bent_in_elevation_keeps_its_web_in_the_bend_plane():
+def test_i_section_bent_in_elevation_keeps_its_web_in_the_bend_plane(pinned_backend):
     """The same section bent about its weak axis: with ``up`` normal to the bend plane the
     flanges stay parallel to it (section local z along global Y on every station)."""
     bm = BeamSweep("bent", _j_points(), "IPE300", up=(0, 1, 0))
     _, dir_x, dir_y = bm.sweep_frames()
     np.testing.assert_allclose(dir_y, np.tile((0, 1, 0), (len(dir_y), 1)), atol=1e-12)
 
-    mesh = _stream_mesh(bm)
+    mesh = _stream_mesh(bm, pinned_backend)
     assert mesh.is_watertight
     assert mesh.volume == pytest.approx(bm.section.properties.Ax * (2 * LEG + math.pi * R / 2), rel=0.02)
     h, w = bm.section.h, bm.section.w_top
@@ -192,9 +187,9 @@ def test_i_section_bent_in_elevation_keeps_its_web_in_the_bend_plane():
     np.testing.assert_allclose(mesh.bounds[0][[0, 2]], (-w / 2, -w / 2), atol=1e-6)
 
 
-def test_box_section_sweep_is_hollow():
+def test_box_section_sweep_is_hollow(pinned_backend):
     bm = BeamSweep("box", _j_points(), "BOX300x200x10x10", up=(0, 1, 0))
-    mesh = _stream_mesh(bm)
+    mesh = _stream_mesh(bm, pinned_backend)
     assert mesh.is_watertight
     assert mesh.volume == pytest.approx(bm.section.properties.Ax * (2 * LEG + math.pi * R / 2), rel=0.02)
 
@@ -227,19 +222,19 @@ def test_swept_tube_ifc_roundtrip_keeps_the_arc(tmp_path):
         np.testing.assert_allclose(x, y, atol=1e-6)
 
 
-def test_prim_sweep_centred_profile_stays_on_the_path():
+def test_prim_sweep_centred_profile_stays_on_the_path(pinned_backend):
     """A PrimSweep profile is placed in 3D at the path start. The stream kernel used to read it
     as a flat section and collapse the sweep to a sheet; it must sweep the profile centred on the
     path as authored."""
     sq = [(-0.1, -0.1), (0.1, -0.1), (0.1, 0.1), (-0.1, 0.1)]
     ps = ada.PrimSweep("ps", [(0, 0, 0), (LEG + R, 0, 0, R), (LEG + R, 0, LEG + R)], sq)
-    mesh = _stream_mesh(ps)
+    mesh = _stream_mesh(ps, pinned_backend)
     assert mesh.is_watertight
     assert mesh.volume == pytest.approx(0.04 * (2 * LEG + math.pi * R / 2), rel=0.01)
     np.testing.assert_allclose(mesh.bounds, [(0, -0.1, -0.1), (LEG + R + 0.1, 0.1, LEG + R)], atol=1e-6)
 
 
-def test_swept_beam_follows_a_planar_curve():
+def test_swept_beam_follows_a_planar_curve(pinned_backend):
     """The planar-curve input of the original API: sweeps the curve's points first to last as an
     open path, not round the closed polygon."""
     curve = CurvePoly2d.from_3d_points([(0, 0, 0), (5, 0, 0), (5, 5, 0)])
@@ -247,12 +242,12 @@ def test_swept_beam_follows_a_planar_curve():
     np.testing.assert_allclose(bm.n1.p, curve.points3d[0])
     np.testing.assert_allclose(bm.n2.p, curve.points3d[-1])
     assert len(bm.directrix.segments) == 2
-    mesh = _stream_mesh(bm)
+    mesh = _stream_mesh(bm, pinned_backend)
     assert mesh.is_watertight
     assert mesh.volume == pytest.approx(TUBE_AREA * (5 + math.sqrt(50)), rel=0.03)
 
 
-def test_sweep_a_closed_ring_path():
+def test_sweep_a_closed_ring_path(pinned_backend):
     # A path that returns to its start (two half circles) has no start-to-end chord to take the beam
     # axis from; the sweep used to fail on a zero vector.
     ring_r = 2.0
@@ -263,17 +258,16 @@ def test_sweep_a_closed_ring_path():
         ]
     )
     bm = BeamSweep("ring", ring, SEC_TUBE)
-    mesh = _stream_mesh(bm)
+    mesh = _stream_mesh(bm, pinned_backend)
     assert mesh.volume == pytest.approx(TUBE_AREA * 2 * math.pi * ring_r, rel=0.03)
 
 
-def _exact_brep(bm):
+def _exact_brep(bm, be):
     """The adacpp B-rep of a sweep: (backend, shape, Counter of face surface types)."""
     from collections import Counter
 
-    from ada.cad import AdacppBackend, active_backend
+    from ada.cad import AdacppBackend
 
-    be = active_backend()
     if not isinstance(be, AdacppBackend):
         pytest.skip("exact planar sweeps are built by the adacpp backend")
     shape = be.build(bm.solid_geom())
@@ -292,7 +286,7 @@ def _assert_exact_solid(be, shape, kinds, volume):
     assert be.volume(shape) == pytest.approx(volume, rel=1e-6)
 
 
-def test_flat_bar_line_arc_line_sweep_is_exact():
+def test_flat_bar_line_arc_line_sweep_is_exact(pinned_backend):
     """A flat bar along a straight-bend-straight path: one prism per leg, a revolve for the bend,
     fused -- not a ruled loft through stations a few degrees apart."""
     r, leg = 0.32, 1.0
@@ -305,17 +299,17 @@ def test_flat_bar_line_arc_line_sweep_is_exact():
         ]
     )
     bm = BeamSweep("fb", path, "FB200x40", up=(0, 1, 0))
-    be, shape, kinds = _exact_brep(bm)
+    be, shape, kinds = _exact_brep(bm, pinned_backend)
     assert sum(kinds.values()) <= 12, kinds
     assert kinds["cylinder"] == 2
     _assert_exact_solid(be, shape, kinds, 0.2 * 0.04 * (2 * leg + math.pi * r / 2))
 
 
-def test_rolled_plate_arc_sweep_is_exact():
+def test_rolled_plate_arc_sweep_is_exact(pinned_backend):
     """A rolled plate (inner/outer radius 300/340 mm): a pure arc spine is one revolve, six faces."""
     r = 0.32
     bm = BeamSweep("rp", gc.ArcLine((r, 0, 0), (0, r, 0), (-r, 0, 0)), "FB200x40", up=(0, 0, 1))
-    be, shape, kinds = _exact_brep(bm)
+    be, shape, kinds = _exact_brep(bm, pinned_backend)
     assert kinds == {"plane": 4, "cylinder": 2}
     _assert_exact_solid(be, shape, kinds, 0.2 * 0.04 * math.pi * r)
 
@@ -326,7 +320,7 @@ def _polyline_90_30():
 
 
 @pytest.mark.parametrize("variant", ["sharp", "tiny-kink", "zero-length-leg"])
-def test_flat_bar_polyline_mitred_corners_are_exact(variant):
+def test_flat_bar_polyline_mitred_corners_are_exact(variant, pinned_backend):
     """A flat bar bent with sharp corners (90 and 30 degrees): a prism per leg, mitred at the
     bisector planes. The section is centred on the path, so the mitre wedges gained outside the
     corners equal those lost inside: volume = area x path length. Also with export round-off at a
@@ -342,12 +336,12 @@ def test_flat_bar_polyline_mitred_corners_are_exact(variant):
     elif variant == "zero-length-leg":
         edges[1:2] = [gc.Edge((1, 0, 0), (1, 1e-9, 0)), gc.Edge((1, 1e-9, 0), (1, 1, 0))]
     bm = BeamSweep("fb", gc.IndexedPolyCurve(edges), "FB200x40", up=(0, 0, 1))
-    be, shape, kinds = _exact_brep(bm)
+    be, shape, kinds = _exact_brep(bm, pinned_backend)
     assert kinds == {"plane": 10}, kinds
     _assert_exact_solid(be, shape, kinds, 0.2 * 0.04 * length)
 
 
-def test_fixed_reference_frame_flip_is_normalised():
+def test_fixed_reference_frame_flip_is_normalised(pinned_backend):
     """A fixed-reference sweep (no precomputed frames) round a half ring in a vertical plane with
     the fixed reference along global Z: at the vertical tangent ``tangent x Z`` changes sign, so
     the station frames turn half round about the path there. For a section symmetric under that
@@ -364,6 +358,6 @@ def test_fixed_reference_frame_flip_is_normalised():
         def solid_geom(self):
             return geo
 
-    be, shape, kinds = _exact_brep(_Bm())
+    be, shape, kinds = _exact_brep(_Bm(), pinned_backend)
     assert kinds == {"plane": 4, "cylinder": 2}, kinds
     _assert_exact_solid(be, shape, kinds, 0.2 * 0.04 * math.pi * r)

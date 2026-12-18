@@ -120,6 +120,7 @@ def test_discover_loads_actions_mappings_and_factories_and_skips_broken(monkeypa
 
 
 def test_run_action_locally(capsys):
+    # Called from this computer, not from a page: the caller's own folder, wherever it is.
     out = run_action_locally(
         "test.cae.open_partition",
         {"run_id": "r1", "mode": "input_only", "output_dir": "/x"},
@@ -130,3 +131,74 @@ def test_run_action_locally(capsys):
     assert "downloading" in capsys.readouterr().out
     with pytest.raises(ActionError):
         run_action_locally("nope.x", {}, studio_url="http://s", actions={})
+
+
+# ── where an action may write ────────────────────────────────────────────────────────────────────
+
+
+def test_output_dir_is_confined_to_the_work_root(tmp_path):
+    from ada.comms.local_bridge.actions import prepare_params
+    from ada.comms.local_bridge.schema import SchemaError
+
+    root = (tmp_path / "work").resolve()
+    params = {"run_id": "r1", "mode": "input_only"}
+    ok = prepare_params(MOCK, {**params, "output_dir": "run 1"}, "http://s", root)
+    assert ok["output_dir"] == str(root / "run 1")
+    assert prepare_params(MOCK, {**params, "output_dir": str(root / "a")}, "http://s", root)["output_dir"] == str(
+        root / "a"
+    )
+    # Empty keeps the action's own default.
+    assert prepare_params(MOCK, params, "http://s", root).get("output_dir", "") == ""
+    for bad in ("/", str(tmp_path), "..", "a/../../b", "~"):
+        with pytest.raises(SchemaError, match="outside this bridge's work root"):
+            prepare_params(MOCK, {**params, "output_dir": bad}, "http://s", root)
+    # Without a root (a caller on this computer, not a page) the value is the caller's.
+    assert prepare_params(MOCK, {**params, "output_dir": "/x"}, "http://s")["output_dir"] == "/x"
+
+
+def test_the_bridge_always_has_a_work_root(tmp_path, monkeypatch):
+    from ada.comms.local_bridge.client import BridgeClient, CredentialStore
+
+    def bridge(**kw):
+        return BridgeClient("http://studio", {}, credentials=CredentialStore(use_keyring=False), **kw)
+
+    monkeypatch.setenv("ADA_BRIDGE_WORK_ROOT", str(tmp_path / "w"))
+    assert bridge().work_root == (tmp_path / "w").resolve()
+    assert bridge(work_root=tmp_path / "v").work_root == (tmp_path / "v").resolve()
+
+
+def test_a_link_out_of_the_work_root_is_refused(tmp_path):
+    from ada.comms.local_bridge.actions import confine_dir
+    from ada.comms.local_bridge.schema import SchemaError
+
+    root = (tmp_path / "work").resolve()
+    root.mkdir()
+    try:
+        (root / "link").symlink_to(tmp_path)
+    except OSError:
+        pytest.skip("no symlinks here")
+    with pytest.raises(SchemaError):
+        confine_dir("link/x", root)
+
+
+def test_a_dir_param_is_marked_by_format_too(tmp_path):
+    from ada.comms.local_bridge.actions import LocalAction, prepare_params
+    from ada.comms.local_bridge.schema import SchemaError
+
+    action = LocalAction(
+        name="test.x.y",
+        title="x",
+        description="",
+        params_schema={"type": "object", "properties": {"where": {"type": "string", "format": "local-dir"}}},
+        run=lambda p, c: None,
+    )
+    with pytest.raises(SchemaError):
+        prepare_params(action, {"where": "/etc"}, "http://s", tmp_path / "work")
+
+
+def test_the_solve_actions_default_folder_is_a_name_not_a_path():
+    from ada.comms.local_bridge.fea_solve import PARAMS_SCHEMA, _folder_name
+
+    assert PARAMS_SCHEMA["properties"]["output_dir"]["format"] == "local-dir"
+    assert _folder_name("../../etc") == "_.._etc"
+    assert "/" not in _folder_name("a/b\\c") and _folder_name("..") == "fea_run" and _folder_name(None) == "fea_run"

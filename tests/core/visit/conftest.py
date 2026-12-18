@@ -1,5 +1,3 @@
-import pathlib
-
 import numpy as np
 import pytest
 import trimesh
@@ -7,11 +5,6 @@ from trimesh.visual.material import PBRMaterial
 
 import ada
 from ada.fem.meshing import GmshSession
-
-
-@pytest.fixture
-def visualization_test_dir(test_dir) -> pathlib.Path:
-    return test_dir / "visualization"
 
 
 @pytest.fixture

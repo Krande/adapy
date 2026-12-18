@@ -21,7 +21,7 @@ from ada.api.member_dict import (
     section_from_dict,
     section_outline,
 )
-from ada.comms.msg_handling.object_metadata import beam_metadata, section_to_dict
+from ada.api.object_metadata import beam_metadata, section_to_dict
 from ada.geom.booleans import BoolOpEnum
 from ada.sections.categories import BaseTypes
 

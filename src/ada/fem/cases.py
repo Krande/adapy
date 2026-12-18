@@ -17,6 +17,7 @@ from ada.api.fem_tasks import (
     mesh_cantilever,
     run_eig,
 )
+from ada.deprecation import deprecated
 from ada.fem.results.common import FEAResult
 
 SCRATCH_DIR = pathlib.Path(__file__).parent / "temp/eigen"
@@ -25,6 +26,7 @@ SCRATCH_DIR = pathlib.Path(__file__).parent / "temp/eigen"
 is_conditions_unsupported = is_eig_skip
 
 
+@deprecated("compose ada.api.fem_tasks.design_cantilever, mesh_cantilever and run_eig directly")
 def eigen_test(
     beam_fixture,  # noqa: ARG001 — kept for signature compatibility; design is canonical now
     fem_format,

@@ -140,3 +140,18 @@ def test_a_clash_with_a_primitive_gets_no_specs_and_the_others_still_do(tmp_path
     by_names = {tuple(sorted(run.names(c))): c for c in annotated.contacts}
     assert [a["spec"] for a in by_names[("bm", "pl")].applicable] == [beam_on_plate_spec.name]
     assert by_names[("bm2", "cyl")].applicable == ()
+
+
+def test_adacpp_version_comes_from_the_package_metadata(monkeypatch):
+    import importlib.metadata
+
+    from ada.clash import contacts
+
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "9.8.7" if name == "ada-cpp" else "other")
+    assert contacts._adacpp_version() == "9.8.7"
+
+    def absent(name):
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(importlib.metadata, "version", absent)
+    assert contacts._adacpp_version() == "unknown"

@@ -37,12 +37,8 @@ class RenderParams:
     _gltf_tree_postprocessor: Optional[Callable[[OrderedDict], None]] = None
     gltf_export_to_file: str | pathlib.Path = None
     gltf_asset_extras_dict: dict = None
-    add_ifc_backend: bool = False
-    backend_file_dir: Optional[str] = None
-    unique_id: int = None
     fea_params: Optional[FEARenderParams] = field(default_factory=FEARenderParams)
     serve_web_port: int = 5174
-    serve_ws_port: int = 8765
     serve_html: bool = False
     apply_transform: bool = False
     render_override: dict[str, GeomRepr | str] = None
@@ -82,9 +78,6 @@ class RenderParams:
     effects: Optional[EffectSpec] = None
 
     def __post_init__(self):
-        # ensure that if unique_id is set, it is a 32-bit integer
-        if self.unique_id is not None:
-            self.unique_id = self.unique_id & 0xFFFFFFFF
         if self.scene is None:
             self.scene = SceneDC(operation=SceneOperationsDC.REPLACE)
 

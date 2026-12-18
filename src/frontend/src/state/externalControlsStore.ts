@@ -1,5 +1,4 @@
-// "External controls": whether THIS TAB lets an agent drive it (`/api/viewer/...` on a hosted viewer,
-// a local client through the desktop websocket server; services/viewerControl). Per tab: the choice is
+// "External controls": whether THIS TAB lets an agent drive it (`/api/viewer/...`; services/viewerControl). Per tab: the choice is
 // kept in sessionStorage, so it survives a reload of the tab that made it and no other tab -- a user
 // decides for the tab they are looking at.
 //

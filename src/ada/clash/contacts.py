@@ -57,10 +57,10 @@ def available() -> bool:
 
 def _adacpp_version() -> str:
     try:
-        import adacpp  # noqa: PLC0415
+        from importlib.metadata import version  # noqa: PLC0415
 
-        return str(getattr(adacpp, "__version__", "unknown"))
-    except Exception:  # noqa: BLE001
+        return str(version("ada-cpp"))
+    except Exception:  # noqa: BLE001 - not installed, or installed without metadata
         return "unknown"
 
 
