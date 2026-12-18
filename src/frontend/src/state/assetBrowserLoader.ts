@@ -156,7 +156,7 @@ export function createAssetBrowserLoader(
     return { names: await sourceCollections(scope, sortProjects([...all.collections.keys()])), all };
   }
 
-  /** The Sources tab lists projects a source provider (web3d, external-csg, ...) published geometry
+  /** The Sources tab lists projects a source provider published geometry
    *  for, and nothing else kept under `assets/`: a robot library, a hand-uploaded database. Asked
    *  of each collection's geometry roll-up (the one the tab reads when it opens a collection, and
    *  which the server caches); a collection is kept when any provider has geometry in it, at a row

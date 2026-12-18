@@ -449,7 +449,7 @@ test("only collections a provider has geometry in are listed; an unreadable roll
   const { api } = makeApi();
   const section = (here: string[], below: string[] = []) => ({ here, below });
   const rollups: Record<string, unknown> = {
-    "plant-a": { providers: { web3d: section(["member-1"], ["area-1"]) }, any: section(["member-1"], ["area-1"]) },
+    "plant-a": { providers: { meshes: section(["member-1"], ["area-1"]) }, any: section(["member-1"], ["area-1"]) },
     robots: { providers: {}, any: section([]) },
     c001: { providers: {}, any: section([]) },
   };

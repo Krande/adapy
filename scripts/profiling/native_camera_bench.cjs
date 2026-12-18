@@ -6,7 +6,7 @@
 // pipe, so any Chromium build works, Vivaldi included), using nothing but Node's own fetch and WebSocket.
 //
 //   node scripts/profiling/native_camera_bench.cjs --recording rec.json --browser PATH \
-//        [--url http://localhost:5173] --collection NAME [--provider web3d] [--runs 3] \
+//        [--url http://localhost:5173] --collection NAME [--provider NAME] [--runs 3] \
 //        [--variants variants.json] [--plan plan.json] [--base-file base.json] [--out result.json] \
 //        [--port 9333] [--profile DIR] [--vsync] [--headed]
 //
@@ -45,7 +45,7 @@ const os = require("os");
 const { spawn } = require("child_process");
 
 function args() {
-    const a = { url: "http://localhost:5173", collection: null, provider: "web3d", runs: 3, port: 9333, vsync: false };
+    const a = { url: "http://localhost:5173", collection: null, provider: null, runs: 3, port: 9333, vsync: false };
     const argv = process.argv.slice(2);
     for (let i = 0; i < argv.length; i++) {
         const k = argv[i].replace(/^--/, "");
@@ -201,12 +201,14 @@ async function loadCollection(page, a) {
         await page.evaluate(`import("/state/sceneFrameStore.ts").then((m) => { m.pinSceneFrame("bench", {offset: ${JSON.stringify(a.pinOffset)}}); return true; })`);
     await page.evaluate(`(${loadAll}).click()`);
     await sleep(800);
-    // With several providers it asks which: the one named.
+    // With several providers it asks which: the one named by --provider.
+    const provider = String(a.provider || "");
     await page.evaluate(`(() => {
         const d = document.querySelector('[role=alertdialog][aria-label="Load all from"]');
         if (!d) return;
-        const b = [...d.querySelectorAll("button")].find(b => b.textContent.trim().toLowerCase().startsWith(${JSON.stringify(a.provider.toLowerCase())}));
-        if (!b) throw new Error("no provider ${a.provider} in the Load all choice");
+        if (!${JSON.stringify(provider)}) throw new Error("several providers hold this collection: pass --provider NAME");
+        const b = [...d.querySelectorAll("button")].find(b => b.textContent.trim().toLowerCase().startsWith(${JSON.stringify(provider.toLowerCase())}));
+        if (!b) throw new Error("no provider ${provider} in the Load all choice");
         b.click();
     })()`);
     const t0 = Date.now();

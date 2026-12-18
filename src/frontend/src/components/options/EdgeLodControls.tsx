@@ -43,9 +43,9 @@ export const EdgeLodControls: React.FC<{compact?: boolean}> = ({compact}) => {
             </label>
             {!compact && (
                 <div className="text-gray-500">
-                    Exact edges sit at their faces' depth, so they never show through thin plates, but cost 12 vertices an
-                    edge for plain lines' 2. Plain lines can bleed through at grazing angles. Far away, edges switch to plain
-                    lines, and they fade out as their faces get small on screen.
+                    Exact edges sit at their faces' depth, so they never show through thin plates, and cost more to draw
+                    than plain lines, which can bleed through at grazing angles. Far away, edges switch to plain lines,
+                    and they fade out as their faces get small on screen.
                 </div>
             )}
         </div>
