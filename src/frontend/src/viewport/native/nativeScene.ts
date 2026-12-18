@@ -46,6 +46,8 @@ const TAP_SLOP_PX = 6;
 const DOUBLE_TAP_MS = 350;
 const DOUBLE_TAP_PX = 24;
 const MAX_PIXEL_RATIO = 2;
+/** How long the camera rests before a view drawn with 1 sample while moving is drawn antialiased again. */
+const MSAA_SETTLE_MS = 150;
 /** "Frame this box" leaves room around it, and gives a box of no size this much, as three.js' frameBox. */
 const FIT_BOX_SCALE = 1.6;
 const FIT_BOX_MIN_RADIUS = 1e-4;
@@ -59,7 +61,7 @@ const DRAG_DAMPING = 0.1;
  *  hand by that many frames, not by however many the GPU has fallen behind. One is the least lag, but the GPU
  *  then idles from finishing a frame to the next animation frame: a frame of 17-33 ms GPU work is shown every
  *  other vsync, 30 fps at 60 Hz. Two keeps it busy, 1000 / GPU ms fps, for at most a frame more lag. */
-const framesInFlightAllowed = (): number => Math.min(3, Math.max(1, Math.round(usePerfStore.getState().nativeFramesInFlight || 1)));
+const framesInFlightAllowed = (): number => Math.min(8, Math.max(1, Math.round(usePerfStore.getState().nativeFramesInFlight || 1)));
 /** A release later than this after the drag last moved the camera starts no glide: the hand had stopped. */
 const DRAG_RELEASE_WINDOW_MS = 60;
 /** How long the loop keeps a frame requested after it last drew (see NativeScene.keepAlive). */
@@ -417,11 +419,15 @@ export class NativeScene {
         this.cleanups.push(useCameraControlsStore.subscribe(glide));
         // The pixel ratio cap of Performance options, which the three.js viewport draws at too.
         this.cleanups.push(usePerfStore.subscribe((now, before) => {
-            if (now.pixelRatioCap !== before.pixelRatioCap) this.invalidate();
+            if (
+                now.pixelRatioCap !== before.pixelRatioCap ||
+                now.nativeMsaaWhileMoving !== before.nativeMsaaWhileMoving
+            ) this.invalidate();
             if (
                 now.nativeEdgeLodPx !== before.nativeEdgeLodPx || now.nativeEdgeMinFacePx !== before.nativeEdgeMinFacePx ||
                 now.nativeEdgesShown !== before.nativeEdgesShown || now.adacppFrustumCull !== before.adacppFrustumCull ||
-                now.adacppConeCull !== before.adacppConeCull || now.adacppOcclusionCull !== before.adacppOcclusionCull
+                now.adacppConeCull !== before.adacppConeCull || now.adacppOcclusionCull !== before.adacppOcclusionCull ||
+                now.nativeGpuTiming !== before.nativeGpuTiming
             ) {
                 this.applyEdgeLod();
                 this.invalidate();
@@ -1552,6 +1558,7 @@ export class NativeScene {
     applyCameraSample(c: readonly number[]): void {
         if (c.length < 11) return;
         this.stopDragGlide();
+        this.lastInputAt = performance.now();
         const ortho = c[10] > 0;
         this.renderer.cameraSetPose(c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], ortho, ortho ? c[10] : 0, 0);
         this.invalidate();
@@ -2616,6 +2623,7 @@ export class NativeScene {
             this.flushStates();
             const t1 = recorder ? performance.now() : 0;
             const effectsMoving = this.advanceEffects(now);
+            this.applySampleCount(now);
             const t2 = recorder ? performance.now() : 0;
             this.renderer.render();
             const t3 = recorder ? performance.now() : 0;
@@ -2630,6 +2638,7 @@ export class NativeScene {
                     rafTime: p.rafTime, start: now, prepareMs: p.prepareMs, flushMs: t1 - t0, effectsMs: t2 - t1,
                     renderMs: t3 - t2, listenersMs: performance.now() - t3, moving: p.moving, dragHeld: this.dragHeld,
                     width: this.canvas.width, height: this.canvas.height, camera: this.cameraSample(),
+                    inputAt: this.lastInputAt, submitAt: t3,
                 });
             }
             if (keepMoving || effectsMoving) this.invalidate();
@@ -2657,14 +2666,24 @@ export class NativeScene {
     /** Frames submitted whose GPU work has not finished (see the wait in `_prepareFrame`). */
     private framesInFlight = 0;
 
+    /** performance.now() of the newest camera input (pointer move or replayed camera): what the frame recorder measures lag against. */
+    private lastInputAt = 0;
+
     private trackInFlight(): void {
         const done = this.device.queue?.onSubmittedWorkDone();
         if (!done) return;
         this.framesInFlight++;
         const settle = (): void => {
             this.framesInFlight = Math.max(0, this.framesInFlight - 1);
-            // A frame asked for while waiting is drawn now.
-            if (this.dirty && !this.raf && !this.disposed) this.raf = requestAnimationFrame((t) => this.tick(t));
+            if (this.disposed) return;
+            // A frame asked for while waiting is drawn now: at once (`eager`), or at the next animation frame.
+            if (this.dirty && usePerfStore.getState().nativePacing === "eager" && this.framesInFlight < framesInFlightAllowed()) {
+                if (this.raf) {
+                    cancelAnimationFrame(this.raf);
+                    this.raf = 0;
+                }
+                this.tick(performance.now());
+            } else if (this.dirty && !this.raf) this.raf = requestAnimationFrame((t) => this.tick(t));
         };
         void done.then(settle, settle);
     }
@@ -2696,6 +2715,39 @@ export class NativeScene {
         this.renderer.setEdgeLod?.(p.nativeEdgeLodPx);
         this.renderer.setEdgeMinFace?.(p.nativeEdgesShown ? p.nativeEdgeMinFacePx : EDGE_HIDDEN_FACE_PX);
         this.renderer.setCulling(p.adacppFrustumCull, p.adacppConeCull, p.adacppOcclusionCull);
+        this.renderer.setGpuTiming?.(p.nativeGpuTiming);
+    }
+
+    private lastCamera: number[] = [];
+    private lastCameraMove = 0;
+    private samples = 4;
+    private settleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    /** Performance > nativeMsaaWhileMoving: the frame's samples a pixel. A frame whose camera
+     *  differs from the last frame's, or follows one within MSAA_SETTLE_MS, is "moving"; once the camera has
+     *  rested that long the view is drawn once more, antialiased. */
+    private applySampleCount(now: number): void {
+        const set = this.renderer.setSampleCount;
+        if (typeof set !== "function") return;
+        const p = usePerfStore.getState();
+        const cam = this.cameraSample();
+        const last = this.lastCamera;
+        if (cam.length !== last.length || cam.some((v, i) => v !== last[i])) {
+            this.lastCamera = cam;
+            this.lastCameraMove = now;
+        }
+        const moving = now - this.lastCameraMove < MSAA_SETTLE_MS;
+        const samples = p.nativeMsaaWhileMoving || !moving ? 4 : 1;
+        if (samples !== this.samples) {
+            set.call(this.renderer, samples);
+            this.samples = samples;
+        }
+        if (samples === 1 && !this.settleTimer) {
+            this.settleTimer = setTimeout(() => {
+                this.settleTimer = null;
+                this.invalidate();
+            }, MSAA_SETTLE_MS);
+        }
     }
 
     /** Resolves when the GPU finished what was submitted so far; null without a queue. */
@@ -2775,6 +2827,7 @@ export class NativeScene {
         });
         on("pointermove", (e) => {
             this.frameCounters.pointerMoves++;
+            this.lastInputAt = performance.now();
             if (taken) return taken(e);
             const prev = pointers.get(e.pointerId);
             if (!prev) return;
@@ -3075,6 +3128,7 @@ export class NativeScene {
     dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
+        if (this.settleTimer) clearTimeout(this.settleTimer);
         sameFrameQueue.delete(this);
         if (this.raf) {
             cancelAnimationFrame(this.raf);

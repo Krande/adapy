@@ -32,6 +32,10 @@ export interface FramePhases {
     height: number;
     /** The camera this frame was drawn with (`CameraSample`): what a replay puts back, frame by frame. */
     camera?: CameraSample;
+    /** performance.now() of the newest camera input when the frame was drawn, and when it was submitted: their
+     *  difference is the input's age at submit; the frame's GPU done-signal then adds the rest of the lag. */
+    inputAt?: number;
+    submitAt?: number;
 }
 
 /** A camera as recorded: eye xyz, target xyz, up xyz, vertical fov (degrees), ortho height (0: perspective). */
@@ -81,10 +85,16 @@ export interface RecordedFrame extends FramePhases {
     intervalMs: number;
     /** Queue completion after submit: the GPU's work for this frame (and anything queued before it). */
     gpuMs: number | null;
+    /** Newest input's age at submit, and its age when the GPU finished the frame (input to done). */
+    inputAgeMs?: number;
+    latencyMs?: number | null;
     /** Animation-frame callbacks the browser ran since the previous drawn frame (1 = none skipped). */
     callbacks: number;
     pointerMoves: number;
-    stats: Pick<AdacppStats, "trianglesDrawn" | "trianglesTotal" | "clustersDrawn" | "clustersTotal" | "clustersOccluded" | "drawCalls" | "cullMs" | "gpuCulled" | "instances" | "geometries"> | null;
+    stats: Pick<AdacppStats, "trianglesDrawn" | "trianglesTotal" | "clustersDrawn" | "clustersTotal" | "clustersOccluded" | "drawCalls" | "cullMs" | "gpuCulled" | "instances" | "geometries" | "lineVerticesDrawn"> | null;
+    /** GPU pass times (timestamp queries) that landed since the previous recorded frame: of the renderer's frame
+     *  `frame`, a few frames before this one. Each GPU frame is recorded once; null when none landed. */
+    gpuPass?: {frame: number; ms: Record<string, number>; spanMs: number} | null;
     heapMB: number | null;
 }
 
@@ -211,6 +221,7 @@ export class FrameRecorder {
     private lastCallbacks: number;
     private lastMoves: number;
     private lastStart = NaN;
+    private lastTimingFrame = 0;
     private stopped = false;
     private readonly initialSettings: Settings | null;
     private lastSettings: Settings | null;
@@ -272,13 +283,21 @@ export class FrameRecorder {
         const c = this.host.frameCounters;
         const gap = p.start - this.lastStart;
         let stats: RecordedFrame["stats"] = null;
+        let gpuPass: RecordedFrame["gpuPass"] = null;
         try {
             const s = this.host.renderStats();
             stats = {
                 trianglesDrawn: s.trianglesDrawn, trianglesTotal: s.trianglesTotal, clustersDrawn: s.clustersDrawn,
                 clustersTotal: s.clustersTotal, clustersOccluded: s.clustersOccluded, drawCalls: s.drawCalls,
                 cullMs: round(s.cullMs, 3), gpuCulled: s.gpuCulled, instances: s.instances, geometries: s.geometries,
+                lineVerticesDrawn: s.lineVerticesDrawn,
             };
+            if (s.gpuTimingFrame && s.gpuTimingFrame !== this.lastTimingFrame && s.gpuPassMs) {
+                this.lastTimingFrame = s.gpuTimingFrame;
+                const ms: Record<string, number> = {};
+                for (const [k, v] of Object.entries(s.gpuPassMs)) ms[k] = round(v, 4);
+                gpuPass = {frame: s.gpuTimingFrame, ms, spanMs: round(s.gpuSpanMs ?? 0, 4)};
+            }
         } catch {
             // no counters this frame
         }
@@ -290,9 +309,11 @@ export class FrameRecorder {
             index: this.frames.length,
             intervalMs: gap > 0 && gap <= RECORD_RUN_GAP_MS ? round(gap) : NaN,
             gpuMs: null,
+            ...(p.inputAt !== undefined && p.submitAt !== undefined ? {inputAgeMs: round(p.submitAt - p.inputAt), latencyMs: null} : {}),
             callbacks: c.callbacks - this.lastCallbacks,
             pointerMoves: c.pointerMoves - this.lastMoves,
             stats,
+            gpuPass,
             heapMB: heapMB(),
         };
         this.lastCallbacks = c.callbacks;
@@ -301,7 +322,9 @@ export class FrameRecorder {
         this.frames.push(f);
         const submitted = performance.now();
         void this.host.submittedWorkDone()?.then(() => {
-            f.gpuMs = round(performance.now() - submitted);
+            const done = performance.now();
+            f.gpuMs = round(done - submitted);
+            if (p.inputAt !== undefined) f.latencyMs = round(done - p.inputAt);
         });
     }
 

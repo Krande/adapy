@@ -53,12 +53,23 @@ export interface PerfState {
     nativeEdgeMinFacePx: number;
     /** The loaded models' feature edges drawn (live; `nativeFeatureEdges` decides whether a model loads them). */
     nativeEdgesShown: boolean;
+    /** The native view antialiased (4 samples a pixel) while the camera moves too. Off, the default, frames
+     *  drawn while it moves take 1 sample -- about a fifth more of them where the GPU is the limit -- and the
+     *  view is drawn again antialiased once it rests. */
+    nativeMsaaWhileMoving: boolean;
+    /** GPU pass timing in the native viewport's stats (timestamp queries, where the device has them): 0 off (the default),
+     *  1 each pass, 2 also the last pass split into triangles and the rest (a diagnosis: it adds a pass). */
+    nativeGpuTiming: number;
     /** A loading screen over the view during a bulk load, which stops drawing until it ends: for loads of
      *  LOADING_SCREEN_MIN_MODELS or more ("large"), every bulk load, or none. */
     loadingScreen: LoadingScreenMode;
     /** Frames the WebGPU viewport lets queue on the GPU (1-3): 1 the least lag, 2 the GPU kept busy -- more fps
      *  when a frame costs more than one vsync, for at most a frame more lag. */
     nativeFramesInFlight: number;
+    /** How the next frame starts once the GPU has room: `eager` (the default) the moment the GPU's done-signal
+     *  arrives, `raf` at the next animation frame. As many frames either way where the GPU is the limit; the
+     *  slowest ones come sooner with `eager`. */
+    nativePacing: "raf" | "eager";
 
     // FEA material gating ----------------------------------------------------
     materialMode: MaterialMode;
@@ -126,6 +137,7 @@ export interface PerfState {
     setNativeEdgeLodPx: (v: number) => void;
     setNativeEdgeMinFacePx: (v: number) => void;
     setNativeEdgesShown: (v: boolean) => void;
+    setNativeGpuTiming: (v: number) => void;
     setLoadingScreen: (v: LoadingScreenMode) => void;
     setNativeFramesInFlight: (v: number) => void;
     setMaterialMode: (v: MaterialMode) => void;
@@ -183,8 +195,11 @@ export const usePerfStore = create<PerfState>()(
             nativeEdgeLodPx: EDGE_LOD_PX_DEFAULT,
             nativeEdgeMinFacePx: EDGE_MIN_FACE_PX_DEFAULT,
             nativeEdgesShown: true,
+            nativeMsaaWhileMoving: false,
+            nativeGpuTiming: 0,
             loadingScreen: "large",
             nativeFramesInFlight: 2,
+            nativePacing: "eager",
 
             materialMode: "standard",
             solidsBackfaceCull: false,
@@ -218,6 +233,7 @@ export const usePerfStore = create<PerfState>()(
             setNativeEdgeLodPx: (v) => set({nativeEdgeLodPx: Number.isFinite(v) && v >= 0 ? v : EDGE_LOD_PX_DEFAULT}),
             setNativeEdgeMinFacePx: (v) => set({nativeEdgeMinFacePx: Number.isFinite(v) && v >= 0 ? Math.min(v, 50) : EDGE_MIN_FACE_PX_DEFAULT}),
             setNativeEdgesShown: (v) => set({nativeEdgesShown: v}),
+            setNativeGpuTiming: (v) => set({nativeGpuTiming: Number.isFinite(v) ? Math.min(2, Math.max(0, Math.round(v))) : 0}),
             setLoadingScreen: (v) => set({loadingScreen: v}),
             setNativeFramesInFlight: (v) => set({nativeFramesInFlight: Number.isFinite(v) ? Math.min(3, Math.max(1, Math.round(v))) : 2}),
             setMaterialMode: (v) => set({materialMode: v}),

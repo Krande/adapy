@@ -96,7 +96,8 @@ async function loadRendererModule(): Promise<{factory: ModuleFactory; opts: obje
 
 /** The optional device features the renderer uses, those of them the adapter offers. */
 export function renderFeatures(adapter: Pick<GpuAdapterLike, "features">): string[] {
-    return ["depth32float-stencil8"].filter((f) => adapter.features?.has(f) ?? false);
+    // timestamp-query: the GPU pass timing in the stats (Renderer::set_gpu_timing).
+    return ["depth32float-stencil8", "timestamp-query"].filter((f) => adapter.features?.has(f) ?? false);
 }
 
 /** A device for the renderer and the module started on it. Throws, with the reason, when the browser has

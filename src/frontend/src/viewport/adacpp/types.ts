@@ -11,10 +11,21 @@ export interface AdacppStats {
     /** Clusters dropped by the occlusion test (GPU culling only). */
     clustersOccluded: number;
     /** Culled on the GPU (two-pass occlusion, large scenes): drawn / occluded counts are read back
-     *  asynchronously via readCullStats; stats() has them as zero. */
+     *  asynchronously via readCullStats; stats() has them as zero, or a few frames late with GPU timing on. */
     gpuCulled: boolean;
     drawCalls: number;
     cullMs: number;
+    /** GPU timing: the frame (a serial) the pass times are from, a few frames back; 0 none yet. */
+    gpuTimingFrame?: number;
+    /** With GPU culling: the frame the drawn counts (clusters, triangles, occluded) are from; 0 none. */
+    gpuCountsFrame?: number;
+    /** ms on the GPU of each timed pass of that frame, by name (cull_early, early, hzb_cull_late, late, ...). */
+    gpuPassMs?: Record<string, number>;
+    /** ms from that frame's first pass start to its last pass end. */
+    gpuSpanMs?: number;
+    lineChunksDrawn?: number;
+    lineChunksFar?: number;
+    lineVerticesDrawn?: number;
     /** Time spent mirroring the three.js scene into the renderer this frame (JS side). */
     syncMs?: number;
 }
@@ -262,9 +273,14 @@ export interface WebRendererApi {
      *  depth-exact strips (12 vertices an edge for 2). 0: strips everywhere. Renderer default 48.
      *  Missing on a module before it. */
     setEdgeLod?(farRadiusPx: number): void;
+    /** GPU pass timing by timestamp queries (needs the device's timestamp-query feature): 0 off, 1 each pass
+     *  (default where the feature is), 2 also the last pass split into triangles / the rest. Missing before it. */
+    setGpuTiming?(mode: number): void;
     /** Feature edges whose faces are both under this width on screen (px) are left out. 0: every edge
      *  is drawn. Renderer default 1.5. Missing on a module before it. */
     setEdgeMinFace?(minFacePx: number): void;
+    /** Samples per pixel of the scene: 4 (antialiased, the default) or 1. Missing on a module before it. */
+    setSampleCount?(samples: number): void;
     /** Advance transitions and glides by `dtSeconds`; true while the camera is still moving. */
     cameraUpdate(dtSeconds: number): boolean;
     cameraMoving(): boolean;
