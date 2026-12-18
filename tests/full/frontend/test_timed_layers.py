@@ -15,6 +15,10 @@ import pytest
 from playwright.async_api import Page, async_playwright
 
 from .test_render_backends import (
+    BACKENDS,
+    BASE_LOOK,
+    CHROMIUM_ARGS,
+    HAS_ADAPTER,
     NATIVE,
     VIEWPORT,
     _assert_drawing_with,
@@ -23,6 +27,7 @@ from .test_render_backends import (
     _open_viewer,
     _pixels,
     _until,
+    _viewport_ready,
 )
 
 
@@ -227,11 +232,11 @@ async def _orbit(page: Page, dx: int) -> None:
 
 
 @pytest.mark.parametrize("backend", WAYS)
-async def test_a_models_node_animation_plays_and_scrubs_on_the_playback_clock(ws_server, backend):
+async def test_a_models_node_animation_plays_and_scrubs_on_the_playback_clock(local_viewer, backend):
     """A GLB whose node moves over time is a track of the playback clock as soon as it is loaded: the
     transport appears, scrubbing shows the moment, and playing moves the part."""
     async with async_playwright() as playwright:
-        browser, page, state = await _open_viewer(playwright, ws_server, backend, SCRIPTED_SCENE)
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend, SCRIPTED_SCENE)
         try:
             transport = page.locator("[data-playback-transport]")
             assert await transport.count() == 0, "a transport with nothing to play"
@@ -357,12 +362,12 @@ ADD_LAYERS = f"""() => {{
 
 
 @pytest.mark.parametrize("backend", WAYS)
-async def test_layers_change_over_time_on_whichever_viewport_is_on_screen(ws_server, backend):
+async def test_layers_change_over_time_on_whichever_viewport_is_on_screen(local_viewer, backend):
     """An image on the ground, a line and points, replaced by a track of the playback clock as its time
     changes; the Layers panel switches them; a double-click sets what the camera orbits about; and all
     of it goes when the plugin's overlays are released."""
     async with async_playwright() as playwright:
-        browser, page, state = await _open_viewer(playwright, ws_server, backend, SCRIPTED_SCENE)
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend, SCRIPTED_SCENE)
         try:
             await _load_model(page, _animated_glb(), "sliding.glb")
             await _until(page, lambda: _block_on_screen(page), "the model to be drawn")
@@ -536,30 +541,70 @@ async def test_layers_change_over_time_on_whichever_viewport_is_on_screen(ws_ser
 
 
 @pytest.mark.parametrize("backend", WAYS)
-async def test_a_draco_compressed_model_loads_from_the_bundle_alone(ws_server, backend):
+async def test_a_draco_compressed_model_loads_from_the_bundle_alone(backend):
     """A GLB whose mesh is Draco-compressed is decoded by what the viewer's bundle carries (three.js'
-    decoder, or the renderer's own reader): the page asks no other host for anything."""
-    async with async_playwright() as playwright:
-        browser, page, _ = await _open_viewer(playwright, ws_server, backend, SCRIPTED_SCENE)
-        try:
-            elsewhere: list[str] = []
-            page.on(
-                "request",
-                lambda r: None if r.url.startswith(("http://localhost", "blob:", "data:")) else elsewhere.append(r.url),
-            )
-            before = np.asarray(await _pixels(page)).astype(np.int32)
-            await _load_model(page, base64.b64decode(DRACO_CUBE_GLB), "cube.glb")
+    decoder, or the renderer's own reader): the page asks no other host for anything. The subject is the
+    static page, the bundle with the model inlined and no viewer server behind it, as show(runtime="static")
+    serves it."""
+    from ada.comms.web.serve import start_serving
 
-            async def drawn():
-                now = np.asarray(await _pixels(page)).astype(np.int32)
-                # The cube where the empty viewport was: in the middle of the view, clear of the toolbars.
-                changed = np.abs(now - before).max(axis=2)[150:700, 300:1000] > 40
-                return int(changed.sum()) > 5000
+    query = BACKENDS.get(backend, (backend, {}, "off"))[0]
 
-            await _until(page, drawn, f"{backend}: the Draco-compressed cube to be drawn")
-            assert not elsewhere, f"the page fetched from outside the bundle: {elsewhere}"
-        finally:
-            await browser.close()
+    def serve(**embed):
+        server, _ = start_serving(web_port=0, non_blocking=True, **embed)
+        return server, f"http://localhost:{server.server_address[1]}/?renderer={query}"
+
+    empty_server, empty_url = serve()
+    cube_server, cube_url = serve(embed_base64_glb=DRACO_CUBE_GLB)
+    try:
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(headless=True, args=CHROMIUM_ARGS)
+            try:
+                if query != "three":
+                    probe = await browser.new_page(viewport=VIEWPORT)
+                    has_adapter = await probe.evaluate(HAS_ADAPTER)
+                    await probe.close()
+                    if not has_adapter:
+                        pytest.skip("this Chromium offers no WebGPU adapter")
+
+                async def open_page(url: str):
+                    page = await browser.new_page(viewport=VIEWPORT)
+                    await page.add_init_script(BASE_LOOK)
+                    await page.goto(url, timeout=30000)
+                    await _until(page, lambda: _viewport_ready(page, 300000), "the viewport")
+                    return page
+
+                # the viewport with nothing in it, for what the cube changes
+                empty = await open_page(empty_url)
+                await empty.wait_for_timeout(1500)
+                before = np.asarray(await _pixels(empty)).astype(np.int32)
+                await empty.close()
+
+                elsewhere: list[str] = []
+                page = await browser.new_page(viewport=VIEWPORT)
+                page.on(
+                    "request",
+                    lambda r: (
+                        None if r.url.startswith(("http://localhost", "blob:", "data:")) else elsewhere.append(r.url)
+                    ),
+                )
+                await page.add_init_script(BASE_LOOK)
+                await page.goto(cube_url, timeout=30000)
+
+                async def drawn():
+                    now = np.asarray(await _pixels(page)).astype(np.int32)
+                    # The cube where the empty viewport was: in the middle of the view, clear of the toolbars.
+                    changed = np.abs(now - before).max(axis=2)[150:700, 300:1000] > 40
+                    return int(changed.sum()) > 5000
+
+                await _until(page, drawn, f"{backend}: the Draco-compressed cube to be drawn")
+                assert not elsewhere, f"the page fetched from outside the bundle: {elsewhere}"
+            finally:
+                await browser.close()
+    finally:
+        for server in (empty_server, cube_server):
+            server.shutdown()
+            server.server_close()
 
 
 # An image larger than a grid of cells, with pixels that are clear, half clear and opaque.
@@ -598,11 +643,11 @@ async def _marker_at(page: Page, x: float, y: float) -> tuple[float, float]:
 
 
 @pytest.mark.parametrize("backend", WAYS)
-async def test_an_image_in_the_world_has_its_first_row_at_its_origin_and_each_pixels_own_alpha(ws_server, backend):
+async def test_an_image_in_the_world_has_its_first_row_at_its_origin_and_each_pixels_own_alpha(local_viewer, backend):
     """A large image on the ground: its rows and columns lie where the rectangle says, a clear pixel
     shows what is under it, a half-clear one is blended, and new pixels replace the old in place."""
     async with async_playwright() as playwright:
-        browser, page, state = await _open_viewer(playwright, ws_server, backend, SCRIPTED_SCENE)
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend, SCRIPTED_SCENE)
         try:
             await _load_model(page, _animated_glb(), "sliding.glb")
             await _until(page, lambda: _block_on_screen(page), "the model to be drawn")
@@ -656,11 +701,11 @@ async def test_an_image_in_the_world_has_its_first_row_at_its_origin_and_each_pi
 
 
 @pytest.mark.parametrize("backend", WAYS)
-async def test_layers_added_to_an_empty_viewport_are_drawn_after_the_first_model_loads(ws_server, backend):
+async def test_layers_added_to_an_empty_viewport_are_drawn_after_the_first_model_loads(local_viewer, backend):
     """A run is opened in an empty viewer: its layers are added first and its model loaded after. The
     layers are then drawn with the model, and keep following the clock."""
     async with async_playwright() as playwright:
-        browser, page, state = await _open_viewer(playwright, ws_server, backend, SCRIPTED_SCENE)
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend, SCRIPTED_SCENE)
         complaints: list[str] = []
         page.on("console", lambda m: complaints.append(m.text) if m.type in ("warning", "error") else None)
         try:

@@ -4,7 +4,7 @@
 // the reply that answers it (and on nothing else). This module keeps the map
 // of requests still waiting for that echo. It is transport-agnostic and
 // deliberately free of three/React/zustand so it runs under a bare node
-// process: both WSComms and RESTComms own one instance and call `settle`
+// process: RESTComms owns one instance and calls `settle`
 // on every incoming buffer BEFORE handing it to the general dispatcher, so
 // a correlated reply resolves its promise and only uncorrelated messages
 // (unsolicited pushes, replies to fire-and-forget verbs, older servers that

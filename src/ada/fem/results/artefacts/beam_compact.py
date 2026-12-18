@@ -351,8 +351,7 @@ def expand_beam_solid_arrays(inst: BeamSolidInstances, points) -> dict[str, np.n
     The same arrays, in the same dtypes, the browser's WebAssembly build of that
     function returns (``positions`` f32, ``indices`` u32, ``node0`` / ``node1`` u32,
     ``t`` f32, and the ``range_label`` / ``range_tri_start`` / ``range_tri_count``
-    draw ranges u32) -- which is what lets the websocket viewer ask the Python
-    process for them instead (see ``ada.comms.msg_handling.kernel_calls``)."""
+    draw ranges u32) -- so a Python process can stand in for the browser's build."""
     from adacpp.cad import expand_beam_solids, make_extruded_section
 
     pts_main = np.ascontiguousarray(np.asarray(points, dtype=np.float64).reshape(-1, 3))

@@ -11,12 +11,9 @@ Two transports, one set of commands:
 * **local** -- this user's local viewer (the one ``show()``, ``ada view`` and ``ada desktop`` run): the
   same REST API on ``http://127.0.0.1:PORT``, with the user's access token
   (``ada_cli.desktop.find_local_viewer``). ``--port`` as for ``ada desktop``.
-* **wsock** (deprecated) -- the websocket viewer's server (``ws://localhost:8765``): the command goes to
-  a viewer as ``VIEWER_COMMAND`` (``ada.comms.viewer_wire``), relayed by the server, and its
-  ``VIEWER_ANSWER`` comes back by request id.
 
 ``--via auto`` (the default) picks **remote when a viewer URL is configured** (``--url`` or one of the
-URL variables), else **local**; ``--via remote`` / ``--via local`` / ``--via wsock`` force one.
+URL variables), else **local**; ``--via remote`` / ``--via local`` force one.
 
 Exit codes: 0 when every targeted tab answered ``done``; 1 when the server refused (no viewer open,
 viewer control disabled, ...) or any tab answered ``error``, closed (``gone``) or did not answer in
@@ -28,22 +25,15 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import time
-import uuid
 from typing import Any, Callable
 
 from ada_cli import CliUsageError
 
-#: The websocket viewer's server (``--via wsock``, deprecated).
-DEFAULT_WS_HOST = "localhost"
-DEFAULT_WS_PORT = 8765
 DEFAULT_WAIT_S = 10.0
 
 #: Replaced in tests: an object with ``request(method, url, *, headers, timeout, json=, params=)`` returning
 #: a response with ``status_code`` / ``json()`` / ``text`` (default: the stdlib ``ada_cli._http.Client``).
 HTTP_FACTORY: Callable[[], Any] | None = None
-#: Replaced in tests: builds the local websocket client from (host, port).
-WS_CLIENT_FACTORY: Callable[[str, int], Any] | None = None
 
 
 class ViewerFailure(Exception):
@@ -95,110 +85,6 @@ class RemoteViewer:
 
     def groups(self, scope: str, params: dict | None = None) -> dict:
         return self._call("GET", f"/api/scopes/{scope}/saved-groups", params=params or {})
-
-
-class LocalViewer:
-    """The websocket viewer through its server (``--via wsock``, deprecated): a session is a viewer's
-    instance id."""
-
-    def __init__(self, client: Any) -> None:
-        self.client = client
-
-    def _viewers(self) -> list[dict]:
-        return [
-            {"session_id": str(c.instance_id), "client": {"name": c.name, "address": c.address}}
-            for c in (self.client.list_connected_web_clients() or [])
-        ]
-
-    def sessions(self) -> list[dict]:
-        return self._viewers()
-
-    def session(self, session_id: str) -> dict:
-        found = [s for s in self._viewers() if s["session_id"] == session_id]
-        if not found:
-            raise ViewerFailure(f"no viewer {session_id!r} on this websocket server")
-        return found[0]
-
-    def send(self, payload: dict, session: str | None, wait_s: float) -> dict:
-        from ada.comms.fb_wrap_model_gen import CommandTypeDC, TargetTypeDC
-        from ada.comms.rest.viewer_control import _steps
-        from ada.comms.viewer_wire import command_message, payload_of
-
-        viewers = [v["session_id"] for v in self._viewers()]
-        targets = [session] if session else viewers
-        if session and session not in viewers:
-            raise ViewerFailure(
-                f"no viewer {session!r} on this websocket server (open: {', '.join(viewers) or 'none'})"
-            )
-        if not targets:
-            raise ViewerFailure("you have no viewer open (no web client on the websocket server)")
-        command_id = uuid.uuid4().hex
-        for target in targets:
-            self.client.send(
-                command_message(
-                    command_id,
-                    payload,
-                    instance_id=self.client.instance_id,
-                    target_id=int(target),
-                    client_type=TargetTypeDC.LOCAL,
-                )
-            )
-        results: dict[str, dict] = {}
-        deadline = time.monotonic() + wait_s
-        while len(results) < len(targets) and (left := deadline - time.monotonic()) > 0:
-            try:
-                msg = self.client.receive(timeout=left)
-            except TimeoutError:
-                break
-            if msg.command_type != CommandTypeDC.VIEWER_ANSWER or msg.request_id != command_id:
-                continue
-            answer = payload_of(msg) or {}
-            ok = bool(answer.get("ok"))
-            result = {
-                "status": "done" if ok else "error",
-                "error": None if ok else str(answer.get("error") or "failed"),
-                "result": answer.get("result"),
-                "state": answer.get("state"),
-            }
-            if "commands" in payload:
-                result["steps"] = _steps(answer.get("steps"), payload["commands"])
-            results[str(msg.instance_id)] = result
-        return {
-            "command_id": command_id,
-            **payload,
-            "results": [{"session_id": t, **results.get(t, {"status": "pending"})} for t in targets],
-        }
-
-    def schema(self) -> dict:
-        from ada.comms.rest.viewer_control import command_schema
-
-        return command_schema()
-
-
-class _WsClient:
-    """The sync websocket client, with the two calls :class:`LocalViewer` makes on its socket."""
-
-    def __init__(self, host: str, port: int) -> None:
-        from ada.comms.wsock.client_sync import WebSocketClientSync
-
-        self.inner = WebSocketClientSync(host, port, "local")
-        self.instance_id = self.inner.instance_id
-
-    def __enter__(self):
-        self.inner.connect()
-        return self
-
-    def __exit__(self, *exc) -> None:
-        self.inner.disconnect()
-
-    def list_connected_web_clients(self):
-        return self.inner.list_connected_web_clients()
-
-    def send(self, data: bytes) -> None:
-        self.inner.websocket.send(data)
-
-    def receive(self, timeout: float | None = None):
-        return self.inner.receive(timeout=timeout)
 
 
 def _via(args: argparse.Namespace) -> str:
@@ -256,20 +142,7 @@ def _with_viewer(args: argparse.Namespace, fn: Callable[[Any, str], Any]) -> Any
     if via == "local":
         viewer, scope = _local(args)
         return fn(viewer, getattr(args, "scope", None) or scope)
-    print(
-        "ada viewer: --via wsock (the websocket viewer) is deprecated; the local viewer is `--via local`",
-        file=sys.stderr,
-    )
-    factory = WS_CLIENT_FACTORY or _WsClient
-    try:
-        client = factory(args.ws_host, args.ws_port)
-        with client as c:
-            return fn(LocalViewer(c), "")
-    except (OSError, ConnectionError) as exc:
-        raise ViewerFailure(
-            f"no websocket server at ws://{args.ws_host}:{args.ws_port} ({exc}); start a viewer with `ada view`, "
-            "or pass --url for a hosted one"
-        ) from exc
+    raise CliUsageError(f"--via {via!r}: expected auto, remote or local")
 
 
 # ── output ───────────────────────────────────────────────────────────────────────────────────────
@@ -377,24 +250,11 @@ def cmd_sessions(args: argparse.Namespace) -> int:
 
 def cmd_state(args: argparse.Namespace) -> int:
     def read(viewer, _scope):
-        if isinstance(viewer, LocalViewer):
-            # The desktop server keeps no state for the agent: ask the viewers.
-            return viewer.send({"command": {"action": "get_state"}}, args.session, args.wait)
         if args.session:
             return {"sessions": [viewer.session(args.session)]}
         return {"sessions": viewer.sessions()}
 
     out = _with_viewer(args, read)
-    if "results" in out:
-        if args.json:
-            _print_json(out)
-        else:
-            for r in out["results"]:
-                if r.get("status") == "done":
-                    _print_state(r["session_id"], r.get("state"))
-                else:
-                    print(f"{r['session_id']}  {r.get('status')}  {r.get('error') or ''}")
-        return 1 if _outcome_failed(out) else 0
     if args.json:
         _print_json(out)
         return 0
@@ -512,8 +372,6 @@ def cmd_schema(args: argparse.Namespace) -> int:
 
 
 def _need_remote(args: argparse.Namespace, what: str) -> tuple[RemoteViewer, str]:
-    if args.via == "wsock":
-        raise CliUsageError(f"{what} reads stored clash data over REST: it needs --via remote, local or auto")
     viewer, scope = _local(args) if _via(args) == "local" else _remote(args)
     return viewer, args.scope or scope
 
@@ -607,35 +465,24 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         description=(
             "Drive your open viewer and read what the clash pipeline stored. Remote (a hosted viewer's REST API, "
             "with the URL/token of the other remote commands) when a viewer URL is configured, else your local "
-            "viewer (the one `ada view`, `ada desktop` and show() run); --via forces one (wsock: the deprecated "
-            "websocket viewer)."
+            "viewer (the one `ada view`, `ada desktop` and show() run); --via forces one."
         ),
     )
     vsub = viewer.add_subparsers(dest="viewer_command", required=True)
 
     def common(p: argparse.ArgumentParser, *, tab: bool = True) -> argparse.ArgumentParser:
-        p.add_argument(
-            "--via", choices=("auto", "remote", "local", "wsock"), default="auto", help="Transport (default auto)."
-        )
+        p.add_argument("--via", choices=("auto", "remote", "local"), default="auto", help="Transport (default auto).")
         p.add_argument(
             "--port", type=int, default=None, help="--via local: the local viewer's port (default as `ada desktop`)."
         )
         p.add_argument("--url", default=None, help="Hosted viewer URL (default: $ADAPY_API_BASE).")
         p.add_argument("--token", default=None, help="Bearer token (default: $ADAPY_API_TOKEN).")
-        p.add_argument(
-            "--ws-host", default=DEFAULT_WS_HOST, help=f"--via wsock: the websocket server's host ({DEFAULT_WS_HOST})."
-        )
-        p.add_argument(
-            "--ws-port", type=int, default=DEFAULT_WS_PORT, help=f"--via wsock: the websocket port ({DEFAULT_WS_PORT})."
-        )
         p.add_argument("--json", action="store_true", help="Print the raw answer as JSON.")
         p.add_argument(
             "--wait", type=float, default=DEFAULT_WAIT_S, help="Seconds to wait for the answers (default 10)."
         )
         if tab:
-            p.add_argument(
-                "--session", default=None, help="One tab (a session id; locally a viewer's instance id). Default: all."
-            )
+            p.add_argument("--session", default=None, help="One tab (a session id). Default: all.")
         return p
 
     p = common(vsub.add_parser("sessions", help="List your open viewer tabs."), tab=False)

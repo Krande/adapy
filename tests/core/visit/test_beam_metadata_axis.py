@@ -2,7 +2,7 @@
 meets another, and to make the member again from what it shows."""
 
 import ada
-from ada.comms.msg_handling.object_metadata import beam_axis, beam_metadata
+from ada.api.object_metadata import beam_axis, beam_metadata
 
 
 def test_a_beams_metadata_carries_its_end_points_and_up_direction():

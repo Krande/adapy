@@ -52,19 +52,17 @@ async def _changed(page: Page, before) -> bool:
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_a_stored_mapping_decides_what_a_drag_does(ws_server, backend):
+async def test_a_stored_mapping_decides_what_a_drag_does(local_viewer, backend):
     stored = json.dumps({"state": {"mapping": RIGHT_ORBITS}, "version": 1})
     async with async_playwright() as playwright:
         browser, page, _ = await _open_viewer(
             playwright,
-            ws_server,
+            local_viewer,
             backend,
             init_script=f"localStorage.setItem('ada-camera-controls', JSON.stringify({stored}))",
         )
         try:
-            await asyncio.to_thread(
-                lambda: _model().show(ws_port=ws_server.port, unique_viewer_id=1, liveness_timeout=10)
-            )
+            await asyncio.to_thread(lambda: _model().show())
             await _until(page, lambda: _model_on_screen(page), "the model to be drawn")
             await page.wait_for_timeout(500)
 

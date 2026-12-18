@@ -11,7 +11,7 @@ import type { ModelStats } from "@/utils/stats/modelStats";
 //
 // The modules are imported dynamically because the capability index selects its
 // implementation via `runtime.isRestMode()`, which reads `window`. Stubbing the
-// global first is also what pins WS (non-REST) mode for this test.
+// global first is also what pins the static (non-REST) page for this test.
 (globalThis as any).window = { COMMS_MODE: undefined };
 
 const { capabilities } = await import("@/services/capabilities");
@@ -38,9 +38,9 @@ const STATS: ModelStats = {
   major_items: [],
 };
 
-test("without a REST backend the viewer still selects the WS capability", () => {
-  assert.equal(capabilities.transport, "ws");
-  assert.equal(capabilities.stats.transport, "ws");
+test("without a REST backend the viewer still selects the embedded capability", () => {
+  assert.equal(capabilities.transport, "embedded");
+  assert.equal(capabilities.stats.transport, "embedded");
 });
 
 test("a GLB-embedded take-off populates the Stats panel store", async () => {

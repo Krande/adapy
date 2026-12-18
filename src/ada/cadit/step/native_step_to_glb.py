@@ -230,7 +230,12 @@ def native_step_to_glb(
                     f"serializer for it, or a neutral track here"
                 )
             glb_kwargs["pipeline"] = pipeline
-    n = adacpp.cad.stream_step_to_glb(str(step_path), str(glb_path), **glb_kwargs)
+    # An older ada-cpp returns -1 when the conversion fails; a newer one raises RuntimeError with its own
+    # reason. Both come out as the same adapy error, the native reason kept.
+    try:
+        n = adacpp.cad.stream_step_to_glb(str(step_path), str(glb_path), **glb_kwargs)
+    except RuntimeError as exc:
+        raise RuntimeError(f"adacpp native stream_step_to_glb failed for {step_path} ({exc})") from exc
     if n < 0:
         raise RuntimeError(f"adacpp native stream_step_to_glb failed for {step_path}")
 

@@ -10,7 +10,6 @@ import {useOptionsStore} from "@/state/optionsStore";
 import {setFaceHighlight, clearFaceHighlight} from "./faceHighlight";
 import {perform_selection} from "./perform_selection";
 import {isAdditiveClick} from "./additiveClick";
-import {query_ws_server_mesh_info} from "./handlers/send_mesh_selected_info_callback";
 import {revealPickInTrees} from "@/utils/tree_view/revealPick";
 import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
 import {getViewerRuntime} from "@/state/viewerRuntime";
@@ -134,5 +133,4 @@ export async function handleClickMesh(
     const activeFile = sourceOfModel(mesh.unique_key) ?? useModelState.getState().loadedSourceName;
     useObjectInfoStore.getState().setFileName(activeFile);
     useObjectInfoStore.getState().setJsonData(null);
-    void query_ws_server_mesh_info(last_selected_name, faceIndex, activeFile);
 }

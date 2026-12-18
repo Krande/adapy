@@ -1,7 +1,5 @@
 import type { Comms } from "./types";
-import { WSComms } from "./ws_comms";
 import { RESTComms } from "./rest_comms";
-import { runtime } from "@/runtime/config";
 
 export type {
   Comms,
@@ -10,7 +8,6 @@ export type {
   Unsubscribe,
 } from "./types";
 
-// Singleton comms instance. Defaults to WS (desktop / dev). The hosted
-// viewer mode injects window.COMMS_MODE = "rest" via the served HTML to
-// switch to RESTComms — same artifact, runtime-selected transport.
-export const comms: Comms = runtime.isRestMode() ? new RESTComms() : new WSComms();
+// Singleton comms instance: the REST transport. A static page with the model inlined has no
+// server and never connects it (window.DEACTIVATE_WS).
+export const comms: Comms = new RESTComms();

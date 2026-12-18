@@ -4,7 +4,7 @@ import { test } from "node:test";
 // Imported from the concrete modules, not the index: the index picks the
 // implementation via `runtime.isRestMode()`, which reads `window`.
 import { RESTProceduralModelCapability } from "@/services/capabilities/rest_capabilities";
-import { WSProceduralModelCapability } from "@/services/capabilities/ws_capabilities";
+import { embeddedProceduralModelCapability } from "@/services/capabilities/embedded_capabilities";
 import type { ProceduralDoc } from "@/services/viewerApi";
 
 // The "Procedural equipment" and "Procedural system" panels read the cellbuilder store, which was
@@ -13,7 +13,7 @@ import type { ProceduralDoc } from "@/services/viewerApi";
 // sitting in the GLB that had just been pushed into the viewer.
 //
 // These pin the two halves of the capability that fixes it:
-//   - the websocket half serves the document the model arrived carrying,
+//   - the embedded half serves the document the model arrived carrying,
 //   - the REST half keeps fetching the stored model and refuses an embedded copy, so introducing
 //     the capability cannot change the hosted viewer's behaviour.
 
@@ -25,12 +25,12 @@ const DOC: ProceduralDoc = {
   systems: [{ NAME: "201/1", TYPE: "piping", MEDIUM: "HC", CONNECTIONS: [] }],
 } as unknown as ProceduralDoc;
 
-test("the websocket capability serves the document the GLB carried", async () => {
-  const cap = new WSProceduralModelCapability();
+test("the embedded capability serves the document the GLB carried", async () => {
+  const cap = embeddedProceduralModelCapability();
 
   assert.equal((await cap.fetchModel({})).available, false, "nothing adopted yet");
 
-  assert.equal(cap.adoptEmbeddedModel(DOC), true, "the WS transport must accept the embedded doc");
+  assert.equal(cap.adoptEmbeddedModel(DOC), true, "the embedded capability must accept the embedded doc");
   const result = await cap.fetchModel({});
 
   assert.equal(result.available, true);
@@ -40,7 +40,7 @@ test("the websocket capability serves the document the GLB carried", async () =>
 test("loading a model without a document clears the previous one", async () => {
   // Otherwise the panels go on describing the equipment of the model before this one, which is
   // worse than showing nothing.
-  const cap = new WSProceduralModelCapability();
+  const cap = embeddedProceduralModelCapability();
   cap.adoptEmbeddedModel(DOC);
 
   cap.adoptEmbeddedModel(null);
@@ -48,9 +48,9 @@ test("loading a model without a document clears the previous one", async () => {
   assert.equal((await cap.fetchModel({})).available, false);
 });
 
-test("the websocket model is read-only", () => {
+test("the embedded model is read-only", () => {
   // It came out of a GLB; there is no backend to commit an edit to.
-  assert.equal(new WSProceduralModelCapability().canEdit, false);
+  assert.equal(embeddedProceduralModelCapability().canEdit, false);
 });
 
 test("the REST capability refuses an embedded document", () => {

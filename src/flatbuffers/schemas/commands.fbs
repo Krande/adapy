@@ -1,5 +1,10 @@
 namespace commands;
 
+// The REST server answers LIST_FILE_OBJECTS, VIEW_FILE_OBJECT and GET_SERVER_INFO on /api/rpc and
+// carries VIEWER_COMMAND / VIEWER_ANSWER / VIEWER_STATE on /api/viewer/ws. The other verbs below were
+// served only by the WebSocket server (ada.comms.wsock), which is removed: nothing answers them any
+// more, and the REST server refuses them with an ERROR reply. They keep their numbers (the schema is
+// append-only on the wire) and go when the generated bindings are next regenerated.
 enum CommandType : byte {
   PING = 0,
   PONG = 1,

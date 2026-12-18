@@ -2,11 +2,11 @@
 // Guards the transport capability seam (src/services/capabilities).
 //
 // The stores and the scene/loader layer must reach the backend through
-// `capabilities.<domain>` -- one interface, a REST and a websocket
+// `capabilities.<domain>` -- one interface, a REST and an embedded (static page)
 // implementation, selected at runtime -- never through the REST-only HTTP
 // client `services/viewerApi` directly. A direct call there is exactly the
 // bug the seam exists to stop: a feature that silently does not exist on the
-// websocket (`assembly.show()`) path. This script fails the build for any
+// static page (the viewer with the model inlined, no server). This script fails the build for any
 // RUNTIME import of viewerApi under the guarded directories. Type-only imports
 // of its DTOs (`import type {...}`, inline `type` specifiers, `typeof
 // import(...)`) are fine: they are erased at compile time and bind nothing.

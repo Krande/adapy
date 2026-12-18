@@ -68,12 +68,10 @@ def test_every_result_format_is_one_the_library_post_processes(name):
 
 
 def test_view_shows_a_result_file_as_results(example_files, shown, capsys):
-    rc = ada_cli.main.main(["view", str(example_files / _SIN), "--ws-port", "9999", "--stats"])
+    rc = ada_cli.main.main(["view", str(example_files / _SIN), "--stats"])
 
     assert rc == 0
-    assert shown == [
-        ("STATIC_SHELL_CANTILEVER_SESAMR1", {"renderer": "react", "host": "localhost", "port": 9999, "runtime": None})
-    ]
+    assert shown == [("STATIC_SHELL_CANTILEVER_SESAMR1", {"renderer": "react", "runtime": None})]
     assert "Fields (" in capsys.readouterr().out
 
 
@@ -137,7 +135,7 @@ def test_results_stats_refuses_a_model(example_files, capsys):
 def test_results_compare_prints_then_shows_the_difference(example_files, shown, capsys):
     sin = str(example_files / _SIN)
 
-    assert ada_cli.main.main(["results", "compare", sin, sin, "--ws-port", "9000"]) == 0
+    assert ada_cli.main.main(["results", "compare", sin, sin]) == 0
 
     out = capsys.readouterr().out
     assert "differing=0" in out
@@ -145,7 +143,7 @@ def test_results_compare_prints_then_shows_the_difference(example_files, shown, 
     assert len(shown) == 1
     name, kw = shown[0]
     assert name == "STATIC_SHELL_CANTILEVER_SESAMR1 - STATIC_SHELL_CANTILEVER_SESAMR1"
-    assert kw == {"renderer": "react", "host": "localhost", "port": 9000, "runtime": None}
+    assert kw == {"renderer": "react", "runtime": None}
 
 
 def test_results_compare_no_show(example_files, shown):

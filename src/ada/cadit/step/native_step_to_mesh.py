@@ -95,7 +95,12 @@ def native_step_to_mesh(
         mesh_kwargs["model_scale"] = model_scale
     elif model_scale > 0.0:
         logger.warning("adacpp build predates adaptive tessellation (no model_scale); using fixed angular_deg")
-    n = adacpp.cad.stream_step_to_mesh(str(step_path), str(out_path), fmt, **mesh_kwargs)
+    # An older ada-cpp returns -1 when the conversion fails; a newer one raises RuntimeError with its own
+    # reason. Both come out as the same adapy error, the native reason kept.
+    try:
+        n = adacpp.cad.stream_step_to_mesh(str(step_path), str(out_path), fmt, **mesh_kwargs)
+    except RuntimeError as exc:
+        raise RuntimeError(f"adacpp native stream_step_to_mesh failed for {step_path} ({exc})") from exc
     if n < 0:
         raise RuntimeError(f"adacpp native stream_step_to_mesh failed for {step_path}")
     # Record the triangle tally for the audit (convert_meta["tri_stats"]) so a tessellation-output

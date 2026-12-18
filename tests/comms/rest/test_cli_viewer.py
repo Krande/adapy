@@ -7,7 +7,6 @@ client. Both through ``ada_cli.main.main``, so the exit codes are the CLI's own.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import tempfile
@@ -257,89 +256,7 @@ def test_the_schema_and_the_clash_read_outs(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "column_1 (landing), brace_1 (incoming)" in out and "specs: provider.high" in out
     assert main(["viewer", "joints", "--via", "remote", "--url", URL, "--ids", "ffffffffffff"]) == 1
-    assert main(["viewer", "joints", "--via", "wsock"]) == 2
     assert main(["viewer", "detail", "20990101T000000000Z-ffffffff", "--via", "remote", "--url", URL]) == 1
-
-
-# ── local: the desktop websocket server ──────────────────────────────────────────────────────────
-
-
-@pytest.fixture
-def ws_server():
-    from ada.comms.wsock.server import WebSocketAsyncServer
-
-    loop = asyncio.new_event_loop()
-    ready, holder = threading.Event(), {}
-
-    def serve():
-        asyncio.set_event_loop(loop)
-        server = WebSocketAsyncServer("localhost", 0)
-
-        async def start():
-            await server.start_async_non_blocking()
-            holder["port"] = server.server.sockets[0].getsockname()[1]
-            ready.set()
-
-        loop.run_until_complete(start())
-        loop.run_forever()
-
-    threading.Thread(target=serve, daemon=True).start()
-    assert ready.wait(10)
-    yield holder["port"]
-    loop.call_soon_threadsafe(loop.stop)
-
-
-def _desktop_viewer(port: int, answer, instance_id: int = 4242):
-    """A stand-in viewer on the desktop server, answering VIEWER_COMMAND to whoever sent it."""
-    from websockets.sync.client import connect
-
-    ws = connect(f"ws://localhost:{port}", additional_headers={"Client-Type": "web", "instance-id": str(instance_id)})
-
-    def run():
-        try:
-            while True:
-                msg = read(ws.recv())
-                if msg.command_type == CommandTypeDC.VIEWER_COMMAND:
-                    ws.send(
-                        answer_message(
-                            msg.request_id, answer(payload_of(msg)), instance_id=instance_id, target_id=msg.instance_id
-                        )
-                    )
-        except Exception:  # noqa: BLE001 - the socket closed
-            pass
-
-    threading.Thread(target=run, daemon=True).start()
-    return ws
-
-
-def test_the_desktop_viewer_through_its_websocket_server(ws_server, capsys):
-    local = ["--via", "wsock", "--ws-port", str(ws_server), "--wait", "10"]
-    ws = _desktop_viewer(ws_server, _ok)
-    try:
-        assert main(["viewer", "sessions", "--via", "wsock", "--ws-port", str(ws_server)]) == 0
-        assert "4242" in capsys.readouterr().out
-        assert main(["viewer", "select", "column_1", *local]) == 0
-        assert "done" in capsys.readouterr().out
-        assert main(["viewer", "state", *local]) == 0
-        assert "selection: 2" in capsys.readouterr().out
-        assert main(["viewer", "camera", "--fit", "all", "--session", "9999", *local]) == 1
-        assert "no viewer '9999'" in capsys.readouterr().err
-    finally:
-        ws.close()
-
-
-def test_the_desktop_viewer_refusing_is_exit_1(ws_server, capsys):
-    ws = _desktop_viewer(ws_server, lambda p: {"ok": False, "error": "external controls are off in this viewer"})
-    try:
-        assert main(["viewer", "clear-selection", "--via", "wsock", "--ws-port", str(ws_server)]) == 1
-        assert "external controls are off" in capsys.readouterr().out
-    finally:
-        ws.close()
-
-
-def test_no_websocket_server_is_exit_1(capsys):
-    assert main(["viewer", "sessions", "--via", "wsock", "--ws-port", "1"]) == 1
-    assert "no websocket server" in capsys.readouterr().err
 
 
 def test_saved_groups_listed_and_loaded_by_name_or_id(tmp_path, monkeypatch, capsys):
@@ -440,8 +357,3 @@ def test_no_local_viewer_running_is_exit_1(tmp_path, monkeypatch, capsys):
     _local_http(tmp_path, monkeypatch, found=None)
     assert main(["viewer", "sessions", "--via", "local"]) == 1
     assert "no local viewer of yours is running" in capsys.readouterr().err
-
-
-def test_the_websocket_transport_says_it_is_deprecated(capsys):
-    assert main(["viewer", "sessions", "--via", "wsock", "--ws-port", "1"]) == 1
-    assert "deprecated" in capsys.readouterr().err

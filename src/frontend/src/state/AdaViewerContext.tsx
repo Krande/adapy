@@ -86,7 +86,6 @@ import { useTreeViewStore as g_useTreeViewStore } from "./treeViewStore"
 import { useTypeIconsStore as g_useTypeIconsStore } from "./typeIconsStore"
 import { useViewMetricsStore as g_useViewMetricsStore } from "./viewMetricsStore"
 import { useViewerPanelStore as g_useViewerPanelStore } from "./viewerPanelStore"
-import { useWebSocketStore as g_useWebSocketStore } from "./webSocketStore"
 import { useWebsocketStatusStore as g_useWebsocketStatusStore } from "./websocketStatusStore"
 
 
@@ -171,7 +170,6 @@ export interface AdaViewerStores {
     useTypeIconsStore: typeof g_useTypeIconsStore
     useViewMetricsStore: typeof g_useViewMetricsStore
     useViewerPanelStore: typeof g_useViewerPanelStore
-    useWebSocketStore: typeof g_useWebSocketStore
     useWebsocketStatusStore: typeof g_useWebsocketStatusStore
 }
 
@@ -238,7 +236,6 @@ export const SINGLETON_VIEWER_STORES: AdaViewerStores = {
     useTypeIconsStore: g_useTypeIconsStore,
     useViewMetricsStore: g_useViewMetricsStore,
     useViewerPanelStore: g_useViewerPanelStore,
-    useWebSocketStore: g_useWebSocketStore,
     useWebsocketStatusStore: g_useWebsocketStatusStore,
 }
 

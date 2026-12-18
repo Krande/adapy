@@ -25,7 +25,6 @@ if TYPE_CHECKING:
     from ada import FEM, Assembly, Part
     from ada.api.animations import Animation
     from ada.base.physical_objects import BackendGeom
-    from ada.comms.fb.fb_meshes_gen import MeshDC
     from ada.extension.design_and_analysis_extension_schema import (
         AdaDesignAndAnalysisExtension,
     )
@@ -40,7 +39,7 @@ class SceneConverter:
     GLTF processing, extensions, and postprocessing in a unified pipeline.
     """
 
-    source: BackendGeom | Part | Assembly | FEAResult | FEM | trimesh.Scene | MeshDC
+    source: BackendGeom | Part | Assembly | FEAResult | FEM | trimesh.Scene
     params: RenderParams | None = None
 
     # GLTF processing components

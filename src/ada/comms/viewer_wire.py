@@ -5,8 +5,7 @@ batch) to a viewer and its answer and state back.
 ``{"command": {...}}`` or ``{"commands": [...]}`` (``ada.comms.rest.viewer_control.CommandRequest``).
 ``VIEWER_ANSWER`` (from the viewer): ``request_id`` echoed, ``payload_json`` the outcome
 ``{ok, error, result, steps?, state}``. ``VIEWER_STATE`` (from the viewer, unasked): ``payload_json``
-what it shows. The same three run over the REST server's ``/api/viewer/ws`` and through the
-desktop websocket server, which relays them between a local client and a viewer.
+what it shows. The same three run over the REST server's ``/api/viewer/ws``.
 
 The local bridge (``ada client start``, ``ada.comms.local_bridge``) reuses the envelope on the REST
 server's ``/api/local-bridge/ws``, the studio being the sender: ``VIEWER_COMMAND`` carries a request

@@ -72,10 +72,5 @@
     "test_render_backends.py::test_take_screenshot_saves_the_view_of_whichever_viewport_is_on_screen[native]":  4.5,
     "test_render_backends.py::test_three_free_viewport_draws_without_webgl":  3.8,
     "test_timed_layers.py::test_a_draco_compressed_model_loads_from_the_bundle_alone[adacpp]":  3.5,
-    "test_timed_layers.py::test_a_draco_compressed_model_loads_from_the_bundle_alone[native]":  3.2,
-    "test_ws_server.py::test_connected_clients":  1.8,
-    "test_web_client.py::test_frontend_ws_client_connection":  1.4,
-    "test_web_client.py::test_front_multiple_connections":  1.4,
-    "test_web_client.py::test_ws_server_no_client":  1,
-    "test_web_client.py::test_basic_frontend":  0.8
+    "test_timed_layers.py::test_a_draco_compressed_model_loads_from_the_bundle_alone[native]":  3.2
 }

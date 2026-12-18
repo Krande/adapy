@@ -21,9 +21,7 @@ on this machine:
 Without ``fastapi`` / ``uvicorn`` (and the rest of the server's stack, see :data:`SERVER_MODULES`)
 ``show()`` uses a local viewer that is already running, else falls back to the static viewer page
 with the GLB inlined. A notebook always gets that
-inlined page: a notebook output is an artefact, not a running viewer. The websocket viewer
-(``ada.comms.wsock``) is still there as an opt-in, ``runtime="wsock"`` or
-``ADA_VIEWER_RUNTIME=wsock``, and is deprecated.
+inlined page: a notebook output is an artefact, not a running viewer.
 
 Only the standard library is used to talk to the server, and nothing from ``ada.comms.rest`` is
 imported: that stack runs in the server's own process.
@@ -40,14 +38,13 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-import warnings
 from dataclasses import dataclass
 from typing import Literal
 
 from ada.config import logger
 
-Runtime = Literal["local", "wsock", "static"]
-RUNTIMES: tuple[str, ...] = ("local", "wsock", "static")
+Runtime = Literal["local", "static"]
+RUNTIMES: tuple[str, ...] = ("local", "static")
 ENV_RUNTIME = "ADA_VIEWER_RUNTIME"
 #: What the server process imports beyond adapy's own dependencies (``pixi.toml``'s viewer-api
 #: feature, less the queue's): without one of them show() uses the static page.
@@ -71,18 +68,13 @@ def resolve_runtime(runtime: str | None = None) -> Runtime:
     """Which viewer show() uses: ``runtime``, else ``$ADA_VIEWER_RUNTIME``, else ``"local"``.
 
     ``"local"`` without the server's stack installed becomes ``"static"`` (with a log line naming
-    what is missing). ``"wsock"`` warns that it is deprecated."""
+    what is missing). The removed ``"wsock"`` (the websocket viewer) is refused with a message."""
     raw = runtime if runtime is not None else os.environ.get(ENV_RUNTIME, "")
     value = (raw or "local").strip().lower()
+    if value == "wsock":
+        raise ValueError(f"runtime {raw!r}: the websocket viewer was removed; use 'local' (the default) or 'static'")
     if value not in RUNTIMES:
         raise ValueError(f"runtime {raw!r}: expected one of {', '.join(RUNTIMES)}")
-    if value == "wsock":
-        warnings.warn(
-            "the websocket viewer (runtime='wsock', ADA_VIEWER_RUNTIME=wsock) is deprecated and will be "
-            "removed; show() opens the local viewer by default",
-            DeprecationWarning,
-            stacklevel=3,
-        )
     if value == "local":
         missing = missing_server_modules()
         # Without the stack this process cannot start a viewer, but one of the user's may be running

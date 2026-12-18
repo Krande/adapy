@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-// The store- and scene-layer capabilities (files, fea, conversion, catalog,
-// components, metrics) over the websocket transport. Apart from fea, none of
-// them has a wire verb yet, so the contract under test is the honest one: `supports()` says
-// no, every verb refuses with the typed `CapabilityUnavailableError`, and the
-// stores that used to call `viewerApi` directly now degrade to their own error
-// state instead of a REST client's network failure.
+// The store- and scene-layer capabilities (files, fea, compute, conversion, catalog,
+// components, metrics) of a page with no server (the static page with the model inlined). The
+// contract under test is the honest one: `supports()` says no, every verb refuses with the typed
+// `CapabilityUnavailableError`, and the stores that call them degrade to their own error state
+// instead of a REST client's network failure.
 //
-// Pinned to WS (non-REST) mode by stubbing `window` before the capability index
+// Pinned to the static (non-REST) page by stubbing `window` before the capability index
 // is imported -- see statsStore.test.ts for why the imports are dynamic.
 (globalThis as any).window = { COMMS_MODE: undefined };
 
@@ -21,15 +20,15 @@ async function rejectsUnavailable(p: Promise<unknown>, verb: string): Promise<vo
   await assert.rejects(p, (e: unknown) => {
     assert.ok(e instanceof CapabilityUnavailableError, `expected CapabilityUnavailableError, got ${String(e)}`);
     assert.equal(e.verb, verb);
-    assert.equal(e.transport, "ws");
+    assert.equal(e.transport, "embedded");
     return true;
   });
 }
 
-test("every store/scene capability is selected from the websocket transport", () => {
-  assert.equal(capabilities.transport, "ws");
+test("every store/scene capability is selected for a page with no server", () => {
+  assert.equal(capabilities.transport, "embedded");
   for (const domain of ["files", "fea", "compute", "conversion", "catalog", "components", "metrics"] as const) {
-    assert.equal(capabilities[domain].transport, "ws", domain);
+    assert.equal(capabilities[domain].transport, "embedded", domain);
   }
 });
 
@@ -56,9 +55,12 @@ test("files: no verb is supported and each refuses with the typed error", async 
   assert.throws(() => files.blobUrl("user:me", "a.glb"), (e: unknown) => e instanceof CapabilityUnavailableError);
 });
 
-test("fea is the one domain with websocket verbs (see wsFeaCapability.test.ts)", () => {
-  assert.equal(capabilities.fea.supports("fetchManifest"), true);
-  assert.equal(capabilities.fea.supports("fieldFetchers"), true);
+test("fea and compute refuse too: there is no server to read a bake from or run a kernel", async () => {
+  assert.equal(capabilities.fea.supports("fetchManifest"), false);
+  assert.equal(capabilities.fea.supports("fieldFetchers"), false);
+  await rejectsUnavailable(capabilities.fea.fetchManifest("user:me", "a.feashow"), "fetchManifest");
+  assert.throws(() => capabilities.fea.fieldFetchers("user:me", "a.feashow"), (e: unknown) => e instanceof CapabilityUnavailableError);
+  assert.equal(capabilities.compute.supports("expandBeamSolids"), false);
 });
 
 test("conversion, components and metrics refuse the same way", async () => {
@@ -109,7 +111,7 @@ test("componentSpecsStore degrades to its own error state, not a network failure
   assert.equal(s.specs, null);
   assert.equal(s.hasSpecs, false);
   assert.equal(s.loading, false);
-  assert.match(s.loadError ?? "", /fetchSpecs is not available over the ws transport/);
+  assert.match(s.loadError ?? "", /fetchSpecs is not available over the embedded transport/);
 });
 
 test("engineCatalogStore reports the refused list verb and keeps an empty catalog", async () => {
@@ -117,7 +119,7 @@ test("engineCatalogStore reports the refused list verb and keeps an empty catalo
   const s = useEngineCatalogStore.getState();
   assert.deepEqual(s.engines, []);
   assert.equal(s.busy, false);
-  assert.match(s.error ?? "", /listCatalog\(engines\) is not available over the ws transport/);
+  assert.match(s.error ?? "", /listCatalog is not available over the embedded transport/);
 });
 
 test("equipmentCatalogStore refresh sets the error and empties the code-archetype union", async () => {
@@ -125,5 +127,5 @@ test("equipmentCatalogStore refresh sets the error and empties the code-archetyp
   const s = useEquipmentCatalogStore.getState();
   assert.deepEqual(s.equipmentTypes, []);
   assert.deepEqual(s.availableEquipment, []);
-  assert.match(s.equipmentError ?? "", /listEquipmentTypes is not available over the ws transport/);
+  assert.match(s.equipmentError ?? "", /listEquipmentTypes is not available over the embedded transport/);
 });

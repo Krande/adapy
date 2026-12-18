@@ -13,6 +13,19 @@ Its viewer is not limited to the hosted application. Calling `.show()` on a mode
 an FE result opens the same viewer from any script: in a browser tab served by a local
 viewer server, or inline when the call runs in Jupyter.
 
+!!! note "The websocket viewer was removed"
+    `show()` used to be able to start a separate WebSocket server (`ada.comms.wsock`, opt-in with
+    `runtime="wsock"`, `ADA_VIEWER_RUNTIME=wsock`, `ada view --runtime wsock` or
+    `ada viewer --via wsock`; deprecated since 0.208). It is gone. `runtime="wsock"` now raises a
+    `ValueError`: use the default local viewer, or `runtime="static"` for a page with the model
+    inlined. The arguments that only the websocket viewer used (`host`, `ws_port`/`port`,
+    `server_exe`, `server_args`, `run_ws_in_thread`, `unique_viewer_id`/`unique_id`,
+    `liveness_timeout`/`ping_timeout`, `force_ws`, `add_ifc_backend`) are still accepted by `show()`
+    but ignored, with a `DeprecationWarning`. `ada view --host/--ws-port` and
+    `ada viewer --ws-host/--ws-port` are removed. `RendererManager.start_server()` and
+    `send_glb_file_to_viewer()` remain and use the local viewer. In a notebook, `show()` keeps
+    showing the inlined page; a two-way notebook viewer is planned.
+
 The screenshots on this page are generated, not taken by hand: each one is a **user story**
 in [`scripts/docs/ui_stories.py`](https://github.com/Krande/adapy/blob/main/scripts/docs/ui_stories.py)
 that drives the real application (see [Regenerating the screenshots](#regenerating-the-screenshots)).

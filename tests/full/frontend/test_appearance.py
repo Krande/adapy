@@ -159,14 +159,14 @@ def _coloured_mask(x: np.ndarray) -> np.ndarray:  # a result colour: clearly not
     return (x.max(axis=2) - x.min(axis=2)) > 70
 
 
-async def _show_cad(page: Page, ws_server) -> None:
-    await asyncio.to_thread(lambda: _model().show(ws_port=ws_server.port, unique_viewer_id=1, liveness_timeout=10))
+async def _show_cad(page: Page, local_viewer) -> None:
+    await asyncio.to_thread(lambda: _model().show())
     await _until(page, lambda: _model_on_screen(page), "the model to be drawn")
 
 
-async def _show_result(page: Page, ws_server, fem_files) -> None:
+async def _show_result(page: Page, local_viewer, fem_files) -> None:
     result = ada.from_fem_res(fem_files / "cantilever/calculix/eigen_shell_cantilever_calculix.frd")
-    await asyncio.to_thread(lambda: result.show(port=ws_server.port, unique_id=1, ping_timeout=10))
+    await asyncio.to_thread(lambda: result.show())
 
     async def coloured():
         return _count(await _pixels(page), _is_coloured) > 5000
@@ -228,15 +228,15 @@ async def _set_colour(page: Page, colour: str, expect_scope: str) -> None:
 
 
 @pytest.mark.parametrize("backend", ["adacpp", NATIVE])
-async def test_a_cad_model_looks_the_same_as_on_three(ws_server, backend):
+async def test_a_cad_model_looks_the_same_as_on_three(local_viewer, backend):
     """Default settings, the same model, the same views: the lit surfaces are the same colours, and
     they are the colours the lights give."""
     async with async_playwright() as playwright:
         pictures = {}
         for which in ("three", backend):
-            browser, page, _ = await _open_viewer(playwright, ws_server, which)
+            browser, page, _ = await _open_viewer(playwright, local_viewer, which)
             try:
-                await _show_cad(page, ws_server)
+                await _show_cad(page, local_viewer)
                 pictures[which, "iso"] = await _steady(page, VIEW)
                 await _command(page, "Front view")
                 pictures[which, "front"] = await _steady(page, VIEW)
@@ -255,16 +255,16 @@ async def test_a_cad_model_looks_the_same_as_on_three(ws_server, backend):
 
 
 @pytest.mark.parametrize("backend", ["adacpp", NATIVE])
-async def test_an_fea_result_is_the_same_colours_as_on_three_and_they_are_the_legends(ws_server, backend, fem_files):
+async def test_an_fea_result_is_the_same_colours_as_on_three_and_they_are_the_legends(local_viewer, backend, fem_files):
     """A result colour means the same value on every renderer: the painted surface is the same
     colours as on three.js, and each of them is a colour of the legend beside it. Shading the result
     (an appearance setting) darkens it the same way on both."""
     async with async_playwright() as playwright:
         flat, shaded = {}, {}
         for which in ("three", backend):
-            browser, page, _ = await _open_viewer(playwright, ws_server, which, init_script=NO_ELEMENT_GRID)
+            browser, page, _ = await _open_viewer(playwright, local_viewer, which, init_script=NO_ELEMENT_GRID)
             try:
-                await _show_result(page, ws_server, fem_files)
+                await _show_result(page, local_viewer, fem_files)
                 flat[which] = await _steady(page, VIEW)
                 await _command(page, "Appearance: shade FEA results")
                 shaded[which] = await _steady(page, VIEW)
@@ -304,13 +304,13 @@ async def test_an_fea_result_is_the_same_colours_as_on_three_and_they_are_the_le
 
 
 @pytest.mark.parametrize("backend", ALL)
-async def test_brightness_the_default_colour_and_the_background_change_at_once(ws_server, backend):
+async def test_brightness_the_default_colour_and_the_background_change_at_once(local_viewer, backend):
     """The Settings window's Appearance tab, on a model that is on screen: each change is drawn at
     once, to the same numbers on every renderer, and Reset gives the defaults back."""
     async with async_playwright() as playwright:
-        browser, page, _ = await _open_viewer(playwright, ws_server, backend)
+        browser, page, _ = await _open_viewer(playwright, local_viewer, backend)
         try:
-            await _show_cad(page, ws_server)
+            await _show_cad(page, local_viewer)
             await _command(page, "Front view")
             face = (CENTRE[0] + 40, CENTRE[1])
             corner = (VIEWPORT["width"] - 300, 120)
@@ -367,11 +367,11 @@ async def test_brightness_the_default_colour_and_the_background_change_at_once(w
 
 
 @pytest.mark.parametrize("backend", ALL)
-async def test_recolour_the_selection_everything_reset_undo_and_redo(ws_server, backend):
+async def test_recolour_the_selection_everything_reset_undo_and_redo(local_viewer, backend):
     async with async_playwright() as playwright:
-        browser, page, _ = await _open_viewer(playwright, ws_server, backend)
+        browser, page, _ = await _open_viewer(playwright, local_viewer, backend)
         try:
-            await _show_cad(page, ws_server)
+            await _show_cad(page, local_viewer)
             grey = _count(await _steady(page, VIEW), _is_model)
 
             async def reds(check, what: str) -> int:
@@ -430,11 +430,11 @@ async def test_recolour_the_selection_everything_reset_undo_and_redo(ws_server, 
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_the_elements_of_a_result_are_not_recoloured_and_the_dialog_says_so(ws_server, backend, fem_files):
+async def test_the_elements_of_a_result_are_not_recoloured_and_the_dialog_says_so(local_viewer, backend, fem_files):
     async with async_playwright() as playwright:
-        browser, page, _ = await _open_viewer(playwright, ws_server, backend)
+        browser, page, _ = await _open_viewer(playwright, local_viewer, backend)
         try:
-            await _show_result(page, ws_server, fem_files)
+            await _show_result(page, local_viewer, fem_files)
             before = _count(await _steady(page, VIEW), _is_coloured)
             await _set_colour(page, "#ff00ff", "every object")
             note = page.get_by_test_id("object-colour-note")

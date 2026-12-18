@@ -8,7 +8,6 @@ import {requestRender} from "@/state/perfStore";
 import {centerViewOnSelection} from "@/utils/scene/centerViewOnSelection";
 import {unhideAllRangesUnrecorded as unhideAllRanges} from "@/utils/scene/visibility";
 import {queryNameFromRangeId} from "@/utils/mesh_select/queryMeshDrawRange";
-import {query_ws_server_mesh_info} from "@/utils/mesh_select/handlers/send_mesh_selected_info_callback";
 import {computeRangeStats, DEFAULT_SPIKE_THRESHOLDS} from "@/utils/mesh_select/meshStats";
 import type {SpikeThresholds} from "@/utils/mesh_select/meshStats";
 import {useOptionsStore} from "@/state/optionsStore";
@@ -183,13 +182,6 @@ export async function focusGeomEntry(
     info.setFileName(activeFile ?? null);
     info.setJsonData(null);
     info.setFaceIndex(null);
-    if (name) {
-        try {
-            void query_ws_server_mesh_info(name, 0, activeFile);
-        } catch {
-            /* metadata is best-effort; selection + framing still work */
-        }
-    }
 
     // The name lookup above awaited; a scope switch may have disposed the mesh in that window.
     // Re-check before framing so centerViewOnSelection never reads freed geometry.

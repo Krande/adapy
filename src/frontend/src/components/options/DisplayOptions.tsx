@@ -25,7 +25,6 @@ const DisplayOptions: React.FC = () => {
         showMeshStats, setShowMeshStats,
         hideTessellationEdges, setHideTessellationEdges,
         lockTranslation, setLockTranslation,
-        enableWebsocket, setEnableWebsocket,
         autoFit, setAutoFit,
         autoConvertOnUpload, setAutoConvertOnUpload,
     } = useOptionsStore();
@@ -110,7 +109,6 @@ const DisplayOptions: React.FC = () => {
             </label>
             <Toggle checked={autoFit} onChange={() => setAutoFit(!autoFit)}>Auto Fit to View</Toggle>
             <Toggle checked={lockTranslation} onChange={() => setLockTranslation(!lockTranslation)}>Lock Translation</Toggle>
-            <Toggle checked={enableWebsocket} onChange={() => setEnableWebsocket(!enableWebsocket)}>Enable Websocket</Toggle>
             <Toggle checked={zIsUp} onChange={() => setZIsUp(!zIsUp)}>Z is UP</Toggle>
             <Toggle checked={defaultOrbitController} onChange={() => setDefaultOrbitController(!defaultOrbitController)}>
                 Use Default Orbitcontroller

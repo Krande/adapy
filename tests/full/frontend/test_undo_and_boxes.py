@@ -52,22 +52,20 @@ async def _edit_command(page, label: str) -> None:
     await page.wait_for_timeout(700)
 
 
-async def _show_row_of_boxes(page, ws_server) -> None:
-    await asyncio.to_thread(
-        lambda: _row_of_boxes().show(ws_port=ws_server.port, unique_viewer_id=1, liveness_timeout=10)
-    )
+async def _show_row_of_boxes(page, local_viewer) -> None:
+    await asyncio.to_thread(lambda: _row_of_boxes().show())
     await _until(page, lambda: _model_on_screen(page), "the model to be drawn")
     await page.wait_for_timeout(500)
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_undo_and_redo_restore_each_picture(ws_server, backend):
+async def test_undo_and_redo_restore_each_picture(local_viewer, backend):
     """Select, hide the others, show all, hide the selection: four steps. Undo takes the picture back
     through each of them to the model as loaded, and redo forward again, by key and from the palette."""
     async with async_playwright() as playwright:
-        browser, page, _ = await _open_viewer(playwright, ws_server, backend)
+        browser, page, _ = await _open_viewer(playwright, local_viewer, backend)
         try:
-            await _show_row_of_boxes(page, ws_server)
+            await _show_row_of_boxes(page, local_viewer)
             if backend == NATIVE:
                 assert await page.evaluate("document.documentElement.dataset.nativeViewport") == "active"
 
@@ -127,14 +125,14 @@ async def test_undo_and_redo_restore_each_picture(ws_server, backend):
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
-async def test_a_selection_box_is_one_step_and_survives_a_reload(ws_server, backend):
+async def test_a_selection_box_is_one_step_and_survives_a_reload(local_viewer, backend):
     """A box made around the selection is one undo step, with the selection it makes. It is kept in
     the browser: after a reload it is drawn again once the model is back, over the same object, and
     selects it again when asked to."""
     async with async_playwright() as playwright:
-        browser, page, _ = await _open_viewer(playwright, ws_server, backend)
+        browser, page, _ = await _open_viewer(playwright, local_viewer, backend)
         try:
-            await _show_row_of_boxes(page, ws_server)
+            await _show_row_of_boxes(page, local_viewer)
             await _click(page, *CENTRE)
             one = (await _picture(page))[0]
             assert one > 3000, f"{backend}: the click selected nothing"
@@ -157,10 +155,10 @@ async def test_a_selection_box_is_one_step_and_survives_a_reload(ws_server, back
             # reload: the box comes back with the page, and is over the same object once the model is
             await page.reload()
             await _until(page, lambda: page.evaluate("document.readyState === 'complete'"), "the page to load")
-            # The reloaded page connects to the websocket anew, and a model sent before it has (or
+            # The reloaded page registers with the viewer anew, and a model sent before it has (or
             # before its viewport is up) is lost: wait as for a page just opened, not a fixed while.
-            await _until_ready_for_a_scene(page, ws_server)
-            await _show_row_of_boxes(page, ws_server)
+            await _until_ready_for_a_scene(page, local_viewer)
+            await _show_row_of_boxes(page, local_viewer)
             if backend == NATIVE:
                 assert await page.evaluate("document.documentElement.dataset.nativeViewport") == "active"
             image = await _pixels(page)
@@ -177,13 +175,13 @@ async def test_a_selection_box_is_one_step_and_survives_a_reload(ws_server, back
 
 
 @pytest.mark.parametrize("first, second", [("three", NATIVE), (NATIVE, "three")])
-async def test_a_kept_selection_box_is_over_the_same_object_on_the_other_viewport(ws_server, first, second):
+async def test_a_kept_selection_box_is_over_the_same_object_on_the_other_viewport(local_viewer, first, second):
     """The two viewports place a model differently (the three.js one recentres it). A box kept by one
     is moved by the difference when the other shows the model, so it holds the same object there."""
     async with async_playwright() as playwright:
-        browser, page, _ = await _open_viewer(playwright, ws_server, first)
+        browser, page, _ = await _open_viewer(playwright, local_viewer, first)
         try:
-            await _show_row_of_boxes(page, ws_server)
+            await _show_row_of_boxes(page, local_viewer)
             await _click(page, *CENTRE)
             assert (await _picture(page))[0] > 3000, f"{first}: the click selected nothing"
             await _command(page, "Box around selection")
@@ -200,9 +198,9 @@ async def test_a_kept_selection_box_is_over_the_same_object_on_the_other_viewpor
             restore = f"for (const [k, v] of Object.entries({stored})) localStorage.setItem(k, v);"
             # (the kept box is drawn before any model and can fill the view, so little of the empty
             # viewport's background is left to wait for)
-            browser, page, _ = await _open_viewer(playwright, ws_server, second, restore, empty_pixels=1000)
+            browser, page, _ = await _open_viewer(playwright, local_viewer, second, restore, empty_pixels=1000)
             await page.wait_for_timeout(1500)
-            await _show_row_of_boxes(page, ws_server)
+            await _show_row_of_boxes(page, local_viewer)
             assert (await page.evaluate("document.documentElement.dataset.nativeViewport") == "active") == (
                 second == NATIVE
             )

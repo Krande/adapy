@@ -4,12 +4,12 @@ import { test } from "node:test";
 // Imported from the concrete modules, not the index: the index picks the
 // implementation via `runtime.isRestMode()`, which reads `window`.
 import { RESTModelStatsCapability } from "@/services/capabilities/rest_capabilities";
-import { WSModelStatsCapability } from "@/services/capabilities/ws_capabilities";
+import { EmbeddedModelStatsCapability } from "@/services/capabilities/embedded_capabilities";
 import type { ModelStats } from "@/utils/stats/modelStats";
 
 // The take-off capability is the seam that lets ONE consumer (statsStore) work
 // on both comm pipelines. These tests pin the two halves of that contract:
-//   - the websocket half sources stats from the GLB the model arrived in,
+//   - the embedded half sources stats from the GLB the model arrived in,
 //   - the REST half keeps its server-sidecar behaviour and refuses embedded
 //     stats, so introducing the seam cannot change the hosted viewer.
 
@@ -34,13 +34,13 @@ const STATS: ModelStats = {
   major_items: [],
 };
 
-test("WS capability serves the take-off embedded in the loaded GLB", async () => {
+test("embedded capability serves the take-off embedded in the loaded GLB", async () => {
   // No scope/modelId/derivedKey exists on the local `.show()` path — the source
   // is ignored entirely and the answer comes from what the GLB carried.
-  const cap = new WSModelStatsCapability();
+  const cap = new EmbeddedModelStatsCapability();
   assert.equal((await cap.fetchStats({})).available, false, "nothing loaded yet");
 
-  assert.equal(cap.adoptEmbeddedStats(STATS), true, "WS is the transport that sources embedded stats");
+  assert.equal(cap.adoptEmbeddedStats(STATS), true, "the static page is what sources embedded stats");
   const res = await cap.fetchStats({});
   assert.equal(res.available, true);
   assert.equal(res.stats?.total_mass, 64.9335);
@@ -49,14 +49,14 @@ test("WS capability serves the take-off embedded in the loaded GLB", async () =>
 
 test("loading a model with no embedded take-off clears the previous one", async () => {
   // Otherwise the panel would keep showing the last model's mass.
-  const cap = new WSModelStatsCapability();
+  const cap = new EmbeddedModelStatsCapability();
   cap.adoptEmbeddedStats(STATS);
   cap.adoptEmbeddedStats(null);
   assert.equal((await cap.fetchStats({})).available, false);
 });
 
-test("WS capability advertises no server-rendered export", async () => {
-  const cap = new WSModelStatsCapability();
+test("embedded capability advertises no server-rendered export", async () => {
+  const cap = new EmbeddedModelStatsCapability();
   cap.adoptEmbeddedStats(STATS);
   assert.equal(cap.canExport({}), false, "there is no backend to build the workbook");
 });
