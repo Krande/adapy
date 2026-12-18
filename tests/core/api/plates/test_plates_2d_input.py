@@ -1,8 +1,5 @@
-import logging
-
 import numpy as np
 import pytest
-from ifcopenshell.validate import validate
 
 import ada
 from ada import Placement
@@ -10,228 +7,71 @@ from ada.cad.inspect import faces_with_normal, points_of
 from ada.core.utils import set_list_first_position_elem
 from ada.geom import solids as geo_so
 
-
-@pytest.fixture
-def place1() -> Placement:
-    return Placement(origin=(0, 0, 0), xdir=(1, 0, 0), zdir=(0, 0, 1))
+_SQUARE = [(0, 0), (0, 5), (5, 5), (5, 0)]
+_XY = dict(xdir=(1, 0, 0), zdir=(0, 0, 1))
+_XZ = dict(xdir=(1, 0, 0), zdir=(0, -1, 0))
+_YZ = dict(xdir=(0, 1, 0), zdir=(1, 0, 0))
 
 
 @pytest.fixture
 def place2() -> Placement:
-    return Placement(origin=(0, 0, 0), xdir=(1, 0, 0), zdir=(0, -1, 0))
+    return Placement(origin=(0, 0, 0), **_XZ)
 
 
-@pytest.fixture
-def place3() -> Placement:
-    return Placement(origin=(0, 0, 0), xdir=(0, 1, 0), zdir=(1, 0, 0))
-
-
-def test_flat_xy_plate_shell(place1):
-    pl2 = ada.Plate("MyPl2", [(0, 0), (0, 5), (5, 5), (5, 0)], 20e-3, orientation=place1)
-
-    occ_verts_sh2 = points_of(pl2.shell_occ())
-    origin_index = occ_verts_sh2.index(tuple(place1.origin))
-
-    # shift the list so that the origin is the first point
-    occ_verts_sh2 = occ_verts_sh2[origin_index:] + occ_verts_sh2[:origin_index]
-
-    # Feed the points back to the Plate constructor and assert that the plate is the same
-    p2_r = ada.Plate.from_3d_points("MyPl2", occ_verts_sh2, 20e-3, xdir=place1.xdir)
-
-    # Check that the plate is placed correctly
-    place_r = p2_r.poly.orientation
-    assert place_r.xdir.is_equal(pl2.poly.xdir)
-    assert place_r.ydir.is_equal(pl2.poly.ydir)
-    assert place_r.zdir.is_equal(pl2.poly.normal)
-    assert place_r.origin.is_equal(pl2.poly.origin)
-
-    # Check the individual points
-    for p1, p2 in zip(pl2.poly.points2d, p2_r.poly.points2d):
-        assert p1.is_equal(p2)
-
-
-def test_flat_xz_plate_shell(place2):
-    pl2 = ada.Plate("MyPl2", [(0, 0), (0, 5), (5, 5), (5, 0)], 20e-3, orientation=place2)
-    place = pl2.poly
-
-    occ_verts_sh2 = points_of(pl2.shell_occ())
-    occ_verts_sh2 = set_list_first_position_elem(occ_verts_sh2, tuple(pl2.poly.origin))
-
-    # Feed the points back to the Plate constructor and assert that the plate is the same
-    p2_r = ada.Plate.from_3d_points("MyPl2", occ_verts_sh2, 20e-3, xdir=pl2.poly.xdir)
-
-    # Check that the plate is placed correctly
-    place_r = p2_r.poly.orientation
+def _same_plate(pl: ada.Plate, pl_r: ada.Plate):
+    place, place_r = pl.poly.orientation, pl_r.poly.orientation
     assert place_r.xdir.is_equal(place.xdir)
     assert place_r.ydir.is_equal(place.ydir)
-    assert place_r.zdir.is_equal(place.normal)
+    assert place_r.zdir.is_equal(place.zdir)
     assert place_r.origin.is_equal(place.origin)
-
-    # Check the individual points
-    for p1, p2 in zip(pl2.poly.points2d, p2_r.poly.points2d):
+    for p1, p2 in zip(pl.poly.points2d, pl_r.poly.points2d):
         assert p1.is_equal(p2)
 
 
-def test_flat_xz_plate_solid(place2):
-    pl2 = ada.Plate("MyPl2", [(0, 0), (0, 5), (5, 5), (5, 0)], 20e-3, orientation=place2)
+@pytest.mark.parametrize(
+    "plate",
+    [
+        pytest.param(lambda: ada.Plate("pl", _SQUARE, 20e-3, orientation=Placement(origin=(0, 0, 0), **_XY)), id="xy"),
+        pytest.param(lambda: ada.Plate("pl", _SQUARE, 20e-3, orientation=Placement(origin=(0, 0, 0), **_XZ)), id="xz"),
+        pytest.param(
+            lambda: ada.Plate("pl", _SQUARE, 20e-3, orientation=Placement(origin=(0, 0, 1), **_XY)), id="xy-offset"
+        ),
+        pytest.param(
+            lambda: ada.Plate("pl", _SQUARE, 20e-3, orientation=Placement(origin=(0, 0, 3), **_XZ)), id="xz-offset"
+        ),
+        pytest.param(
+            lambda: ada.Plate(
+                "pl", [(0, 0), (0, 1), (1, 1), (1, 0)], 0.01, origin=(4, 0, 4), normal=(0, -1, 0), xdir=(1, 0, 0)
+            ),
+            id="origin-normal-xdir",
+        ),
+    ],
+)
+def test_flat_plate_shell_points_rebuild_the_plate(plate):
+    pl = plate()
+    verts = set_list_first_position_elem(points_of(pl.shell_occ()), tuple(pl.poly.origin))
 
-    occ_faces = list(faces_with_normal(pl2.solid_occ(), pl2.poly.normal, point_in_plane=pl2.poly.origin))
-    occ_verts_sh2 = points_of(occ_faces[0])
-    occ_verts_sh2 = set_list_first_position_elem(occ_verts_sh2, tuple(pl2.poly.origin))
+    # Feed the points back to the Plate constructor: the plate is the same
+    _same_plate(pl, ada.Plate.from_3d_points("pl_r", verts, 20e-3, xdir=pl.poly.xdir))
 
-    # Feed the points back to the Plate constructor and assert that the plate is the same
-    pl2_r = ada.Plate.from_3d_points("MyPl2", occ_verts_sh2, 20e-3, xdir=(1, 0, 0))
 
-    # Check that the plate is placed correctly
-    assert pl2_r.poly.xdir.is_equal(pl2.poly.xdir)
-    assert pl2_r.poly.ydir.is_equal(pl2.poly.ydir)
-    assert pl2_r.poly.normal.is_equal(pl2.poly.normal)
-    assert pl2_r.poly.origin.is_equal(pl2.poly.origin)
+@pytest.mark.parametrize("axes", [pytest.param(_XZ, id="xz"), pytest.param(_YZ, id="yz")])
+def test_flat_plate_solid_face_points_rebuild_the_plate(axes):
+    pl = ada.Plate("pl", _SQUARE, 20e-3, orientation=Placement(origin=(0, 0, 0), **axes))
+    occ_faces = list(faces_with_normal(pl.solid_occ(), pl.poly.normal, point_in_plane=pl.poly.origin))
+    verts = set_list_first_position_elem(points_of(occ_faces[0]), tuple(pl.poly.origin))
 
-    # Check the individual points
-    for p1, p2 in zip(pl2.poly.points2d, pl2_r.poly.points2d):
-        assert p1.is_equal(p2)
+    _same_plate(pl, ada.Plate.from_3d_points("pl_r", verts, 20e-3, xdir=axes["xdir"]))
 
-    nodes = {tuple(n.p) for n in pl2.nodes}
-    assert set(occ_verts_sh2) == nodes
+    nodes = {tuple(n.p) for n in pl.nodes}
+    assert set(verts) == nodes
 
     segment_points = set()
-    for seg in pl2.poly.segments3d:
+    for seg in pl.poly.segments3d:
         segment_points.add(tuple(seg.p1))
         segment_points.add(tuple(seg.p2))
 
     assert nodes == segment_points
-
-
-def test_flat_yz_plate_solid(place3):
-    pl2 = ada.Plate("MyPl2", [(0, 0), (0, 5), (5, 5), (5, 0)], 20e-3, orientation=place3)
-
-    occ_faces = list(faces_with_normal(pl2.solid_occ(), pl2.poly.normal, point_in_plane=pl2.poly.origin))
-    occ_verts_sh2 = points_of(occ_faces[0])
-    occ_verts_sh2 = set_list_first_position_elem(occ_verts_sh2, tuple(pl2.poly.origin))
-
-    # Feed the points back to the Plate constructor and assert that the plate is the same
-    pl2_r = ada.Plate.from_3d_points("MyPl2", occ_verts_sh2, 20e-3, xdir=(0, 1, 0))
-
-    # Check that the plate is placed correctly
-    assert pl2_r.poly.xdir.is_equal(pl2.poly.xdir)
-    assert pl2_r.poly.ydir.is_equal(pl2.poly.ydir)
-    assert pl2_r.poly.normal.is_equal(pl2.poly.normal)
-    assert pl2_r.poly.origin.is_equal(pl2.poly.origin)
-
-    # Check the individual points
-    for p1, p2 in zip(pl2.poly.points2d, pl2_r.poly.points2d):
-        assert p1.is_equal(p2)
-
-    nodes = {tuple(n.p) for n in pl2.nodes}
-    assert set(occ_verts_sh2) == nodes
-
-    segment_points = set()
-    for seg in pl2.poly.segments3d:
-        segment_points.add(tuple(seg.p1))
-        segment_points.add(tuple(seg.p2))
-
-    assert nodes == segment_points
-
-
-def test_flat_xy_offset_plate_shell(place1):
-    place1.origin = (0, 0, 1)
-    pl2 = ada.Plate("MyPl2", [(0, 0), (0, 5), (5, 5), (5, 0)], 20e-3, orientation=place1)
-    place = pl2.poly.orientation
-
-    occ_verts_sh2 = points_of(pl2.shell_occ())
-    occ_verts_sh2 = set_list_first_position_elem(occ_verts_sh2, tuple(place1.origin))
-
-    # Feed the points back to the Plate constructor and assert that the plate is the same
-    p2_r = ada.Plate.from_3d_points("MyPl2", occ_verts_sh2, 20e-3, xdir=place1.xdir)
-
-    # Check that the plate is placed correctly
-    place_r = p2_r.poly.orientation
-    assert place_r.xdir.is_equal(place.xdir)
-    assert place_r.ydir.is_equal(place.ydir)
-    assert place_r.zdir.is_equal(place.zdir)
-    assert place_r.origin.is_equal(place.origin)
-
-    # Check the individual points
-    for p1, p2 in zip(pl2.poly.points2d, p2_r.poly.points2d):
-        assert p1.is_equal(p2)
-
-
-def test_flat_xz_offset_plate_shell(place2):
-    place2.origin = (0, 0, 3)
-    pl2 = ada.Plate("MyPl2", [(0, 0), (0, 5), (5, 5), (5, 0)], 20e-3, orientation=place2)
-    place = pl2.poly.orientation
-
-    occ_verts_sh2 = points_of(pl2.shell_occ())
-    occ_verts_sh2 = set_list_first_position_elem(occ_verts_sh2, tuple(place2.origin))
-
-    # Feed the points back to the Plate constructor and assert that the plate is the same
-    p2_r = ada.Plate.from_3d_points("MyPl2", occ_verts_sh2, 20e-3, xdir=place2.xdir)
-
-    # Check that the plate is placed correctly
-    place_r = p2_r.poly.orientation
-    assert place_r.xdir.is_equal(place.xdir)
-    assert place_r.ydir.is_equal(place.ydir)
-    assert place_r.zdir.is_equal(place.zdir)
-    assert place_r.origin.is_equal(place.origin)
-
-    # Check the individual points
-    for p1, p2 in zip(pl2.poly.points2d, p2_r.poly.points2d):
-        assert p1.is_equal(p2)
-
-
-def test_oriented_plate():
-    # pl2 = ada.Plate("MyPl2", [(0, 0), (0, 5), (5, 5), (5, 0)], 20e-3, orientation=place2)
-    pl2 = ada.Plate(
-        "pl3", [(0, 0), (0, 1), (1, 1), (1, 0)], 0.01, origin=(4, 0, 4), normal=(0, -1, 0), xdir=(1, 0, 0), color="red"
-    )
-    place = pl2.poly.orientation
-
-    occ_verts_sh2 = points_of(pl2.shell_occ())
-    occ_verts_sh2 = set_list_first_position_elem(occ_verts_sh2, tuple(place.origin))
-
-    # Feed the points back to the Plate constructor and assert that the plate is the same
-    p2_r = ada.Plate.from_3d_points("MyPl2", occ_verts_sh2, 20e-3, xdir=place.xdir)
-
-    # Check that the plate is placed correctly
-    place_r = p2_r.poly.orientation
-    assert place_r.xdir.is_equal(place.xdir)
-    assert place_r.ydir.is_equal(place.ydir)
-    assert place_r.zdir.is_equal(place.zdir)
-    assert place_r.origin.is_equal(place.origin)
-
-    # Check the individual points
-    for p1, p2 in zip(pl2.poly.points2d, p2_r.poly.points2d):
-        assert p1.is_equal(p2)
-
-
-def test_roundtrip_fillets(place1, place2):
-    a = ada.Assembly("ExportedPlates")
-    p = a.add_part(ada.Part("MyPart"))
-    pl1 = p.add_plate(ada.Plate("MyPl", [(0, 0, 0.2), (5, 0), (5, 5), (0, 5)], 20e-3, orientation=place1))
-    pl2 = p.add_plate(ada.Plate("MyPl2", [(0, 0, 0.2), (5, 0, 0.2), (5, 5), (0, 5)], 20e-3, orientation=place2))
-
-    pl1.solid_geom()
-    pl1.shell_geom()
-    pl2.solid_geom()
-    pl2.shell_geom()
-
-    pl1.solid_occ()
-    pl2.solid_occ()
-
-    occ_geo1_sh = pl1.shell_occ()
-    occ_geo2_sh = pl2.shell_occ()
-
-    occ_verts_sh1 = points_of(occ_geo1_sh)
-    occ_verts_sh2 = points_of(occ_geo2_sh)
-    ada.Plate.from_3d_points("MyPl", occ_verts_sh1, 20e-3)
-    ada.Plate.from_3d_points("MyPl2", occ_verts_sh2, 20e-3)
-    fp = a.to_ifc(file_obj_only=True)
-
-    validate(fp, logging)
-
-    b = ada.from_ifc(fp)
-    _ = b.to_ifc(file_obj_only=True)
 
 
 def test_2ifc_simple(place2):

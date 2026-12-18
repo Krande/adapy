@@ -1,47 +1,26 @@
+import pytest
+
 from ada import Assembly, Beam, CurvePoly2d, Material, Part, Section
 from ada.api.beams import BeamTapered
 
 
-def test_iprofiles():
-    for sec in ["IPE300"]:
-        bm = Beam("my_beam", (0, 0, 0), (0, 0, 1), sec)
-        assert isinstance(bm.section, Section)
-        assert isinstance(bm.material, Material)
-
-
-def test_hea_profiles():
-    for sec in ["HEA300"]:
-        bm = Beam("my_beam", (0, 0, 0), (0, 0, 1), sec)
-        assert isinstance(bm.section, Section)
-        assert isinstance(bm.material, Material)
-
-
-def test_heb_profiles():
-    for sec in ["HEB300"]:
-        bm = Beam("my_beam", (0, 0, 0), (0, 0, 1), sec)
-        assert isinstance(bm.section, Section)
-        assert isinstance(bm.material, Material)
-
-
-def test_igirders():
-    for sec in ["IG1200x600x20x30", "IG.1200x600x20x30"]:
-        bm = Beam("my_beam", (0, 0, 0), (0, 0, 1), sec)
-        assert isinstance(bm.section, Section)
-        assert isinstance(bm.material, Material)
-
-
-def test_box_girder():
-    for sec in ["BGA.1000x400x20x30", "BG.1000x400x20x30"]:
-        bm = Beam("my_beam", (0, 0, 0), (0, 0, 1), sec)
-        assert isinstance(bm.section, Section)
-        assert isinstance(bm.material, Material)
-
-
-def test_hp_profile():
-    for sec in ["HP200x10"]:
-        bm = Beam("my_beam", (0, 0, 0), (0, 0, 1), sec)
-        assert isinstance(bm.section, Section)
-        assert isinstance(bm.material, Material)
+@pytest.mark.parametrize(
+    "sec",
+    [
+        "IPE300",
+        "HEA300",
+        "HEB300",
+        "IG1200x600x20x30",
+        "IG.1200x600x20x30",
+        "BGA.1000x400x20x30",
+        "BG.1000x400x20x30",
+        "HP200x10",
+    ],
+)
+def test_section_string_gives_a_beam_its_section_and_material(sec):
+    bm = Beam("my_beam", (0, 0, 0), (0, 0, 1), sec)
+    assert isinstance(bm.section, Section)
+    assert isinstance(bm.material, Material)
 
 
 def test_tub_profile():
