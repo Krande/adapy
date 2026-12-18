@@ -73,3 +73,17 @@ async def test_the_handlers_cancel_check_sees_a_local_jobs_cancel():
     assert await is_cancelled(queue, None, "j") is False
     queue.job.cancel_event.set()
     assert await is_cancelled(queue, None, "j") is True
+
+
+@pytest.mark.asyncio
+async def test_a_job_process_queue_answers_the_cancel_check_without_raising():
+    import io
+    from types import SimpleNamespace
+
+    from ada.comms.rest.local_runner import PipeQueue
+
+    queue = PipeQueue(SimpleNamespace(job_id="j"), io.StringIO())
+    assert queue.is_job_cancelled("j") is False
+    assert await is_cancelled(queue, None, "j") is False
+    with pytest.raises(RuntimeError, match="needs a worker pool"):
+        queue.some_other_verb  # every other unknown name still says so
