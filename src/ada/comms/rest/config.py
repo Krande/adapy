@@ -153,7 +153,9 @@ class WorkerGrantsConfig:
     #: The oldest ada-py a remote worker should run (``ADA_VIEWER_WORKER_MIN_ADA_PY``), or empty.
     min_ada_py: str = ""
     #: Opaque per-capability settings served to workers as they are
-    #: (``ADA_VIEWER_WORKER_BOOTSTRAP_EXTRA``, a JSON object). Never interpreted here.
+    #: (``ADA_VIEWER_WORKER_BOOTSTRAP_EXTRA``, a JSON object). Never interpreted here. PUBLIC: the
+    #: bootstrap route serves it to anyone, signed in or not, so keep no secret in it (a key named
+    #: ``token`` / ``password`` / ``secret`` / ``key`` is dropped from what is served, with a warning).
     bootstrap_extra: dict = field(default_factory=dict)
     #: Extra read prefixes per simulation provider id, set by the deployment
     #: (``ADA_VIEWER_WORKER_GRANT_READ_PREFIXES``, ``{"<provider id>": ["assets/x/"]}``), on top of
@@ -253,6 +255,10 @@ class Settings:
     # the frontend keeps whatever default was baked in at build time.
     # Defaulted last so existing constructors stay valid.
     ui_default: str = ""
+    # Where the in-browser Python engine loads Pyodide from (``ADA_VIEWER_PYODIDE_INDEX_URL``), for a
+    # deployment that serves it itself (an offline site, a mirror). Empty: the page uses a runtime
+    # staged next to its wheels, else the public CDN.
+    pyodide_index_url: str = ""
     # A launcher's per-launch token that enables ``POST /api/local/shutdown``
     # (see local_shutdown.py). Empty — every deployment — means no such route.
     # It also needs a loopback ``host``, so a token that leaked into a deployed
@@ -524,6 +530,7 @@ def load_settings(*, role: str = "api") -> Settings:
     # built with a default UI keeps it unless a deployment says otherwise.
     ui_default = os.environ.get("ADA_VIEWER_UI_DEFAULT", "").strip()
     local_shutdown_token = os.environ.get("ADA_VIEWER_LOCAL_SHUTDOWN_TOKEN", "").strip()
+    pyodide_index_url = os.environ.get("ADA_VIEWER_PYODIDE_INDEX_URL", "").strip()
     viewer_control = parse_viewer_control(os.environ.get("ADA_VIEWER_CONTROL"))
     local_access = local_access_from_env(os.environ, host=host, auth_enabled=auth.enabled)
     # The engine a new procedural model gets when nobody names one (procedural_default_engine.py).
@@ -562,6 +569,7 @@ def load_settings(*, role: str = "api") -> Settings:
             auth=auth,
             database_url=database_url,
             ui_default=ui_default,
+            pyodide_index_url=pyodide_index_url,
             local_shutdown_token=local_shutdown_token,
             simulation_remote=simulation_remote,
             viewer_control=viewer_control,
@@ -587,6 +595,7 @@ def load_settings(*, role: str = "api") -> Settings:
             auth=auth,
             database_url=database_url,
             ui_default=ui_default,
+            pyodide_index_url=pyodide_index_url,
             local_shutdown_token=local_shutdown_token,
             simulation_remote=simulation_remote,
             viewer_control=viewer_control,
@@ -620,6 +629,7 @@ def load_settings(*, role: str = "api") -> Settings:
             auth=auth,
             database_url=database_url,
             ui_default=ui_default,
+            pyodide_index_url=pyodide_index_url,
             local_shutdown_token=local_shutdown_token,
             simulation_remote=simulation_remote,
             viewer_control=viewer_control,

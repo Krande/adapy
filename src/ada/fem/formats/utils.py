@@ -979,7 +979,7 @@ def default_fem_res_path(
         FEATypes.ABAQUS: base_path.with_suffix(".odb"),
         FEATypes.CALCULIX: base_path.with_suffix(".frd"),
         FEATypes.SESAM: (base_path.parent / f"{name}R1").with_suffix(".SIN"),
-        FEATypes.USFOS: base_path.with_suffix(".fem"),
+        # Usfos is write-only: its ".fem" is the input deck, and there is no executor or result reader.
         FEATypes.XDMF: base_path.with_suffix(".xdmf"),
         FEATypes.OPENCOURANT: base_path.with_suffix(".radanim"),
     }

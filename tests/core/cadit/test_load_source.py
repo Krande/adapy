@@ -192,3 +192,44 @@ def test_the_browser_builds_fem_concept_objects_for_cad_targets():
     want = ada.from_fem(deck, create_concept_objects=True)
     objs = lambda a: sorted(o.name for o in a.get_all_physical_objects())  # noqa: E731
     assert objs(asm) == objs(want) and objs(asm)
+
+
+def test_to_pickle_warns_naming_the_shapes_that_lose_their_geometry(tmp_path, monkeypatch, caplog):
+    from ada.api.primitives.base import Shape
+    from ada.config import logger
+
+    monkeypatch.setattr(logger, "propagate", True)
+    shape = Shape("rawbody", None)
+    shape._occ_cache = object()
+    a = ada.Assembly("A") / [ada.Part("P") / shape]
+    assert a.shapes_losing_geometry_on_pickle() == ["rawbody"]
+    with caplog.at_level("WARNING", logger=logger.name):
+        a.to_pickle(tmp_path / "a.pkl")
+    assert "rawbody" in caplog.text
+
+
+def test_to_pickle_is_quiet_for_parametric_shapes(tmp_path):
+    a = ada.Assembly("A") / [ada.Part("P") / ada.PrimBox("box", (0, 0, 0), (1, 1, 1))]
+    a.get_all_physical_objects()  # builds nothing
+    assert a.shapes_losing_geometry_on_pickle() == []
+
+
+def test_the_parse_cache_refuses_a_model_with_raw_bodies(tmp_path, monkeypatch):
+    from ada.api.primitives.base import Shape
+
+    monkeypatch.setenv("ADA_ASSEMBLY_CACHE", "1")
+    monkeypatch.setenv("ADA_ASSEMBLY_CACHE_DIR", str(tmp_path / "cache"))
+
+    def read(path, *a, **k):
+        shape = Shape("rawbody", None)
+        shape._occ_cache = object()
+        return ada.Assembly("A") / [ada.Part("P") / shape]
+
+    reads = []
+    monkeypatch.setattr(ada, "from_step", lambda *a, **k: reads.append(1) or read(*a))
+    src = tmp_path / "m.stp"
+    src.write_bytes(b"x")
+    load_source(src)
+    load_source(src)
+    assert len(reads) == 2, "the second load was served from a cache that would hold empty shapes"
+    assert not list((tmp_path / "cache").glob("*.pkl"))

@@ -347,11 +347,10 @@ _SIMULATION_POOL_PREFIX = "sim-"
 
 def _in_tree_plugin_pools() -> set[str]:
     """Pools adapy's own plugins serve (their ``worker_capability``), known without registering."""
-    try:
-        from ada.plugins.external_models import WORKER_CAPABILITY
-    except Exception:  # noqa: BLE001 - a build without the plugin names no pool
-        return set()
-    return {capability_token(WORKER_CAPABILITY)}
+    from ..plugin_registry import in_tree_worker_capability
+
+    capability = in_tree_worker_capability()  # None: a build without the plugin names no pool
+    return {capability_token(capability)} if capability else set()
 
 
 def _pool_matches(token: str, pool: str) -> bool:

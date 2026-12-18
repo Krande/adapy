@@ -103,6 +103,9 @@ class LocalJob:
     #: reports it instead from a job process, which has none, and this server applies it through
     #: its own store (``start_worker_job``'s ``on_result``). Raising fails the job.
     on_result: Callable[[dict[str, Any]], None] | None = field(default=None, repr=False)
+    #: The asyncio task of a job run on this server's loop (the procedural build / export / import
+    #: handlers); None for a job on a thread or in a process, which a cancel stops another way.
+    task: Any = field(default=None, repr=False)
 
     def as_json(self) -> dict[str, Any]:
         """The shape ``GET /api/convert/{job_id}`` returns for a queued job."""
@@ -199,6 +202,13 @@ class LocalJobRegistry:
         if job is None or job.status not in ACTIVE_STATUSES:
             return False
         job.cancel_event.set()
+        task = job.task
+        if task is not None and not task.done():
+            # A job on this loop has no thread to poll the event: the verdict is written now (the first
+            # one wins, so the handler's later "done" is refused) and the task is cancelled, which
+            # also leaves the local queue's line or frees its slot (the task's ``finally``).
+            job.status, job.stage = STATUS_CANCELLED, "cancelled"
+            task.get_loop().call_soon_threadsafe(task.cancel)
         local_queue.queue.wake()  # a queued job leaves the queue now, not on the next poll
         return True
 
@@ -355,6 +365,10 @@ class _LocalJobQueue:
 
     async def update(self, job_id: str, **fields: Any) -> None:
         _apply_update(self.job, fields)
+
+    def is_job_cancelled(self, job_id: str) -> bool:
+        """What ``worker.cancel.is_cancelled`` asks of a queue that keeps no records."""
+        return self.job.cancel_event.is_set()
 
 
 #: The running in-process compiles and bakes, held so the loop does not drop their tasks.
@@ -888,6 +902,7 @@ def start_procedural_build(
             )
 
     task = asyncio.get_running_loop().create_task(_run())
+    job.task = task
     _PROCEDURAL_TASKS.add(task)
     task.add_done_callback(_PROCEDURAL_TASKS.discard)
     return job
@@ -965,6 +980,7 @@ def _start_procedural_handler(
             )
 
     task = asyncio.get_running_loop().create_task(_run())
+    job.task = task
     _PROCEDURAL_TASKS.add(task)
     task.add_done_callback(_PROCEDURAL_TASKS.discard)
     return job

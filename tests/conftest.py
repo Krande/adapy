@@ -177,6 +177,21 @@ def both_backends():
     return select_backend(prefer="occ"), select_backend(prefer="adacpp")
 
 
+@pytest.fixture
+def pinned_backend(backend, monkeypatch):
+    """``backend`` (one leg per installed kernel) made the process-wide active one too.
+
+    For tests that build through the library -- which reaches the kernel via ``active_backend()`` --
+    and then measure with the backend object: both must be the same kernel, since a shape is only
+    readable by the kernel that built it. Undone after the test."""
+    import ada.cad as cad
+
+    monkeypatch.setenv("ADAPY_CAD_BACKEND", "occ" if backend.name == "pythonocc-core" else "adacpp")
+    cad.reset_active_backend()
+    yield backend
+    cad.reset_active_backend()
+
+
 # The custom marks, registered here rather than in pyproject.toml because this file ships with the
 # tests: the conda-forge feedstock runs the packaged tests/ tree with no pyproject.toml beside it,
 # and a mark registered only there warns `PytestUnknownMarkWarning` once per use in that run.

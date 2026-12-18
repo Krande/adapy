@@ -306,7 +306,9 @@ class Config:
                 # as a relative scratch_dir does.
                 ConfigEntry("execute_dir", pathlib.Path, None, False),
                 ConfigEntry(
-                    "fem_exe_paths", dict, dict(abaqus=None, ccx=None, sestra=None, usfos=None, code_aster=None)
+                    "fem_exe_paths",
+                    dict,
+                    dict(abaqus=None, ccx=None, sestra=None, usfos=None, code_aster=None, opencourant=None),
                 ),
                 ConfigEntry("scratch_dir", pathlib.Path, _tmp_dir / "scratch"),
                 ConfigEntry("test_dir", pathlib.Path, _tmp_dir / "tests"),

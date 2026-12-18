@@ -118,3 +118,45 @@ def test_a_reused_run_still_writes_a_report_saying_so(tmp_path, monkeypatch):
     assert data["to_format"] == "abaqus"
     (note,) = [f for f in data["findings"] if f["keyword"] == "reused result"]
     assert note["kind"] == "note"
+
+
+def _beam_model():
+    a = ada.Assembly("A")
+    p = ada.Part("P")
+    a.add_part(p)
+    bm = ada.Beam("bm1", (0, 0, 0), (1, 0, 0), "IPE300")
+    p.add_beam(bm)
+    p.fem = bm.to_fem_obj(0.5, "line")
+    return a
+
+
+def test_to_fem_records_a_refused_format_in_the_report(tmp_path):
+    report = tmp_path / "write.json"
+    report.write_text('{"stale": true}')
+    with pytest.raises(ValueError, match="No FEM writer"):
+        _beam_model().to_fem("m", "xdmf", scratch_dir=tmp_path, report_file=report)
+    data = _read(report)
+    assert "stale" not in data
+    assert "No FEM writer" in data["error"]
+
+
+def test_to_fem_records_a_failed_earlier_run_in_the_report(tmp_path, monkeypatch):
+    from ada.fem.exceptions.fea_execution import FEASolveFailed
+    from ada.fem.formats import execute as execute_module
+    from ada.fem.formats.utils import default_fem_res_path
+
+    res = default_fem_res_path("m", scratch_dir=tmp_path)[ada.fem.formats.general.FEATypes.CALCULIX]
+    res.parent.mkdir(parents=True)
+    res.write_text("partial")
+
+    def failed(name, fem_format, scratch_dir):
+        raise FEASolveFailed("calculix", "spooles_singular", res)
+
+    monkeypatch.setattr(execute_module, "check_previous_run", failed)
+    report = tmp_path / "write.json"
+    report.write_text('{"stale": true}')
+    with pytest.raises(FEASolveFailed):
+        _beam_model().to_fem("m", "calculix", scratch_dir=tmp_path, report_file=report)
+    data = _read(report)
+    assert "stale" not in data
+    assert "spooles_singular" in data["error"]

@@ -1130,6 +1130,8 @@ class JobQueue:
     #: jittered pause between tries, before it writes unconditionally.
     _UPDATE_BUDGET_S = 10.0
     _UPDATE_BACKOFF_S = (0.005, 0.05)
+    #: Rounds of compare-and-set tries after the budget, before the write is forced.
+    _UPDATE_FINAL_ROUNDS = 20
 
     async def update(self, job_id: str, **fields) -> Job | None:
         """Merge ``fields`` into the job, as a compare-and-set (:meth:`update_if`) so a write racing
@@ -1140,7 +1142,8 @@ class JobQueue:
         return value and many write a final state (``done`` / ``error`` with the result); a dropped
         one leaves the job running for ever. So a lost race is retried with a short jittered
         backoff for up to ``_UPDATE_BUDGET_S``, and if the record is still contended by then the
-        fields are written unconditionally (a WARNING says so): a stale ``lease_at`` is a lesser
+        fields are retried as a compare-and-set for further rounds (so a cancel cannot be overwritten) and
+        only then written unconditionally (a WARNING says so): a stale ``lease_at`` is a lesser
         harm than a lost outcome. An exception was not chosen because the worker's own error path
         records its failure through this same method, so raising here would only lose that write
         one level up."""
@@ -1166,10 +1169,19 @@ class JobQueue:
                     break
                 await asyncio.sleep(random.uniform(*self._UPDATE_BACKOFF_S))
         logger.warning(
-            "queue: update of job %s still conflicting after %.0fs; writing it unconditionally",
+            "queue: update of job %s still conflicting after %.0fs; retrying it as a compare-and-set",
             job_id,
             self._UPDATE_BUDGET_S,
         )
+        # The write stays conditional on the revision: a cancel landing between our read and our put
+        # would otherwise be overwritten by the stale record. Only when even this bounded final loop
+        # keeps losing is the write forced, so a final state is never silently lost.
+        for _ in range(self._UPDATE_FINAL_ROUNDS):
+            try:
+                return await self._cas(job_id, lambda j: True, apply, {}, self._CAS_ATTEMPTS)
+            except _CasExhausted:
+                await asyncio.sleep(random.uniform(*self._UPDATE_BACKOFF_S))
+        logger.warning("queue: update of job %s still conflicting; writing it unconditionally", job_id)
         job = await self.get(job_id)
         if job is None:
             return None

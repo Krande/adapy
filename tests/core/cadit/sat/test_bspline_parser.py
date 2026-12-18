@@ -173,7 +173,7 @@ def test_read_b_spline_surf_w_knots_2_sat(example_files, tmp_path, monkeypatch):
     # OCC-only SAT/STEP read + validity check (lazy-imported so the module
     # collects without pythonocc; the test itself is skipped).
     from ada.cad import active_backend
-    from ada.cadit.step.read.geom.surfaces import occ_shell_to_ada_faces
+    from ada.occ.step.geom.surfaces import occ_shell_to_ada_faces
     from ada.occ.utils import extract_occ_shapes
 
     # First read the STEP file
