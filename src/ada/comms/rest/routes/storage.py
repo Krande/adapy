@@ -26,7 +26,7 @@ from .. import pending_uploads
 from ..auth import User
 from ..presign import PresignOverridesUnavailable
 from ..scope import Scope
-from ..storage import Storage
+from ..storage import InvalidKey, Storage
 from ..storage_ops import (
     delete_blob_cascade,
     derived_source_of,
@@ -375,6 +375,8 @@ async def api_scope_blob_get(
         result = await storage.open_stream(read_scope, key)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except InvalidKey:
+        raise  # a 400 (app.py), not a server fault
     except Exception as exc:
         logger.warning("blob fetch failed for %s: %s", key, exc)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -506,6 +508,8 @@ async def api_scope_blob_put(
             data,
             content_encoding=content_encoding_for(clean),
         )
+    except InvalidKey:
+        raise  # a 400 (app.py), not a server fault
     except Exception as exc:
         logger.exception("blob upload failed for %s", clean)
         await ctx.audit(request, user, scope_obj, "upload", key=clean, status="error", error=str(exc))

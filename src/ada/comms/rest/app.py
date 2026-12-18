@@ -415,6 +415,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     auth_module.install(app, settings.auth)
 
+    from .storage import InvalidKey
+
+    @app.exception_handler(InvalidKey)
+    async def _invalid_key(_request, exc: InvalidKey) -> JSONResponse:
+        # A key that could leave its scope on a filesystem store (storage.check_key): the caller's mistake.
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
     @app.middleware("http")
     async def _reset_request_user_middleware(request, call_next):
         from .browser_jobs import (

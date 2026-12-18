@@ -152,7 +152,9 @@ class Studio:
 class Bridge:
     """A ``BridgeClient`` running on its own loop in a thread."""
 
-    def __init__(self, studio: Studio, *, approve=True, auto=(), creds=None, out=None, token=None) -> None:
+    def __init__(
+        self, studio: Studio, *, approve=True, auto=(), creds=None, out=None, token=None, work_root=None
+    ) -> None:
         self.lines: list[str] = []
         self.asked: list[tuple] = []
 
@@ -168,6 +170,7 @@ class Bridge:
             out=out or self.lines.append,
             credentials=creds or CredentialStore(use_keyring=False),
             token=token,
+            work_root=work_root,
         )
         self.loop = asyncio.new_event_loop()
         self.rc: int | None = None
@@ -220,25 +223,28 @@ def _clear():
 
 
 def test_dev_studio_runs_an_approved_action_and_streams_progress(tmp_path):
-    with Studio(tmp_path, login=False) as studio, Bridge(studio) as bridge:
+    root = (tmp_path / "work").resolve()
+    with Studio(tmp_path, login=False) as studio, Bridge(studio, work_root=root) as bridge:
         (client,) = _wait_clients(studio)
         assert [a["name"] for a in client["actions"]] == [MOCK.name]
         assert client["actions"][0]["params_schema"] == SCHEMA
         status, req = studio.call(
             "POST",
             "/api/local-bridge/requests",
-            {"action": MOCK.name, "params": {"run_id": "r42", "mode": "input_only", "output_dir": "C:/out"}},
+            {"action": MOCK.name, "params": {"run_id": "r42", "mode": "input_only", "output_dir": "out"}},
         )
         assert status == 200, req
         final, events = _until_final(studio, req["request_id"])
         assert final["status"] == "done", final
-        assert final["result"] == {"output_path": "C:/out/r42.cae", "message": "opened"}
+        out = str(root / "out")
+        assert final["result"] == {"output_path": f"{out}/r42.cae", "message": "opened"}
         statuses = [e["status"] for e in events]
         assert statuses[0] == "awaiting_approval" and "running" in statuses
         assert [e["message"] for e in events if e["status"] == "progress"] == ["Downloading run", "Opening CAE"]
         assert [e.get("fraction") for e in events if e["status"] == "progress"] == [0.3, 0.9]
         # The bridge filled studio_url in with the studio it is connected to, and the user was asked.
-        assert SEEN == [{"run_id": "r42", "mode": "input_only", "output_dir": "C:/out", "studio_url": studio.url}]
+        # The output folder the page named was taken inside the bridge's work root.
+        assert SEEN == [{"run_id": "r42", "mode": "input_only", "output_dir": out, "studio_url": studio.url}]
         assert bridge.asked and bridge.asked[0][0] == MOCK.name
         assert any("Request: Open in CAE (mock)" in line for line in bridge.lines)
 
@@ -261,6 +267,27 @@ def test_refused_locally_failed_and_auto_approved(tmp_path):
             final, _ = _until_final(studio, req["request_id"])
             assert final["status"] == "error" and final["error"] == "no such run"
             assert bridge.asked == []  # auto-approved: never asked
+
+
+def test_a_page_cannot_choose_where_the_computer_writes(tmp_path):
+    """Even auto-approved, an output folder outside the bridge's work root is refused on the computer,
+    before the action runs: a page names a folder, the user decides where folders may be."""
+    root = (tmp_path / "work").resolve()
+    outside = str((tmp_path / "elsewhere").resolve())
+    with Studio(tmp_path, login=False) as studio, Bridge(studio, auto=[MOCK.name], work_root=root) as bridge:
+        _wait_clients(studio)
+        for bad in (outside, "../escape", f"{root}/../escape"):
+            _, req = studio.call(
+                "POST",
+                "/api/local-bridge/requests",
+                {"action": MOCK.name, "params": {"run_id": "r1", "output_dir": bad}},
+            )
+            final, _ = _until_final(studio, req["request_id"])
+            assert final["status"] == "error", (bad, final)
+            assert "outside this bridge's work root" in final["error"]
+        assert SEEN == []
+        assert not (tmp_path / "elsewhere").exists() and not (tmp_path / "escape").exists()
+        assert bridge.asked == []
 
 
 def test_the_studio_refuses_bad_params_and_unknown_actions_before_the_computer(tmp_path):

@@ -116,7 +116,11 @@ jobs:
         - uses: prefix-dev/setup-pixi@v0.11.3
           with:
             pixi-version: v0.84.2
-            environments: tests
+            # viewer-api-tests: the local viewer's server stack, which test_local_viewer.py starts the
+            # viewer with (ADA_TEST_VIEWER_PYTHON below); the tests env has Playwright but not that stack.
+            environments: >-
+              tests
+              viewer-api-tests
             cache: true
 
         # Software Vulkan, so the adacpp WebGPU viewport has an adapter: see the `test` job.
@@ -133,6 +137,7 @@ jobs:
         - name: Run browser tests (shard ${{ matrix.shard }}/4)
           env:
             ADA_TEST_SHARD: ${{ matrix.shard }}/4
+            ADA_TEST_VIEWER_PYTHON: ${{ github.workspace }}/.pixi/envs/viewer-api-tests/bin/python
           run: pixi run -e tests test-browser
 
     # The one check for the browser tests, under the name the single job had: the shards above are
