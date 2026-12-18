@@ -5,10 +5,21 @@ names the action and loads a :class:`LocalAction`, a mapping with the same keys,
 callable returning either. The bridge runs nothing else: a request for an action no installed
 package registered is refused, and the params are validated against the action's schema
 (:mod:`.schema`) before the user is asked to approve it.
+
+WHERE FILES GO. The params come from a web page, so a page must not choose where on this computer an
+action writes. A directory param -- one the schema marks ``"format": "local-dir"``, or named
+``output_dir`` (the name actions use for it) -- is confined to the bridge's work root
+(:func:`work_root`: ``ada client start --work-root DIR``, ``$ADA_BRIDGE_WORK_ROOT``, else
+``~/ada-bridge``), which only the user sets: a relative value is taken inside it, an absolute one must
+lie inside it, and anything that leaves it (``..``, a link out) is refused before the user is asked.
+An empty value keeps the action's own default. Only requests that come from a page are confined:
+:func:`run_action_locally`, called from this computer, writes where its caller says.
 """
 
 from __future__ import annotations
 
+import os
+import pathlib
 import re
 import threading
 import urllib.request
@@ -16,7 +27,7 @@ from dataclasses import dataclass, field
 from importlib.metadata import entry_points
 from typing import Any, Callable, Mapping
 
-from .schema import validate
+from .schema import SchemaError, validate
 
 __all__ = [
     "ENTRY_POINT_GROUP",
@@ -27,7 +38,15 @@ __all__ = [
     "discover_actions",
     "prepare_params",
     "run_action_locally",
+    "work_root",
 ]
+
+#: The environment variable that sets the bridge's work root (``ada client start --work-root`` wins).
+ENV_WORK_ROOT = "ADA_BRIDGE_WORK_ROOT"
+#: The schema ``format`` that marks a param as a directory on this computer.
+LOCAL_DIR_FORMAT = "local-dir"
+#: Params taken as a directory on this computer whatever their schema says.
+LOCAL_DIR_PARAMS = frozenset({"output_dir"})
 
 ENTRY_POINT_GROUP = "ada.local_actions"
 NAME_RE = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)+$")
@@ -100,13 +119,53 @@ def discover_actions(log: Callable[[str], None] | None = None) -> dict[str, Loca
     return found
 
 
-def prepare_params(action: LocalAction, params: Any, studio_url: str) -> dict:
+def work_root(explicit: str | os.PathLike | None = None) -> pathlib.Path:
+    """The directory actions may write to when a request names one: ``explicit``, else
+    ``$ADA_BRIDGE_WORK_ROOT``, else ``~/ada-bridge``; resolved."""
+    raw = explicit or os.environ.get(ENV_WORK_ROOT, "").strip() or (pathlib.Path.home() / "ada-bridge")
+    return pathlib.Path(raw).expanduser().resolve()
+
+
+def local_dir_params(action: LocalAction) -> list[str]:
+    """The params of ``action`` that name a directory on this computer."""
+    props = action.params_schema.get("properties") or {}
+    return [
+        k
+        for k, spec in props.items()
+        if k in LOCAL_DIR_PARAMS or (isinstance(spec, Mapping) and spec.get("format") == LOCAL_DIR_FORMAT)
+    ]
+
+
+def confine_dir(value: str, root: pathlib.Path, name: str = "output_dir") -> str:
+    """``value`` as an absolute directory inside ``root`` (relative values are taken inside it).
+    Raises ``SchemaError`` when it leaves ``root``."""
+    path = pathlib.Path(value).expanduser()
+    resolved = (path if path.is_absolute() else root / path).resolve()
+    if resolved != root and root not in resolved.parents:
+        raise SchemaError(
+            [
+                f"{name}: {value!r} is outside this bridge's work root {root}; name a folder inside it, "
+                f"or start the bridge with --work-root (or ${ENV_WORK_ROOT}) set to where it may write"
+            ]
+        )
+    return str(resolved)
+
+
+def prepare_params(action: LocalAction, params: Any, studio_url: str, root: str | os.PathLike | None = None) -> dict:
     """The params as the action receives them: ``studio_url`` forced to the connected studio (when
-    the schema has it), then validated with defaults filled in. Raises ``SchemaError``."""
+    the schema has it), then validated with defaults filled in, then -- with ``root``, as the bridge
+    passes for a page's request -- every directory param confined to ``root`` (see the module
+    docstring). Raises ``SchemaError``."""
     params = dict(params) if isinstance(params, Mapping) else params
     if isinstance(params, dict) and "studio_url" in (action.params_schema.get("properties") or {}):
         params["studio_url"] = studio_url
-    return validate(params, action.params_schema)
+    checked = validate(params, action.params_schema)
+    dir_params = [k for k in local_dir_params(action) if isinstance(checked.get(k), str) and checked[k].strip()]
+    if root is not None and dir_params:
+        base = pathlib.Path(root).expanduser().resolve()
+        for k in dir_params:
+            checked[k] = confine_dir(checked[k].strip(), base, k)
+    return checked
 
 
 @dataclass
