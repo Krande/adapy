@@ -95,9 +95,12 @@ async def test_concept_glyphs_are_drawn_and_clicked_on_whichever_viewport_is_on_
     async with async_playwright() as playwright:
         browser, page, _ = await _open_viewer(playwright, local_viewer, backend)
         try:
-            # A concept model by its name: its concepts are switched on as it arrives.
-            await _send(local_viewer, "topside.xml", glb)
+            # What show() sends is a GLB, and the viewer switches concepts on by themselves only for a
+            # GeniE concept model (an .xml/.gnx source), so a user opens the FEM concepts and ticks Masses.
+            await _send(local_viewer, "topside.glb", glb)
             await _until(page, lambda: _model_on_screen(page), "the model to be drawn")
+            await _command(page, "FE model (FEM concepts)")
+            await page.get_by_label("Masses").check()
             if backend == NATIVE:
                 assert await page.evaluate("document.documentElement.dataset.nativeViewport") == "active"
 
