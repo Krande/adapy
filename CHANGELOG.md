@@ -1,6 +1,20 @@
 # CHANGELOG
 
 
+## v0.211.0 (2026-12-19)
+
+### Chores
+
+- Remove the hybrid adacpp-webgpu render backend ([#705](https://github.com/Krande/adapy/pull/705),
+  [`dc16b4b`](https://github.com/Krande/adapy/commit/dc16b4be4f3a0b1ead8829d2a7aa0872e8154170))
+
+### Features
+
+- **helm**: Worker pools take nodeSelector, tolerations and affinity
+  ([#706](https://github.com/Krande/adapy/pull/706),
+  [`85891ac`](https://github.com/Krande/adapy/commit/85891ac5a23a001f298e29abbbcea7f2b99098e5))
+
+
 ## v0.210.4 (2026-12-19)
 
 ### Bug Fixes
