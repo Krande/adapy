@@ -343,6 +343,21 @@ stream which pools hold messages (one `STREAM.INFO` request with a subject filte
 fetches from those, then waits about a second on one pool. It still holds at most one leased
 message. A credential without the stream-info permission falls back to polling the pools in turn.
 
+#### Worker bootstrap (public)
+
+`GET /api/workers/bootstrap` tells a remote worker how to join, from the host URL alone, and it
+needs no sign-in. It serves the NATS URL, the grant rules, the minimum ada-py and a per-capability
+block that the operator sets in `ADA_VIEWER_WORKER_BOOTSTRAP_EXTRA` (a JSON object) or in the
+`worker_bootstrap_extra` app setting. **That block is public**: anyone who can reach the server
+reads it. Put no token, password or key in it.
+
+As a backstop, any key whose name looks like a secret is dropped at any depth before serving, and
+one warning names the dropped key paths (never their values). A name matches, in any case and with
+any separator or camel-case, when it contains `token`, `password`, `passwd`, `secret` or
+`credential` (so `tokenizer` goes too), or has `key` or `keys` as a word (`api_key`, `apiKey`,
+`keys_supported`), or ends in a run-together key name such as `apikey`. `keyboard` and `monkey`
+are served. If a harmless key is dropped, rename it.
+
 #### Where work runs, and what stays on a worker
 
 Interactive work runs in the user's browser by default: adacpp's native WebAssembly modules

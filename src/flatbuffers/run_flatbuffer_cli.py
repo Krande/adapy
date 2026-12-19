@@ -28,7 +28,7 @@ def call_ts_flatbuffers(flatc_exe: pathlib.Path, schema_files: list[str]):
     ]
 
     print("Running command:", " ".join(args))
-    result = subprocess.run(" ".join(args), shell=True, check=True, cwd=ROOT_DIR)
+    result = subprocess.run(args, check=True, cwd=ROOT_DIR)
     if result.returncode == 0:
         print("FlatBuffers generated successfully!")
         if result.stdout:
@@ -50,7 +50,7 @@ def call_py_flatbuffers(flatc_exe: pathlib.Path, schema_files: list[str]):
     ]
 
     print("Running command:", " ".join(args))
-    result = subprocess.run(" ".join(args), shell=True, check=True, cwd=ROOT_DIR)
+    result = subprocess.run(args, check=True, cwd=ROOT_DIR)
     if result.returncode == 0:
         print("FlatBuffers generated successfully!")
         if result.stdout:

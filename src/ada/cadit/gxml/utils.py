@@ -65,11 +65,18 @@ GenieRules.Transformation.DefaultConnectedCopy = false;
             js_str = export_fem_js_str(export_fem_path)
             f.write(js_str)
 
-    args = f'"{genie_exe}" {workspace.absolute().as_posix()} /new /javascript_execution_policy=unsafe /com={startup_js_file.resolve().absolute().as_posix()}'
+    args = [
+        str(genie_exe),
+        workspace.absolute().as_posix(),
+        "/new",
+        "/javascript_execution_policy=unsafe",
+        f"/com={startup_js_file.resolve().absolute().as_posix()}",
+    ]
     if exit_on_finish:
-        args += " /exit"
+        args.append("/exit")
 
+    # An argument list, no shell: paths with spaces or shell metacharacters reach Genie as single arguments.
     if run_externally:  # without blocking
-        subprocess.Popen(args, shell=True)
+        subprocess.Popen(args)
     else:
-        subprocess.run(args, shell=True)
+        subprocess.run(args)
