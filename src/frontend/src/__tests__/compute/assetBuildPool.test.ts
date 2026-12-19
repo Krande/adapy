@@ -18,9 +18,10 @@ test("the pool is half the cores and one worker per 2 GB, at least one and at mo
     assert.equal(assetBuildPoolSize({}), 2);
 });
 
-test("a bulk load prepares one node more than there are build workers, and never fewer than four", () => {
-    assert.equal(prepareWindow(1), 4);
-    assert.equal(prepareWindow(4), 5);
+test("a bulk load prepares one node more than there are build workers, and never fewer than eight", () => {
+    assert.equal(prepareWindow(1), 8);
+    assert.equal(prepareWindow(4), 8);
+    assert.equal(prepareWindow(9), 10);
 });
 
 // --- the pool, over stand-in workers ----------------------------------------------------------------

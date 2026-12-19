@@ -98,6 +98,17 @@ export function joinsFrame(source: Pick<LoadModelSource, "translate">, treatAsRe
 /** Unload this source's own earlier load, if one is on screen, leaving every other loaded source
  *  (another model, a streamed FEA result, the other LOD's result) untouched. Used by
  *  "replaceSource" instead of `unload_any_source`, whose streaming-FEA branch would `clearScene`. */
+// Imported on first use, the same promise after: a fresh `import()` per load waits a turn of the
+// task queue each time, which a bulk load pays once per model (see `importLoadModel` in
+// plugins/context.ts).
+let feaTeardownModule: Promise<typeof import("@/utils/scene/fea/streaming/teardown")> | null = null;
+const importFeaTeardown = () =>
+    (feaTeardownModule ??= import("@/utils/scene/fea/streaming/teardown").catch((err) => {
+        // A chunk that failed to load is asked for again by the next load, not remembered as failed.
+        feaTeardownModule = null;
+        throw err;
+    }));
+
 async function unloadSameSource(sourceName: string | undefined): Promise<void> {
     if (!sourceName || !useModelState.getState().loadedSourceNames.has(sourceName)) return;
     const {unload_source_from_scene} = await import("@/utils/scene/handlers/unload_source_from_scene");
@@ -172,7 +183,7 @@ async function loadFrom(
             await show();
         } else {
             // A result that was shown ends with the model it was drawn on, as on a replace.
-            const {clearActiveFeaStreaming} = await import("@/utils/scene/fea/streaming/teardown");
+            const {clearActiveFeaStreaming} = await importFeaTeardown();
             clearActiveFeaStreaming();
             await show();
         }

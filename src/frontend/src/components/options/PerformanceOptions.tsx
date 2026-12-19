@@ -1,5 +1,6 @@
 import React from "react";
 import {usePerfStore, requestRender} from "@/state/perfStore";
+import {EdgeLodControls, LoadingScreenSelect} from "./EdgeLodControls";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useViewMetricsStore} from "@/state/viewMetricsStore";
 import {useAdacppRenderStatus} from "@/viewport/adacpp/adacppViewport";
@@ -80,6 +81,8 @@ const RendererBackendOptions: React.FC = () => {
     const setAdacppCapture = usePerfStore((s) => s.setAdacppCapture);
     const adacppNoWebGL = usePerfStore((s) => s.adacppNoWebGL);
     const setAdacppNoWebGL = usePerfStore((s) => s.setAdacppNoWebGL);
+    const nativeFeatureEdges = usePerfStore((s) => s.nativeFeatureEdges);
+    const setNativeFeatureEdges = usePerfStore((s) => s.setNativeFeatureEdges);
     const status = useAdacppRenderStatus();
     const st = status.stats;
     const native = useNativeViewport();
@@ -114,6 +117,15 @@ const RendererBackendOptions: React.FC = () => {
                         : nativeResult
                             ? <div className="truncate" title={nativeResult}>{nativeResult} · result</div>
                             : <div>No model loaded.</div>)}
+                    <Row
+                        checked={nativeFeatureEdges}
+                        onChange={() => setNativeFeatureEdges(!nativeFeatureEdges)}
+                        title="Feature edges"
+                        blurb="The black outline on boundaries and folds. Every edge is drawn every frame, hidden or not, so on very large scenes it costs more than the faces. Takes effect on the next loaded model."
+                    />
+                    {nativeFeatureEdges && <EdgeLodControls/>}
+                    <LoadingScreenSelect/>
+                    <div className="h-1"/>
                 </div>
             )}
             {renderBackend === "adacpp-webgpu" && (

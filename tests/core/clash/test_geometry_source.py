@@ -253,6 +253,36 @@ def test_a_whole_node_is_matched_by_its_published_label_and_read_whole(storage):
     assert new["element"] is None
 
 
+def test_a_newer_publish_by_another_provider_under_the_same_subject_does_not_hide_the_readers(storage):
+    # Both providers name the zone by one id here: the mesh-only provider publishes subject "ref-100"
+    # AFTER the reader did. The reader's own publish of it is still the one its geometry is read from.
+    _publish(
+        storage,
+        provider=MESH,
+        subject="ref-100",
+        revision=R2,
+        nodes=[_row("ref-100", None, "/Z100-ZONE", leaf=False), _row("ref-101", "ref-100", "/Z100-BEAMS2")],
+    )
+    target = {"kind": "node", "provider": MESH, "collection": COLLECTION, "subject": "ref-100", "revision": R2}
+    member = {"target": target, "element": "/Z100-BEAMS2", "path": ["/Z100-BEAMS2"]}
+    index = GeometrySourceIndex(storage)
+    assert index.latest_manifest(COLLECTION, "ref-100").provider == MESH
+    assert index.latest_manifest(COLLECTION, "ref-100", provider=READER).revision == R1
+    new, warning = remap_to_provider(member, READER, index=index)
+    assert warning is None
+    assert new["target"] == {
+        "kind": "node",
+        "provider": READER,
+        "collection": COLLECTION,
+        "subject": "ref-100",
+        "revision": R1,
+        "node": "ref-100",
+    }
+    assert new["element"] == "Z100-BEAMS2"
+    remap = remap_group(_group(member), READER, storage=storage)
+    assert not remap.unmatched and len(remap.remapped) == 1
+
+
 def test_an_ambiguous_name_is_refused_with_both_candidates(storage):
     new, warning = remap_to_provider(_mesh_member("/DUP"), READER, index=GeometrySourceIndex(storage))
     assert new is None

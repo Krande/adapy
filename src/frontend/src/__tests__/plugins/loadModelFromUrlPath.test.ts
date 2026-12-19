@@ -16,7 +16,10 @@ test("loadModelFromUrl goes through loadModel, with the caller's headers, on eit
   const end = context.indexOf("async loadModel(owner, source) {");
   assert.ok(start > 0 && end > start);
   const body = context.slice(start, end);
-  assert.match(body, /import\("@\/components\/viewer\/sceneHelpers\/loadModel"\)/);
+  // The loader is imported on first use and the same promise is awaited by every later load
+  // (`importLoadModel`): a fresh `import()` per model was a turn of the task queue each time.
+  assert.match(body, /const \{ loadModel \} = await importLoadModel\(\);/);
+  assert.match(context, /loadModelModule \?\?= import\("@\/components\/viewer\/sceneHelpers\/loadModel"\)/);
   assert.match(body, /bytes: \{ from: "url", url, headers: opts\?\.headers \}/);
   assert.match(body, /placement: "overlay"/);
   // Not the three.js loader, and no source registered behind the loader's back.
