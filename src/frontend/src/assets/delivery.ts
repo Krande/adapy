@@ -556,6 +556,9 @@ export interface PreparedNode {
   revision: string;
   provider: string;
   glbKey?: string;
+  /** The model's size in bytes, when the build's summary says: what a bulk load budgets the
+   *  models it downloads ahead by. */
+  glbSize?: number;
   counts?: Readonly<Record<string, number>>;
   warnings?: readonly string[];
   /** A build's `overrides` (and the scope to load them in), loaded after the build itself. */
@@ -672,7 +675,9 @@ export async function prepareNode(
     await pollToTerminal(deps, built.job_id, built.capability);
   }
 
-  const doc = await deps.api.getBuildSummary(scope, built.derived_key);
+  // A cached answer brings its summary along; it is validated below like one fetched.
+  const doc =
+    built.cached && built.summary != null ? built.summary : await deps.api.getBuildSummary(scope, built.derived_key);
   const summary = parseBuildSummary(doc);
   const derivedPrefix = built.derived_key.slice(0, built.derived_key.lastIndexOf("/"));
   validateBuildSummary(summary, {
@@ -691,6 +696,7 @@ export async function prepareNode(
     revision: built.revision,
     provider: built.provider,
     glbKey: summary.glbKey,
+    ...(summary.glbSize ? { glbSize: summary.glbSize } : {}),
     counts: summary.counts,
     warnings: summary.warnings.length ? summary.warnings : undefined,
     ...(built.overrides?.length ? { scope, overrides: built.overrides } : {}),

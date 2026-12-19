@@ -2,9 +2,11 @@
 // framing, copying, adding to a saved group, other providers and unloading for the selection, and expanding or collapsing
 // the row it was opened on (when opened in the tree).
 
-import React, {useMemo} from "react";
+import React, {useEffect, useMemo} from "react";
 
 import {useSceneMenuStore, type SceneMenuState} from "@/state/sceneMenuStore";
+import {onSceneContextClick} from "@/viewport/api/sceneContextClick";
+import {selectedLeafNodes} from "@/utils/tree_view/treeNavigation";
 import {runCommand} from "@/layout/commands";
 import {CORE_COMMAND_IDS} from "@/layout/coreCommandIds";
 import {activeViewport} from "@/viewport/api/viewportApi";
@@ -38,6 +40,11 @@ import {AddToGroupPromptHost, addToGroupBlocker, useAddToGroupPromptStore} from 
 import {BBoxSelectionMenuHost} from "@/components/viewer/BBoxSelectionMenu";
 import {addBoxAroundSelection} from "@/utils/bboxSelection/applyBoxSelection";
 import {useRelatedActions} from "@/hooks/useRelatedActions";
+import {
+    OPEN_IN_FEA_STUDIO_LABEL,
+    openInFeaStudioBlocker,
+    openSelectionInFeaStudio,
+} from "@/utils/feaSetup/openSelectionInFeaStudio";
 import type {RelatedAction} from "@/utils/systems/relatedActions";
 
 /** The related actions as menu items: one block, after a separator; a disabled line while reading. */
@@ -107,6 +114,20 @@ function otherProviderLoads(row: TreeNodeData): {
 export const SceneMenuHost: React.FC = () => {
     const menu = useSceneMenuStore((s) => s.menu);
     const close = useSceneMenuStore((s) => s.close);
+    // A right-click on an object in a viewport that does its own picking (the WebGPU one): the same
+    // menu, for the row that object has in the tree, acting on the selection it is part of.
+    useEffect(
+        () =>
+            onSceneContextClick(({model, id, x, y}) => {
+                const tv = getSingletonViewerStores().useTreeViewStore.getState();
+                const row = tv.findNodeByRangeId(model, id);
+                if (!row) return;
+                const rows = selectedLeafNodes();
+                const api = tv.tree && typeof tv.tree.get === "function" ? tv.tree.get(row.id) : null;
+                useSceneMenuStore.getState().open({row, rows: rows.length ? rows : [row], node: api ?? undefined, x, y});
+            }),
+        [],
+    );
     return (
         <>
             {menu && (isFeaMenu(menu.rows.length ? menu.rows : [menu.row])
@@ -125,6 +146,7 @@ const SceneTreeMenu: React.FC<SceneMenuState & {onClose: () => void}> = ({row, r
     const what = rows.length === 1 ? "" : ` ${rows.length} rows`;
     const noGeometry = total === 0 ? "Nothing under the selection is drawn in the scene" : undefined;
     const groupBlocker = useMemo(() => addToGroupBlocker(rows), [selection]); // eslint-disable-line react-hooks/exhaustive-deps
+    const feaBlocker = useMemo(() => openInFeaStudioBlocker(rows), [selection]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const items: KebabMenuItem[] = [
         {
@@ -205,6 +227,20 @@ const SceneTreeMenu: React.FC<SceneMenuState & {onClose: () => void}> = ({row, r
             onClick: () => useAddToGroupPromptStore.getState().open({rows, x, y}),
             disabled: groupBlocker !== null,
             title: groupBlocker ?? "Put the selection in a saved group -- an existing one, or a new one",
+        },
+        {
+            key: "download-as",
+            label: "Download as…",
+            onClick: () => runCommand(CORE_COMMAND_IDS.exportSelection),
+            title: "The selection and everything under it as STEP or IFC, or in a format its provider offers",
+            separatorBefore: true,
+        },
+        {
+            key: "open-in-fea-studio",
+            label: OPEN_IN_FEA_STUDIO_LABEL,
+            onClick: () => void openSelectionInFeaStudio(rows),
+            disabled: feaBlocker !== null,
+            title: feaBlocker ?? "Partition the selection's solid bodies on the server and open the run in FEM > Partition",
         },
     ];
     // What the element is related to: its system and run, and the elements it names.

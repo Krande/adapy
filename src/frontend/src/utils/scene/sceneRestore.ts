@@ -31,6 +31,7 @@ import {useSceneRestoreStore} from "@/state/sceneRestoreStore";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
 import {useVisibilityStore} from "@/state/visibilityStore";
+import {noteBulkLoadStep} from "@/state/bulkLoadStore";
 import {capabilities} from "@/services/capabilities";
 import {applyLoadingView, beginBulkLoad, captureLoadingView, endBulkLoad} from "@/utils/scene/loadingView";
 import {applyRecordedView, captureView} from "@/utils/scene/sceneViewRestore";
@@ -373,7 +374,11 @@ export async function restoreScene(skip: ReadonlySet<string> = new Set()): Promi
         op.progress(0);
         // One bulk load: the camera goes to where it was before the reload, and no model's own
         // fit moves it afterwards. Without a saved camera the first model is framed.
-        const session = beginBulkLoad(scope, RESTORE_SESSION, {view: rec.camera ?? null, save: false});
+        const session = beginBulkLoad(scope, RESTORE_SESSION, {
+            view: rec.camera ?? null,
+            save: false,
+            progress: {total: plan.length, label: `Restoring scene · ${plan.length} model${plan.length === 1 ? "" : "s"}`, opKey: op.key},
+        });
         try {
             for (const m of plan) {
                 if (op.signal.aborted || generation !== restoreGeneration || currentScope() !== scope || !wanted()) break;
@@ -397,6 +402,7 @@ export async function restoreScene(skip: ReadonlySet<string> = new Set()): Promi
                     progress.failed += 1;
                 }
                 progress.done += 1;
+                noteBulkLoadStep(ok);
                 setProgress({...progress});
                 op.progress(progress.done / progress.total);
             }

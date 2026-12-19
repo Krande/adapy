@@ -24,7 +24,7 @@ ARG DOCS_ENV_IMAGE
 FROM emscripten/emsdk:6.0.11 AS overlay-render
 ARG VIEWER_OVERLAY=0
 # Keep in step with Dockerfile.viewer's ADACPP_RENDER_REF.
-ARG ADACPP_RENDER_REF=e4e732e13061a445932a4c5b902a1f8b98fc0b6e
+ARG ADACPP_RENDER_REF=03138da43239c5176d8bfee4492d4f98dc3cc4ed
 ARG ADACPP_GIT_URL=https://github.com/Krande/adacpp.git
 RUN mkdir -p /out && if [ "$VIEWER_OVERLAY" = "1" ]; then \
       git init -q /src && cd /src \

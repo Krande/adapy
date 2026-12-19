@@ -59,6 +59,9 @@ export const CORE_COMMAND_IDS = {
   partitionPaneMesh: "core:partition.pane-mesh",
   partitionPaneVerify: "core:partition.pane-verify",
   stats: "core:stats",
+  sceneExtents: "core:scene-extents",
+  sceneExtentsDetect: "core:scene-extents.detect",
+  sceneExtentsEdit: "core:scene-extents.edit",
   gallery: "core:gallery",
   fullscreen: "core:fullscreen",
   shortcuts: "core:shortcuts",
@@ -144,6 +147,8 @@ export const CORE_COMMAND_IDS = {
   colorByReset: "core:color-by-reset",
   /** A colour for the selected objects (or every object, with none selected), asked for in a dialog. "Reset colours" (`colorByReset`) takes every such colour back. */
   setObjectColour: "core:set-object-colour",
+  /** "Open in FEA Studio": the selection's exact solid bodies partitioned on the server, the run opened in FEM > Partition. */
+  openInFeaStudio: "core:open-in-fea-studio",
   /** The procedural builder: its own undo and redo, compile (server, forced, in the browser), commit, close the model. */
   builderUndo: "core:builder-undo",
   builderRedo: "core:builder-redo",

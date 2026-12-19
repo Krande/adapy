@@ -15,13 +15,14 @@ import {growObjectBounds, indexResultSegments, resultSegments} from "./resultObj
 import {useCameraControlsStore} from "@/state/cameraControlsStore";
 import {useVisibilityStore} from "@/state/visibilityStore";
 import {dragAction, mouseButtonOf, wheelZoomFactor, type CameraAction} from "@/utils/camera/cameraMapping";
-import {acquireSharedRenderer, startOnSharedCanvas} from "@/viewport/adacpp/rendererModule";
+import {acquireSharedRenderer, startOnSharedCanvas, useWebGpuAdapter} from "@/viewport/adacpp/rendererModule";
+import type {FrameRecorder} from "./frameRecorder";
 import {rolledUpAxis} from "@/utils/camera/roll";
 import {nativeViewPose} from "./viewPose";
 import {linearColor} from "@/utils/scene/sceneColor";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useGroundGridStore} from "@/state/groundGridStore";
-import {usePerfStore} from "@/state/perfStore";
+import {EDGE_HIDDEN_FACE_PX, usePerfStore} from "@/state/perfStore";
 import {LOOK_SETTINGS, defaultColorLinear, hexChannels, lightIntensities, nativeLook, useAppearanceStore} from "@/state/appearanceStore";
 import {glbUncoloured, UNCOLOURED_BLACK} from "@/utils/glb/glbUncoloured";
 import type {ObjectColorState} from "@/viewport/api/objectColors";
@@ -32,19 +33,21 @@ import {glbObjectReader, type GlbObjectReader} from "@/utils/glb/glbObjectTriang
 import {computeEdgeArrays} from "@/utils/mesh_select/edgeCore";
 import {boundingSphere, clipRangeFor, DEFAULT_VIEW, framePose, namedViewPose, ORTHO_FIT_BOX_MARGIN, ORTHO_FIT_MARGIN, orthoFramePose, selectionFramePose} from "@/viewport/api/cameraFrame";
 import {followProjection} from "@/state/projectionStore";
+import {loadClock, loadPhase} from "@/utils/scene/loadTimeline";
+import {FEATURE_EDGE_ANGLE_DEG, glbReadOptions, nativeFeatureEdgeAngle, type PreparedGlb} from "./glbPrepare";
 import {GROUND_GRID, groundGridLines} from "@/viewport/api/groundGrid";
-import {InstanceFlag, SegmentFlag, Topology, type AdacppModule, type AdacppStats, type CameraPoseInfo, type GpuDeviceLike, type LoadedGlbObjects, type RawPick, type WebRendererApi} from "@/viewport/adacpp/types";
+import {InstanceFlag, SegmentFlag, Topology, type AdacppModule, type AdacppStats, type CameraPoseInfo, type GpuDeviceLike, type LoadedGlb, type LoadedGlbObjects, type RawPick, type WebRendererApi} from "@/viewport/adacpp/types";
 
 /** The selection colour, as the three.js viewport has it. */
 const SELECTED = (0 | (0 << 8) | (255 << 16) | (255 << 24)) >>> 0;
-const FEATURE_EDGE_ANGLE_DEG = 30;
-const EDGE_COLOR: [number, number, number, number] = [0, 0, 0, 1];
 /** A press released within this many pixels of where it went down is a click, not a drag. */
 const TAP_SLOP_PX = 6;
 /** Two clicks this close in time and place are a double-click: as on the three.js viewport. */
 const DOUBLE_TAP_MS = 350;
 const DOUBLE_TAP_PX = 24;
 const MAX_PIXEL_RATIO = 2;
+/** How long the camera rests before a view drawn with 1 sample while moving is drawn antialiased again. */
+const MSAA_SETTLE_MS = 150;
 /** "Frame this box" leaves room around it, and gives a box of no size this much, as three.js' frameBox. */
 const FIT_BOX_SCALE = 1.6;
 const FIT_BOX_MIN_RADIUS = 1e-4;
@@ -54,6 +57,13 @@ const MOVE_SECONDS = 0.25;
  *  is applied per 1/60 s: OrbitControls' `dampingFactor` as the three.js viewport sets it
  *  (bindCameraMapping.ts), so a drag eases in and glides out the same way on both viewports. */
 const DRAG_DAMPING = 0.1;
+/** At most this many frames on the GPU at once (Performance: `nativeFramesInFlight`), so the screen trails the
+ *  hand by that many frames, not by however many the GPU has fallen behind. One is the least lag, but the GPU
+ *  then idles from finishing a frame to the next animation frame: a frame of 17-33 ms GPU work is shown every
+ *  other vsync, 30 fps at 60 Hz. Two keeps it busy, 1000 / GPU ms fps, for at most a frame more lag. */
+const framesInFlightAllowed = (): number => Math.min(8, Math.max(1, Math.round(usePerfStore.getState().nativeFramesInFlight || 1)));
+/** A release later than this after the drag last moved the camera starts no glide: the hand had stopped. */
+const DRAG_RELEASE_WINDOW_MS = 60;
 /** How long the loop keeps a frame requested after it last drew (see NativeScene.keepAlive). */
 const LINGER_MS = 500;
 /** OrbitControls turns 2π per viewport height of drag; the renderer's cameraOrbit turns π. */
@@ -150,6 +160,8 @@ interface LoadedModel {
      *  read from again when they are asked for (`objectFeatureEdges`), and the reader made of it on
      *  first use (null when the file could not be read). A result model has none. */
     file?: Uint8Array;
+    /** How many of its objects draw something themselves; counted once (`rebuild`). */
+    pickable?: number;
     reader?: GlbObjectReader | null;
     /** Feature edges already found, by object id (a few, the ones measured on lately). */
     edges?: Map<string, Float32Array | null>;
@@ -254,7 +266,9 @@ export class NativeScene {
     // loaded, and the loop keeps drawing for as long as the renderer says something still moves.
     private effectsSince = 0;
     private timelineTime: number | null = null;
-    private objectList: NativeObject[] = [];
+    /** The pickable objects by path; null until asked for since the models last changed. */
+    private objectList: NativeObject[] | null = [];
+    private pickableCount = 0;
     private readonly selected = new Set<string>();
     private readonly hidden = new TrackedSet();
     private dirty = true;
@@ -290,6 +304,11 @@ export class NativeScene {
     readonly onBeforeDraw = new Set<() => void>();
     /** Called after a model replaced the scene: helper lines are gone with it, and the box has changed. */
     readonly onLoaded = new Set<() => void>();
+    /** Called whenever the set of models on screen has changed (a load, an unload, a result layer):
+     *  the objects and the model's box are new. */
+    readonly onModelsChanged = new Set<() => void>();
+    /** The box the view frames instead of the whole model's (the Scene extents helper), or null. */
+    private extentsBounds: Bounds | null = null;
     /** Called before the models on screen are replaced, while what is selected and hidden in them
      *  can still be read. */
     readonly onReplacing = new Set<() => void>();
@@ -329,7 +348,7 @@ export class NativeScene {
     /** Running counts, for telling where frames go missing (the stats panel turns them into rates):
      *  animation-frame callbacks the browser ran for this scene, frames drawn, pointer moves seen, and the
      *  browser's frame time of the last callback (the rAF timestamp, one per display frame it produced). */
-    readonly frameCounters = {callbacks: 0, drawn: 0, pointerMoves: 0, lastFrameTime: 0};
+    readonly frameCounters = {callbacks: 0, drawn: 0, pointerMoves: 0, lastFrameTime: 0, gpuWaits: 0};
 
     private constructor(
         private readonly container: HTMLElement,
@@ -400,8 +419,21 @@ export class NativeScene {
         this.cleanups.push(useCameraControlsStore.subscribe(glide));
         // The pixel ratio cap of Performance options, which the three.js viewport draws at too.
         this.cleanups.push(usePerfStore.subscribe((now, before) => {
-            if (now.pixelRatioCap !== before.pixelRatioCap) this.invalidate();
+            if (
+                now.pixelRatioCap !== before.pixelRatioCap ||
+                now.nativeMsaaWhileMoving !== before.nativeMsaaWhileMoving
+            ) this.invalidate();
+            if (
+                now.nativeEdgeLodPx !== before.nativeEdgeLodPx || now.nativeEdgeMinFacePx !== before.nativeEdgeMinFacePx ||
+                now.nativeEdgesShown !== before.nativeEdgesShown || now.adacppFrustumCull !== before.adacppFrustumCull ||
+                now.adacppConeCull !== before.adacppConeCull || now.adacppOcclusionCull !== before.adacppOcclusionCull ||
+                now.nativeGpuTiming !== before.nativeGpuTiming
+            ) {
+                this.applyEdgeLod();
+                this.invalidate();
+            }
         }));
+        this.applyEdgeLod();
         const resize = new ResizeObserver((entries) => {
             for (const e of entries) {
                 this.cssWidth = e.contentRect.width;
@@ -448,11 +480,15 @@ export class NativeScene {
 
     /** Show a GLB, known to the rest of the viewer as `modelKey`: instead of what is on screen, or with
      *  `add` beside it (a model already loaded under that key is replaced). Objects are known by
-     *  `objectKey(modelKey, id)`. Throws when the GLB has nothing to draw. */
+     *  `objectKey(modelKey, id)`. Throws when the GLB has nothing to draw.
+     *
+     *  `prepared`: the same file as a worker prepared it (glbPrepare.ts). It is uploaded instead of
+     *  reading `bytes` when it was prepared with what this load reads the file with -- the offset
+     *  of the frame it joins, the feature-edge angle -- and is otherwise ignored. */
     load(
         bytes: Uint8Array,
         modelKey = "",
-        options: {add?: boolean; sourceName?: string; posable?: boolean; keepCamera?: boolean; translate?: boolean; featureEdgeAngleDeg?: number} = {},
+        options: {add?: boolean; sourceName?: string; posable?: boolean; keepCamera?: boolean; translate?: boolean; featureEdgeAngleDeg?: number; prepared?: PreparedGlb | null} = {},
     ): void {
         // A model whose nodes are placed from outside: every node is kept an instance of its own
         // (utils/glb/glbPosable.ts). What is read below is that file; `bytes` stays the caller's.
@@ -488,22 +524,31 @@ export class NativeScene {
         this.sceneExtras = "";
         this.extData = "";
         this.parsedExtras = null;
-        const p = this.module._malloc(file.byteLength);
-        this.module.HEAPU8.set(file, p >>> 0);
-        let loaded;
-        try {
-            const offset = this.place(p, file.byteLength, reuseFrame);
-            // A file with node animations keeps each moving node an instance of its own, which the
-            // renderer then places by time. Asked for only when the file names animations, so every
-            // other model is read exactly as before.
-            const animations = this.playsAnimations && (posable !== null || glbNamesAnimations(bytes));
-            // The file's visual effects ("ada_effects" in its scene extras), where the module draws
-            // them. Their look (tone mapping, bloom, environment) stays the viewer's setting.
-            const effects = this.drawsEffects;
-            const featureEdgeAngleDeg = options.featureEdgeAngleDeg ?? FEATURE_EDGE_ANGLE_DEG;
-            loaded = this.renderer.loadGlb(p, file.byteLength, {featureEdgeAngleDeg, lineColor: EDGE_COLOR, sectionCaps: true, offset, animations, effects});
-        } finally {
-            this.module._free(p);
+        // A file with node animations keeps each moving node an instance of its own, which the
+        // renderer then places by time. Asked for only when the file names animations, so every
+        // other model is read exactly as before.
+        const animations = this.playsAnimations && (posable !== null || glbNamesAnimations(bytes));
+        // The file's visual effects ("ada_effects" in its scene extras), where the module draws
+        // them. Their look (tone mapping, bloom, environment) stays the viewer's setting.
+        const effects = this.drawsEffects;
+        const featureEdgeAngleDeg = options.featureEdgeAngleDeg ?? nativeFeatureEdgeAngle();
+        let loaded: LoadedGlb | null = null;
+        const prepared = options.prepared;
+        if (prepared && !animations && prepared.featureEdgeAngleDeg === featureEdgeAngleDeg && this.joinsFrameAt(reuseFrame, prepared.offset)) {
+            loaded = this.loadPrepared(prepared.blob, reuseFrame, effects, options.sourceName);
+        }
+        if (!loaded) {
+            const p = this.module._malloc(file.byteLength);
+            this.module.HEAPU8.set(file, p >>> 0);
+            try {
+                const offset = this.place(p, file.byteLength, reuseFrame);
+                // The renderer's own share of a load (read, edges, upload): see utils/scene/loadTimeline.ts.
+                const began = loadClock();
+                loaded = this.renderer.loadGlb(p, file.byteLength, {...glbReadOptions(featureEdgeAngleDeg, offset, animations), effects});
+                loadPhase("native:loadGlb", began, options.sourceName);
+            } finally {
+                this.module._free(p);
+            }
         }
         if (!loaded.geometries.length) {
             this.rebuild();
@@ -568,6 +613,37 @@ export class NativeScene {
         else {
             if (uncoloured) this.markStatesDirty();
             this.onChange?.();
+        }
+    }
+
+    /** Whether a load that joins the frame when `reuse` is placed at exactly `offset`: what a model
+     *  prepared ahead was prepared for. False while the load would establish a frame of its own. */
+    private joinsFrameAt(reuse: boolean, offset: readonly number[]): boolean {
+        const frame = useSceneFrameStore.getState();
+        const o = reuse || frame.pins.size > 0 ? frame.offset : null;
+        return !!o && o[0] === offset[0] && o[1] === offset[1] && o[2] === offset[2];
+    }
+
+    /** Upload a model prepared in a worker, in the frame it was prepared for (`joinsFrameAt`): no
+     *  read of the file on this thread, its bounds included. Null when the renderer does not take it
+     *  (an older module, a blob of another build): the caller then reads the file itself. */
+    private loadPrepared(blob: Uint8Array, reuse: boolean, effects: boolean, sourceName?: string): LoadedGlb | null {
+        if (typeof this.renderer.loadPreparedGlb !== "function") return null;
+        const began = loadClock();
+        const p = this.module._malloc(blob.byteLength);
+        if (!p) return null;
+        try {
+            this.module.HEAPU8.set(blob, p >>> 0);
+            const loaded = this.renderer.loadPreparedGlb(p, blob.byteLength, {effects}) ?? null;
+            // Joined, as a direct load joins it: the frame has content from here on.
+            if (loaded) this.place(0, 0, reuse);
+            return loaded;
+        } catch (err) {
+            console.warn("[adacpp-native] a prepared model was not taken, reading the file instead:", err);
+            return null;
+        } finally {
+            this.module._free(p);
+            loadPhase("native:loadPrepared", began, sourceName);
         }
     }
 
@@ -985,7 +1061,7 @@ export class NativeScene {
     /** The objects drawn whose own name is `name`, with their boxes in the world. */
     objectsNamed(name: string): {key: string; box: Bounds}[] {
         const out: {key: string; box: Bounds}[] = [];
-        for (const o of this.objectList) {
+        for (const o of this.objects) {
             if (o.path[o.path.length - 1] !== name) continue;
             const box = this.boxOf(o.id);
             if (box) out.push({key: o.id, box});
@@ -1009,21 +1085,76 @@ export class NativeScene {
         notifyModelAnimationChange();
     }
 
-    /** The list of pickable objects and the box around everything, from the models on screen. */
+    /** The models on screen changed: the box around everything and the count of pickable objects,
+     *  now. THE LIST ITSELF IS NOT MADE HERE: it is every object of every model with its path,
+     *  sorted by a collator, and making it after each model of a bulk load was a sort of the whole
+     *  scene per model -- 28 s of a 90 s load of 144 models. It is made when it is next read
+     *  (`objects`), which loading a model does not do. */
     private rebuild(): void {
+        let box: Bounds | null = null;
+        let count = 0;
+        for (const model of this.models.values()) {
+            // A result model's objects come and go with its layers: counted each time.
+            if (model.pickable === undefined || model.resultSegments) {
+                const offsets = model.table.segmentOffsets;
+                let n = 0;
+                for (let i = 0; i < model.table.count; i++) if (offsets[i + 1] > offsets[i]) n++;
+                model.pickable = n;
+            }
+            count += model.pickable;
+            const b = model.bounds;
+            box = box ? [Math.min(box[0], b[0]), Math.min(box[1], b[1]), Math.min(box[2], b[2]), Math.max(box[3], b[3]), Math.max(box[4], b[4]), Math.max(box[5], b[5])] : [...b];
+        }
+        this.objectList = null;
+        this.pickableCount = count;
+        this.bounds = box;
+        for (const listener of this.onModelsChanged) listener();
+    }
+
+    /** What fit-to-view and the named views frame: the extents box when one is set, else the model's. */
+    private get framingBounds(): Bounds | null {
+        return this.extentsBounds ?? this.bounds;
+    }
+
+    /** Frame `box` (min xyz, max xyz, world) instead of the whole model's box, or the model again
+     *  for null (the Scene extents helper keeps stray geometry out of the framing). */
+    setExtentsBounds(box: Readonly<Bounds> | null): void {
+        this.extentsBounds = box ? [box[0], box[1], box[2], box[3], box[4], box[5]] : null;
+    }
+
+    /** The box of every object that draws something, hidden or not, with its key: `boxes` holds six
+     *  numbers per key (min xyz, max xyz). An object with no box is left out. */
+    objectBoxes(): {keys: string[]; boxes: Float32Array} {
+        let total = 0;
+        for (const model of this.models.values()) total += model.table.count;
+        const keys: string[] = [];
+        const boxes = new Float32Array(total * 6);
+        for (const model of this.models.values()) {
+            const {bounds, segmentOffsets, count} = model.table;
+            for (let i = 0; i < count; i++) {
+                const o = i * 6;
+                if (segmentOffsets[i + 1] === segmentOffsets[i] || !(bounds[o] <= bounds[o + 3])) continue;
+                boxes.set(bounds.subarray(o, o + 6), keys.length * 6);
+                keys.push(model.keys[i]);
+            }
+        }
+        return {keys, boxes: boxes.subarray(0, keys.length * 6)};
+    }
+
+
+    /** The list of pickable objects of the models on screen: the models' objects by path, then a
+     *  result's elements. */
+    private listObjects(): NativeObject[] {
         const sortable: {obj: NativeObject; key: string}[] = [];
         // A result's elements, kept in the order they were given: there can be hundreds of
         // thousands, and their ids are numbers that sorting as text would not put in order anyway.
         const unsorted: NativeObject[] = [];
-        let box: Bounds | null = null;
         for (const model of this.models.values()) {
             const table = model.table;
             if (model.resultSegments) {
                 for (let i = 0; i < table.count; i++) {
                     if (table.segmentOffsets[i + 1] > table.segmentOffsets[i]) unsorted.push({id: model.keys[i], path: [table.ids[i]]});
                 }
-                const b = model.bounds;
-                box = box ? [Math.min(box[0], b[0]), Math.min(box[1], b[1]), Math.min(box[2], b[2]), Math.max(box[3], b[3]), Math.max(box[4], b[4]), Math.max(box[5], b[5])] : [...b];
                 continue;
             }
             // The list is of what can be picked: the objects that draw something themselves.
@@ -1033,14 +1164,11 @@ export class NativeScene {
                 for (let o = i; o >= 0; o = table.parents[o]) path.unshift(table.names[o] || table.ids[o]);
                 sortable.push({obj: {id: model.keys[i], path}, key: path.join("/")});
             }
-            const b = model.bounds;
-            box = box ? [Math.min(box[0], b[0]), Math.min(box[1], b[1]), Math.min(box[2], b[2]), Math.max(box[3], b[3]), Math.max(box[4], b[4]), Math.max(box[5], b[5])] : [...b];
         }
         const compare = NativeScene.PATH_COLLATOR.compare;
         sortable.sort((x, y) => compare(x.key, y.key));
-        this.objectList = sortable.map((s) => s.obj);
-        if (unsorted.length) this.objectList = this.objectList.length ? this.objectList.concat(unsorted) : unsorted;
-        this.bounds = box;
+        const list = sortable.map((s) => s.obj);
+        return unsorted.length ? (list.length ? list.concat(unsorted) : unsorted) : list;
     }
 
     /** The box (min xyz, max xyz) of object `key`, with everything below it; null when nothing of it is drawn. */
@@ -1068,6 +1196,7 @@ export class NativeScene {
             this.where.clear();
             this.segments = new Map();
             this.objectList = [];
+            this.pickableCount = 0;
             this.selected.clear();
             this.hidden.clear();
             this.statesDirty = false;
@@ -1157,8 +1286,15 @@ export class NativeScene {
         this.resultLayers.clear();
     }
 
+    /** Every pickable object on screen, by path. Made on the first read after the models changed
+     *  (see `rebuild`); `objectCount` answers "how many" without making it. */
     get objects(): readonly NativeObject[] {
-        return this.objectList;
+        return (this.objectList ??= this.listObjects());
+    }
+
+    /** How many pickable objects are on screen: `objects.length`, without the list. */
+    get objectCount(): number {
+        return this.pickableCount;
     }
 
     isSelected(id: string): boolean {
@@ -1412,6 +1548,22 @@ export class NativeScene {
         this.invalidate();
     }
 
+    /** The camera exactly, as the frame recorder keeps it (frameRecorder.ts `CameraSample`). */
+    cameraSample(): number[] {
+        const p = this.renderer.cameraPose();
+        return [...p.eye, ...p.target, ...p.up, p.fov, p.orthographic ? p.orthoHeight : 0];
+    }
+
+    /** Put the camera exactly where a recorded frame had it: a replay of a recording (the stats panel). */
+    applyCameraSample(c: readonly number[]): void {
+        if (c.length < 11) return;
+        this.stopDragGlide();
+        this.lastInputAt = performance.now();
+        const ortho = c[10] > 0;
+        this.renderer.cameraSetPose(c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], ortho, ortho ? c[10] : 0, 0);
+        this.invalidate();
+    }
+
     /** Set the vertical field of view (degrees), keeping the camera where it is, looking where it looks. */
     setCameraFov(fovDeg: number): void {
         const pose = this.renderer.cameraPose();
@@ -1553,8 +1705,9 @@ export class NativeScene {
 
     /** Frame the whole model, along the current view (the shared fit, viewport/api/cameraFrame). */
     fit(seconds = 0): void {
-        if (!this.bounds) return;
-        this.applyPose(this.orthoFit(this.bounds) ?? framePose(this.bounds, this.viewDirection(), this.fovDeg(), this.aspect()), seconds);
+        const bounds = this.framingBounds;
+        if (!bounds) return;
+        this.applyPose(this.orthoFit(bounds) ?? framePose(bounds, this.viewDirection(), this.fovDeg(), this.aspect()), seconds);
     }
 
     /** Frame a box in the world (min xyz, max xyz) with room around it; false for an empty one. */
@@ -1594,9 +1747,10 @@ export class NativeScene {
      *  has auto-fit on, as on the three.js viewport. `keepCamera`: the camera stays (the same thing
      *  loaded again), only the clip range follows. */
     private framed(keepCamera = false): void {
-        if (!this.bounds) return;
+        const bounds = this.framingBounds;
+        if (!bounds) return;
         if (!keepCamera && useOptionsStore.getState().autoFit) return this.fit(0);
-        const range = clipRangeFor(boundingSphere(this.bounds).radius);
+        const range = clipRangeFor(boundingSphere(bounds).radius);
         if (range) this.setClipRange(range);
     }
 
@@ -1735,7 +1889,7 @@ export class NativeScene {
     showComplement(): void {
         const keep = new Set(this.hidden);
         this.hidden.clear();
-        for (const o of this.objectList) if (!keep.has(o.id)) this.hidden.add(o.id);
+        for (const o of this.objects) if (!keep.has(o.id)) this.hidden.add(o.id);
         this.selected.clear();
         this.pushStates();
     }
@@ -1767,13 +1921,13 @@ export class NativeScene {
     isolate(ids: readonly string[]): void {
         const keep = new Set(ids);
         this.hidden.clear();
-        for (const o of this.objectList) if (!keep.has(o.id)) this.hidden.add(o.id);
+        for (const o of this.objects) if (!keep.has(o.id)) this.hidden.add(o.id);
         this.pushStates();
     }
 
     /** Hide every object that is not selected. */
     hideOthers(): void {
-        for (const o of this.objectList) if (!this.selected.has(o.id)) this.hidden.add(o.id);
+        for (const o of this.objects) if (!this.selected.has(o.id)) this.hidden.add(o.id);
         this.pushStates();
     }
 
@@ -1782,12 +1936,13 @@ export class NativeScene {
      *  the shared orthographic fit from that side. */
     viewFrom(direction: readonly [number, number, number], seconds = MOVE_SECONDS): void {
         const along: Vec3 = [-direction[0], -direction[1], -direction[2]];
-        const ortho = this.bounds ? this.orthoFit(this.bounds, ORTHO_FIT_MARGIN, 0, along) : null;
+        const framing = this.framingBounds;
+        const ortho = framing ? this.orthoFit(framing, ORTHO_FIT_MARGIN, 0, along) : null;
         if (ortho) {
             this.applyPose(ortho, seconds);
             return;
         }
-        const pose = namedViewPose(this.bounds, direction, this.fovDeg(), this.aspect(), this.renderer.cameraPose());
+        const pose = namedViewPose(framing, direction, this.fovDeg(), this.aspect(), this.renderer.cameraPose());
         // With nothing loaded there is nothing to fit the clip range to: it stays.
         this.applyPose({...pose, radius: pose.radius ?? NaN}, seconds);
     }
@@ -2186,6 +2341,10 @@ export class NativeScene {
      *  picked; a click it answers true to is its own, and nothing is picked or selected for it. */
     clickFirst: ((clientX: number, clientY: number, additive: boolean) => Promise<boolean>) | null = null;
 
+    /** A right-click that stayed put (a right drag moves the camera): the viewport opens the Scene's menu
+     *  for what is under it. */
+    contextClick: ((clientX: number, clientY: number) => void) | null = null;
+
     /** The object (its key) drawn at a client position that the renderer's own pick does not see,
      *  given the world point that pick found there (null for empty space); null when there is none. */
     objectOver: ((clientX: number, clientY: number, surface: [number, number, number] | null) => string | null) | null = null;
@@ -2264,7 +2423,26 @@ export class NativeScene {
         this.lastSmoothed = 0;
     }
 
-    /** This frame's share of the drag not yet applied; true while some of it is left. */
+    /** What the drag applied in its last frame, per 1/60 s, and when: the glide a release starts from. */
+    private readonly dragVelocity = {orbit: [0, 0], pan: [0, 0], at: 0};
+
+    /** The pointer let go: with a glide asked for, the camera coasts on as far as OrbitControls' damping
+     *  would have carried it -- the sum of the decaying steps after the last one, (1 - d) / d of it. */
+    private releaseDrag(): void {
+        const v = this.dragVelocity;
+        if (!this.dragSmoothing || performance.now() - v.at > DRAG_RELEASE_WINDOW_MS) return;
+        const k = (1 - DRAG_DAMPING) / DRAG_DAMPING;
+        this.pendingOrbit[0] += v.orbit[0] * k;
+        this.pendingOrbit[1] += v.orbit[1] * k;
+        this.pendingPan[0] += v.pan[0] * k;
+        this.pendingPan[1] += v.pan[1] * k;
+        v.at = 0;
+        this.invalidate();
+    }
+
+    /** This frame's share of the drag not yet applied; true while some of it is left. While the pointer is
+     *  held the camera follows it exactly -- easing in would put the view behind the hand -- and only the
+     *  glide after a release is eased out (`releaseDrag`). */
     private applyDragSmoothing(now: number): boolean {
         const o = this.pendingOrbit, p = this.pendingPan;
         if (!o[0] && !o[1] && !p[0] && !p[1]) {
@@ -2273,6 +2451,19 @@ export class NativeScene {
         }
         const dt = this.lastSmoothed ? Math.min((now - this.lastSmoothed) / 1000, MAX_FRAME_SECONDS) : 1 / 60;
         this.lastSmoothed = now;
+        if (this.dragHeld) {
+            const per60 = 1 / Math.max(dt * 60, 1e-3);
+            const v = this.dragVelocity;
+            v.orbit[0] = o[0] * per60;
+            v.orbit[1] = o[1] * per60;
+            v.pan[0] = p[0] * per60;
+            v.pan[1] = p[1] * per60;
+            v.at = now;
+            if (o[0] || o[1]) this.renderer.cameraOrbit(o[0], o[1]);
+            if (p[0] || p[1]) this.renderer.cameraPan(p[0], p[1]);
+            o[0] = o[1] = p[0] = p[1] = 0;
+            return false;
+        }
         // OrbitControls applies its factor per frame; per 1/60 s here, so a faster screen glides as long.
         const share = 1 - Math.pow(1 - DRAG_DAMPING, dt * 60);
         const step = (v: number[]): [number, number] => {
@@ -2331,8 +2522,14 @@ export class NativeScene {
         return !this.captureSize && (this.cssWidth <= 0 || this.cssHeight <= 0);
     }
 
-    private tick(frameTime = 0): void {
+    private tick(frameTime = 0, eager = false): void {
         this.raf = 0;
+        // Two animation frames in a row are one display interval apart: the smallest gap seen is the display's.
+        if (!eager) {
+            const gap = frameTime - this.lastRafAt;
+            this.lastRafAt = frameTime;
+            if (gap > 0.5 && gap < this.displayInterval) this.displayInterval = gap;
+        }
         if (flushingFrame) {
             const p = this._prepareFrame(frameTime);
             if (p) this._drawPreparedFrame(p.now, p.keepMoving);
@@ -2391,10 +2588,21 @@ export class NativeScene {
             if (this.keepAlive() && !this.raf) this.raf = requestAnimationFrame((t) => this.tick(t));
             return null;
         }
+        // The GPU has not finished the frames already submitted: a new one would only queue behind
+        // them, and the screen would show the camera as it was several frames ago. Wait instead; the
+        // input meanwhile collects, and the frame drawn when the GPU is free shows where the hand is
+        // then (`_drawPreparedFrame` asks for it).
+        if (this.framesInFlight >= framesInFlightAllowed()) {
+            this.frameCounters.gpuWaits++;
+            return null;
+        }
+        // Covered by the loading screen: nothing is drawn, the frame asked for waits (`paused`).
+        if (this._paused) return null;
         this.dirty = false;
         const now = performance.now();
         const dt = this.lastFrame ? Math.min((now - this.lastFrame) / 1000, MAX_FRAME_SECONDS) : 0;
         this.lastFrame = now;
+        this.lastDrawStart = performance.now();
         try {
             this.syncSize();
             const dragging = this.applyDragSmoothing(now);
@@ -2405,6 +2613,11 @@ export class NativeScene {
             const dirty = this.dirty;
             for (const listener of this.onBeforeDraw) listener();
             this.dirty = dirty;
+            if (this.recorder) {
+                this.prepared.rafTime = frameTime;
+                this.prepared.prepareMs = performance.now() - now;
+                this.prepared.moving = moving;
+            }
             return {now, keepMoving: moving || playing};
         } catch (err) {
             this.fail(err instanceof Error ? err.message : String(err));
@@ -2416,19 +2629,84 @@ export class NativeScene {
     _drawPreparedFrame(now: number, keepMoving: boolean): void {
         if (this.disposed) return;
         try {
+            const recorder = this.recorder;
+            const t0 = recorder ? performance.now() : 0;
             this.flushStates();
+            const t1 = recorder ? performance.now() : 0;
             const effectsMoving = this.advanceEffects(now);
+            this.applySampleCount(now);
+            const t2 = recorder ? performance.now() : 0;
             this.renderer.render();
+            const t3 = recorder ? performance.now() : 0;
+            this.trackInFlight();
             this.frameCounters.drawn++;
             this.lingerUntil = now + LINGER_MS;
             if (this.measureFrames) this.timeFrame(now);
             for (const listener of this.onFrame) listener();
+            if (recorder) {
+                const p = this.prepared;
+                recorder.frame({
+                    rafTime: p.rafTime, start: now, prepareMs: p.prepareMs, flushMs: t1 - t0, effectsMs: t2 - t1,
+                    renderMs: t3 - t2, listenersMs: performance.now() - t3, moving: p.moving, dragHeld: this.dragHeld,
+                    width: this.canvas.width, height: this.canvas.height, camera: this.cameraSample(),
+                    inputAt: this.lastInputAt, submitAt: t3,
+                });
+            }
             if (keepMoving || effectsMoving) this.invalidate();
             else if (this.keepAlive() && !this.raf) this.raf = requestAnimationFrame((t) => this.tick(t));
             else this.lastFrame = 0;
         } catch (err) {
             this.fail(err instanceof Error ? err.message : String(err));
         }
+    }
+
+    private _paused = false;
+
+    /** Whether the view draws nothing: under the loading screen of a large load (BulkLoadScreen.tsx), the main
+     *  thread and the GPU go to the load. A frame asked for meanwhile is drawn when the pause ends. */
+    get paused(): boolean {
+        return this._paused;
+    }
+
+    set paused(on: boolean) {
+        if (this._paused === on) return;
+        this._paused = on;
+        if (!on) this.invalidate();
+    }
+
+    /** Frames submitted whose GPU work has not finished (see the wait in `_prepareFrame`). */
+    private framesInFlight = 0;
+
+    /** The display's frame interval as the animation frames show it (ms), and when the last frame began: `eager`
+     *  pacing never draws two frames within one interval, since the display would show only one of them. That
+     *  matters for a view that keeps itself moving (an animation playing, a camera glide) over a light scene,
+     *  where the GPU is done long before the next display frame. */
+    private displayInterval = 1000 / 60;
+    private lastRafAt = 0;
+    private lastDrawStart = 0;
+
+    /** performance.now() of the newest camera input (pointer move or replayed camera): what the frame recorder measures lag against. */
+    private lastInputAt = 0;
+
+    private trackInFlight(): void {
+        const done = this.device.queue?.onSubmittedWorkDone();
+        if (!done) return;
+        this.framesInFlight++;
+        const settle = (): void => {
+            this.framesInFlight = Math.max(0, this.framesInFlight - 1);
+            if (this.disposed) return;
+            // A frame asked for while waiting is drawn now: at once (`eager`, when the last one began a display
+            // interval ago or more), or at the next animation frame.
+            const behind = performance.now() - this.lastDrawStart >= this.displayInterval - 1;
+            if (this.dirty && behind && usePerfStore.getState().nativePacing === "eager" && this.framesInFlight < framesInFlightAllowed()) {
+                if (this.raf) {
+                    cancelAnimationFrame(this.raf);
+                    this.raf = 0;
+                }
+                this.tick(performance.now(), true);
+            } else if (this.dirty && !this.raf) this.raf = requestAnimationFrame((t) => this.tick(t));
+        };
+        void done.then(settle, settle);
     }
 
     private timeFrame(start: number): void {
@@ -2443,6 +2721,81 @@ export class NativeScene {
     /** The renderer's counters for the last frame: clusters, triangles, draw calls, cull time. */
     renderStats(): AdacppStats {
         return this.renderer.stats();
+    }
+
+    /** A frame recording in progress (the stats panel's Record): handed each drawn frame's phases. */
+    recorder: FrameRecorder | null = null;
+    /** The prepare phase of the frame being drawn, kept for the recorder. */
+    private readonly prepared = {rafTime: 0, prepareMs: 0, moving: false};
+
+    /** Performance > Edges and the stats panel's knobs: the renderer's feature-edge LOD and fade (where it has
+     *  them), the edges shown or not, and its culling. Edges are hidden live by a fade width no face reaches:
+     *  the GPU's culling then drops every chunk of them, so they cost what no edges would. */
+    private applyEdgeLod(): void {
+        const p = usePerfStore.getState();
+        this.renderer.setEdgeLod?.(p.nativeEdgeLodPx);
+        this.renderer.setEdgeMinFace?.(p.nativeEdgesShown ? p.nativeEdgeMinFacePx : EDGE_HIDDEN_FACE_PX);
+        this.renderer.setCulling(p.adacppFrustumCull, p.adacppConeCull, p.adacppOcclusionCull);
+        this.renderer.setGpuTiming?.(p.nativeGpuTiming);
+    }
+
+    private lastCamera: number[] = [];
+    private lastCameraMove = 0;
+    private samples = 4;
+    private settleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    /** Performance > nativeMsaaWhileMoving: the frame's samples a pixel. A frame whose camera
+     *  differs from the last frame's, or follows one within MSAA_SETTLE_MS, is "moving"; once the camera has
+     *  rested that long the view is drawn once more, antialiased. */
+    private applySampleCount(now: number): void {
+        const set = this.renderer.setSampleCount;
+        if (typeof set !== "function") return;
+        const p = usePerfStore.getState();
+        const cam = this.cameraSample();
+        const last = this.lastCamera;
+        if (cam.length !== last.length || cam.some((v, i) => v !== last[i])) {
+            this.lastCamera = cam;
+            this.lastCameraMove = now;
+        }
+        const moving = now - this.lastCameraMove < MSAA_SETTLE_MS;
+        const samples = p.nativeMsaaWhileMoving || !moving ? 4 : 1;
+        if (samples !== this.samples) {
+            set.call(this.renderer, samples);
+            this.samples = samples;
+        }
+        if (samples === 1 && !this.settleTimer) {
+            this.settleTimer = setTimeout(() => {
+                this.settleTimer = null;
+                this.invalidate();
+            }, MSAA_SETTLE_MS);
+        }
+    }
+
+    /** Resolves when the GPU finished what was submitted so far; null without a queue. */
+    submittedWorkDone(): Promise<void> | null {
+        return this.device.queue?.onSubmittedWorkDone() ?? null;
+    }
+
+    /** What a performance report says about where it ran. */
+    environment(): Record<string, string | number | boolean | null> {
+        const adapter = useWebGpuAdapter.getState();
+        const nav = globalThis.navigator;
+        return {
+            adapter: adapter.label,
+            userAgent: nav?.userAgent ?? null,
+            hardwareConcurrency: nav?.hardwareConcurrency ?? null,
+            devicePixelRatio: globalThis.devicePixelRatio ?? null,
+            pixelRatio: this.pixelRatio(),
+            pixelRatioCap: usePerfStore.getState().pixelRatioCap ?? null,
+            canvas: `${this.canvas.width}x${this.canvas.height}`,
+            models: this.models.size,
+            featureEdgeAngleDeg: nativeFeatureEdgeAngle(),
+            edgeLodPx: usePerfStore.getState().nativeEdgeLodPx,
+            edgeMinFacePx: usePerfStore.getState().nativeEdgeMinFacePx,
+            edgeLodSupported: typeof this.renderer.setEdgeLod === "function",
+            edgeMinFaceSupported: typeof this.renderer.setEdgeMinFace === "function",
+            dragSmoothing: this.dragSmoothing,
+        };
     }
 
     private fail(reason: string): void {
@@ -2477,6 +2830,7 @@ export class NativeScene {
             else if (kind === "pan") this.dragCamera("pan", dx * px, dy * px);
             else if (kind === "zoom") camera.cameraZoom(Math.exp(dy * 0.005 * mapping().zoomSpeed));
         };
+        let rightDown: {x: number; y: number} | null = null;
         const on = <K extends keyof HTMLElementEventMap>(type: K, fn: (e: HTMLElementEventMap[K]) => void, opts?: AddEventListenerOptions) => {
             el.addEventListener(type, fn as EventListener, opts);
             this.cleanups.push(() => el.removeEventListener(type, fn as EventListener, opts));
@@ -2488,6 +2842,7 @@ export class NativeScene {
             pointers.set(e.pointerId, {x: e.clientX, y: e.clientY});
             lastPinch = 0;
             tap = pointers.size === 1 && e.button === 0 ? {id: e.pointerId, x: e.clientX, y: e.clientY} : null;
+            if (e.button === 2) rightDown = {x: e.clientX, y: e.clientY};
             const button = e.pointerType === "mouse" ? mouseButtonOf(e.button) : null;
             action = button ? dragAction(mapping(), button, e) : mapping().touch.one;
             this.dragHeld = true;
@@ -2495,6 +2850,7 @@ export class NativeScene {
         });
         on("pointermove", (e) => {
             this.frameCounters.pointerMoves++;
+            this.lastInputAt = performance.now();
             if (taken) return taken(e);
             const prev = pointers.get(e.pointerId);
             if (!prev) return;
@@ -2521,6 +2877,7 @@ export class NativeScene {
             tap = null;
             pointers.delete(e.pointerId);
             this.dragHeld = pointers.size > 0;
+            if (!this.dragHeld) this.releaseDrag();
             lastPinch = 0;
             if (t && t.id === e.pointerId) {
                 const additive = e.ctrlKey || e.metaKey || e.shiftKey;
@@ -2556,7 +2913,14 @@ export class NativeScene {
             this.dragHeld = pointers.size > 0;
             lastPinch = 0;
         });
-        on("contextmenu", (e) => e.preventDefault());
+        on("contextmenu", (e) => {
+            e.preventDefault();
+            // On Windows a right drag ends in a contextmenu event too: only a click that stayed put asks for a menu.
+            const down = rightDown;
+            rightDown = null;
+            if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > TAP_SLOP_PX) return;
+            this.contextClick?.(e.clientX, e.clientY);
+        });
         on("wheel", (e) => {
             e.preventDefault();
             const factor = wheelZoomFactor(mapping(), e.deltaY);
@@ -2794,6 +3158,7 @@ export class NativeScene {
     dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
+        if (this.settleTimer) clearTimeout(this.settleTimer);
         sameFrameQueue.delete(this);
         if (this.raf) {
             cancelAnimationFrame(this.raf);

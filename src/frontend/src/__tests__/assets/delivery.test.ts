@@ -353,6 +353,51 @@ test("a cached build reads the summary WITHOUT enqueueing (no jobStatus call)", 
   assert.deepEqual(asset.counts, { drawn_members: 3 });
 });
 
+test("a cached answer that brings its summary is loaded without asking for the summary again", async () => {
+  // One request less per node: a bulk load of built nodes is hundreds of these.
+  const { deps, calls } = fakeDeps({
+    async buildAssetNode() {
+      return buildResponse({ summary: summaryDoc() });
+    },
+  });
+  const asset = await loadNode(deps, SCOPE, REF, BUILD_CLAIM());
+  assert.equal(calls.getBuildSummary.length, 0, "the summary came with the answer");
+  assert.equal(calls.jobStatus.length, 0);
+  assert.equal(calls.loadModelFromUrl[0][1], `blob://${SCOPE}/${summaryDoc().glb_key}`);
+  assert.deepEqual(asset.counts, { drawn_members: 3 });
+});
+
+test("a summary that came with the answer is checked like one fetched: a wrong one is refused", async () => {
+  const { deps, calls } = fakeDeps({
+    async buildAssetNode() {
+      return buildResponse({
+        summary: summaryDoc({ provenance: { ...(summaryDoc().provenance as object), fingerprint: "someone-else" } }),
+      });
+    },
+  });
+  await assert.rejects(() => loadNode(deps, SCOPE, REF, BUILD_CLAIM()), /fingerprint/);
+  assert.equal(calls.loadModelFromUrl.length, 0);
+});
+
+test("a summary riding on an answer that is not cached is not trusted: the stored one is read", async () => {
+  const { deps, calls } = fakeDeps({
+    async buildAssetNode() {
+      return buildResponse({ cached: false, job_id: "job-1", summary: summaryDoc({ glb_key: "elsewhere.glb" }) });
+    },
+    async jobStatus(jobId) {
+      calls.jobStatus.push(jobId);
+      return { status: "done", error: null };
+    },
+    async getBuildSummary(_scope, key) {
+      calls.getBuildSummary.push(key);
+      return summaryDoc();
+    },
+  });
+  await loadNode(deps, SCOPE, REF, BUILD_CLAIM());
+  assert.equal(calls.getBuildSummary.length, 1);
+  assert.equal(calls.loadModelFromUrl[0][1], `blob://${SCOPE}/${summaryDoc().glb_key}`);
+});
+
 // --- build: job --------------------------------------------------------------------
 
 test("an uncached build polls the job to done, then reads the summary and loads it", async () => {

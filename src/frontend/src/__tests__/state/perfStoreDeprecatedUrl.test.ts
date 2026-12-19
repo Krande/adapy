@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 
 const memory = new Map<string, string>();
-memory.set("ada-perf", JSON.stringify({version: 2, state: {renderBackend: "three"}}));
+memory.set("ada-perf", JSON.stringify({version: 3, state: {renderBackend: "three"}}));
 const globals = globalThis as unknown as Record<string, unknown>;
 globals.localStorage = {
     getItem: (k: string) => memory.get(k) ?? null,

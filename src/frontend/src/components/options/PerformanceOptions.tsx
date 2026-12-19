@@ -1,5 +1,6 @@
 import React from "react";
 import {usePerfStore, requestRender} from "@/state/perfStore";
+import {EdgeLodControls, LoadingScreenSelect} from "./EdgeLodControls";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useViewMetricsStore} from "@/state/viewMetricsStore";
 import {useWebGpuAdapter} from "@/viewport/adacpp/rendererModule";
@@ -63,6 +64,8 @@ const AdapterLine: React.FC = () => {
 const RendererBackendOptions: React.FC = () => {
     const renderBackend = usePerfStore((s) => s.renderBackend);
     const setRenderBackend = usePerfStore((s) => s.setRenderBackend);
+    const nativeFeatureEdges = usePerfStore((s) => s.nativeFeatureEdges);
+    const setNativeFeatureEdges = usePerfStore((s) => s.setNativeFeatureEdges);
     const native = useNativeViewport();
     // A result shown through result layers is not a model handed over as bytes: it is named here.
     const nativeResult = useFeaAnimationStore((s) => (s.resultLayer ? s.sourceName : null));
@@ -94,6 +97,15 @@ const RendererBackendOptions: React.FC = () => {
                         : nativeResult
                             ? <div className="truncate" title={nativeResult}>{nativeResult} · result</div>
                             : <div>No model loaded.</div>)}
+                    <Row
+                        checked={nativeFeatureEdges}
+                        onChange={() => setNativeFeatureEdges(!nativeFeatureEdges)}
+                        title="Feature edges"
+                        blurb="The black outline on boundaries and folds. Every edge is drawn every frame, hidden or not, so on very large scenes it costs more than the faces. Takes effect on the next loaded model."
+                    />
+                    {nativeFeatureEdges && <EdgeLodControls/>}
+                    <LoadingScreenSelect/>
+                    <div className="h-1"/>
                 </div>
             )}
         </div>

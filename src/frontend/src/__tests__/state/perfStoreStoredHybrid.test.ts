@@ -31,7 +31,7 @@ test("a stored adacpp-webgpu choice opens the WebGPU viewport, with nothing left
 test("and the next change is stored in the current shape", () => {
     usePerfStore.getState().setAntialias(true);
     const saved = JSON.parse(memory.get("ada-perf")!);
-    assert.equal(saved.version, 2);
+    assert.equal(saved.version, 3);
     assert.equal(saved.state.renderBackend, "adacpp-native");
     assert.ok(!("adacppNoWebGL" in saved.state));
 });

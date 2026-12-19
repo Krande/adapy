@@ -8,14 +8,33 @@ import type { AssetView } from "@/assets/assetView";
 import { assetSourceName, LoadCancelled, loadPrepared, NothingToDraw, parseDeliveryClaim, prepareNode, type PreparedNode } from "@/assets/delivery";
 import { rowFacts, type RowBadge } from "@/assets/rowFacts";
 import { beginBulkLoad, endBulkLoad } from "@/utils/scene/loadingView";
+import { dropPrefetchedModels, peekPrefetchedModel, prefetchModel } from "@/utils/scene/modelPrefetch";
+import { beginGlbPreparing, dropPreparedGlbs, glbPreparingAvailable, prepareGlbAhead } from "@/viewport/native/glbPrepare";
+import { isNativeViewportActive } from "@/viewport/native/nativeModel";
+import { loadClock, loadPhase, timedPhase } from "@/utils/scene/loadTimeline";
+import { authHeader } from "@/services/api/client";
 import type { TreeNodeData } from "@/components/tree_view/CustomNode";
 import { makePluginContextStandalone } from "@/plugins";
 import { assetsApi } from "@/services/api/assets";
 import { beginOperation, type Operation } from "@/services/operationTracking";
 import { providerName } from "@/state/providerNamesStore";
-import { useViewerStores } from "@/state/AdaViewerContext";
+import { getSingletonViewerStores, useViewerStores } from "@/state/AdaViewerContext";
+import { noteBulkLoadStep } from "@/state/bulkLoadStore";
 import { requestRender } from "@/state/perfStore";
-import { loadAsPrepared, prepareWindow } from "./bulkLoad";
+import {
+    bulkLoadWidth,
+    ByteBudget,
+    claimedAhead,
+    DOWNLOAD_AHEAD_BYTES,
+    downloadedAhead,
+    heldPlaces,
+    loadAsPrepared,
+    PREPARED_AHEAD_BYTES,
+    PREPARED_PER_FILE_BYTE,
+    preparedAhead,
+    prepareWindow,
+    UNKNOWN_MODEL_BYTES,
+} from "./bulkLoad";
 import { selectTreeNode } from "@/utils/tree_view/treeNavigation";
 import { OWNER, loadedTreeRoot, realDeliveryDeps, refForBadge } from "./delivery";
 
@@ -425,13 +444,70 @@ async function loadEach(scope: string, collection: string, controls: readonly As
         await controls[0]?.load(undefined, op);
         return;
     }
-    const session = beginBulkLoad(scope, `assets:${collection}`);
+    const session = beginBulkLoad(scope, `assets:${collection}`, {
+        progress: {total: controls.length, label: `${plural(controls.length, "model")} · ${collection}`, opKey: op.key},
+    });
+    const began = loadClock();
+    // Each model is downloaded as part of preparing its node (bulkLoad.ts `downloadedAhead`): the
+    // window below bounds how many downloads run, the budget what the models held ahead weigh.
+    const ahead = new Set<string>();
+    const budget = new ByteBudget(DOWNLOAD_AHEAD_BYTES);
+    // A node's claim and build are counted apart from the model it then holds (bulkLoad.ts
+    // `claimedAhead`): a reply waited for does not take a place a model could be prepared in.
+    const window = prepareWindow();
+    const claims = new ByteBudget(window);
+    const held = new ByteBudget(heldPlaces(window));
+    // The WebGPU viewport takes a model prepared for its renderer in a worker (glbPrepare.ts): made
+    // from the downloaded file while the models before it go in, so the main thread only uploads.
+    const prepared = new ByteBudget(PREPARED_AHEAD_BYTES);
+    const endPreparing = beginGlbPreparing();
+    const preparesAhead = () => isNativeViewportActive() && glbPreparingAvailable();
+    const downloaded = controls.map((control) => preparedAhead<PreparedNode, AssetLoadControl, Operation>(
+        downloadedAhead<PreparedNode, AssetLoadControl, Operation>(
+            claimedAhead<PreparedNode, AssetLoadControl, Operation>(
+                {
+                    ...control,
+                    prepare: (o) => timedPhase("prepare", control.rowId, () => control.prepare(o)),
+                    load: async (prepared, o) => {
+                        await timedPhase("insert", control.rowId, () => control.load(prepared, o));
+                        // The row's load records its own failure (it does not throw): in the scene or not, read back.
+                        const s = getSingletonViewerStores().useAssetBrowserStore.getState();
+                        noteBulkLoadStep(!s.loadErrors.has(loadKey(control.rowId, control.provider)) && !s.loadEmpty.has(loadKey(control.rowId, control.provider)));
+                    },
+                },
+                { claims, held },
+            ),
+            {
+                budget,
+                bytesOf: (p) => p.glbSize,
+                download: async (p, o) => {
+                    ahead.add(p.url);
+                    await timedPhase("download", control.rowId, () =>
+                        prefetchModel(p.url, {headers: p.headers ?? (p.viaBlobRoute ? authHeader() : undefined), signal: o?.signal}),
+                    );
+                },
+            },
+        ),
+        {
+            budget: prepared,
+            bytesOf: (p) => (preparesAhead() ? (p.glbSize ?? UNKNOWN_MODEL_BYTES) * PREPARED_PER_FILE_BYTE : undefined),
+            prepare: async (p) => {
+                const glb = await peekPrefetchedModel(p.url);
+                if (glb) await prepareGlbAhead(p.url, glb, control.rowId);
+            },
+        },
+    ));
     try {
-        // Prepared side by side, as many as the build workers can take, and put into the scene
-        // one at a time in the order they are ready (bulkLoad.ts).
-        await loadAsPrepared<PreparedNode, AssetLoadControl, Operation>(controls, op, prepareWindow());
+        // Prepared side by side and put into the scene one at a time in the order they are ready
+        // (bulkLoad.ts).
+        await loadAsPrepared<PreparedNode, AssetLoadControl, Operation>(downloaded, op, bulkLoadWidth(window));
     } finally {
+        // Cancelled part-way, or a node already in the scene: bytes nobody loaded are let go.
+        dropPrefetchedModels(ahead);
+        dropPreparedGlbs(ahead);
+        endPreparing();
         endBulkLoad(session);
+        loadPhase("bulk", began, `${collection} (${controls.length})`);
     }
 }
 

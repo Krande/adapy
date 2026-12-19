@@ -28,7 +28,7 @@ What a choice of it becomes:
 
 | Where the choice was | What happens |
 |---|---|
-| Stored in the browser (`"adacpp-webgpu"` in the performance settings) | Migrated to `"adacpp-native"` when the settings are read (`migratePerfState`, version 2). Its switches (the three culling levers and the four hand-over switches) are dropped from the stored settings. |
+| Stored in the browser (`"adacpp-webgpu"` in the performance settings) | Migrated to `"adacpp-native"` when the settings are read (`migratePerfState`, version 3). Its four hand-over switches are dropped from the stored settings; the three culling switches stay, read by the WebGPU viewport. |
 | A link with `?renderer=adacpp` or `?renderer=adacpp-webgpu` | Opens the WebGPU viewport, with one deprecation notice in the console. The names stay readable for at least one release; `?renderer=webgpu` is the name to use. |
 | Python: `render_backend="webgpu"` | Unchanged for the caller. It asks the viewer for the WebGPU viewport. |
 

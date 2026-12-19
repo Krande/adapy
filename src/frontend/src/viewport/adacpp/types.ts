@@ -11,10 +11,21 @@ export interface AdacppStats {
     /** Clusters dropped by the occlusion test (GPU culling only). */
     clustersOccluded: number;
     /** Culled on the GPU (two-pass occlusion, large scenes): drawn / occluded counts are read back
-     *  asynchronously via readCullStats; stats() has them as zero. */
+     *  asynchronously via readCullStats; stats() has them as zero, or a few frames late with GPU timing on. */
     gpuCulled: boolean;
     drawCalls: number;
     cullMs: number;
+    /** GPU timing: the frame (a serial) the pass times are from, a few frames back; 0 none yet. */
+    gpuTimingFrame?: number;
+    /** With GPU culling: the frame the drawn counts (clusters, triangles, occluded) are from; 0 none. */
+    gpuCountsFrame?: number;
+    /** ms on the GPU of each timed pass of that frame, by name (cull_early, early, hzb_cull_late, late, ...). */
+    gpuPassMs?: Record<string, number>;
+    /** ms from that frame's first pass start to its last pass end. */
+    gpuSpanMs?: number;
+    lineChunksDrawn?: number;
+    lineChunksFar?: number;
+    lineVerticesDrawn?: number;
 }
 
 /** loadGlb's options (adacpp glb_scene.h GlbOptions); all optional. Colours are linear RGBA. */
@@ -157,6 +168,10 @@ export interface WebRendererApi {
     render(): void;
     /** A GLB through adacpp's own reader (the one the offscreen posters use); its bytes at `bytes`. */
     loadGlb(bytes: number, length: number, opts: LoadGlbOptions): LoadedGlb;
+    /** Upload what `module.prepareGlb` answered (its bytes at `blob`, 8-byte aligned): the same
+     *  result as `loadGlb` of that file with those options. Throws for bytes that are not a prepared
+     *  GLB of this build. Absent on a module that predates it. */
+    loadPreparedGlb?(blob: number, length: number, opts: Pick<LoadGlbOptions, "effects" | "effectsLook">): LoadedGlb;
     addGeometry(
         topology: number,
         positions: number,
@@ -252,6 +267,18 @@ export interface WebRendererApi {
     cameraSetUpAxis(axis: "z" | "y"): void;
     /** The share of a drag's speed kept per 1/60 s after it is released; 0 stops dead. */
     cameraSetDamping(inertia: number): void;
+    /** Feature-edge chunks under this radius on screen (px) are drawn as plain lines instead of the
+     *  depth-exact strips (12 vertices an edge for 2). 0: strips everywhere. Renderer default 48.
+     *  Missing on a module before it. */
+    setEdgeLod?(farRadiusPx: number): void;
+    /** GPU pass timing by timestamp queries (needs the device's timestamp-query feature): 0 off, 1 each pass
+     *  (default where the feature is), 2 also the last pass split into triangles / the rest. Missing before it. */
+    setGpuTiming?(mode: number): void;
+    /** Feature edges whose faces are both under this width on screen (px) are left out. 0: every edge
+     *  is drawn. Renderer default 1.5. Missing on a module before it. */
+    setEdgeMinFace?(minFacePx: number): void;
+    /** Samples per pixel of the scene: 4 (antialiased, the default) or 1. Missing on a module before it. */
+    setSampleCount?(samples: number): void;
     /** Advance transitions and glides by `dtSeconds`; true while the camera is still moving. */
     cameraUpdate(dtSeconds: number): boolean;
     cameraMoving(): boolean;
@@ -354,6 +381,13 @@ export interface AdacppModule {
     /** The box (min xyz, max xyz, double precision) of a GLB in the heap, without loading it; inverted
      *  when it draws nothing. Absent on a module that predates it. */
     glbBounds?(bytes: number, length: number, yUp: boolean): number[];
+    /** The half of `loadGlb` that needs no GPU device (read, feature edges, meshlets), for a module
+     *  instance in a Web Worker: a GLB in the heap as a blob `WebRenderer.loadPreparedGlb` uploads.
+     *  `opts` are `loadGlb`'s (`effects` is not read); the offset is baked into the vertices here.
+     *  The array owns a buffer of its own. Null when the file must go through `loadGlb` (it has
+     *  animations and `opts.animations` asks for them); throws as `loadGlb` for an unreadable file.
+     *  Absent on a module that predates it. */
+    prepareGlb?(bytes: number, length: number, opts: LoadGlbOptions): Uint8Array | null;
 }
 
 // The slice of the WebGPU DOM API this module touches. TypeScript's lib.dom does not ship WebGPU

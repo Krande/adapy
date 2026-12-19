@@ -5,9 +5,9 @@ import {test} from "node:test";
 
 import {deprecatedRendererNotice, migratePerfState, renderBackendFromUrl} from "@/state/perfStore";
 
-const REMOVED = ["adacppFrustumCull", "adacppConeCull", "adacppOcclusionCull", "adacppLabels", "adacppPointPick", "adacppCapture", "adacppNoWebGL"];
+const REMOVED = ["adacppLabels", "adacppPointPick", "adacppCapture", "adacppNoWebGL"];
 
-test("a stored adacpp-webgpu choice becomes the WebGPU viewport, and its switches are dropped", () => {
+test("a stored adacpp-webgpu choice becomes the WebGPU viewport, and its hand-over switches are dropped", () => {
     const stored = {
         renderBackend: "adacpp-webgpu",
         adacppFrustumCull: false,
@@ -20,10 +20,12 @@ test("a stored adacpp-webgpu choice becomes the WebGPU viewport, and its switche
         antialias: false,
         pixelRatioCap: 1.5,
     };
-    for (const version of [0, 1]) {
+    for (const version of [0, 1, 2]) {
         const state = migratePerfState(stored, version);
         assert.equal(state.renderBackend, "adacpp-native", `from version ${version}`);
         for (const key of REMOVED) assert.ok(!(key in state), `${key} is gone`);
+        assert.equal(state.adacppFrustumCull, false, "the culling switches stay: the WebGPU viewport reads them");
+        assert.equal(state.adacppConeCull, true);
         assert.equal(state.antialias, false, "other settings stay as chosen");
         assert.equal(state.pixelRatioCap, 1.5);
     }
@@ -37,7 +39,7 @@ test("the other stored choices stay, with the removed switches dropped all the s
         for (const key of REMOVED) assert.ok(!(key in state));
     }
     assert.deepEqual(migratePerfState(undefined, 1), {}, "nothing stored: the defaults apply");
-    assert.deepEqual(migratePerfState({renderBackend: "adacpp-native"}, 2), {renderBackend: "adacpp-native"}, "a current state is left alone");
+    assert.deepEqual(migratePerfState({renderBackend: "adacpp-native"}, 3), {renderBackend: "adacpp-native"}, "a current state is left alone");
 });
 
 test("the earlier migration step still runs on the way to the current version", () => {

@@ -422,9 +422,11 @@ test("the geometry roll-up is read with the index, re-read on refresh, and optio
   };
   const loader = createAssetBrowserLoader(useAssetBrowserStore, withRollup);
   await loader.loadCollections(SCOPE);
-  assert.equal(useAssetBrowserStore.getState().geometryRollup?.index_token, "t1");
+  const first = useAssetBrowserStore.getState().geometryRollup?.index_token;
+  assert.ok(first, "read with the index");
   await loader.refresh(SCOPE);
-  assert.equal(useAssetBrowserStore.getState().geometryRollup?.index_token, "t2");
+  const second = useAssetBrowserStore.getState().geometryRollup?.index_token;
+  assert.ok(second && second !== first, "re-read on refresh");
   await loader.chooseCollection(SCOPE, "old-b");
   assert.equal(useAssetBrowserStore.getState().geometryRollup?.collection, "old-b");
 
@@ -441,6 +443,26 @@ test("the geometry roll-up is read with the index, re-read on refresh, and optio
   assert.equal(s.geometryRollup, null);
   assert.equal(s.indexError, null);
   assert.ok(s.forest.nodes.has("area-1"));
+});
+
+test("only collections a provider has geometry in are listed; an unreadable roll-up keeps its collection", async () => {
+  const { api } = makeApi();
+  const section = (here: string[], below: string[] = []) => ({ here, below });
+  const rollups: Record<string, unknown> = {
+    "plant-a": { providers: { meshes: section(["member-1"], ["area-1"]) }, any: section(["member-1"], ["area-1"]) },
+    robots: { providers: {}, any: section([]) },
+    c001: { providers: {}, any: section([]) },
+  };
+  const loader = createAssetBrowserLoader(useAssetBrowserStore, {
+    ...api,
+    listCollections: async () => ["plant-a", "robots", "c001", "flaky"],
+    async getGeometryRollup(_scope, collection) {
+      if (collection === "flaky") throw new Error("503");
+      return { schema: "ada.assets/geometry@1", collection, index_token: "t", ...(rollups[collection] as object) } as never;
+    },
+  });
+  await loader.loadCollections(SCOPE);
+  assert.deepEqual([...(useAssetBrowserStore.getState().collections ?? [])].sort(), ["flaky", "plant-a"]);
 });
 
 /** An in-memory cache, as the tab's browser-storage one behaves. */

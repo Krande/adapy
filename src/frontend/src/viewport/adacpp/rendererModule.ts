@@ -95,7 +95,8 @@ async function loadRendererModule(): Promise<{factory: ModuleFactory; opts: obje
 
 /** The optional device features the renderer uses, those of them the adapter offers. */
 export function renderFeatures(adapter: Pick<GpuAdapterLike, "features">): string[] {
-    return ["depth32float-stencil8"].filter((f) => adapter.features?.has(f) ?? false);
+    // timestamp-query: the GPU pass timing in the stats (Renderer::set_gpu_timing).
+    return ["depth32float-stencil8", "timestamp-query"].filter((f) => adapter.features?.has(f) ?? false);
 }
 
 /** A device for the renderer and the module started on it. Throws, with the reason, when the browser has
@@ -198,6 +199,11 @@ export function acquireSharedRenderer(
     );
     sharedPromise = pending;
     return pending;
+}
+
+/** The shared renderer's module when it is up, without starting it: to ask what this build can do. */
+export function sharedRendererModule(): AdacppModule | null {
+    return sharedActive?.module ?? null;
 }
 
 /** Mount `canvas` as `container`'s first child and start a renderer on the shared device. When
