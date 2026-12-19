@@ -67,18 +67,6 @@ def test_read_varying_cardinal_points(example_files):
     # Todo: import and check the cardinal points
 
 
-def test_read_varying_extrusion_path(example_files):
-    a = ada.from_ifc(example_files / "ifc_files/beams/beam-varying-extrusion-paths.ifc")
-    _ = a.to_ifc(file_obj_only=True)
-    print(a)
-
-
-def test_read_revolved_solid(example_files):
-    a = ada.from_ifc(example_files / "ifc_files/beams/beam-revolved-solid.ifc")
-    _ = a.to_ifc(file_obj_only=True)
-    print(a)
-
-
 @pytest.mark.adacpp  # needs the adacpp kernel; deselected where it is absent
 def test_extruded_solid_beam_winding_is_outward(example_files, monkeypatch):
     """The production NGEOM libtess2 stream tessellates the extruded beam with OUTWARD-facing

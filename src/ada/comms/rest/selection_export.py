@@ -45,6 +45,7 @@ __all__ = [
     "export_source_selection",
     "failure_log",
     "find_selection",
+    "group_selection_model",
     "mark_added",
     "place_rooted",
     "reparent_selection",
@@ -429,23 +430,24 @@ def failure_log(report: dict | None, exc: BaseException) -> dict | None:
     return {**dict(report or {}), "error": detail}
 
 
-def export_group_selection(
+def group_selection_model(
     group: dict[str, Any],
     *,
     storage: Any,
-    fmt: str,
-    out_path: pathlib.Path,
     geometry_provider: str | None = None,
-    export_options: dict[str, Any] | None = None,
     attributes: Any = None,
-    relations: Any = None,
-) -> list[str]:
-    """Write a NORMALISED group's members (``ada.clash.group.normalise_group``) as ONE file.
+    action: str = "try again",
+) -> Any:
+    """A NORMALISED group's members (``ada.clash.group.normalise_group``) as ONE model, every part
+    marked ADDED: a ``GroupModel`` (``.model`` the assembly, ``.warnings`` the members left out).
 
     The members are assembled the way a group clash check assembles them
-    (``ada.clash.group_model.build_group_model``): each source read once, one part per member,
-    and -- with ``geometry_provider`` -- every node member re-addressed to that provider's publish
-    of the same element first. Returns the warnings: members that were left out, and why.
+    (``ada.clash.group_model.build_group_model``): each source read once, each member under the
+    levels it sits in at its source, and -- with ``geometry_provider`` -- every node member
+    re-addressed to that provider's publish of the same element first. ``action`` is what the
+    user is told to do once missing geometry is published (``NoProviderGeometryError``).
+    Shared by the several-element export and the partition of a selection
+    (``formats/fem_partition.py``).
     """
     from ada.clash.group_model import (
         GroupModelError,
@@ -464,12 +466,33 @@ def export_group_selection(
         built = build_group_model(group, storage=storage, geometry_provider=geometry_provider, rooted=True, **extra)
     except NoProviderGeometryError as exc:
         # The geometry was never published here: say so once, with what a request for it needs.
-        action = "export again"
         raise SelectionExportError(exc.sentence(action), detail=exc.detail(action)) from exc
     except GroupModelError as exc:
         raise SelectionExportError(str(exc)) from exc
     for part in list(built.model.parts.values()):
         mark_added(part)
+    return built
+
+
+def export_group_selection(
+    group: dict[str, Any],
+    *,
+    storage: Any,
+    fmt: str,
+    out_path: pathlib.Path,
+    geometry_provider: str | None = None,
+    export_options: dict[str, Any] | None = None,
+    attributes: Any = None,
+    relations: Any = None,
+) -> list[str]:
+    """Write a NORMALISED group's members (``ada.clash.group.normalise_group``) as ONE file.
+
+    The members are assembled by :func:`group_selection_model`. Returns the warnings: members that
+    were left out, and why.
+    """
+    built = group_selection_model(
+        group, storage=storage, geometry_provider=geometry_provider, attributes=attributes, action="export again"
+    )
     collections = [
         str(m["target"]["collection"]) for m in group.get("members") or () if m.get("target", {}).get("kind") == "node"
     ]

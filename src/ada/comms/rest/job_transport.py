@@ -209,8 +209,9 @@ _WORKER_PROCESS_KINDS: dict[str, frozenset[str]] = {
     "utilities": frozenset({"utility"}),
     "component_build": frozenset({"component_build"}),
     "bbox_inference": frozenset({"equipment_bbox"}),
-    "fem_partition": frozenset({"fem_partition"}),
-    "fem_mesh": frozenset({"fem_partition"}),
+    # ``fem_partition_selection``: a run whose bodies are a selection of loaded models.
+    "fem_partition": frozenset({"fem_partition", "fem_partition_selection"}),
+    "fem_mesh": frozenset({"fem_partition", "fem_partition_selection"}),
     "fem_quality": frozenset({"fem_quality"}),
 }
 

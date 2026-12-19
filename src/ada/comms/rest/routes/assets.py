@@ -916,6 +916,10 @@ async def api_asset_build(
     alternative -- enqueueing and letting the worker's cached-blob short circuit notice -- costs a
     round trip through the queue to learn what the store already knew.
 
+    A cached answer carries the summary itself (``summary``) when the server could read it as
+    JSON, so the viewer does not ask for it in a request of its own: a bulk load of built nodes is
+    one request less per node. The viewer validates it exactly as one it fetched.
+
     ``browser: true`` -- the viewer builds it itself (it has a baked wheel registering the
     capability's builder, and the execution policy's ``asset_build`` order puts the browser
     first). Nothing is enqueued: the answer is the same identity with ``job_id: null``,
@@ -953,6 +957,7 @@ async def api_asset_build(
         request=request,
         user=user,
         browser=bool(body.get("browser")),
+        with_summary=True,
     )
     # Where ``derived_key`` lives, for a client that reads it by scope: the store for a granted
     # dataset, else the scope as it was asked for. The scope's own blob route serves either.
@@ -974,6 +979,7 @@ async def submit_node_build(
     user: User | None = None,
     pool=None,
     browser: bool = False,
+    with_summary: bool = False,
 ) -> dict:
     """:func:`api_asset_build`'s work, for callers that are not the route (the search export's
     mesh path builds the nodes it writes). Answers ``{derived_key, capability, provider, subject,
@@ -990,7 +996,10 @@ async def submit_node_build(
 
     ``browser``: plan the build for the viewer to run (see :func:`api_asset_build`) instead of
     enqueueing it. Needs no worker pool; the execution policy must list the browser for the
-    capability (the same check the upload makes)."""
+    capability (the same check the upload makes).
+
+    ``with_summary``: a cached answer also carries the stored summary document as ``summary``
+    (absent when it is not readable as JSON -- the caller then reads the key and finds out why)."""
     if not browser:
         ctx.jobs.require("asset_build")
     if pool is None:
@@ -1011,7 +1020,18 @@ async def submit_node_build(
         force = force and bool(getattr(user, "is_admin", False))
     if browser:
         await execution_policy.require_browser_asset_build(pool, user, plan.capability)
-    if not force and await ctx.storage.exists(scope_obj, plan.derived_key):
+    if not force and with_summary:
+        # One read answers both "is it built" and "what did it build".
+        try:
+            raw = await ctx.storage.get_bytes(scope_obj, plan.derived_key)
+        except (FileNotFoundError, KeyError):
+            raw = None
+        if raw is not None:
+            try:
+                return {**answer, "job_id": None, "cached": True, "summary": json.loads(raw)}
+            except ValueError:
+                return {**answer, "job_id": None, "cached": True}
+    elif not force and await ctx.storage.exists(scope_obj, plan.derived_key):
         return {**answer, "job_id": None, "cached": True}
     if browser:
         return {**answer, "job_id": None, "cached": False, "execution": "browser", "build": plan.build_block()}
@@ -1372,19 +1392,22 @@ async def _build_exclusions(
 
     Both empty is the ordinary case, and then the build's fingerprint is what it always was.
     """
-    docs: list[tuple[str, str]] = []
-    if _carries_hierarchy(manifest):
-        docs.append((manifest.subject, revision))
-    if manifest.subject != collection:
-        index_revision = await _latest_complete_revision(ctx, scope_obj, collection, collection)
-        if index_revision is not None:
-            docs.append((collection, index_revision))
+
+    async def trees():
+        # The collection index is looked up only when the subject's own spine did not answer: its
+        # newest revision is a storage listing, and a bulk load asks this once per node.
+        if _carries_hierarchy(manifest):
+            yield manifest.subject, revision
+        if manifest.subject != collection:
+            index_revision = await _latest_complete_revision(ctx, scope_obj, collection, collection)
+            if index_revision is not None:
+                yield collection, index_revision
 
     spine = view = None
     used_subject = collection
     base: list[str] = []
     now: list[str] = []
-    for doc_subject, doc_revision in docs:
+    async for doc_subject, doc_revision in trees():
         used_subject = doc_subject
         key = asset_key(collection, doc_subject, doc_revision, HIERARCHY_FILENAME)
         try:

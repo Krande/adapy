@@ -287,6 +287,9 @@ export interface WireBuildAssetResponse {
   readonly fingerprint: string;
   readonly job_id: string | null;
   readonly cached: boolean;
+  /** The summary at `derived_key`, sent with a `cached` answer so it is not asked for in a
+   *  request of its own. Absent from an older core, and when the server could not read it. */
+  readonly summary?: unknown;
   /** Descendants with a newer element-level publish that this build EXCLUDED: each is loaded
    *  from its own geometry beside the build. Absent on a build with none (or an older core). */
   readonly overrides?: readonly WireBuildOverride[];

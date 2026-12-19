@@ -204,7 +204,12 @@ class GeometrySourceIndex:
         return self._manifests[key]
 
     def latest_manifest(self, collection: str, subject: str, *, provider: str | None = None):
-        """The newest complete revision's manifest -- by ``provider`` when one is named."""
+        """The newest complete revision's manifest -- by ``provider`` when one is named.
+
+        Searched back through the subject's revisions: two providers may publish under one subject
+        id (the collection's own subject always, and a node whose id both derive from the same
+        source), and the newer publish of one does not replace the other's.
+        """
         entry = self.listing(collection).subject(collection, subject)
         if entry is None:
             return None
@@ -216,10 +221,6 @@ class GeometrySourceIndex:
                 continue
             if provider is None or manifest.provider == provider:
                 return manifest
-            if subject != collection:
-                # Node ids are a provider's own, so a node subject's newest publish says whose it
-                # is; only the collection-level subject is shared and worth searching further back.
-                return None
         return None
 
     @staticmethod
@@ -346,12 +347,23 @@ class GeometrySourceIndex:
             return self._catalogs[key]
         subjects = self.listing(collection).subjects(collection)
         # Every subject's newest complete manifest in one batch: that is the one `latest_manifest`
-        # reads first, and for every subject but the collection's own the only one.
+        # reads first, and for a subject only this provider publishes the only one.
         self._prefetch(
             asset_key(collection, entry.subject, rev.revision, MANIFEST_FILENAME)
             for entry in subjects
             if (rev := entry.latest_complete) is not None
             and (collection, entry.subject, rev.revision) not in self._manifests
+        )
+        # Where the newest is another provider's, this provider's publish of the same subject may lie
+        # further back: those subjects' older manifests in a second batch.
+        self._prefetch(
+            asset_key(collection, entry.subject, rev.revision, MANIFEST_FILENAME)
+            for entry in subjects
+            if (newest := entry.latest_complete) is not None
+            and (m := self.manifest(collection, entry.subject, newest.revision)) is not None
+            and m.provider != provider
+            for rev in entry.revisions
+            if rev.has_manifest and (collection, entry.subject, rev.revision) not in self._manifests
         )
         manifests = [
             (entry.subject, m)

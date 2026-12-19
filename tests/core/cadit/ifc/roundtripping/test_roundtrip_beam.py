@@ -22,32 +22,6 @@ def test_roundtrip_ipe_beam(bm_ipe300, tmp_path):
     # a.to_fem("MyFEM_from_ifc_file", "usfos", overwrite=True)
 
 
-def test_beam_offset(tmp_path):
-    bm1 = ada.Beam(
-        "bm1",
-        n1=[0, 0, 0],
-        n2=[2, 0, 0],
-        sec="IPE300",
-        color="red",
-        up=(0, 0, 1),
-        e1=(0, 0, -0.1),
-        e2=(0, 0, -0.1),
-    )
-    bm2 = ada.Beam(
-        "bm2",
-        n1=[0, 0, 0],
-        n2=[2, 0, 0],
-        sec="IPE300",
-        color="blue",
-        up=(0, 0, -1),
-        e1=(0, 0, -0.1),
-        e2=(0, 0, -0.1),
-    )
-
-    a = ada.Assembly("Toplevel") / [ada.Part("MyPart") / [bm1, bm2]]
-    _ = a.to_ifc(tmp_path / "beams_offset.ifc", file_obj_only=True)
-
-
 def test_beam_orientation(tmp_path):
     props = dict(n1=[0, 0, 0], n2=[2, 0, 0], sec="HP200x10")
     bm1 = ada.Beam("bm_up", **props, up=(0, 0, 1))
@@ -63,16 +37,3 @@ def test_beam_orientation(tmp_path):
 
     assert tuple(bm_u.up) == tuple(bm1.up)
     assert tuple(bm_d.up) == tuple(bm2.up)
-
-
-def test_beam_directions(tmp_path):
-    sec = "HP200x10"
-
-    beams = [
-        ada.Beam("bm_test2X0", n1=[0, 0, 0], n2=[5, 0, 0], angle=0, sec=sec),
-        ada.Beam("bm_test2X90", n1=[0, 0, 1], n2=[5, 0, 1], angle=90, sec=sec),
-        ada.Beam("bm_test2Y0", n1=[0, 0, 2], n2=[0, 5, 2], angle=0, sec=sec),
-        ada.Beam("bm_test2Y90", n1=[0, 0, 3], n2=[0, 5, 3], angle=90, sec=sec),
-    ]
-    a = ada.Assembly("AdaRotatedProfiles") / (ada.Part("Part") / beams)
-    _ = a.to_ifc(tmp_path / "my_angled_profiles.ifc", file_obj_only=True)

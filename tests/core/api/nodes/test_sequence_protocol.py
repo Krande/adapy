@@ -9,34 +9,15 @@ def contained_all_nodes(nodes):
     return Nodes(nodes)
 
 
-def test_index_zero(nodes, contained_all_nodes):
-    n1, n2, n3, n4, n5, n6, n7, n8, n9, n10 = nodes
-    assert contained_all_nodes[0] == n2
+@pytest.mark.parametrize("index, node_number", [(0, 2), (4, 4), (-1, 10), (-10, 2)])
+def test_index(nodes, contained_all_nodes, index, node_number):
+    assert contained_all_nodes[index] == nodes[node_number - 1]
 
 
-def test_index_four(nodes, contained_all_nodes):
-    n1, n2, n3, n4, n5, n6, n7, n8, n9, n10 = nodes
-    assert contained_all_nodes[4] == n4
-
-
-def test_index_one_beyond_the_end(contained_all_nodes):
+@pytest.mark.parametrize("index", [11, -11])
+def test_index_out_of_range(contained_all_nodes, index):
     with pytest.raises(IndexError):
-        contained_all_nodes[11]
-
-
-def test_index_minus_one(nodes, contained_all_nodes):
-    n1, n2, n3, n4, n5, n6, n7, n8, n9, n10 = nodes
-    assert contained_all_nodes[-1] == n10
-
-
-def test_index_minus_five(nodes, contained_all_nodes):
-    n1, n2, n3, n4, n5, n6, n7, n8, n9, n10 = nodes
-    assert contained_all_nodes[-10] == n2
-
-
-def test_index_one_before_the_beginning(contained_all_nodes):
-    with pytest.raises(IndexError):
-        contained_all_nodes[-11]
+        contained_all_nodes[index]
 
 
 def test_slice_from_start(nodes, contained_all_nodes):

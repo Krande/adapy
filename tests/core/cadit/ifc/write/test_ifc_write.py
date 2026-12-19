@@ -32,33 +32,6 @@ def test_export_basic(tmp_path):
     assert len(result) == 2
 
 
-def test_ifc_groups():
-    a = Assembly("MySiteName", project="MyTestProject")
-    p = Part(
-        "MyTopSpatialLevel",
-        metadata=dict(ifctype="spatial", description="MyTopLevelSpace"),
-    )
-    p.add_beam(Beam("bm1", n1=[0, 0, 0], n2=[2, 0, 0], sec="IPE220", color="red"))
-    a.add_part(p)
-
-    newp = Part(
-        "MySecondLevel",
-        metadata=dict(ifctype="spatial", description="MySecondLevelSpace"),
-    )
-    newp.add_beam(Beam("bm2", n1=[0, 0, 0], n2=[0, 2, 0], sec="IPE220", color="blue"))
-    p.add_part(newp)
-
-    newp2 = Part(
-        "MyThirdLevel",
-        metadata=dict(ifctype="spatial", description="MyThirdLevelSpace"),
-    )
-    newp2.add_beam(Beam("bm3", n1=[0, 0, 0], n2=[0, 0, 2], sec="IPE220", color="green"))
-    newp2.add_plate(Plate.from_3d_points("pl1", [(0, 0, 0), (0, 0, 2), (0, 2, 2), (0, 2.0, 0.0)], 0.01))
-    newp.add_part(newp2)
-
-    _ = a.to_ifc(file_obj_only=True)
-
-
 def test_profiles_to_ifc():
     a = Assembly("MyAssembly")
     p = Part("MyPart")

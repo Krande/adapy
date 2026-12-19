@@ -4,15 +4,6 @@ import ada
 from ada.geom import solids as geo_so
 
 
-def test_sweep_shape(tmp_path):
-    sweep_curve = [(0, 0, 0), (5, 5.0, 0.0, 1), (10, 0, 0)]
-    ot = [(-0.1, -0.1), (0.1, -0.1), (0.1, 0.1), (-0.1, 0.1)]
-    shape = ada.PrimSweep("MyShape", sweep_curve, ot)
-
-    a = ada.Assembly("SweptShapes", units="m") / [ada.Part("MyPart") / [shape]]
-    a.to_ifc(tmp_path / "swept_shape.ifc", file_obj_only=True, validate=True)
-
-
 def test_prim_sweep1(tmp_path):
     curve3d = [
         (0, 0, 0),

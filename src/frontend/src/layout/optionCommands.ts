@@ -23,7 +23,7 @@ import {runtime} from "@/runtime/config";
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
 import {useModelState} from "@/state/modelState";
 import {useOptionsStore} from "@/state/optionsStore";
-import {usePerfStore, requestRender} from "@/state/perfStore";
+import {usePerfStore, requestRender, EDGE_LOD_PLAIN, EDGE_LOD_PX_DEFAULT} from "@/state/perfStore";
 import {useSceneRestoreStore} from "@/state/sceneRestoreStore";
 import {useSpaceMouseStore, type SpaceMouseButtonAction} from "@/state/spaceMouseStore";
 import {useThemeStore} from "@/state/themeStore";
@@ -192,6 +192,19 @@ export function optionDescriptors(): OptionDescriptor[] {
     perfToggle("webgpu-point-pick", "WebGPU: point picking through adacpp", "adacppPointPick", "setAdacppPointPick", ["webgpu", "adacpp", "points", "pick"]),
     perfToggle("webgpu-capture", "WebGPU: screenshots and animation export from the WebGPU image", "adacppCapture", "setAdacppCapture", ["webgpu", "adacpp", "screenshot", "export"]),
     perfToggle("webgpu-no-webgl", "WebGPU only: no WebGL renderer (reload required)", "adacppNoWebGL", "setAdacppNoWebGL", ["webgpu", "adacpp", "webgl"]),
+    perfToggle("webgpu-feature-edges", "WebGPU viewport: feature edges (next loaded model)", "nativeFeatureEdges", "setNativeFeatureEdges", ["webgpu", "edges", "outline", "lines"]),
+    {kind: "choice", id: "webgpu-edge-drawing", title: "WebGPU viewport: edge drawing", group: "Performance", keywords: ["webgpu", "edges", "lod", "lines", "exact", "plain", ...GEN],
+      setters: ["setNativeEdgeLodPx", "setLod"],
+      choices: [{value: "lod", label: "Exact near, plain far"}, {value: "exact", label: "Exact everywhere"}, {value: "plain", label: "Plain lines everywhere"}],
+      get: () => (perf().nativeEdgeLodPx <= 0 ? "exact" : perf().nativeEdgeLodPx >= EDGE_LOD_PLAIN ? "plain" : "lod"),
+      set: (v) => perf().setNativeEdgeLodPx(v === "exact" ? 0 : v === "plain" ? EDGE_LOD_PLAIN : EDGE_LOD_PX_DEFAULT)},
+    {kind: "choice", id: "webgpu-edge-fade", title: "WebGPU viewport: fade edges of faces under", group: "Performance", keywords: ["webgpu", "edges", "fade", "faces", "pixels", ...GEN],
+      setters: ["setNativeEdgeMinFacePx", "setMinFace"],
+      choices: [{value: "0", label: "Off"}, {value: "1.5", label: "1.5 px"}, {value: "3", label: "3 px"}, {value: "6", label: "6 px"}],
+      get: () => String(perf().nativeEdgeMinFacePx), set: (v) => perf().setNativeEdgeMinFacePx(Number(v))},
+    {kind: "choice", id: "loading-screen", title: "Loading screen for large loads", group: "Performance", keywords: ["load", "bulk", "progress", "cover", ...GEN],
+      setters: ["setLoadingScreen"], choices: [{value: "large", label: "Many models at once"}, {value: "always", label: "Every bulk load"}, {value: "never", label: "Never"}],
+      get: () => perf().loadingScreen, set: (v) => perf().setLoadingScreen(v as ReturnType<typeof perf>["loadingScreen"])},
     {kind: "choice", id: "material", title: "Material", group: "Performance", keywords: ["pbr", "lambert", "standard", "shading", ...GEN],
       setters: ["setMaterialMode"], choices: [{value: "standard", label: "MeshStandard (PBR)"}, {value: "lambert", label: "MeshLambert (cheap)"}],
       get: () => perf().materialMode, set: (v) => perf().setMaterialMode(v as ReturnType<typeof perf>["materialMode"])},

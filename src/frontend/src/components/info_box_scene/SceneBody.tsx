@@ -10,6 +10,7 @@ import SavedGroupsSection from "./SavedGroupsSection";
 import SavedStatesSection from "./SavedStatesSection";
 import UtilitiesSection from "./UtilitiesSection";
 import BBoxSelectionSection from "./BBoxSelectionSection";
+import SceneExtentsSection from "./SceneExtentsSection";
 import FacePickingToggle from "./FacePickingToggle";
 import FaceSearchSection from "./FaceSearchSection";
 import SectionPlanesPanel from "./SectionPlanesPanel";
@@ -343,6 +344,9 @@ const TabContent: React.FC<{tab: SceneTab; isMobile: boolean}> = ({tab, isMobile
                             Folded until opened: most sessions have none. */}
                         <CollapsibleSection title="Selection boxes" defaultOpen={false}>
                             <BBoxSelectionSection />
+                        </CollapsibleSection>
+                        <CollapsibleSection title="Scene extents" defaultOpen={false}>
+                            <SceneExtentsSection />
                         </CollapsibleSection>
                         {!isMirroredWindow() && (
                             <CollapsibleSection title="Source & re-convert" defaultOpen={false}>

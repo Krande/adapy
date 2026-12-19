@@ -1,4 +1,4 @@
-import React, {useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
+import React, {useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {useShallow} from "zustand/react/shallow";
 import {useViewerStores} from '@/state/AdaViewerContext';
 import {NodeApi, Tree} from "react-arborist";
@@ -13,6 +13,11 @@ import {isMirroredWindow, useSceneActions} from "@/layout/sceneActions";
 import {useSceneMirrorStore} from "@/state/sceneMirrorStore";
 import {MirroredSceneMenuHost} from "./MirroredSceneMenu";
 import {sharedTreeDndManager} from "@/utils/dnd/sharedDndManager";
+import {useBulkLoadStore} from "@/state/bulkLoadStore";
+import {useValueHeldWhile} from "@/utils/react/useValueHeldWhile";
+
+/** How often the tree takes new rows while a bulk load is adding models. */
+const BULK_ROWS_EVERY_MS = 1500;
 
 /** Give the tree the selection as it is now. In a pop-out window, the main window's (mirrored); its count of rows. */
 function syncTreeToSelection(): number {
@@ -33,6 +38,8 @@ export interface SceneTreeRootFilterLabels {
     showAll(hidden: number): string;
     filter: string;
 }
+
+const NO_ROOTS: TreeNodeData[] = [];
 
 const ROOT_FILTER_LABELS: SceneTreeRootFilterLabels = {
     showAll: (hidden) => `${hidden} more loaded — show all`,
@@ -105,8 +112,16 @@ const TreeViewComponent: React.FC<SceneTreeProps> = ({rootFilter, rootFilterLabe
 
     // Top level = one root per loaded model (labelled by GLB filename). The
     // store keeps them under a synthetic container; render its children.
-    const modelRoots = treeData?.children ?? [];
-    const filtered = rootFilter ? rootFilter(modelRoots, showAllRoots) : null;
+    //
+    // DURING A BULK LOAD THE ROWS ARE TAKEN A FEW TIMES, NOT ONCE PER MODEL. Arborist builds a row
+    // object for every node of every model whenever its data changes, shown or not: per model of
+    // a 144-model load that was 7 s of the main thread, growing with the square of the scene. The
+    // tree store is current throughout (picks, reveals and the Sources tab read that); only what
+    // this widget draws lags, by at most BULK_ROWS_EVERY_MS, and catches up when the load ends.
+    const bulkLoading = useBulkLoadStore((s) => s.active);
+    const modelRoots = useValueHeldWhile(treeData?.children ?? NO_ROOTS, bulkLoading, BULK_ROWS_EVERY_MS);
+    // Memoised: a filter answers with a new list each call, and a new list is a rebuilt tree (below).
+    const filtered = useMemo(() => (rootFilter ? rootFilter(modelRoots, showAllRoots) : null), [rootFilter, modelRoots, showAllRoots]);
     const shownRoots = filtered?.shown ?? modelRoots;
     const hiddenRoots = filtered?.hidden ?? 0;
     const treeNodes = useMemo(
@@ -189,6 +204,40 @@ const TreeViewComponent: React.FC<SceneTreeProps> = ({rootFilter, rootFilterLabe
             actions.selectRows(rows);
         }
     };
+
+    // EVERY PROP OF THE TREE KEEPS ITS IDENTITY BETWEEN RENDERS. Arborist rebuilds its whole node
+    // tree -- one object per node of every loaded model -- whenever ANY prop's identity changes
+    // (its provider's `api.update` is keyed on all of them). An inline `searchMatch` or `onSelect`
+    // was a new function per render, so every render of this component, for whatever reason (the
+    // loaded count, a store field), was a full rebuild: seconds of a bulk load on a large scene.
+    const selectRef = useRef(handleSelect);
+    selectRef.current = handleSelect;
+    const onSelect = useCallback((ids: NodeApi[]) => selectRef.current(ids), []);
+    const searchMatch = useCallback(
+        (node: NodeApi<TreeNodeData>, term: string) => {
+            // Scope to the selected node's subtree when one is
+            // selected; otherwise search all roots (matches stay
+            // under their root, so hits group per root).
+            if (scopeNodeId) {
+                let inScope = false;
+                let n: NodeApi | null = node;
+                while (n) {
+                    if (n.id === scopeNodeId) { inScope = true; break; }
+                    n = n.parent;
+                }
+                if (!inScope) return false;
+            }
+            const name = (node?.data?.name ?? '').toString().toLowerCase();
+            const raw = (term ?? '').toString().toLowerCase();
+            const candidates: string[] = [raw];
+            // If user wrapped the term in single quotes, also search for the inner text
+            if (raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")) {
+                candidates.push(raw.slice(1, -1));
+            }
+            return candidates.some((c) => c !== '' && name.includes(c));
+        },
+        [scopeNodeId],
+    );
 
     return (
         <div ref={containerRef} className="h-full w-full flex flex-col max-h-screen pl-1 pr-2">
@@ -322,35 +371,9 @@ const TreeViewComponent: React.FC<SceneTreeProps> = ({rootFilter, rootFilterLabe
                     // menu (see SceneTreeRow).
                     renderRow={Row}
                     searchTerm={deferredSearchTerm}
-                    searchMatch={
-                        (node, term) => {
-                            // Scope to the selected node's subtree when one is
-                            // selected; otherwise search all roots (matches stay
-                            // under their root, so hits group per root).
-                            if (scopeNodeId) {
-                                let inScope = false;
-                                let n: NodeApi | null = node;
-                                while (n) {
-                                    if (n.id === scopeNodeId) { inScope = true; break; }
-                                    n = n.parent;
-                                }
-                                if (!inScope) return false;
-                            }
-                            const name = (node?.data?.name ?? '').toString().toLowerCase();
-                            const raw = (term ?? '').toString().toLowerCase();
-                            const candidates: string[] = [raw];
-                            // If user wrapped the term in single quotes, also search for the inner text
-                            if (raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")) {
-                                candidates.push(raw.slice(1, -1));
-                            }
-                            return candidates.some((c) => c !== '' && name.includes(c));
-                        }
-                    }
-
+                    searchMatch={searchMatch}
                     // If I use this, it will also trigger when I modify the selection programmatically. And bad things happen.
-                    onSelect={(ids) => {
-                        handleSelect(ids);
-                    }}
+                    onSelect={onSelect}
                 >
                     {CustomNode}
                 </Tree>
