@@ -1077,8 +1077,8 @@ class FEAResult:
         ``warp_field``, ``warp_step`` and ``cfunc`` only apply there.
 
         ``render_backend`` picks what draws in a viewer this opens: ``"three"`` (three.js) or
-        ``"webgpu"`` (the adacpp WebGPU renderer, which falls back to three.js where the browser has
-        no WebGPU). None keeps the viewer's own choice, as does a viewer already open.
+        ``"webgpu"`` (the viewer's adacpp WebGPU viewport; where the browser has no WebGPU the
+        three.js one is shown instead). None keeps the viewer's own choice, as does a viewer already open.
 
         ``runtime``: the viewer, as for ``Part.show()`` (``ada.visit.local_runtime``): ``"local"`` (the
         default, the local viewer), ``"static"`` (the page with the result inlined, not streamed); None reads

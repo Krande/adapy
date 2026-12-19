@@ -48,32 +48,14 @@ export class CustomBatchedMesh extends THREE.Mesh {
         useVisibilityStore.getState().bump();
     }
 
-    /** Bumped whenever the hidden or selected ranges change (every `updateGroups`). The adacpp
-     *  WebGPU renderer re-reads the per-range state through `isRangeHidden` / `isRangeSelected`
-     *  only when this moves, instead of interpreting three.js material groups. */
-    public renderStateVersion = 0;
-
     public isRangeHidden(id: string): boolean {
         return this.hiddenRanges.has(id);
     }
 
-    public isRangeSelected(id: string): boolean {
-        return this.selectedRanges.has(id);
-    }
-
-    /** True for this mesh's own selection / face-highlight overlay children: three.js draws the
-     *  highlight with them. The adacpp renderer colours selected ranges directly and skips the selection
-     *  overlay; the face overlay it draws from `faceHighlightRange`. */
+    /** True for this mesh's own selection / face-highlight overlay children, which draw the
+     *  highlight. */
     public isHighlightOverlay(obj: THREE.Object3D): boolean {
         return obj === this._selectionOverlay || obj === this._faceOverlay || obj === this._markOverlay;
-    }
-
-    /** The highlighted face as a range of this mesh's index buffer, and the overlay that draws it in
-     *  three.js; null when no face is highlighted. */
-    public faceHighlightRange(): {overlay: THREE.Mesh; start: number; count: number} | null {
-        const overlay = this._faceOverlay;
-        const face = overlay?.geometry.groups.find((g) => g.materialIndex === 0);
-        return overlay && face && face.count > 0 ? {overlay, start: face.start, count: face.count} : null;
     }
 
     /** Lazy cache of drawRanges sorted by start offset, stored as
@@ -224,7 +206,6 @@ export class CustomBatchedMesh extends THREE.Mesh {
     }
 
     private updateGroups() {
-        this.renderStateVersion++;
         const idxCount = this.geometry.index!.count;
         this.geometry.clearGroups();
         // Recompute whether we use vertex colors based on current state
@@ -1195,7 +1176,6 @@ export class CustomBatchedMesh extends THREE.Mesh {
         const mat = this._matInvisible as THREE.MeshBasicMaterial | undefined;
         // A mesh already disposed (its model cleared) has nothing left to look like anything.
         if (!mat) return;
-        const was = this.hiddenGhostOpacity();
         if (mode === "invisible") {
             mat.visible = false;
             mat.transparent = false;
@@ -1212,8 +1192,6 @@ export class CustomBatchedMesh extends THREE.Mesh {
             mat.side = THREE.DoubleSide;
         }
         mat.needsUpdate = true;
-        // What mirrors this mesh into another renderer re-reads the ranges on this (adacpp/sceneSync).
-        if (was !== this.hiddenGhostOpacity()) this.renderStateVersion++;
     }
 
     /** How opaque a hidden range is drawn: null when it is not drawn at all (`setHiddenAppearance`). */
@@ -1243,7 +1221,6 @@ export class CustomBatchedMesh extends THREE.Mesh {
         this.transparentViewOpacity = opacity !== undefined && Number.isFinite(opacity)
             ? Math.max(0, Math.min(1, opacity))
             : CustomBatchedMesh.TRANSPARENT_VIEW_OPACITY;
-        this.renderStateVersion++;
         this.updateGroups();
     }
 
@@ -1256,14 +1233,6 @@ export class CustomBatchedMesh extends THREE.Mesh {
      *  to prefer picking what is behind a transparent plate (`pickMeshThroughTransparency`). */
     public isRangeTransparentView(id: string): boolean {
         return !!this.transparentRangeIds?.has(id);
-    }
-
-    /** Whether Transparent view is on for this mesh at all (`setTransparentView`), whatever ranges it
-     *  names -- including an empty, non-null Set ("on, nothing to make translucent here"). Used by
-     *  `sceneSync.ts`'s `pushTransparentGhost` to decide whether to keep a translucent ghost instance
-     *  of this mesh on the adacpp WebGPU renderer, which reads no material slots of its own. */
-    public hasTransparentView(): boolean {
-        return this.transparentRangeIds !== null;
     }
 
     /** Same question, from a raycast hit's `faceIndex` (absolute triangle index / 3, as

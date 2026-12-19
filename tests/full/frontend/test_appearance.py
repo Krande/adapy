@@ -1,6 +1,5 @@
 """The model looks the same whichever renderer draws it, and what a user changes about its look changes
-on all of them: three.js (WebGL), the adacpp WebGPU renderer that mirrors the three.js scene, and the
-three.js-free viewport.
+on both: three.js (WebGL) and the three.js-free viewport, drawn by the adacpp WebGPU renderer.
 
 What is compared is pixels of the page. Two renderers never give the same bytes, so nothing here asks
 for that: a picture agrees with another when nearly all of its model pixels are within a few levels
@@ -38,6 +37,7 @@ from .test_render_backends import (
     CENTRE,
     NATIVE,
     VIEWPORT,
+    _assert_drawing_with,
     _click,
     _command,
     _count,
@@ -52,7 +52,7 @@ from .test_render_backends import (
     _until,
 )
 
-ALL = ["three", "adacpp", NATIVE]
+ALL = ["three", NATIVE]
 CAD_LEVELS = 3
 RESULT_LEVELS = 10
 RESULT_SPREAD = 6
@@ -227,16 +227,17 @@ async def _set_colour(page: Page, colour: str, expect_scope: str) -> None:
     await dialog.get_by_role("button", name="Apply").click()
 
 
-@pytest.mark.parametrize("backend", ["adacpp", NATIVE])
+@pytest.mark.parametrize("backend", [NATIVE])
 async def test_a_cad_model_looks_the_same_as_on_three(local_viewer, backend):
     """Default settings, the same model, the same views: the lit surfaces are the same colours, and
     they are the colours the lights give."""
     async with async_playwright() as playwright:
         pictures = {}
         for which in ("three", backend):
-            browser, page, _ = await _open_viewer(playwright, local_viewer, which)
+            browser, page, state = await _open_viewer(playwright, local_viewer, which)
             try:
                 await _show_cad(page, local_viewer)
+                await _assert_drawing_with(page, which, state)  # not three.js compared with itself
                 pictures[which, "iso"] = await _steady(page, VIEW)
                 await _command(page, "Front view")
                 pictures[which, "front"] = await _steady(page, VIEW)
@@ -254,7 +255,7 @@ async def test_a_cad_model_looks_the_same_as_on_three(local_viewer, backend):
             assert abs(iso[0] - _lit(0.8, 1 / math.sqrt(3))) <= CAD_LEVELS, f"{which}: a face seen at an angle is {iso}"
 
 
-@pytest.mark.parametrize("backend", ["adacpp", NATIVE])
+@pytest.mark.parametrize("backend", [NATIVE])
 async def test_an_fea_result_is_the_same_colours_as_on_three_and_they_are_the_legends(local_viewer, backend, fem_files):
     """A result colour means the same value on every renderer: the painted surface is the same
     colours as on three.js, and each of them is a colour of the legend beside it. Shading the result
@@ -262,9 +263,10 @@ async def test_an_fea_result_is_the_same_colours_as_on_three_and_they_are_the_le
     async with async_playwright() as playwright:
         flat, shaded = {}, {}
         for which in ("three", backend):
-            browser, page, _ = await _open_viewer(playwright, local_viewer, which, init_script=NO_ELEMENT_GRID)
+            browser, page, state = await _open_viewer(playwright, local_viewer, which, init_script=NO_ELEMENT_GRID)
             try:
                 await _show_result(page, local_viewer, fem_files)
+                await _assert_drawing_with(page, which, state)  # not three.js compared with itself
                 flat[which] = await _steady(page, VIEW)
                 await _command(page, "Appearance: shade FEA results")
                 shaded[which] = await _steady(page, VIEW)

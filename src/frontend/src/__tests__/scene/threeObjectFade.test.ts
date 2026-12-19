@@ -1,8 +1,6 @@
 // Fading objects on the three.js viewport (`ViewportApi.setObjectFade`, utils/scene/threeObjectFade.ts):
 // the models are found by their source, every range but the kept ones goes to each batched mesh's
-// hidden slot drawn as a ghost, and what the user hid is put back as it was. And the adacpp WebGPU
-// renderer that can draw the three.js scene draws those ranges see-through too, with a ghost
-// instance, rather than not at all (a segment has no opacity of its own).
+// hidden slot drawn as a ghost, and what the user hid is put back as it was.
 import assert from "node:assert/strict";
 import {beforeEach, test} from "node:test";
 import * as THREE from "three";
@@ -10,8 +8,6 @@ import * as THREE from "three";
 import {loadedSourceGroups} from "@/state/modelState";
 import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 import {forgetThreeObjectFade, setThreeObjectFade} from "@/utils/scene/threeObjectFade";
-import {SceneSync} from "@/viewport/adacpp/sceneSync";
-import {InstanceFlag, SegmentFlag, type AdacppModule, type WebRendererApi} from "@/viewport/adacpp/types";
 import {createThreeViewport} from "@/viewport/api/threeViewport";
 import type {ObjectFade} from "@/viewport/api/objectFade";
 
@@ -91,60 +87,6 @@ test("a model cleared under a fade is forgotten, not touched", () => {
     b.dispose();
     setThreeObjectFade(null);
     assert.deepEqual(hidden(c), []);
-});
-
-test("the WebGPU mirror draws a faded range see-through with a ghost instance, and drops it after", () => {
-    const heap = new ArrayBuffer(1 << 20);
-    let top = 16, nextInst = 0;
-    const module = {
-        HEAPU8: new Uint8Array(heap), HEAPU32: new Uint32Array(heap), HEAPF32: new Float32Array(heap),
-        _malloc: (n: number) => ((top += (n + 15) & ~15), top - ((n + 15) & ~15)),
-        _free: () => {},
-    } as unknown as AdacppModule;
-    const states = new Map<number, number[]>();
-    const instances = new Map<number, {geometry: number; opacity?: number; flags?: number}>();
-    const renderer = {
-        addGeometry: () => 7,
-        addInstance: (geometry: number) => (instances.set(nextInst, {geometry}), nextInst++),
-        setInstance: (i: number, _m: number, _r: number, _g: number, _b: number, a: number, flags: number) => Object.assign(instances.get(i)!, {opacity: a, flags}),
-        setSegmentStates: (i: number, p: number, n: number) => void states.set(i, Array.from(module.HEAPU32.subarray(p >> 2, (p >> 2) + n * 2))),
-        removeInstance: (i: number) => void instances.delete(i),
-        removeGeometry: () => {},
-        setClipPlanes: () => {},
-        setCamera: () => {},
-        setBackground: () => {},
-        setLighting: () => {},
-    } as unknown as WebRendererApi;
-    const a = load("models/a.glb", ["e0", "e1", "e2"]);
-    const scene = a.parent!.parent as THREE.Scene;
-    const camera = new THREE.PerspectiveCamera();
-    camera.layers.enableAll();
-    const sync = new SceneSync(module, renderer);
-    const picture = (i: number) => (states.get(i) ?? []).filter((_, k) => k % 2 === 1).map((f) => (f & SegmentFlag.Hidden ? "hidden" : "drawn")).join(" ");
-
-    sync.sync(scene, camera);
-    assert.equal(instances.size, 1);
-    setThreeObjectFade(fade({"models/a.glb": ["e1"]}, 0.25));
-    sync.sync(scene, camera);
-    assert.equal(instances.size, 2, "the mesh, and its ghost");
-    const [main, ghost] = [...instances.keys()];
-    assert.equal(instances.get(ghost)!.geometry, instances.get(main)!.geometry, "of the same geometry");
-    assert.ok(Math.abs(instances.get(ghost)!.opacity! - 0.25) < 1e-6);
-    assert.ok(instances.get(ghost)!.flags! & InstanceFlag.Transparent);
-    assert.ok(instances.get(ghost)!.flags! & InstanceFlag.NoPick, "a click goes to what is solid");
-    assert.equal(picture(main), "hidden drawn hidden");
-    assert.equal(picture(ghost), "drawn hidden drawn");
-
-    // "Hide rest": no ghost; the fade taken away: none either, and everything drawn.
-    setThreeObjectFade(fade({"models/a.glb": ["e1"]}, 0));
-    sync.sync(scene, camera);
-    assert.deepEqual([...instances.keys()], [main]);
-    setThreeObjectFade(fade({"models/a.glb": ["e1"]}, 0.25));
-    sync.sync(scene, camera);
-    setThreeObjectFade(null);
-    sync.sync(scene, camera);
-    assert.deepEqual([...instances.keys()], [main]);
-    assert.equal(picture(main), "drawn drawn drawn");
 });
 
 test("a faded range draws no feature edges and is out of the pick (the hidden path the picker mirrors)", () => {

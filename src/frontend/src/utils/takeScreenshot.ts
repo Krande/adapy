@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import {getViewerRuntime} from "@/state/viewerRuntime";
-import {cameraForAspect, captureViewport} from "@/viewport/capture";
 import {downloadCanvas} from "@/utils/downloadCanvas";
 
 const SCREENSHOT_WIDTH = 1920;
@@ -8,30 +7,14 @@ const SCREENSHOT_HEIGHT = 1080;
 
 const DEFAULT_NAME = 'screenshot.png';
 
-/** The picture from the adacpp WebGPU image, when that renderer is on screen and captures are
- *  handed over to it. Null: three.js takes it. */
-function adacppScreenshotCanvas(scene: THREE.Scene, camera: THREE.Camera, width: number, height: number): HTMLCanvasElement | null {
-    const viewport = captureViewport();
-    if (!viewport) return null;
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-    getViewerRuntime().updateLight.current?.();
-    const cam = cameraForAspect(camera, width / height);
-    if (!viewport.captureInto(ctx, scene, cam, width, height)) return null;
-    return canvas;
-}
-
-/** The view as a canvas of `width` x `height`, from whichever renderer is on screen; null when no
- *  view is up (no renderer, scene or camera yet). */
+/** The three.js view as a canvas of `width` x `height`; null when no view is up (no renderer, scene
+ *  or camera yet). */
 export function screenshotCanvas(width = SCREENSHOT_WIDTH, height = SCREENSHOT_HEIGHT): HTMLCanvasElement | null {
     const renderer = getViewerRuntime().renderer.current;
     const scene = getViewerRuntime().scene.current;
     const camera = getViewerRuntime().camera.current;
     if (!renderer || !scene || !camera) return null;
-    return adacppScreenshotCanvas(scene, camera, width, height) ?? renderHighResCanvas(renderer, scene, camera, false, width, height);
+    return renderHighResCanvas(renderer, scene, camera, false, width, height);
 }
 
 /** Save the view as a PNG, as `fileName`. */

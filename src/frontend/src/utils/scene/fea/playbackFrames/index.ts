@@ -10,7 +10,6 @@ import {usePerfStore, type RenderBackend} from "@/state/perfStore";
 import type {FrameDisplacementBackend} from "./backend";
 import {FrameRecorder} from "./recorder";
 import {THREE_MAX_FRAMES, ThreeFrameBackend} from "./threeBackend";
-import {WebGpuFrameBackend} from "./webgpuBackend";
 
 export type {FrameDisplacementBackend} from "./backend";
 export {FrameRecorder, sourceEdges} from "./recorder";
@@ -18,9 +17,8 @@ export {FrameRecorder, sourceEdges} from "./recorder";
 /** The adapter for `kind`, and how many frames it can hold at most. */
 export function frameBackendFor(kind: RenderBackend): {backend: FrameDisplacementBackend; maxFrames: number} {
     switch (kind) {
-        case "adacpp-webgpu":
-            return {backend: new WebGpuFrameBackend(), maxFrames: Number.MAX_SAFE_INTEGER};
-        // The three.js-free viewport plays no FEA results yet; nothing asks for frames in that mode.
+        // The three.js-free viewport shows a result through its own result layers
+        // (viewport/native/nativeResultLayer.ts) and records no frames here.
         case "adacpp-native":
         case "three":
         default:

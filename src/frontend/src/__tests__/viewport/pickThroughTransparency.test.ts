@@ -2,19 +2,15 @@
 // range retries, excluding that range from the picker's next sync only; a hit on the retry
 // (something solid behind the plate) wins, a hit on ANOTHER transparent range retries again
 // (peeling a whole stack, capped), and a miss keeps the last transparent hit found -- so a plate
-// with nothing behind it stays pickable. Exercised through the SAME fake-adacpp seam
-// `viewport/picking.test.ts` uses, since `pickMeshThroughTransparency` only ever calls
-// `pickMeshAt` -- whichever renderer answers it.
+// with nothing behind it stays pickable. Exercised with a stub in the mesh picker's place.
 
-import {afterEach, test} from "node:test";
+import {test} from "node:test";
 import assert from "node:assert/strict";
 import * as THREE from "three";
 
 import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
-import {setPickingViewport} from "@/viewport/picking";
+import type {GpuMeshPickResult} from "@/utils/mesh_select/GpuMeshPicker";
 import {pickMeshThroughTransparency} from "@/viewport/pickThroughTransparency";
-import type {AdacppViewport} from "@/viewport/adacpp/adacppViewport";
-import type {RawPick} from "@/viewport/adacpp/types";
 
 function mesh(): CustomBatchedMesh {
     const g = new THREE.BufferGeometry();
@@ -39,23 +35,25 @@ function meshThreeRanges(): CustomBatchedMesh {
     );
 }
 
-const hit = (instance: number, segment: number): RawPick => ({hit: true, instance, segment, triangle: 3, world: [1, 2, 3]});
+/** The picker's answer as the range drawn `segment`th: which one the stub below turns into a hit. */
+const hit = (_instance: number, segment: number): number => segment;
 
-afterEach(() => setPickingViewport(null));
+/** A mesh picker answering with `next()`'s range of `m` (null: a miss), with no WebGL. */
+function stubPicker(m: CustomBatchedMesh, rangeIds: readonly string[], next: () => number | null) {
+    return async (): Promise<GpuMeshPickResult> => {
+        const segment = next();
+        return segment === null ? null : {mesh: m, rangeId: rangeIds[segment], worldPosition: new THREE.Vector3(1, 2, 3)};
+    };
+}
 
 test("a non-transparent hit is returned as-is, with no retry", async () => {
     const m = mesh(); // Transparent view off: nothing is transparent.
     let calls = 0;
-    const vp = {
-        alive: true,
-        pickRaw: async () => {
+    const picker = stubPicker(m, ["a", "b"], () => {
             calls++;
             return hit(7, 1);
-        },
-        entryForInstance: () => ({obj: m, segmentIds: ["a", "b"]}),
-    } as unknown as AdacppViewport;
-    setPickingViewport(vp);
-    const r = await pickMeshThroughTransparency(10, 10);
+    });
+    const r = await pickMeshThroughTransparency(10, 10, picker);
     assert.equal(r?.rangeId, "b");
     assert.equal(calls, 1, "no retry for an ordinary hit");
 });
@@ -64,17 +62,12 @@ test("a transparent hit with something solid behind it: the retry's hit wins", a
     const m = mesh();
     m.setTransparentView(new Set(["b"])); // the first hit, range "b", is the plate.
     let calls = 0;
-    const vp = {
-        alive: true,
-        pickRaw: async () => {
+    const picker = stubPicker(m, ["a", "b"], () => {
             calls++;
             // First call: the plate ("b", segment 1). Retry: something behind it ("a", segment 0).
             return calls === 1 ? hit(7, 1) : hit(7, 0);
-        },
-        entryForInstance: () => ({obj: m, segmentIds: ["a", "b"]}),
-    } as unknown as AdacppViewport;
-    setPickingViewport(vp);
-    const r = await pickMeshThroughTransparency(10, 10);
+    });
+    const r = await pickMeshThroughTransparency(10, 10, picker);
     assert.equal(calls, 2, "one retry");
     assert.equal(r?.rangeId, "a", "the solid range behind the plate, not the plate itself");
     assert.deepEqual([...m.getPickHiddenRanges()], [], "the transient exclusion is cleared again after the retry");
@@ -84,18 +77,13 @@ test("two transparent decks over a beam: both are peeled, and the beam (opaque) 
     const m = meshThreeRanges();
     m.setTransparentView(new Set(["deck1", "deck2"]));
     let calls = 0;
-    const vp = {
-        alive: true,
-        pickRaw: async () => {
+    const picker = stubPicker(m, ["deck1", "deck2", "beam"], () => {
             calls++;
             // 1st: deck1 (segment 0). 2nd (deck1 excluded): deck2 (segment 1). 3rd (both decks
             // excluded): the beam underneath (segment 2, opaque).
             return hit(7, calls - 1);
-        },
-        entryForInstance: () => ({obj: m, segmentIds: ["deck1", "deck2", "beam"]}),
-    } as unknown as AdacppViewport;
-    setPickingViewport(vp);
-    const r = await pickMeshThroughTransparency(10, 10);
+    });
+    const r = await pickMeshThroughTransparency(10, 10, picker);
     assert.equal(calls, 3, "two retries: one per transparent deck");
     assert.equal(r?.rangeId, "beam", "the opaque range under both decks");
     assert.deepEqual([...m.getPickHiddenRanges()], [], "the transient exclusion (both decks) is cleared again");
@@ -105,17 +93,12 @@ test("two transparent decks over open air: both are peeled, the last (transparen
     const m = meshThreeRanges();
     m.setTransparentView(new Set(["deck1", "deck2"]));
     let calls = 0;
-    const vp = {
-        alive: true,
-        pickRaw: async () => {
+    const picker = stubPicker(m, ["deck1", "deck2", "beam"], () => {
             calls++;
             // 1st: deck1. 2nd (deck1 excluded): deck2. 3rd (both decks excluded): nothing at all.
             return calls <= 2 ? hit(7, calls - 1) : null;
-        },
-        entryForInstance: () => ({obj: m, segmentIds: ["deck1", "deck2", "beam"]}),
-    } as unknown as AdacppViewport;
-    setPickingViewport(vp);
-    const r = await pickMeshThroughTransparency(10, 10);
+    });
+    const r = await pickMeshThroughTransparency(10, 10, picker);
     assert.equal(calls, 3);
     assert.equal(r?.rangeId, "deck2", "the last transparent hit found, nothing behind it");
     assert.deepEqual([...m.getPickHiddenRanges()], []);
@@ -139,16 +122,11 @@ test("a cap on how many transparent layers one pick peels through: it gives up r
     );
     m.setTransparentView(new Set(rangeIds));
     let calls = 0;
-    const vp = {
-        alive: true,
-        pickRaw: async () => {
+    const picker = stubPicker(m, rangeIds, () => {
             calls++;
             return hit(7, calls - 1); // r0, r1, r2, ... one new range per call.
-        },
-        entryForInstance: () => ({obj: m, segmentIds: rangeIds}),
-    } as unknown as AdacppViewport;
-    setPickingViewport(vp);
-    const r = await pickMeshThroughTransparency(10, 10);
+    });
+    const r = await pickMeshThroughTransparency(10, 10, picker);
     assert.equal(calls, 9, "the initial pick plus exactly MAX_TRANSPARENT_LAYERS (8) retries");
     assert.equal(r?.rangeId, "r8", "gives up on the last (still transparent) hit found, same as a miss would");
     assert.deepEqual([...m.getPickHiddenRanges()], [], "the transient exclusion is cleared again even when the cap is hit");
@@ -158,47 +136,30 @@ test("a transparent hit with nothing behind it: the original (transparent) hit i
     const m = mesh();
     m.setTransparentView(new Set(["b"]));
     let calls = 0;
-    const vp = {
-        alive: true,
-        pickRaw: async () => {
+    const picker = stubPicker(m, ["a", "b"], () => {
             calls++;
             return calls === 1 ? hit(7, 1) : null; // the retry finds nothing at all.
-        },
-        entryForInstance: () => ({obj: m, segmentIds: ["a", "b"]}),
-    } as unknown as AdacppViewport;
-    setPickingViewport(vp);
-    const r = await pickMeshThroughTransparency(10, 10);
+    });
+    const r = await pickMeshThroughTransparency(10, 10, picker);
     assert.equal(calls, 2);
     assert.equal(r?.rangeId, "b", "a transparent plate stays pickable with nothing opaque behind it");
     assert.deepEqual([...m.getPickHiddenRanges()], []);
 });
 
 test("a miss stays a miss, with no retry", async () => {
-    setPickingViewport({alive: true, pickRaw: async () => null, entryForInstance: () => null} as unknown as AdacppViewport);
-    assert.equal(await pickMeshThroughTransparency(0, 0), null);
+    const picker = stubPicker(mesh(), [], () => null);
+    assert.equal(await pickMeshThroughTransparency(0, 0, picker), null);
 });
 
-test(
-    "native-backend note: a retry whose picker does not consult setPickExcluded (adacpp's own pick " +
-        "reads its own instance state, not CustomBatchedMesh) lands on the SAME transparent hit again " +
-        "-- documented in pickThroughTransparency.ts as that backend's limitation, not a crash or a wrong pick",
-    async () => {
-        const m = mesh();
-        m.setTransparentView(new Set(["b"]));
-        let calls = 0;
-        const vp = {
-            alive: true,
-            // Unaware of setPickExcluded -- always answers the same hit, exactly like the real
-            // adacpp pick would (nothing here reads CustomBatchedMesh.getPickHiddenRanges()).
-            pickRaw: async () => {
-                calls++;
-                return hit(7, 1);
-            },
-            entryForInstance: () => ({obj: m, segmentIds: ["a", "b"]}),
-        } as unknown as AdacppViewport;
-        setPickingViewport(vp);
-        const r = await pickMeshThroughTransparency(10, 10);
-        assert.equal(calls, 2, "the retry still happens (the wrapper cannot tell which backend is active)");
-        assert.equal(r?.rangeId, "b", "lands on the plate again -- not broken, just not 'through' on this backend");
-    },
-);
+test("a picker that does not consult setPickExcluded answers the same transparent hit again: it is kept, with one retry", async () => {
+    const m = mesh();
+    m.setTransparentView(new Set(["b"]));
+    let calls = 0;
+    const picker = stubPicker(m, ["a", "b"], () => {
+        calls++;
+        return hit(7, 1);
+    });
+    const r = await pickMeshThroughTransparency(10, 10, picker);
+    assert.equal(calls, 2, "the retry still happens");
+    assert.equal(r?.rangeId, "b", "lands on the plate again: no progress, so no further peeling");
+});
