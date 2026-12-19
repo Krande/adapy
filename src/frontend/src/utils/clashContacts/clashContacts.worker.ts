@@ -4,7 +4,7 @@
 // reads each GLB's members out (`glbMembers`) and measures them together (`findConvexContacts`).
 import * as Comlink from "comlink";
 
-import {loadEmscriptenModule} from "@/utils/wasm/emscriptenLoader";
+import {cachedModule} from "@/utils/wasm/emscriptenLoader";
 
 const WASM_URL = "/wasm/adacpp_clash.js";
 
@@ -90,11 +90,9 @@ function requireSoupApi(Module: EmModule): Required<Pick<EmModule, "glbMembers" 
     return {glbMembers: Module.glbMembers.bind(Module), findConvexContacts: Module.findConvexContacts.bind(Module)};
 }
 
-let modulePromise: Promise<EmModule> | null = null;
-
+// Shared by every call; a failed load is forgotten, so the next call retries.
 function getModule(): Promise<EmModule> {
-    if (!modulePromise) modulePromise = loadEmscriptenModule<EmModule>(WASM_URL);
-    return modulePromise;
+    return cachedModule<EmModule>(WASM_URL);
 }
 
 export interface GlbContactsOptions {
@@ -111,7 +109,6 @@ const api = {
             await getModule();
             return true;
         } catch {
-            modulePromise = null;
             return false;
         }
     },

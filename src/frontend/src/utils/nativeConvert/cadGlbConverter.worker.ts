@@ -13,7 +13,7 @@
 
 import * as Comlink from "comlink";
 
-import {loadEmscriptenModule} from "@/utils/wasm/emscriptenLoader";
+import {cachedModule} from "@/utils/wasm/emscriptenLoader";
 import {WasmfsModule, OPFS_MOUNT, ensureOpfsMounted, streamUrlToOpfs, unlinkAll, writeFileFresh} from "./opfsWasmfs";
 
 // Which native module + verb + source extension a `kind` maps to. Each module ships its own single
@@ -48,14 +48,9 @@ type ConvertVerb = (
     meshopt: boolean,
 ) => number;
 
-const modulePromises: Partial<Record<CadKind, Promise<EmModule>>> = {};
+// One module per kind, shared by every call; a failed load is forgotten, so the next call retries.
 function getModule(kind: CadKind): Promise<EmModule> {
-    let p = modulePromises[kind];
-    if (!p) {
-        p = loadEmscriptenModule<EmModule>(MODULES[kind].url);
-        modulePromises[kind] = p;
-    }
-    return p;
+    return cachedModule<EmModule>(MODULES[kind].url);
 }
 function convertVerb(Module: EmModule, kind: CadKind): ConvertVerb {
     return Module[MODULES[kind].verb] as ConvertVerb;

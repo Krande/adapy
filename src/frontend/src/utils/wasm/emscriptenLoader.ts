@@ -27,3 +27,28 @@ export async function loadEmscriptenModule<T>(url: string): Promise<T> {
   const create = (mod.default ?? mod) as () => Promise<T>;
   return await create();
 }
+
+const moduleCache = new Map<string, Promise<unknown>>();
+
+/**
+ * The module at `url`, loaded once per worker: every caller shares the one instance.
+ *
+ * A load that fails is forgotten, so the next call tries again. Keeping the rejected promise
+ * would make one failed fetch (a dropped connection, a deploy swapping the file mid-request)
+ * fail every later call until the page is reloaded. Callers that were already waiting on the
+ * failed load still get its rejection.
+ *
+ * `load` is the loader to use; tests pass their own.
+ */
+export function cachedModule<T>(url: string, load: (url: string) => Promise<T> = loadEmscriptenModule): Promise<T> {
+  const cached = moduleCache.get(url) as Promise<T> | undefined;
+  if (cached) return cached;
+  // `load` may throw synchronously; that is a failed load like any other.
+  const loading = (async () => load(url))();
+  moduleCache.set(url, loading);
+  loading.catch(() => {
+    // Only if it is still the cached one: a retry may already have replaced it.
+    if (moduleCache.get(url) === loading) moduleCache.delete(url);
+  });
+  return loading;
+}

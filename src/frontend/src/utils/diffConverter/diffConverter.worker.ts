@@ -7,7 +7,7 @@
 
 import * as Comlink from "comlink";
 
-import {loadEmscriptenModule} from "@/utils/wasm/emscriptenLoader";
+import {cachedModule} from "@/utils/wasm/emscriptenLoader";
 
 const WASM_URL = "/wasm/adacpp_glb_diff.js";
 
@@ -20,10 +20,9 @@ interface EmModule {
     diffGlb(scene: Uint8Array, ref: Uint8Array, mode: string, tol: number, rgba: number): DiffRaw;
 }
 
-let modulePromise: Promise<EmModule> | null = null;
+// Shared by every call; a failed load is forgotten, so the next call retries.
 function getModule(): Promise<EmModule> {
-    if (!modulePromise) modulePromise = loadEmscriptenModule<EmModule>(WASM_URL);
-    return modulePromise;
+    return cachedModule<EmModule>(WASM_URL);
 }
 
 export interface WasmDiffResult {

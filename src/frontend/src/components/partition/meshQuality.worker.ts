@@ -4,19 +4,18 @@
 
 import { MeshQualitySession } from "@/utils/partition/meshQualitySession";
 import type { MeshqEngine } from "@/utils/partition/meshQuality";
-import { loadEmscriptenModule } from "@/utils/wasm/emscriptenLoader";
+import { cachedModule } from "@/utils/wasm/emscriptenLoader";
 
 export const MESHQ_URL = "/wasm/adacpp_meshq.js";
 
-let engine: Promise<MeshqEngine> | null = null;
 let session: MeshQualitySession | null = null;
 
 type Req = { id: number; op: string; args: unknown[] };
 
 const ops: Record<string, (...args: never[]) => unknown> = {
   async load(bytes: ArrayBuffer, opts: ConstructorParameters<typeof MeshQualitySession>[2]) {
-    engine ??= loadEmscriptenModule<MeshqEngine>(MESHQ_URL);
-    session = new MeshQualitySession(bytes, await engine, opts);
+    // Shared by every load; a failed module load is forgotten, so the next one retries.
+    session = new MeshQualitySession(bytes, await cachedModule<MeshqEngine>(MESHQ_URL), opts);
     return session.summary();
   },
   query: (m: never, t: never, n: never) => need().query(m, t, n),

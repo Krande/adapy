@@ -172,7 +172,8 @@ def test_run_writes_caller_provenance_and_no_url_even_with_credential_urls_in_th
 
     assert cmd_run(_args(cfg, tmp_path)) == 0
 
-    sidecar = tmp_path / "out.json.build.json"
+    # the artefact is declared outside the output dir, so it is staged there with its sidecar
+    sidecar = tmp_path / ".ada-build" / "main" / "out.json.build.json"
     text = sidecar.read_text()
     assert "s3cr3t" not in text and "://" not in text and "@" not in text
     meta = json.loads(text)
@@ -187,14 +188,14 @@ def test_run_takes_cli_options_over_env(tmp_path, clean_ci_env):
     clean_ci_env.setenv("GITHUB_SHA", "f" * 40)
     cfg = _project(tmp_path)
     assert cmd_run(_args(cfg, tmp_path, commit="1" * 40, branch="main", dirty=True)) == 0
-    git = json.loads((tmp_path / "out.json.build.json").read_text())["git"]
+    git = json.loads((tmp_path / ".ada-build" / "main" / "out.json.build.json").read_text())["git"]
     assert (git["commit"], git["branch"], git["is_dirty"]) == ("1" * 40, "main", True)
 
 
 def test_run_refuses_a_url_as_branch(tmp_path, clean_ci_env, capsys):
     cfg = _project(tmp_path)
     assert cmd_run(_args(cfg, tmp_path, commit="1" * 40, branch=_CRED_URL)) == 2
-    assert not (tmp_path / "out.json.build.json").exists()
+    assert not list(tmp_path.rglob("*.build.json"))
 
 
 def test_ada_build_parser_has_the_provenance_options():
