@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.210.4 (2026-12-19)
+
+### Bug Fixes
+
+- Update vite and drop vulnerable frontend build dependencies, launch tools without a shell, widen
+  the public bootstrap key filter ([#703](https://github.com/Krande/adapy/pull/703),
+  [`8f1ec7a`](https://github.com/Krande/adapy/commit/8f1ec7abbf412075a74b09529a4b31fe4b578f38))
+
+
 ## v0.210.3 (2026-12-19)
 
 ### Bug Fixes

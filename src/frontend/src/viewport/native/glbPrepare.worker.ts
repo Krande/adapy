@@ -2,7 +2,7 @@
 // its own, started without a GPU device, running the half of a load that needs none
 // (`module.prepareGlb`). One request at a time: {id, glb, opts} in, {id, ok, blob, heap} or
 // {id, ok: false, error} out, the blob handed over, not copied.
-import {resolveModuleUrl} from "@/utils/wasm/emscriptenLoader";
+import {cachedModule, resolveModuleUrl} from "@/utils/wasm/emscriptenLoader";
 import type {AdacppModule, LoadGlbOptions} from "@/viewport/adacpp/types";
 import type {PrepareReply} from "./glbPrepare";
 
@@ -14,13 +14,13 @@ const scope = self as unknown as {
     postMessage(message: PrepareReply, transfer?: Transferable[]): void;
 };
 
-let starting: Promise<AdacppModule> | null = null;
-
+// One instance for the life of the worker; a start that failed is forgotten (cachedModule), so the
+// next request tries again instead of failing until the page is reloaded.
 function startModule(): Promise<AdacppModule> {
-    return (starting ??= (async () => {
-        const mod = await import(/* @vite-ignore */ resolveModuleUrl(MODULE_URL, scope.location?.origin));
+    return cachedModule<AdacppModule>(MODULE_URL, async (url) => {
+        const mod = await import(/* @vite-ignore */ resolveModuleUrl(url, scope.location?.origin));
         return (await (mod.default ?? mod)({})) as AdacppModule;
-    })());
+    });
 }
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));

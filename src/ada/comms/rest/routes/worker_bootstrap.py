@@ -9,7 +9,7 @@ is the one thing it creates itself.
 
 The capability block is PUBLIC: anyone who can reach the URL reads it, signed in or not. Keep nothing
 secret in it. As a backstop, any key whose name looks like a secret (``token``, ``password``,
-``secret`` or ``key`` as a word, at any depth) is dropped from what is served, with a WARNING naming it.
+``passwd``, ``secret``, ``credential`` or ``key``, see ``looks_secret``, at any depth) is dropped from what is served, with a WARNING naming it.
 """
 
 from __future__ import annotations
@@ -29,15 +29,28 @@ BOOTSTRAP_EXTRA_SETTING = "worker_bootstrap_extra"
 BOOTSTRAP_SCHEMA = "ada.viewer/worker-bootstrap@1"
 
 
-_SECRET_WORDS = frozenset({"token", "tokens", "password", "passwords", "secret", "secrets", "key", "keys"})
+# Substrings that mark a name as secret wherever they sit in it (``authToken``, ``db_passwd``, ``credentials``).
+_SECRET_PARTS = ("token", "password", "passwd", "secret", "credential")
+# ``key`` is matched as a word only, so ``keyboard`` and ``monkey`` stay; the run-together spellings
+# of the usual key names are listed because a word split cannot see them (``apikey``).
+_KEY_WORDS = frozenset({"key", "keys"})
+_KEY_SUFFIXES = ("apikey", "accesskey", "privatekey", "signingkey", "authkey")
 _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
 _WARNED: set[str] = set()
 
 
 def looks_secret(name: object) -> bool:
-    """Whether a key's name has ``token`` / ``password`` / ``secret`` / ``key`` as a word, in any case
-    and any separator or camel-case (``api_key``, ``apiKey``, ``Secret-Token``; not ``keyboard``)."""
-    return any(w.lower() in _SECRET_WORDS for w in _WORD.findall(str(name)))
+    """Whether a key's name looks like a secret, in any case and with any separator or camel-case.
+
+    True when it contains ``token``, ``password``, ``passwd``, ``secret`` or ``credential`` anywhere
+    (so ``tokenizer`` is dropped too), has ``key`` or ``keys`` as a word (``api_key``, ``apiKey``,
+    ``keys_supported``), or ends in a run-together key name (``apikey``). ``keyboard`` and ``monkey`` pass."""
+    text = str(name).lower()
+    if any(p in text for p in _SECRET_PARTS):
+        return True
+    if any(w.lower() in _KEY_WORDS for w in _WORD.findall(str(name))):
+        return True
+    return text.endswith(_KEY_SUFFIXES)
 
 
 def without_secrets(value, path: str = ""):
