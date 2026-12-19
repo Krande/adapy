@@ -81,6 +81,12 @@ worker:
       cpu: 250m
       memory: 1Gi
   podAnnotations: {}
+  ## Where this pool's pods run (also per pool under extraWorkers). A job whose pod goes away is
+  ## redelivered, so a pool may prefer a machine that isn't always on: a preferred node affinity,
+  ## and tolerations of the node's taint and, with a short tolerationSeconds, of not-ready and unreachable.
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
   ## Free-form env for this pool's container (name -> value, rendered verbatim).
   ## The main use is the streaming-tessellation knobs without a chart release:
   ##   ADA_STEP_STREAM_WORKERS              pool size override (default: cpu quota - 1, max 8)
