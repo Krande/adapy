@@ -19,7 +19,9 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import pathlib
+import shutil
 import sys
 
 from ada.build import _provenance, _runner, _upload
@@ -43,7 +45,63 @@ def _build_json(
     }
 
 
+def _is_under(path: pathlib.Path, root: pathlib.Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def _stage(artefact: pathlib.Path, out_dir: pathlib.Path, output_root: pathlib.Path, taken: set[pathlib.Path]):
+    """The artefact's path under ``output_root``, where ``ada build upload`` looks for it.
+
+    An artefact already under the output dir stays where it is. One written elsewhere (a script
+    entrypoint's declared artefacts are relative to the repository, and ``publish()`` takes any
+    path) is linked into ``out_dir``, or copied where a hard link is not possible; the original
+    is left in place. ``taken`` holds the paths this run staged, so two artefacts with the same
+    file name do not overwrite each other."""
+    if _is_under(artefact, output_root):
+        return artefact
+    dest = out_dir / artefact.name
+    n = 1
+    while dest in taken:
+        dest = out_dir / str(n) / artefact.name
+        n += 1
+    taken.add(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    stale_sidecar = dest.with_suffix(dest.suffix + ".build.json")
+    for old in (dest, stale_sidecar):
+        if old.is_file() or old.is_symlink():
+            old.unlink()
+    try:
+        os.link(artefact, dest)
+    except OSError:
+        shutil.copy2(artefact, dest)
+    return dest
+
+
+def _write_sidecars(artefacts, entrypoint_name, project_id, git, out_dir, output_root, taken) -> list[pathlib.Path]:
+    """Write each artefact's ``.build.json`` beside it under the output dir; the artefact paths, as uploaded."""
+    staged_paths: list[pathlib.Path] = []
+    for a in artefacts:
+        path = _stage(a.path, out_dir, output_root, taken)
+        sidecar = path.with_suffix(path.suffix + ".build.json")
+        sidecar.write_text(json.dumps(_build_json(project_id, entrypoint_name, a.name, git), indent=2))
+        print(f"  {entrypoint_name}: {a.name} ({a.format}) -> {a.path}")
+        if path != a.path:
+            print(f"    staged: {path}")
+        print(f"    sidecar: {sidecar}")
+        staged_paths.append(path)
+    return staged_paths
+
+
 def cmd_run(args: argparse.Namespace) -> int:
+    return _run(args, [])
+
+
+def _run(args: argparse.Namespace, produced: list[pathlib.Path]) -> int:
+    """Run the entrypoints; ``produced`` receives each artefact's path under the output dir."""
     config_path = pathlib.Path(args.config).resolve()
     if not config_path.exists():
         print(f"config not found: {config_path}", file=sys.stderr)
@@ -74,19 +132,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     output_root = pathlib.Path(args.output_dir).resolve()
 
     total = 0
+    taken: set[pathlib.Path] = set()
     for entry in selected:
         out_dir = output_root / entry.name
         artefacts = _runner.run_entrypoint(entry, project.project_id, repo_root, out_dir)
-        for a in artefacts:
-            sidecar = a.path.with_suffix(a.path.suffix + ".build.json")
-            sidecar.write_text(
-                json.dumps(
-                    _build_json(project.project_id, entry.name, a.name, git),
-                    indent=2,
-                )
-            )
-            print(f"  {entry.name}: {a.name} ({a.format}) -> {a.path}")
-            print(f"    sidecar: {sidecar}")
+        produced += _write_sidecars(artefacts, entry.name, project.project_id, git, out_dir, output_root, taken)
         total += len(artefacts)
 
     # ``[[connections]]`` blocks in ada_config.toml drive a built-in
@@ -122,16 +172,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         finally:
             connections_bake._PENDING_PACKAGES = []
 
-        for a in artefacts:
-            sidecar = a.path.with_suffix(a.path.suffix + ".build.json")
-            sidecar.write_text(
-                json.dumps(
-                    _build_json(project.project_id, synthetic.name, a.name, git),
-                    indent=2,
-                )
-            )
-            print(f"  {synthetic.name}: {a.name} ({a.format}) -> {a.path}")
-            print(f"    sidecar: {sidecar}")
+        produced += _write_sidecars(artefacts, synthetic.name, project.project_id, git, out_dir, output_root, taken)
         total += len(artefacts)
 
     print(f"\n{total} artefact(s) ready for upload.")
@@ -190,9 +231,22 @@ def cmd_run_and_upload(args: argparse.Namespace) -> int:
     # rather than after building everything (cmd_upload checks again; the env does not change).
     if _upload_config() is None:
         return 2
-    rc = cmd_run(args)
+    produced: list[pathlib.Path] = []
+    rc = _run(args, produced)
     if rc != 0:
         return rc
+    # Every artefact the run produced must be one the upload will find: "N ready, 0 uploaded, exit 0"
+    # is a failed publish that reads as a passed one.
+    output_root = pathlib.Path(args.output_dir).resolve()
+    found = {artefact.resolve() for artefact, _, _ in _upload.artefact_pairs(output_root)}
+    missing = [p for p in produced if p.resolve() not in found]
+    if missing:
+        print(
+            f"ada build: error: {len(missing)} of {len(produced)} artefact(s) the run produced would not be"
+            f" uploaded from {output_root}: " + ", ".join(str(p) for p in missing),
+            file=sys.stderr,
+        )
+        return 1
     return cmd_upload(args)
 
 

@@ -23,6 +23,16 @@ _StreamReaderFactory = Callable[[pathlib.Path], "FEAStreamReader"]
 _STREAM_READERS: dict[str, _StreamReaderFactory] = {}
 
 
+def _suffix_key(suffix: str, what: str) -> str:
+    """``suffix`` as the registries key it: lowercase with a leading dot, as ``Path.suffix.lower()`` gives it."""
+    key = suffix.strip().lower()
+    if not key.lstrip("."):
+        raise ValueError(f"cannot register {what} for an empty suffix {suffix!r}")
+    if not key.startswith("."):
+        key = "." + key
+    return key
+
+
 def register_stream_reader(suffix: str, factory: _StreamReaderFactory) -> None:
     """Register a streaming-reader factory for files ending in ``suffix``.
 
@@ -34,12 +44,7 @@ def register_stream_reader(suffix: str, factory: _StreamReaderFactory) -> None:
     ``suffix`` is normalised to lowercase with a leading dot (``"ODB"``, ``"odb"`` and
     ``".odb"`` all register ``".odb"``), which is how :func:`make_stream_reader` looks it up."""
 
-    key = suffix.strip().lower()
-    if not key.lstrip("."):
-        raise ValueError(f"cannot register a stream reader for an empty suffix {suffix!r}")
-    if not key.startswith("."):
-        key = "." + key
-    _STREAM_READERS[key] = factory
+    _STREAM_READERS[_suffix_key(suffix, "a stream reader")] = factory
 
 
 def _make_rmed_reader(path: pathlib.Path) -> "FEAStreamReader":
@@ -235,8 +240,11 @@ def register_lazy_case_planner(suffix: str, planner: _LazyPlanner) -> None:
 
     ``planner(path)`` returns the steps to bake (the stored cases) when the source
     defines cases that are linear combinations of them and does not store them,
-    else ``None`` (bake everything, as before)."""
-    _LAZY_PLANNERS[suffix] = planner
+    else ``None`` (bake everything, as before).
+
+    ``suffix`` is normalised like :func:`register_stream_reader`'s (``"SIN"``, ``"sin"`` and
+    ``".sin"`` all register ``".sin"``), which is how :func:`lazy_base_steps` looks it up."""
+    _LAZY_PLANNERS[_suffix_key(suffix, "a lazy-case planner")] = planner
 
 
 def lazy_base_steps(src_path: os.PathLike, *, sin=None) -> "list[int | float] | None":

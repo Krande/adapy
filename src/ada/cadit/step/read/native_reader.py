@@ -15,9 +15,27 @@ multi-GB reference assembly) need the streaming GLB path until the ngeom emitter
 from __future__ import annotations
 
 import pathlib
+from dataclasses import dataclass
 from typing import Iterator
 
 from ada.geom import Geometry
+
+
+@dataclass
+class NativeReadStats:
+    """What one native read of a file produced, filled in while the stream is consumed.
+
+    ``StepNgeomStream`` reports nothing about the roots it indexes or skips (a root it cannot
+    resolve is passed over inside the C++ iterator), so these are the counts that can be
+    taken on this side of the boundary. ``_solid_source.report_native_losses`` sets them against
+    a census of the file's roots."""
+
+    #: NGEOM buffers the stream yielded (one per root it resolved).
+    buffers: int = 0
+    #: Buffers that decoded to no geometry, and so produced no ``Geometry``.
+    undecodable: int = 0
+    #: Buffers that decoded to a face set with no faces (counted where every buffer is decoded).
+    empty: int = 0
 
 
 def native_adacpp_step_available() -> bool:
@@ -45,18 +63,34 @@ def native_stream_read_step_blobs(step_path: str | pathlib.Path) -> Iterator[tup
         yield nbytes, gid, color, mats, paths
 
 
-def native_stream_read_step(step_path: str | pathlib.Path) -> Iterator[Geometry]:
+def native_stream_read_step(
+    step_path: str | pathlib.Path, stats: NativeReadStats | None = None, *, report: bool = True
+) -> Iterator[Geometry]:
     """Yield one ``ada.geom.Geometry`` per solid, parsed natively — the inverse-serialized B-rep plus
     its colour, world-placement matrices and assembly paths. A drop-in for ``stream_read_step``.
 
     Uses the streaming ``StepNgeomStream`` iterator (one solid's NGEOM buffer at a time, bounded
-    memory), so it scales to large assemblies instead of materialising the whole parsed model."""
+    memory), so it scales to large assemblies instead of materialising the whole parsed model.
+
+    The native reader is solid-only and passes over roots it cannot resolve. Nothing is dropped
+    without a record: when the stream is exhausted, the roots of the file that produced no
+    ``Geometry`` are counted and logged once at WARNING (and recorded in the conversion report
+    being collected, if any) -- see ``_solid_source.report_native_losses``. ``stats`` receives
+    the counts; ``report=False`` leaves the accounting to the caller."""
     from ada.cadit.ngeom.deserialize import deserialize_geometries
 
+    if stats is None:
+        stats = NativeReadStats()
     for nbytes, gid, color, mats, paths in native_stream_read_step_blobs(step_path):
+        stats.buffers += 1
         decoded = deserialize_geometries(nbytes)  # exactly one root per streamed buffer
         if not decoded:
+            stats.undecodable += 1
             continue
+        if getattr(decoded[0][1], "cfs_faces", None) == []:
+            # Yielded as before (the root exists), and counted: a shell the native reader
+            # resolved to no face at all is a solid with nothing to show.
+            stats.empty += 1
         # Roots are yielded as decoded (bare ConnectedFaceSet). The ClosedShell
         # promotion (edge-pairing closedness check) costs ~17% of this loop on a
         # large B-rep assembly and only matters where shells are re-exported or
@@ -65,6 +99,10 @@ def native_stream_read_step(step_path: str | pathlib.Path) -> Iterator[Geometry]
         yield Geometry(
             id=gid, geometry=decoded[0][1], color=color, transforms=(mats or None), instance_paths=(paths or None)
         )
+    if report:
+        from ada.cadit.step.write._solid_source import report_native_losses
+
+        report_native_losses(step_path, stats)
 
 
 def decode_step_root_meta(meta):

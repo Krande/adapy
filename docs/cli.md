@@ -386,6 +386,13 @@ first, then `GITHUB_SHA` / `GITHUB_REF_NAME` (GitHub and Forgejo Actions),
 (GitLab). A build run inside a container needs those variables passed into
 it. No remote URL is recorded.
 
+An artefact written outside the output dir (a `script` entrypoint's declared
+artefacts are relative to the repository) is linked or copied into
+`<output-dir>/<entrypoint>/`, and its sidecar is written there, so `upload`
+finds it; the original is left where the script wrote it. `run-and-upload`
+exits `1` without uploading if an artefact the run produced is not among
+those the upload would send.
+
 Uploading needs a target and a credential, read from `ADAPY_API_BASE` and
 `ADAPY_API_TOKEN` (the legacy `ADAPY_BASE_URL` / `ADAPY_VIEWER_URL` and
 `ADAPY_VIEWER_TOKEN` are accepted too; the `ADAPY_API_*` names win when both

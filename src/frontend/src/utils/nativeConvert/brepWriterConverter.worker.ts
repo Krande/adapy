@@ -10,7 +10,7 @@
 
 import * as Comlink from "comlink";
 
-import {loadEmscriptenModule} from "@/utils/wasm/emscriptenLoader";
+import {cachedModule} from "@/utils/wasm/emscriptenLoader";
 import {DEFAULT_ANGULAR_DEG, DEFAULT_DEFLECTION} from "./tessDefaults";
 import {WasmfsModule, OPFS_MOUNT, ensureOpfsMounted, streamUrlToOpfs, unlinkAll, writeFileFresh} from "./opfsWasmfs";
 
@@ -42,10 +42,9 @@ interface EmModule extends WasmfsModule {
     mountOpfs(mountPoint: string): number;
 }
 
-let modulePromise: Promise<EmModule> | null = null;
+// Shared by every call; a failed load is forgotten, so the next call retries.
 function getModule(): Promise<EmModule> {
-    if (!modulePromise) modulePromise = loadEmscriptenModule<EmModule>(WASM_URL);
-    return modulePromise;
+    return cachedModule<EmModule>(WASM_URL);
 }
 
 export interface NativeBrepWriteResult {
