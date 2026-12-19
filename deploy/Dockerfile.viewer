@@ -82,8 +82,8 @@ COPY src/ada/ ./src/ada/
 COPY scripts/packaging/build_pyodide_adapy_wheel.py ./scripts/packaging/build_pyodide_adapy_wheel.py
 RUN python scripts/packaging/build_pyodide_adapy_wheel.py /out
 
-# Stage 0c: the experimental adacpp WebGPU renderer (Options > Performance > Renderer, or
-# `?renderer=adacpp`). It needs emscripten >= 4.0.10 for Dawn's emdawnwebgpu port, newer than the
+# Stage 0c: the adacpp WebGPU renderer (Options > Performance > Renderer, or
+# `?renderer=webgpu`). It needs emscripten >= 4.0.10 for Dawn's emdawnwebgpu port, newer than the
 # pyodide toolchain the wasm base image is built with, so until it ships in that image it compiles
 # here from adacpp source at a pinned commit (about a minute: no OCCT, no pyodide). The viewer loads
 # /wasm/adacpp_render.js only when the renderer is selected and falls back to three.js without it.

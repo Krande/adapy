@@ -1,6 +1,5 @@
-// Starting the adacpp WebGPU renderer: a GPU device and the wasm module on it. No three.js here, so the
-// viewport that mirrors a three.js scene (adacppViewport.ts) and the one that has no three.js at all
-// (viewport/native) start the same way.
+// Starting the adacpp WebGPU renderer: a GPU device and the wasm module on it. No three.js here: the
+// three.js-free viewport (viewport/native) starts through it.
 import {create} from "zustand";
 import {resolveModuleUrl} from "@/utils/wasm/emscriptenLoader";
 import type {AdacppModule, GpuAdapterInfoLike, GpuAdapterLike, GpuDeviceLike, GpuLike} from "./types";
@@ -183,7 +182,7 @@ export function acquireSharedRenderer(
                 return started;
             }
             sharedActive = started;
-            started.device.onuncapturederror = (ev) => console.error("[adacpp-webgpu]", ev.error.message);
+            started.device.onuncapturederror = (ev) => console.error("[adacpp-native]", ev.error.message);
             void started.device.lost.then(() => {
                 if (sharedActive?.device === started.device) {
                     sharedActive = null;

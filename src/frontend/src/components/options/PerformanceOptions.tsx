@@ -2,7 +2,6 @@ import React from "react";
 import {usePerfStore, requestRender} from "@/state/perfStore";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useViewMetricsStore} from "@/state/viewMetricsStore";
-import {useAdacppRenderStatus} from "@/viewport/adacpp/adacppViewport";
 import {useWebGpuAdapter} from "@/viewport/adacpp/rendererModule";
 import {useNativeViewport} from "@/viewport/native/nativeModel";
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
@@ -60,28 +59,10 @@ const AdapterLine: React.FC = () => {
     );
 };
 
-const fmt = (n: number) => n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : `${n}`;
-
-/** Renderer backend switch + live state of the experimental adacpp WebGPU renderer. */
+/** Renderer backend switch + live state of the adacpp WebGPU viewport. */
 const RendererBackendOptions: React.FC = () => {
     const renderBackend = usePerfStore((s) => s.renderBackend);
     const setRenderBackend = usePerfStore((s) => s.setRenderBackend);
-    const adacppFrustumCull = usePerfStore((s) => s.adacppFrustumCull);
-    const setAdacppFrustumCull = usePerfStore((s) => s.setAdacppFrustumCull);
-    const adacppConeCull = usePerfStore((s) => s.adacppConeCull);
-    const setAdacppConeCull = usePerfStore((s) => s.setAdacppConeCull);
-    const adacppOcclusionCull = usePerfStore((s) => s.adacppOcclusionCull);
-    const setAdacppOcclusionCull = usePerfStore((s) => s.setAdacppOcclusionCull);
-    const adacppLabels = usePerfStore((s) => s.adacppLabels);
-    const setAdacppLabels = usePerfStore((s) => s.setAdacppLabels);
-    const adacppPointPick = usePerfStore((s) => s.adacppPointPick);
-    const setAdacppPointPick = usePerfStore((s) => s.setAdacppPointPick);
-    const adacppCapture = usePerfStore((s) => s.adacppCapture);
-    const setAdacppCapture = usePerfStore((s) => s.setAdacppCapture);
-    const adacppNoWebGL = usePerfStore((s) => s.adacppNoWebGL);
-    const setAdacppNoWebGL = usePerfStore((s) => s.setAdacppNoWebGL);
-    const status = useAdacppRenderStatus();
-    const st = status.stats;
     const native = useNativeViewport();
     // A result shown through result layers is not a model handed over as bytes: it is named here.
     const nativeResult = useFeaAnimationStore((s) => (s.resultLayer ? s.sourceName : null));
@@ -98,14 +79,13 @@ const RendererBackendOptions: React.FC = () => {
                 className="bg-gray-700 text-white text-xs rounded-sm px-2 py-1 w-full"
             >
                 <option value="three">three.js (WebGL)</option>
-                <option value="adacpp-webgpu">adacpp WebGPU (experimental)</option>
-                <option value="adacpp-native">adacpp WebGPU, no three.js (experimental)</option>
+                <option value="adacpp-native">adacpp WebGPU</option>
             </select>
             {renderBackend === "adacpp-native" && (
                 <div className="text-xs text-gray-400 space-y-1">
                     {native.state === "failed"
                         ? <div className="text-amber-300">Not available, the three.js viewport is shown: {native.error}</div>
-                        : <div>A separate viewport with a small feature set: load, orbit, pick, select, hide and an object list.</div>}
+                        : <div>Drawn by the adacpp renderer over WebGPU, in a viewport of its own without three.js. Tools written for the three.js viewport only are not on it yet. If WebGPU cannot start, the three.js viewport is shown, with the reason.</div>}
                     {native.state === "starting" && <div>Starting WebGPU…</div>}
                     {native.loadError && <div className="text-amber-300">{native.loadError}</div>}
                     {native.state === "active" && <AdapterLine/>}
@@ -114,76 +94,6 @@ const RendererBackendOptions: React.FC = () => {
                         : nativeResult
                             ? <div className="truncate" title={nativeResult}>{nativeResult} · result</div>
                             : <div>No model loaded.</div>)}
-                </div>
-            )}
-            {renderBackend === "adacpp-webgpu" && (
-                <div className="text-xs text-gray-400 space-y-1">
-                    {status.state === "starting" && <div>Starting WebGPU…</div>}
-                    {status.webglFallback && (
-                        <div className="text-amber-300">WebGPU-only mode started WebGL after all: {status.webglFallback}</div>
-                    )}
-                    {status.state === "failed" && (
-                        <div className="text-amber-300">Not available, three.js is drawing: {status.error}</div>
-                    )}
-                    {status.state === "active" && (
-                        <>
-                            <AdapterLine/>
-                            {st && (
-                                <div className="font-mono leading-tight">
-                                    clusters {fmt(st.clustersDrawn)} / {fmt(st.clustersTotal)}<br/>
-                                    triangles {fmt(st.trianglesDrawn)} / {fmt(st.trianglesTotal)}<br/>
-                                    {st.gpuCulled && <>occluded {fmt(st.clustersOccluded)} clusters (GPU culled)<br/></>}
-                                    draws {st.drawCalls} · cull {st.cullMs.toFixed(2)} ms · sync {(st.syncMs ?? 0).toFixed(2)} ms
-                                </div>
-                            )}
-                            <Row
-                                checked={adacppFrustumCull}
-                                onChange={() => { setAdacppFrustumCull(!adacppFrustumCull); requestRender(); }}
-                                title="Cluster frustum culling"
-                            />
-                            <Row
-                                checked={adacppConeCull}
-                                onChange={() => { setAdacppConeCull(!adacppConeCull); requestRender(); }}
-                                title="Cluster back-face cone culling"
-                                blurb="Single-sided materials only; double-sided shells are never cone-culled."
-                            />
-                            <Row
-                                checked={adacppOcclusionCull}
-                                onChange={() => { setAdacppOcclusionCull(!adacppOcclusionCull); requestRender(); }}
-                                title="Occlusion culling (GPU)"
-                                blurb="Skips clusters hidden behind others. Used on models of 2M+ triangles; smaller ones cull on the CPU."
-                            />
-                            <div className="pt-1 text-gray-300">Handed over from three.js (opt-in)</div>
-                            <Row
-                                checked={adacppLabels || adacppNoWebGL}
-                                onChange={() => { setAdacppLabels(!adacppLabels); requestRender(); }}
-                                title="Labels, markers and icons"
-                                blurb="Drawn by adacpp and hidden behind the model where it covers them. Off: a three.js pass draws them on top of everything."
-                            />
-                            {status.labelsError && (
-                                <div className="text-amber-300">Labels are back on the three.js pass: {status.labelsError}</div>
-                            )}
-                            <Row
-                                checked={adacppPointPick || adacppNoWebGL}
-                                onChange={() => setAdacppPointPick(!adacppPointPick)}
-                                title="Point picking"
-                                blurb="Points are picked in adacpp's id buffer. Off: three.js' point picker."
-                            />
-                            <Row
-                                checked={adacppCapture || adacppNoWebGL}
-                                onChange={() => setAdacppCapture(!adacppCapture)}
-                                title="Screenshots and animation export"
-                                blurb="Taken from the WebGPU image, so they show what is on screen. Off: re-rendered by three.js."
-                            />
-                            <Row
-                                checked={adacppNoWebGL}
-                                onChange={() => setAdacppNoWebGL(!adacppNoWebGL)}
-                                title="WebGPU only: no WebGL renderer"
-                                blurb="Constructs no WebGL renderer for the main viewport and turns the three switches above on. If WebGPU cannot start, WebGL is started instead and the reason is shown here."
-                                reloadHint
-                            />
-                        </>
-                    )}
                 </div>
             )}
         </div>

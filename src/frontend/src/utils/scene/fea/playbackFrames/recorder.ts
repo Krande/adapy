@@ -9,7 +9,7 @@
 //   * the beam solids' colours and morph, and the beam result lines -- small, so
 //     they are simply re-installed.
 // Colours and beams go through the three.js scene graph, which every renderer
-// draws from (three.js directly, adacpp WebGPU through its mirror).
+// draws from.
 //
 // Fixed capacity, chosen from the step-cache budget when the recording starts; the
 // step cache is shrunk by what it reserves, so the two together stay within one

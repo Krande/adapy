@@ -14,12 +14,9 @@
 // the pointer handler forever -- past the cap, the last transparent hit found is returned, same as
 // a miss would be.
 //
-// NATIVE/ADACPP NOTE: `setPickExcluded` is a three.js-only seam (`GpuMeshPicker` is the only
-// reader). The adacpp WebGPU renderer's own pick reads its own instance/segment state and knows
-// nothing of it, so on that backend the retry is a harmless no-op -- the second pick lands on the
-// exact same transparent hit, which this still returns correctly (satisfies "still pickable with
-// nothing behind it" trivially; "picks through to behind it" is three.js-only for now, documented
-// here rather than built against an opaque, unverifiable native pick path).
+// `setPickExcluded` is a three.js-only seam (`GpuMeshPicker` is the only reader). A picker that
+// does not consult it answers the same transparent hit again; that hit is returned (no progress,
+// so no further peeling).
 
 import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 import {pickMeshAt} from "@/viewport/picking";
@@ -30,11 +27,15 @@ import type {GpuMeshPickResult} from "@/utils/mesh_select/GpuMeshPicker";
  *  against a pathological one looping the pointer handler. */
 const MAX_TRANSPARENT_LAYERS = 8;
 
-/** `pickMeshAt`, refined for Transparent view: a hit on a Transparent-view range tries again with it excluded
+/** `pickMeshAt` (or the `pickMesh` given in its place), refined for Transparent view: a hit on a Transparent-view range tries again with it excluded
  *  from picking, and again on each further transparent hit (up to `MAX_TRANSPARENT_LAYERS`),
  *  keeping the last hit found once a retry lands on an opaque range or finds nothing at all. */
-export async function pickMeshThroughTransparency(clientX: number, clientY: number): Promise<GpuMeshPickResult> {
-    let pick = await pickMeshAt(clientX, clientY);
+export async function pickMeshThroughTransparency(
+    clientX: number,
+    clientY: number,
+    pickMesh: (clientX: number, clientY: number) => Promise<GpuMeshPickResult> = pickMeshAt,
+): Promise<GpuMeshPickResult> {
+    let pick = await pickMesh(clientX, clientY);
     if (!pick || !(pick.mesh instanceof CustomBatchedMesh) || !pick.mesh.isRangeTransparentView(pick.rangeId)) {
         return pick;
     }
@@ -49,14 +50,14 @@ export async function pickMeshThroughTransparency(clientX: number, clientY: numb
             }
             excluded.add(pick.rangeId);
             mesh.setPickExcluded(excluded);
-            const behind = await pickMeshAt(clientX, clientY);
+            const behind = await pickMesh(clientX, clientY);
             if (!behind) return pick; // nothing further behind: keep the last transparent hit
             if (!(behind.mesh instanceof CustomBatchedMesh) || !behind.mesh.isRangeTransparentView(behind.rangeId)) {
                 return behind; // opaque: this is what the click reaches
             }
             if (excludedByMesh.get(behind.mesh)?.has(behind.rangeId)) return pick; // no progress (a
-            // picker that does not consult the exclusion at all, e.g. adacpp's own -- see the
-            // NATIVE/ADACPP NOTE above): the same transparent hit again, not a new layer to peel.
+            // picker that does not consult the exclusion at all, see the note above): the same
+            // transparent hit again, not a new layer to peel.
             pick = behind; // another transparent layer: peel it too
         }
         return pick; // cap reached: stop peeling, same as a miss would have

@@ -11,34 +11,17 @@ import {persist} from "zustand/middleware";
 
 export type MaterialMode = "standard" | "lambert";
 
-// Which renderer draws the main viewport. "adacpp-webgpu" is the experimental adacpp WebGPU
-// renderer (wasm, /wasm/adacpp_render.js): three.js keeps the scene graph, picking and controls,
-// only the main draw goes through adacpp. Falls back to three.js when WebGPU is unavailable.
-// `?renderer=adacpp` / `?renderer=three` in the URL overrides the stored choice.
-// "adacpp-native" is a different thing: a second, three.js-free viewport (viewport/native) with a
-// small feature set, for trying out a viewer without three.js. `?renderer=native` picks it.
-export type RenderBackend = "three" | "adacpp-webgpu" | "adacpp-native";
+// Which viewport is on screen. "three" is the three.js (WebGL) viewport. "adacpp-native" is the
+// WebGPU one: the adacpp renderer (wasm, /wasm/adacpp_render.js) in a viewport of its own that
+// has no three.js (viewport/native). When WebGPU or the renderer cannot start, the three.js
+// viewport is shown instead, with the reason (CanvasWrapper).
+// `?renderer=webgpu` / `?renderer=three` in the URL overrides the stored choice
+// (`renderBackendFromUrl`).
+export type RenderBackend = "three" | "adacpp-native";
 
 export interface PerfState {
     // Renderer backend -------------------------------------------------------
     renderBackend: RenderBackend;
-    // Cluster culling levers of the adacpp renderer (no effect on three.js).
-    adacppFrustumCull: boolean;
-    adacppConeCull: boolean;
-    // GPU two-pass occlusion culling; the renderer applies it to large scenes (2M+ triangles) only.
-    adacppOcclusionCull: boolean;
-    // What three.js still does while adacpp draws, each handed over by its own switch (all off by
-    // default), so the WebGPU path can be tried piece by piece and compared with the WebGL one:
-    // labels, markers and icons drawn by adacpp, depth-tested against the model (else a three.js
-    // sprite pass on a canvas above);
-    adacppLabels: boolean;
-    // points picked through adacpp's id buffer (else three.js' GpuPointPicker);
-    adacppPointPick: boolean;
-    // screenshots and animation export taken from the WebGPU image (else re-rendered by three.js);
-    adacppCapture: boolean;
-    // and no WebGLRenderer constructed for the main viewport at all (read at construction: reload
-    // required, like `antialias`). Implies the three above. If WebGPU fails, WebGL is started then.
-    adacppNoWebGL: boolean;
 
     // FEA material gating ----------------------------------------------------
     materialMode: MaterialMode;
@@ -95,13 +78,6 @@ export interface PerfState {
 
     // Setters ----------------------------------------------------------------
     setRenderBackend: (v: RenderBackend) => void;
-    setAdacppFrustumCull: (v: boolean) => void;
-    setAdacppConeCull: (v: boolean) => void;
-    setAdacppOcclusionCull: (v: boolean) => void;
-    setAdacppLabels: (v: boolean) => void;
-    setAdacppPointPick: (v: boolean) => void;
-    setAdacppCapture: (v: boolean) => void;
-    setAdacppNoWebGL: (v: boolean) => void;
     setMaterialMode: (v: MaterialMode) => void;
     setSolidsBackfaceCull: (v: boolean) => void;
     setSolidsSmoothShading: (v: boolean) => void;
@@ -128,20 +104,56 @@ export function migratePerfState(persisted: unknown, version: number): Record<st
     // v1: the edge-fade default went 8 -> 5 px. A stored 8 is the old default,
     // not a choice, so it moves with it.
     if (version < 1 && state.edgeFadeFullPx === 8) state.edgeFadeFullPx = EDGE_FADE_FULL_PX_DEFAULT;
+    // v2: the "adacpp-webgpu" backend (adacpp drawing a mirror of the three.js scene) is gone.
+    // Whoever chose it gets the WebGPU viewport there is now, and its switches go with it.
+    if (version < 2) {
+        if (state.renderBackend === "adacpp-webgpu") state.renderBackend = "adacpp-native";
+        for (const key of REMOVED_IN_V2) delete state[key];
+    }
     return state;
+}
+
+/** Settings of the removed "adacpp-webgpu" backend, dropped from a stored state. */
+const REMOVED_IN_V2 = [
+    "adacppFrustumCull",
+    "adacppConeCull",
+    "adacppOcclusionCull",
+    "adacppLabels",
+    "adacppPointPick",
+    "adacppCapture",
+    "adacppNoWebGL",
+] as const;
+
+/** The backend a `?renderer=` value names, and whether that name is a deprecated one; null for
+ *  a value that names none (the stored choice stays).
+ *
+ *  `adacpp` and `adacpp-webgpu` named a backend that was removed (adacpp drawing a mirror of
+ *  the three.js scene). Links that carry them open the WebGPU viewport instead. */
+export function renderBackendFromUrl(param: string | null | undefined): {backend: RenderBackend; deprecated: boolean} | null {
+    switch (param) {
+        case "three":
+            return {backend: "three", deprecated: false};
+        case "webgpu":
+        case "native":
+        case "adacpp-native":
+            return {backend: "adacpp-native", deprecated: false};
+        case "adacpp":
+        case "adacpp-webgpu":
+            return {backend: "adacpp-native", deprecated: true};
+        default:
+            return null;
+    }
+}
+
+/** What the console says, once per page load, about a deprecated `?renderer=` value. */
+export function deprecatedRendererNotice(param: string): string {
+    return `?renderer=${param} is deprecated: that backend was removed. The adacpp WebGPU viewport is shown instead; use ?renderer=webgpu.`;
 }
 
 export const usePerfStore = create<PerfState>()(
     persist(
         (set) => ({
             renderBackend: "three",
-            adacppFrustumCull: true,
-            adacppConeCull: true,
-            adacppOcclusionCull: true,
-            adacppLabels: false,
-            adacppPointPick: false,
-            adacppCapture: false,
-            adacppNoWebGL: false,
 
             materialMode: "standard",
             solidsBackfaceCull: false,
@@ -164,13 +176,6 @@ export const usePerfStore = create<PerfState>()(
             timeSlicedLoad: false,
 
             setRenderBackend: (v) => set({renderBackend: v}),
-            setAdacppFrustumCull: (v) => set({adacppFrustumCull: v}),
-            setAdacppConeCull: (v) => set({adacppConeCull: v}),
-            setAdacppOcclusionCull: (v) => set({adacppOcclusionCull: v}),
-            setAdacppLabels: (v) => set({adacppLabels: v}),
-            setAdacppPointPick: (v) => set({adacppPointPick: v}),
-            setAdacppCapture: (v) => set({adacppCapture: v}),
-            setAdacppNoWebGL: (v) => set({adacppNoWebGL: v}),
             setMaterialMode: (v) => set({materialMode: v}),
             setSolidsBackfaceCull: (v) => set({solidsBackfaceCull: v}),
             setSolidsSmoothShading: (v) => set({solidsSmoothShading: v}),
@@ -189,19 +194,20 @@ export const usePerfStore = create<PerfState>()(
         }),
         {
             name: "ada-perf",
-            version: 1,
+            version: 2,
             migrate: (persisted, version) => migratePerfState(persisted, version) as unknown as PerfState,
         },
     ),
 );
 
-// `?renderer=adacpp|three` picks the backend for this page load (and is remembered like a toggle).
+// `?renderer=webgpu|three` picks the backend for this page load (and is remembered like a toggle).
 (() => {
     try {
         const param = new URLSearchParams(globalThis.location?.search ?? "").get("renderer");
-        if (param === "adacpp" || param === "adacpp-webgpu") usePerfStore.getState().setRenderBackend("adacpp-webgpu");
-        else if (param === "native" || param === "adacpp-native") usePerfStore.getState().setRenderBackend("adacpp-native");
-        else if (param === "three") usePerfStore.getState().setRenderBackend("three");
+        const choice = renderBackendFromUrl(param);
+        if (!choice) return;
+        if (choice.deprecated && param) console.warn(deprecatedRendererNotice(param));
+        usePerfStore.getState().setRenderBackend(choice.backend);
     } catch {
         // no location (tests, workers): keep the stored choice
     }
@@ -255,14 +261,4 @@ export function setRenderSuspended(suspended: boolean): void {
 }
 export function isRenderSuspended(): boolean {
     return _renderSuspended;
-}
-
-/** What adacpp does instead of three.js while it draws: each switch, or all of them in the no-WebGL mode. */
-export function adacppHandover(state: Pick<PerfState, "adacppLabels" | "adacppPointPick" | "adacppCapture" | "adacppNoWebGL"> = usePerfStore.getState()) {
-    return {
-        labels: state.adacppLabels || state.adacppNoWebGL,
-        pointPick: state.adacppPointPick || state.adacppNoWebGL,
-        capture: state.adacppCapture || state.adacppNoWebGL,
-        noWebGL: state.adacppNoWebGL,
-    };
 }

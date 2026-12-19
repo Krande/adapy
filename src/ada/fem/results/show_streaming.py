@@ -127,8 +127,8 @@ def show_streaming(
 ) -> None:
     """Bake ``result`` and open it in the local viewer (started if needed).
 
-    ``render_backend`` picks what draws in a viewer this opens (``"webgpu"``: the adacpp renderer); a
-    viewer already open keeps its own."""
+    ``render_backend`` picks what draws in a viewer this opens (``"webgpu"``: its adacpp WebGPU
+    viewport); a viewer already open keeps its own."""
     if not getattr(result, "executed", True):
         raise ValueError(f"{result.name}: the analysis has not run; result.execute() runs it")
     bake_dir, bake_id = bake_for_show(result, derived)

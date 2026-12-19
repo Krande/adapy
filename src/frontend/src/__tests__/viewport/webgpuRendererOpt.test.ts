@@ -2,7 +2,6 @@
 //  - shared singleton GPUDevice + WASM module lifecycle and lost-device recovery
 //  - NativeScene writeStates coalescing, ResizeObserver hidden-pane skip, reuseFrame glbBounds skip,
 //    featureEdgeAngleDeg override, pickFast preference, and same-frame linked camera sync
-//  - SceneSync dirty-checking for background, instances, quads, sprites, and material groups
 //  - labelLayout DOM node pooling and empty fast-path
 //  - topo/pick rayHits per-cell AABB culling (oblique, axis-aligned, and interior-origin rays)
 //  - topo/studioGlb pre-sized per-material Float32Array encoding
@@ -51,7 +50,6 @@ function drainOneRafBatch(time = 16): number {
 const {acquireSharedRenderer, resetSharedRenderer, startOnSharedCanvas} = await import("@/viewport/adacpp/rendererModule");
 const {NativeScene} = await import("@/viewport/native/nativeScene");
 const {createNativeViewportApi} = await import("@/viewport/native/nativeViewportApi");
-const {SceneSync} = await import("@/viewport/adacpp/sceneSync");
 const {linkCameras} = await import("@/utils/partition/paneCamera");
 const {renderLabels} = await import("@/utils/partition/labelLayout");
 const {rayHits} = await import("@/topo/pick");
@@ -322,105 +320,6 @@ test("linked NativeScene panes propagate camera moves and render in the same ani
     unlink();
     a.scene.dispose();
     b.scene.dispose();
-});
-
-test("SceneSync dirty-checks background, instance state, quads, sprites, and material group segments", () => {
-    const heap = new ArrayBuffer(1 << 20);
-    let top = 1024;
-    const module = {
-        _malloc: (n: number) => {
-            const p = top;
-            top += Math.ceil(Math.max(8, n) / 8) * 8;
-            return p;
-        },
-        _free: () => {},
-        HEAPU8: new Uint8Array(heap),
-        HEAPU32: new Uint32Array(heap),
-        HEAPF32: new Float32Array(heap),
-    } as unknown as AdacppModule;
-
-    let bgCalls = 0, instCalls = 0, segCalls = 0, quadCalls = 0, spriteCalls = 0;
-    let nextId = 1;
-    const renderer = {
-        setLighting: () => {},
-        setBackground: () => void bgCalls++,
-        setClipPlanes: () => {},
-        setSectionCaps: () => {},
-        setCamera: () => {},
-        addGeometry: () => nextId++,
-        addInstance: () => nextId++,
-        setInstance: () => void instCalls++,
-        setSegmentStates: () => void segCalls++,
-        removeInstance: () => {},
-        removeGeometry: () => {},
-        addPlainTexture: () => nextId++,
-        updateTexture: () => {},
-        removeTexture: () => {},
-        addTexture: () => nextId++,
-        addQuad: () => nextId++,
-        setQuad: () => void quadCalls++,
-        removeQuad: () => {},
-        addSprite: () => nextId++,
-        setSprite: () => void spriteCalls++,
-        removeSprite: () => {},
-    } as unknown as WebRendererApi;
-
-    const sync = new SceneSync(module, renderer, () => ({data: new Uint8Array(4), width: 1, height: 1}));
-    sync.nativeSprites = true;
-
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x203040);
-    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
-    camera.position.set(0, 0, 5);
-    camera.updateMatrixWorld();
-
-    // Multi-material mesh ("groups" segmentKind)
-    const boxGeo = new THREE.BoxGeometry(1, 1, 1);
-    const mats = Array.from({length: 6}, () => new THREE.MeshBasicMaterial({color: 0xff0000}));
-    const mesh = new THREE.Mesh(boxGeo, mats);
-    scene.add(mesh);
-
-    // World image quad
-    const quadGeo = new THREE.BufferGeometry();
-    quadGeo.setAttribute("position", new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0], 3));
-    const tex = new THREE.DataTexture(new Uint8Array(4), 1, 1);
-    const quadMat = new THREE.MeshBasicMaterial({map: tex, transparent: true, opacity: 0.8});
-    const quadMesh = new THREE.Mesh(quadGeo, quadMat);
-    quadMesh.userData.__worldImage = true;
-    scene.add(quadMesh);
-
-    // Native sprite
-    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({map: new THREE.Texture({width: 1, height: 1} as never)}));
-    scene.add(sprite);
-
-    sync.sync(scene, camera, 800, 600, 1);
-    assert.equal(bgCalls, 1);
-    assert.equal(instCalls, 1);
-    assert.equal(segCalls, 1);
-    assert.equal(quadCalls, 1);
-    assert.equal(spriteCalls, 1);
-
-    // Second sync with nothing changed: zero redundant WASM calls!
-    sync.sync(scene, camera, 800, 600, 1);
-    assert.equal(bgCalls, 1, "unchanged background skipped");
-    assert.equal(instCalls, 1, "unchanged instance skipped");
-    assert.equal(segCalls, 1, "unchanged material groups skipped");
-    assert.equal(quadCalls, 1, "unchanged quad skipped");
-    assert.equal(spriteCalls, 1, "unchanged sprite skipped");
-
-    // Mutate each one and verify each updates exactly once.
-    (scene.background as THREE.Color).setHex(0x112233);
-    mesh.position.x = 2;
-    mats[0].color.setHex(0x00ff00);
-    quadMat.opacity = 0.4;
-    sprite.position.y = 3;
-    sync.sync(scene, camera, 800, 600, 1);
-    assert.equal(bgCalls, 2);
-    assert.equal(instCalls, 2);
-    assert.equal(segCalls, 2);
-    assert.equal(quadCalls, 2);
-    assert.equal(spriteCalls, 2);
-    sync.dispose();
 });
 
 test("renderLabels pools DOM nodes and short-circuits when empty", () => {

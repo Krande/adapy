@@ -1,7 +1,7 @@
-"""The viewer's everyday scenarios on each render backend: three.js (WebGL), the adacpp WebGPU renderer,
-and adacpp alone with no WebGL renderer constructed.
+"""The viewer's everyday scenarios on each render backend: three.js (WebGL), and the adacpp WebGPU renderer
+in its own viewport, which has no three.js and makes no WebGL context.
 
-Every leg first checks WHICH renderer is drawing (the viewer publishes it on the document element), so a
+Every leg checks WHICH viewport is drawing (the viewer publishes it on the document element), so a
 WebGPU leg cannot pass by silently falling back to three.js. What is asserted is what a user sees: pixels
 of the page, not internals. Chromium's software adapter is enough for WebGPU; a browser that offers no
 adapter at all skips the WebGPU legs with that reason.
@@ -9,7 +9,6 @@ adapter at all skips the WebGPU legs with that reason.
 
 import asyncio
 import io
-import json
 import time
 
 import pytest
@@ -35,15 +34,14 @@ VIEWPORT = {"width": 1280, "height": 800}
 SCREENSHOT_TIMEOUT_MS = 60000
 CENTRE = (VIEWPORT["width"] // 2, VIEWPORT["height"] // 2)
 
-# renderer query value, stored performance switches, what the viewer must report it draws with
-BACKENDS = {
-    "three": ("three", {}, "off"),
-    "adacpp": ("adacpp", {}, "active"),
-    # everything three.js still did handed over, and no WebGL context at all
-    "adacpp-only": ("adacpp", {"adacppNoWebGL": True}, "active"),
-}
-# The three.js-free viewport is a different viewport, with its own state and its own small UI.
+# The three.js-free viewport, drawn by the adacpp WebGPU renderer: a different viewport, with its own state.
 NATIVE = "native"
+# The scenarios written against the three.js viewport alone.
+BACKENDS = ["three"]
+# A leg's `?renderer=` value -> the state the three.js-free viewport must report while that leg draws.
+NATIVE_STATE = {"three": "off", NATIVE: "active"}
+# and the render backend the viewer stores for it (src/frontend/src/state/perfStore.ts).
+STORED = {"three": "three", NATIVE: "adacpp-native"}
 
 COUNT_WEBGL = """
 window.__webglContexts = 0;
@@ -168,7 +166,7 @@ async def _open_viewer(
     """A viewer page on `backend`, on the local viewer; skips when WebGPU has no adapter here.
     `init_script` runs in the page before the viewer starts (stored settings); `empty_pixels` is how much
     of the page the empty viewport shows (less in a UI with panels docked around it)."""
-    query, perf, state = BACKENDS.get(backend, (backend, {}, "off"))
+    state = NATIVE_STATE[backend]
     browser = await playwright.chromium.launch(headless=True, args=CHROMIUM_ARGS)
     page = await browser.new_page(viewport=VIEWPORT)
     console = capture_console(page)
@@ -176,11 +174,8 @@ async def _open_viewer(
     await page.add_init_script(BASE_LOOK)
     if init_script:
         await page.add_init_script(init_script)
-    if perf:
-        stored = json.dumps({"state": perf, "version": 1})
-        await page.add_init_script(f"localStorage.setItem('ada-perf', JSON.stringify({stored}))")
-    await page.goto(f"{local_viewer.url()}&renderer={query}", timeout=30000)
-    if query != "three" and not await page.evaluate(HAS_ADAPTER):
+    await page.goto(f"{local_viewer.url()}&renderer={backend}", timeout=30000)
+    if backend != "three" and not await page.evaluate(HAS_ADAPTER):
         await browser.close()
         pytest.skip("this Chromium offers no WebGPU adapter")
     await _until_ready_for_a_scene(page, local_viewer, empty_pixels, f"the {backend} viewer", console)
@@ -198,19 +193,32 @@ async def _until_ready_for_a_scene(
     await _until(page, lambda: _viewport_ready(page, empty_pixels), "the empty viewport")
 
 
+STORED_BACKEND = "JSON.parse(localStorage.getItem('ada-perf') || '{}').state?.renderBackend"
+
+
 async def _assert_backend(page: Page, backend: str, state: str) -> None:
+    """The viewport on screen is the one asked for. The viewer publishes the three.js-free viewport's
+    state on the document element: "active" while it draws, "off" while the three.js viewport does, and
+    "failed" when it could not start and the three.js viewport was shown in its place. So a WebGPU leg
+    cannot pass by falling back to three.js, and a three.js leg cannot pass on WebGPU."""
+
     async def settled():
-        got = await page.evaluate("document.documentElement.dataset.adacppRenderer")
+        got = await page.evaluate("document.documentElement.dataset.nativeViewport")
         return got if got in ("off", "active", "failed") else None
 
-    got = await _until(page, settled, "the renderer to settle")
-    reason = await page.evaluate("document.documentElement.dataset.adacppRendererError || ''")
-    assert got == state, f"{backend}: the viewer reports renderer state {got!r} ({reason}), expected {state!r}"
-    if backend == "adacpp-only":
-        assert await page.evaluate("window.__webglContexts") == 0, "WebGPU-only mode created a WebGL context"
+    got = await _until(page, settled, "the viewport to settle")
+    reason = await page.evaluate("document.documentElement.dataset.nativeViewportError || ''")
+    assert got == state, f"{backend}: the three.js-free viewport is {got!r} ({reason}), expected {state!r}"
+    stored = await page.evaluate(STORED_BACKEND)
+    assert stored == STORED[backend], f"{backend}: the viewer's stored render backend is {stored!r}"
+    contexts = await page.evaluate("window.__webglContexts")
+    if backend == NATIVE:
+        assert contexts == 0, "the three.js-free viewport created a WebGL context"
+    else:
+        assert contexts > 0, "the three.js viewport made no WebGL context"
 
 
-@pytest.mark.parametrize("backend", list(BACKENDS))
+@pytest.mark.parametrize("backend", BACKENDS)
 async def test_load_select_hide_section_and_pick(local_viewer, backend):
     async with async_playwright() as playwright:
         browser, page, state = await _open_viewer(playwright, local_viewer, backend)
@@ -254,14 +262,8 @@ async def test_load_select_hide_section_and_pick(local_viewer, backend):
             await browser.close()
 
 
-async def _assert_drawing_with(page: Page, backend: str, state: str) -> None:
-    """What draws is what was asked for: the renderer's state, or the three.js-free viewport up and no
-    WebGL context made."""
-    if backend != NATIVE:
-        return await _assert_backend(page, backend, state)
-    got = await page.evaluate("document.documentElement.dataset.nativeViewport")
-    assert got == "active", f"the three.js-free viewport is {got!r}, not drawing"
-    assert await page.evaluate("window.__webglContexts") == 0, "the three.js-free viewport created a WebGL context"
+# The name the tests that run on both viewports call it by.
+_assert_drawing_with = _assert_backend
 
 
 @pytest.mark.parametrize("backend", [*BACKENDS, NATIVE])

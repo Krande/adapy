@@ -69,7 +69,7 @@ def test_the_viewer_url_carries_the_token_and_the_draw_backend():
     assert v.url() == "http://127.0.0.1:38600/?ada_token=t0k"
     assert (
         v.url("a b.glb", render_backend="webgpu")
-        == "http://127.0.0.1:38600/?scope=user%3Ame&file=a+b.glb&renderer=adacpp&ada_token=t0k"
+        == "http://127.0.0.1:38600/?scope=user%3Ame&file=a+b.glb&renderer=native&ada_token=t0k"
     )
     with pytest.raises(ValueError):
         v.url("a.glb", render_backend="vulkan")

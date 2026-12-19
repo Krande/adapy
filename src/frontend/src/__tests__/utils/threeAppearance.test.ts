@@ -11,7 +11,7 @@ import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 import {DEFAULT_BASE_COLOR, defaultBlackColor, hasDefaultColor} from "@/utils/scene/defaultBlackColor";
 import {FEA_BEAM_EDGE_COLOR, FEA_EDGE_COLOR} from "@/utils/scene/fea/edgeColors";
 import {withFeaEdgeColor} from "@/utils/scene/fea/threeEdgeLook";
-import {ensureResultLook, resultDrawnFlat, resultShadedExposure} from "@/utils/scene/fea/threeResultLook";
+import {ensureResultLook} from "@/utils/scene/fea/threeResultLook";
 import {claimSceneObjects} from "@/utils/scene/ownedSceneObjects";
 import {applyDefaultColor, bindThreeAppearance} from "@/utils/scene/threeAppearance";
 
@@ -95,17 +95,8 @@ test("a result's faces are matte, and flat while painted unless results are shad
     const material = mesh.originalMaterial as THREE.MeshStandardMaterial;
     assert.equal(material.metalness, 0);
     assert.equal(material.roughness, 1);
-    settings().setShadeResults(false);
-    assert.equal(resultDrawnFlat(material), false, "unpainted: lit like a model");
-    assert.equal(resultShadedExposure(material), null);
     material.vertexColors = true;
-    assert.equal(resultDrawnFlat(material), true);
-    assert.equal(resultShadedExposure(material), null);
     settings().setShadeResults(true);
-    assert.equal(resultDrawnFlat(material), false);
-    assert.equal(resultShadedExposure(material), 1, "the default lights never light a face past its colour");
-    assert.equal(resultDrawnFlat(new THREE.MeshStandardMaterial({vertexColors: true})), false, "not a result's material");
-    assert.equal(resultShadedExposure(new THREE.MeshStandardMaterial({vertexColors: true})), null);
 
     // The shader: the painted colour, flat or times the diffuse light alone (no highlight), by one
     // uniform each, where colours are on.

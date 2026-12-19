@@ -1,7 +1,6 @@
 // Colours the user gives objects, on the three.js viewport (viewport/api/objectColors.ts): a colour
 // per draw range of a batched mesh, drawn through the mesh's one colour attribute
-// (`CustomBatchedMesh.setUserColors`). No material and no draw call per object, and the adacpp
-// WebGPU renderer that mirrors the scene reads the same attribute.
+// (`CustomBatchedMesh.setUserColors`). No material and no draw call per object.
 
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
 import {requestRender} from "@/state/perfStore";

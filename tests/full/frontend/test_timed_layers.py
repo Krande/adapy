@@ -15,7 +15,6 @@ import pytest
 from playwright.async_api import Page, async_playwright
 
 from .test_render_backends import (
-    BACKENDS,
     BASE_LOOK,
     CHROMIUM_ARGS,
     HAS_ADAPTER,
@@ -44,9 +43,8 @@ DURATION = 2.0
 RISE = 1.0
 
 
-# The three ways a picture is made: three.js, the adacpp WebGPU renderer mirroring the three.js scene,
-# and the three.js-free viewport.
-WAYS = ["three", "adacpp", NATIVE]
+# The two ways a picture is made: three.js, and the three.js-free viewport (the adacpp WebGPU renderer).
+WAYS = ["three", NATIVE]
 
 
 def _box(lo, hi) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -548,7 +546,7 @@ async def test_a_draco_compressed_model_loads_from_the_bundle_alone(backend):
     serves it."""
     from ada.comms.web.serve import start_serving
 
-    query = BACKENDS.get(backend, (backend, {}, "off"))[0]
+    query = backend
 
     def serve(**embed):
         server, _ = start_serving(web_port=0, non_blocking=True, **embed)

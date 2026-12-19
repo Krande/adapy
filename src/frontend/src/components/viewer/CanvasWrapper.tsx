@@ -15,7 +15,6 @@ import SceneAnnotationsController from "./SceneAnnotationsController";
 import SpaceMouseConnectChip from "./SpaceMouseConnectChip";
 import RenderRecordingHud from "./RenderRecordingHud";
 import PlaybackTransport from "@/components/playback/PlaybackTransport";
-import {useAdacppRenderStatus} from "@/viewport/adacpp/adacppViewport";
 import {usePerfStore} from "@/state/perfStore";
 import {useViewerRefs} from "@/state/AdaViewerContext";
 import {isNativeViewportActive, useNativeViewport} from "@/viewport/native/nativeModel";
@@ -139,8 +138,6 @@ export interface CanvasWrapperProps {
 }
 
 const CanvasWrapper: React.FC<CanvasWrapperProps> = ({legend = true}) => {
-  // WebGPU-only mode fell back to WebGL: remount the canvas and the controllers that hold its renderer.
-  const webglFallback = useAdacppRenderStatus((s) => s.webglFallback);
   // The three.js-free viewport instead of everything below, while it is chosen and has not failed.
   const renderBackend = usePerfStore((s) => s.renderBackend);
   const nativeFailed = useNativeViewport((s) => s.state === "failed");
@@ -179,7 +176,7 @@ const CanvasWrapper: React.FC<CanvasWrapperProps> = ({legend = true}) => {
     );
   }
   return (
-    <div key={webglFallback ? "webgl-fallback" : "viewport"} className="relative w-full h-full">
+    <div className="relative w-full h-full">
       {legend && (
         // Phones: top-right corner, clear of the left-hand control column and the
         // bottom-right orientation gizmo. Desktop keeps its old place.

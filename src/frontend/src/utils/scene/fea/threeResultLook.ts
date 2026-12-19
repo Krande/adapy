@@ -37,24 +37,6 @@ const LOOK_KEY = "adaResultLook";
  *  the shader patch. */
 const looked = new WeakSet<THREE.Material>();
 
-/** Whether `material` is a result's base material with its vertex colours on. */
-function painted(material: THREE.Material | undefined): material is THREE.Material {
-    return !!material && looked.has(material) && (material as {vertexColors?: boolean}).vertexColors === true;
-}
-
-/** Whether `material` is a result's base material, drawn flat now (its vertex colours are on and
- *  results are not shaded): what the adacpp mirror of the scene asks. */
-export function resultDrawnFlat(material: THREE.Material | undefined): boolean {
-    return FLAT.value === 1 && painted(material);
-}
-
-/** For a result's base material shaded now (its vertex colours on, results shaded): the factor its
- *  lights are scaled by, which the adacpp mirror draws as the instance's colour, with no highlight.
- *  Null for anything else. */
-export function resultShadedExposure(material: THREE.Material | undefined): number | null {
-    return FLAT.value === 0 && painted(material) ? EXPOSURE.value : null;
-}
-
 type Lit = THREE.Material & {metalness?: number; roughness?: number; isMeshStandardMaterial?: boolean};
 
 /** The fragment code put after the material's `outgoingLight`: the painted colour, flat or darkened by
