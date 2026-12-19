@@ -2,15 +2,14 @@
 // and the drawing buffer resized to the export's size for the run (the canvas keeps its CSS size),
 // and each frame is rendered with a copy of the view camera at the export's aspect -- posed by the
 // capture when it is given a pose -- and copied off the canvas, which keeps the colours, lighting and
-// antialiasing on screen. With the adacpp WebGPU mirror on screen and captures handed over to it,
-// the frame is that renderer's picture instead (viewport/capture.ts).
+// antialiasing on screen.
 
 import * as THREE from "three";
 
 import {requestRender, setRenderSuspended} from "@/state/perfStore";
 import {getViewerRuntime} from "@/state/viewerRuntime";
 
-import {cameraForAspect, captureViewport} from "../capture";
+import {cameraForAspect} from "../capture";
 import type {BeginFrameCapture} from "./frameCapture";
 
 /** CSS colour behind the canvas, used when the scene itself is transparent. */
@@ -42,13 +41,10 @@ export const beginThreeFrameCapture: BeginFrameCapture = (size) => {
     const [w, h] = size({width: viewSize.x, height: viewSize.y, maxEdge});
     const bg = backgroundFill(renderer, scene);
     const originalPixelRatio = renderer.getPixelRatio();
-    const adacpp = captureViewport();
     // Own the renderer: no loop draws, drawing buffer at export size (CSS size kept).
     setRenderSuspended(true);
-    if (!adacpp) {
-        renderer.setPixelRatio(1);
-        renderer.setSize(w, h, false);
-    }
+    renderer.setPixelRatio(1);
+    renderer.setSize(w, h, false);
     let ended = false;
     return {
         width: w,
@@ -69,7 +65,6 @@ export const beginThreeFrameCapture: BeginFrameCapture = (size) => {
             runtime.updateLight.current?.();
             ctx.fillStyle = bg;
             ctx.fillRect(0, 0, w, h);
-            if (adacpp) return adacpp.captureInto(ctx, scene, cam, w, h);
             // A browser may cap the drawing buffer below what was asked for; read back what it
             // actually holds, then render and copy in the same task (the buffer is only guaranteed
             // intact until the browser composites).
@@ -83,10 +78,8 @@ export const beginThreeFrameCapture: BeginFrameCapture = (size) => {
         end: () => {
             if (ended) return;
             ended = true;
-            if (!adacpp) {
-                renderer.setPixelRatio(originalPixelRatio);
-                renderer.setSize(viewSize.x, viewSize.y, false);
-            }
+            renderer.setPixelRatio(originalPixelRatio);
+            renderer.setSize(viewSize.x, viewSize.y, false);
             setRenderSuspended(false);
             requestRender(); // the next loop draw puts the on-screen size back
         },

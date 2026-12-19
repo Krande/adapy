@@ -1,33 +1,50 @@
 # A viewer without three.js
 
-The browser viewer draws through one of three paths, chosen in Options > Performance > Renderer or
+The browser viewer draws through one of two paths, chosen in Options > Performance > Renderer or
 with `?renderer=` in the URL:
 
-| Choice | `?renderer=` | What draws | What three.js still does |
+| Choice | `?renderer=` | What draws | What three.js does |
 |---|---|---|---|
 | three.js (WebGL) | `three` | `THREE.WebGLRenderer` | everything |
-| adacpp WebGPU | `adacpp` | adacpp's WebGPU renderer (`adacpp_render.wasm`) | scene graph, loading, controls; optionally labels, point picking and capture (see below) |
-| adacpp WebGPU, no three.js | `native` | adacpp's WebGPU renderer | nothing in the viewport's own chunk |
+| adacpp WebGPU | `webgpu` (also `native`, `adacpp-native`) | adacpp's WebGPU renderer (`adacpp_render.wasm`) | nothing in the viewport's own chunk |
 
-This page is about the third. It records why it is a separate viewport, what the first slice
-contains, and what each later slice has to settle. The code is `src/frontend/src/viewport/native`.
+This page is about the second. It records why it is a separate viewport, what the first slice
+contained, and what each later slice has to settle. The code is `src/frontend/src/viewport/native`;
+the stored value of the choice is `"adacpp-native"` (`state/perfStore.ts`).
+
+## The path that was removed
+
+There was a third choice, "adacpp WebGPU" with the stored value `"adacpp-webgpu"` and
+`?renderer=adacpp`: the three.js viewport with only its draw replaced. three.js kept the scene
+graph, loading, controls and picking, and each frame the scene was mirrored into the adacpp
+renderer (`SceneSync`). Hand-over switches moved labels, point picking and capture to adacpp one
+at a time, and a "WebGPU only" mode constructed no `WebGLRenderer` at all. It showed that the
+picture can be made without WebGL on the existing data model, but three.js was still loaded and
+still owned the scene, so it was never a step towards a viewer without three.js, and every
+feature had to be kept working on three paths. It is removed; the viewport described here is the
+WebGPU path.
+
+What a choice of it becomes:
+
+| Where the choice was | What happens |
+|---|---|
+| Stored in the browser (`"adacpp-webgpu"` in the performance settings) | Migrated to `"adacpp-native"` when the settings are read (`migratePerfState`, version 3). Its four hand-over switches are dropped from the stored settings; the three culling switches stay, read by the WebGPU viewport. |
+| A link with `?renderer=adacpp` or `?renderer=adacpp-webgpu` | Opens the WebGPU viewport, with one deprecation notice in the console. The names stay readable for at least one release; `?renderer=webgpu` is the name to use. |
+| Python: `render_backend="webgpu"` | Unchanged for the caller. It asks the viewer for the WebGPU viewport. |
+
+Where the browser has no WebGPU, or the renderer cannot start, the three.js viewport is shown
+with the reason, as before (see "Failure" below).
 
 ## Why it is a second viewport, not a switch
 
 About 160 non-test modules under `src/frontend/src` import three.js, and only about two dozen of
 them touch the `WebGLRenderer`. The rest use three.js as the **data model**: `CustomBatchedMesh`
 holds a model's merged buffers and draw ranges, stores hold `THREE.Object3D`s and `THREE.Plane`s,
-and the scene helpers add meshes, lines and sprites to one `THREE.Scene`. The adacpp WebGPU path
-keeps all of that and mirrors the scene into the renderer each frame (`viewport/adacpp/sceneSync.ts`).
+and the scene helpers add meshes, lines and sprites to one `THREE.Scene`.
 
-So there are two different questions:
-
-- **Can the picture be made without WebGL?** Yes, with the existing data model. That is the
-  `adacpp` choice with its hand-over switches: labels, point picking and capture move to adacpp one
-  at a time, and "WebGPU only" constructs no `WebGLRenderer` at all (`viewport/nullRenderer.ts`).
-  three.js is still loaded and still owns the scene.
-- **Can the viewer run without three.js?** Only with another data model. No set of switches gets
-  there, because every feature is written against `THREE.Scene`. That is what `native` explores.
+So a viewer without three.js needs another data model. No set of switches on the three.js viewport
+gets there, because every feature is written against `THREE.Scene`: replacing the draw alone (the
+removed path above) leaves three.js loaded and owning the scene.
 
 ## The first slice
 
@@ -143,7 +160,7 @@ flowchart LR
 | Part | Where | What it is |
 |---|---|---|
 | Lines and points | `viewport/api/overlayLayer.ts` | `OverlayLayer`: line segments or points in the world (or in a frame given as a matrix), one colour or a colour each, a width or a size in pixels, dashes, over the model or depth-tested, cut by the section planes or not. `addLines` / `addPoints` return a handle; `setPositions` moves what it draws. |
-| three.js | `viewport/api/threeOverlays.ts` | Wide lines (`LineSegments2`) and points in the scene, as plugin lines were always drawn; the adacpp WebGPU viewport mirrors them. |
+| three.js | `viewport/api/threeOverlays.ts` | Wide lines (`LineSegments2`) and points in the scene, as plugin lines were always drawn. |
 | adacpp renderer | `viewport/native/nativeOverlays.ts` | A geometry of the renderer per overlay, through the scene's result layers with the look of an annotation (`ResultMeshData.overlay`: unlit, never picked, over the model or just in front of the faces it lies on). A move is written as the geometry's morph, and what is drawn is made again after a load emptied the scene. |
 | Labels | `viewport/api/billboards.ts` | A plugin's labels are billboards of constant size on screen, cut by the section planes at their anchor (`clipped`), their image sampled without mipmaps (`crisp`). |
 | The result under them | `utils/scene/fea/elementSource.ts` | `activeFeaTarget()`: the FEA result on screen as `ElementGeometry` (each element's range of the index list, a vertex where it is drawn now, a version that changes when that may have, where the mesh stands), and the element-level verbs only the result can do (paint, hide, isolate). Two results register themselves: the three.js loader's mesh and the layer session. |
@@ -313,7 +330,7 @@ flowchart LR
 | Lines and points that change | `viewport/api/overlayLayer.ts` | `setGeometry(handle, positions, count, colors)` replaces what a handle draws with another number of segments or points, and `setLook` changes its visibility, opacity, colour and matrix. three.js keeps the buffer while the new data fits and draws a range of it; a larger one is a new geometry and the old one is disposed, so nothing is left on the GPU. The adacpp renderer cannot change a geometry's vertex count: the data is written as the geometry's morph, the vertices beyond it are put on the last one drawn (a segment without length, a point under its twin), and only data that no longer fits makes a larger geometry. |
 | Images in the world | `viewport/api/imageLayer.ts` | `ImageLayer`: a rectangle given as an origin and two edges, textured with RGBA bytes (sRGB, straight alpha) that are replaced in place, with an opacity, depth-tested or on top, blended or one flat square per pixel. Row 0 lies along the first edge at the origin and column 0 along the second: the rectangle says how the rows lie, and no buffer is flipped. Any size the GPU takes, on both viewports. |
 | three.js | `viewport/api/threeImages.ts` | A quad with a `DataTexture`, sRGB decoded by the GPU, without mipmaps. New pixels of the same size are written into the texture; another size is another texture. |
-| adacpp renderer | `viewport/native/nativeImages.ts` | A textured quad of the renderer per image: the pixels as a texture without a mip chain, written in place, each pixel's own alpha drawn, sampled blended or flat. The renderer has a texture's first row on the quad's upper edge, so the quad's own y axis is placed against the rectangle's second edge and no row is moved. Quads and textures go when a load empties the renderer's scene; the layer keeps each image's pixels and makes them again. The adacpp WebGPU viewport that mirrors the three.js scene draws the three.js mesh as the same kind of quad (`viewport/adacpp/sceneSync.ts`). |
+| adacpp renderer | `viewport/native/nativeImages.ts` | A textured quad of the renderer per image: the pixels as a texture without a mip chain, written in place, each pixel's own alpha drawn, sampled blended or flat. The renderer has a texture's first row on the quad's upper edge, so the quad's own y axis is placed against the rectangle's second edge and no row is moved. Quads and textures go when a load empties the renderer's scene; the layer keeps each image's pixels and makes them again. |
 | The Layers panel | `state/layerRegistry.ts`, `components/layers/LayersPanel.tsx` | What draws a named layer joins the registry with a function that applies the layer's look. The panel (`core:layers`) lists a row per layer with a switch and an opacity slider, remembers both per layer id in the browser, and is offered only while a layer is registered. |
 | The transport | `components/playback/PlaybackTransport.tsx` | Play and pause, a scrub bar, the time, the speed, loop and "live", over the bottom of either viewport while the clock has a track. |
 | The play range | `PlaybackClock.setRange` / `range` | In and out points: playing starts at the in point and stops, or loops, at the out point. A seek may still go outside them. The timeline editor sets them, and plugins through `ctx.timeline.setRange`. |
@@ -336,8 +353,8 @@ selection and is never half of a double-click there.
 
 ## Appearance on every renderer
 
-The same model is the same picture whichever of the three draws it, and what a user changes about
-its look changes on all of them. Both are one module each: the settings
+The same model is the same picture whichever of the two draws it, and what a user changes about
+its look changes on both. Both are one module each: the settings
 (`state/appearanceStore.ts`) and the colours given to objects (`viewport/api/objectColors.ts`).
 Neither imports three.js.
 
@@ -345,12 +362,10 @@ Neither imports three.js.
 flowchart LR
     OPT["Options > Appearance<br/>palette: Appearance: …"] --> STORE["appearanceStore<br/>default colour, background,<br/>brightness, ambient share, shade results,<br/>FEA edge colour and brightness"]
     STORE -->|"AmbientLight / DirectionalLight intensity,<br/>scene.background, material colour, one uniform"| T["three.js"]
-    STORE -->|"setLighting, instance flags<br/>(the scene's materials are mirrored)"| M["adacpp mirror<br/>sceneSync.ts"]
     STORE -->|"setLighting, setBackground,<br/>segment colours, instance flags"| N["NativeScene"]
     CMD["Set colour of selection…<br/>Reset colours, the tree's menu"] --> API["ViewportApi.setObjectColors(refs, colour)"]
     API -->|"colour attribute of the batched mesh"| T
     API -->|"segment colours (setSegmentStates)"| N
-    T -.->|"the same attribute"| M
 ```
 
 ### What was different, and why
@@ -358,15 +373,15 @@ flowchart LR
 Measured on the same models in headless Chromium (the page's pixels, sRGB levels of 255), before
 anything was changed:
 
-| What | three.js | adacpp mirror | three.js-free | Cause |
-|---|---|---|---|---|
-| Background | 57 | 57 | 57 | the same |
-| CAD, a face towards the camera | 223 | 223 | 223 | the same lights and material |
-| CAD, a face at 55 degrees (the default view) | 196 | 196 | 196 | |
-| CAD, a face seen at a grazing angle | 162 | 162 | 162 | |
-| FEA result, near the largest value (its colour-map colour: 255, 30, 0) | 101, 27, 0 | 101, 27, 0 | 228, 71, 0 | see below |
-| FEA result, mid range (0, 201, 255) | 0, 82, 92 | 0, 81, 92 | 0, 204, 227 | |
-| FEA result, near the smallest value (0, 3, 255) | 0, 4, 91 | 0, 4, 91 | 0, 24, 226 | |
+| What | three.js | three.js-free | Cause |
+|---|---|---|---|
+| Background | 57 | 57 | the same |
+| CAD, a face towards the camera | 223 | 223 | the same lights and material |
+| CAD, a face at 55 degrees (the default view) | 196 | 196 | |
+| CAD, a face seen at a grazing angle | 162 | 162 | |
+| FEA result, near the largest value (its colour-map colour: 255, 30, 0) | 101, 27, 0 | 228, 71, 0 | see below |
+| FEA result, mid range (0, 201, 255) | 0, 82, 92 | 0, 204, 227 | |
+| FEA result, near the smallest value (0, 3, 255) | 0, 4, 91 | 0, 24, 226 | |
 
 The colours in brackets are what three.js draws at those pixels now, from vertex colours kept as
 floats; the first was also read off the legend's bar at the same value.
@@ -395,12 +410,12 @@ the face is turned. So:
   a table, no `pow` per vertex), which is what `ResultMeshLayer.setColors` always said it took.
 - A **painted result is drawn flat**: the three.js-free viewport sets the instance's `Unlit` flag
   while the colours show; three.js keeps its material and replaces the lit colour by the colour
-  itself where vertex colours are on (`utils/scene/fea/threeResultLook.ts`, one shared uniform);
-  the mirror reads that as `Unlit`. Unpainted, the faces are lit like any model.
+  itself where vertex colours are on (`utils/scene/fea/threeResultLook.ts`, one shared uniform).
+  Unpainted, the faces are lit like any model.
 - A result's faces are a **matte surface** on three.js too (metalness 0, roughness 1), so the
   unpainted model and a shaded result are the same there.
 - **"Shade FEA results"** (on by default since version 2 of the settings) lights a painted result,
-  for a user who wants the shape as well as the colour. It is the same picture on all three, and it
+  for a user who wants the shape as well as the colour. It is the same picture on both, and it
   only darkens the legend's colour: in linear light the colour times
   `min(1, exposure * (ambient + headlight * N.L) / pi)`, one factor for all three channels
   (`utils/scene/fea/resultShading.ts`). Two things used to make it paler than the legend instead,
@@ -412,24 +427,24 @@ the face is turned. So:
   the lights down so a face square to the headlight is at most its legend colour. three.js computes
   the factor in its shader from its own lights' diffuse terms (`threeResultLook.ts`); the adacpp
   renderer lights a colour by exactly that factor without the highlight, so the instance is given
-  `specular = false` and `exposure` as its colour, in both the mirror and the three.js-free viewport.
+  `specular = false` and `exposure` as its colour.
   Measured against the flat picture on the same camera (the flat colours are the legend's), the
   shaded faces' hue is within 0.4 degrees (median 0.1) and their saturation unchanged, on both.
 
 After, at the same three pixels (the shaded rows are from another load, which the three.js-free
 viewport framed a few pixels differently):
 
-| What | three.js | adacpp mirror | three.js-free | Colour-map colour |
-|---|---|---|---|---|
-| Near the largest value | 255, 30, 0 | 255, 29, 0 | 255, 29, 0 | 255, 30, 0 |
-| Mid range | 0, 201, 255 | 0, 198, 255 | 0, 201, 255 | 0, 201, 255 |
-| Near the smallest value | 0, 3, 255 | 0, 2, 255 | 0, 2, 255 | 0, 3, 255 |
-| Shaded ("Shade FEA results"), near the largest value | 226, 36, 17 | 226, 34, 17 | 226, 40, 17 | |
-| Shaded, near the smallest value | 13, 15, 226 | 13, 13, 226 | 13, 15, 226 | |
+| What | three.js | three.js-free | Colour-map colour |
+|---|---|---|---|
+| Near the largest value | 255, 30, 0 | 255, 29, 0 | 255, 30, 0 |
+| Mid range | 0, 201, 255 | 0, 201, 255 | 0, 201, 255 |
+| Near the smallest value | 0, 3, 255 | 0, 2, 255 | 0, 3, 255 |
+| Shaded ("Shade FEA results"), near the largest value | 226, 36, 17 | 226, 40, 17 | |
+| Shaded, near the smallest value | 13, 15, 226 | 13, 15, 226 | |
 
 Over the whole painted surface the colours of two renderers are within 3 levels of each other
-(each channel's values taken in order of size, the mean distance: 0.5 between three.js and its
-mirror, 2.8 between three.js and the three.js-free viewport), flat or shaded; a shaded result is
+(each channel's values taken in order of size, the mean distance: 2.8 between three.js and the
+three.js-free viewport), flat or shaded; a shaded result is
 15 to 23 from a flat one. A CAD model is within one level, pixel for pixel. The browser tests
 (`tests/full/frontend/test_appearance.py`) assert both with room to spare, and that the lit
 levels are the ones the two lights give.
@@ -446,9 +461,9 @@ Two things are left, both the renderer's to finish:
 
 ### The settings
 
-| Setting | Default | three.js | adacpp renderer (both WebGPU paths) |
+| Setting | Default | three.js | adacpp renderer |
 |---|---|---|---|
-| Default colour: what geometry without a colour of its own is drawn in | `#e7e7e7` (0.8 linear, the grey ada writes) | the colour of each material marked as having none (`defaultBlackColor.ts`): black, or exactly ada's grey | the mirror follows the materials; `NativeScene` reads the GLB's materials once at load (`utils/glb/glbUncoloured.ts`) and draws those objects with the default colour as their segments' colour |
+| Default colour: what geometry without a colour of its own is drawn in | `#e7e7e7` (0.8 linear, the grey ada writes) | the colour of each material marked as having none (`defaultBlackColor.ts`): black, or exactly ada's grey | `NativeScene` reads the GLB's materials once at load (`utils/glb/glbUncoloured.ts`) and draws those objects with the default colour as their segments' colour |
 | Background | `#393939` | `scene.background` | `setBackground` |
 | Brightness: multiplies both lights | 0.5 (1 is the lights the viewer had before the settings) | the two lights' intensities | `setLighting(ambient, headlight)` |
 | Ambient share: how the light is split between the ambient light and the headlight | 0.529 (pi / 2 of pi / 2 + 1.4) | the two lights' intensities | `setLighting` |
@@ -480,7 +495,6 @@ read once and no ref is kept, as for `setSelection`.
 | | Stored as | Drawn by |
 |---|---|---|
 | three.js | a packed colour per draw range on the `CustomBatchedMesh` (`setUserColors`) | the mesh's one colour attribute: while any range has a colour, the material is white and every vertex carries its colour, the mesh's own or the user's. No material and no group per object. |
-| adacpp mirror | the same | the same attribute, uploaded when its version changes |
 | three.js-free | a packed colour per object on the model (`NativeScene.setObjectColors`) | each segment's colour, written with its hidden and selected state in the one pass `setSegmentStates` already was |
 
 A given colour is the object's base colour: it is lit by the object's own material, hiding,
@@ -591,8 +605,7 @@ These are open design points, ordered by how much of the viewer depends on them.
    Overlay geometry (lines, points) by handle is `overlays(name)`. An area not on it yet still goes straight to
    three.js and is absent on the three.js-free viewport.
 2. **Where per-object state lives.** `CustomBatchedMesh` owns hidden and selected ranges, and a
-   number of scene objects update themselves in `onBeforeRender`, which `SceneSync` replays every
-   frame. Without three.js there is no such hook: state has to live in stores keyed by object id,
+   number of scene objects update themselves in `onBeforeRender`. Without three.js there is no such hook: state has to live in stores keyed by object id,
    and whatever follows the camera or the animation has to be driven from the frame loop.
 3. **The model beyond geometry.** `GLTFLoader` also gives the main viewer the node hierarchy, the
    `ADA_EXT_data` extension (design / simulation objects, FEA metadata) and animations (node

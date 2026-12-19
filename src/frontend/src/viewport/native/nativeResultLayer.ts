@@ -1,7 +1,6 @@
 // The result layer (viewport/api/resultLayer.ts) over the adacpp WebGPU renderer: one geometry with
 // per-vertex colours and a morph (the displacement), one instance whose morph influence is the
-// deformation scale. The same renderer calls the three.js scene mirror makes for a result mesh
-// (viewport/adacpp/sceneSync.ts), without a three.js object behind them. No three.js in this module.
+// deformation scale, without a three.js object behind them. No three.js in this module.
 import type {ResultMeshData, ResultMeshLayer, ResultOverlayLook} from "@/viewport/api/resultLayer";
 import {useAppearanceStore} from "@/state/appearanceStore";
 import {resultExposure} from "@/utils/scene/fea/resultShading";

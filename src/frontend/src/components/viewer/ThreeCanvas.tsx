@@ -24,7 +24,7 @@ import {replace_model} from "@/utils/scene/handlers/update_scene_from_message";
 import {tickFeaAnimation} from "@/utils/scene/fea/feaAnimationDriver";
 import {applyThreeFeaDeformationGate} from "@/utils/scene/fea/threeDeformationGate";
 import {applyFeaUnpaintedColor} from "@/utils/scene/fea/threeUnpaintedColor";
-import {consumeDirty, isRenderSuspended, requestRender, usePerfStore, adacppHandover} from "@/state/perfStore";
+import {consumeDirty, isRenderSuspended, requestRender, usePerfStore} from "@/state/perfStore";
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
 import {renderProfiler} from "@/utils/scene/renderProfiler";
 import {bindSpaceMouseToOptions, tickSpaceMouse} from "@/utils/spacemouse/spaceMouseDevice";
@@ -34,11 +34,7 @@ import {runBeforeDraw} from "@/viewport/api/beforeDraw";
 import {setActiveViewport} from "@/viewport/api/viewportApi";
 import {playbackClock} from "@/state/playbackClock";
 import {bindModelAnimationTrack} from "@/state/modelAnimationTrack";
-import {setCaptureViewport} from "@/viewport/capture";
-import {createNullRenderer, isNullRenderer} from "@/viewport/nullRenderer";
-import {AdacppViewport, useAdacppRenderStatus} from "@/viewport/adacpp/adacppViewport";
 import {ensureViewportInput} from "@/viewport/input";
-import {setPickingViewport} from "@/viewport/picking";
 import {controlsTarget, installOrthographicView} from "@/utils/scene/orthographicProjection";
 import {useGroundGridStore} from "@/state/groundGridStore";
 
@@ -58,10 +54,6 @@ const ThreeCanvas: React.FC = () => {
     const containerRef = useRef<HTMLDivElement>(null);
     const {modelUrl, zIsUp, defaultOrbitController} = useModelState();
     const {showPerf} = useOptionsStore();
-    const renderBackend = usePerfStore((s) => s.renderBackend);
-    // The experimental adacpp WebGPU renderer, when selected and running. three.js keeps everything
-    // but the main draw (see viewport/adacpp/adacppViewport.ts); null = three.js draws.
-    const adacppRef = useRef<AdacppViewport | null>(null);
     const statsRef = useRef<{
         statsArray: any[];
         callsPanel: any;
@@ -125,14 +117,8 @@ const ThreeCanvas: React.FC = () => {
             // `stencil: true` is required for the section-plane caps (three r163+
             // defaults stencil OFF; without the buffer the NotEqual(0) cap test
             // always passes and the cut cross-section renders as a full plane).
-            // WebGPU-only mode: no WebGL context at all, unless WebGPU already failed this session
-            // (the backend effect below then remounts the viewport to get a real renderer here).
-            const webgpuOnly = initialPerf.renderBackend === "adacpp-webgpu" && adacppHandover(initialPerf).noWebGL &&
-                !useAdacppRenderStatus.getState().webglFallback;
             const pixelRatio = Math.min(window.devicePixelRatio, initialPerf.pixelRatioCap);
-            const renderer = webgpuOnly
-                ? createNullRenderer(containerRef.current.clientWidth, containerRef.current.clientHeight, pixelRatio)
-                : new THREE.WebGLRenderer({antialias: initialPerf.antialias, stencil: true});
+            const renderer = new THREE.WebGLRenderer({antialias: initialPerf.antialias, stencil: true});
             renderer.setSize(
                 containerRef.current.clientWidth,
                 containerRef.current.clientHeight,
@@ -141,7 +127,7 @@ const ThreeCanvas: React.FC = () => {
             renderer.shadowMap.enabled = !initialPerf.disableShadowMap;
             containerRef.current.appendChild(renderer.domElement);
             // Input goes to the renderer-independent input surface (viewport/input.ts), never to a
-            // renderer's canvas: the same controls then work over three.js and the adacpp WebGPU renderer.
+            // renderer's canvas: the same controls then work on this viewport and the three.js-free one.
             renderer.domElement.style.pointerEvents = "none";
             rendererRef.current = renderer;
         }
@@ -284,7 +270,7 @@ const ThreeCanvas: React.FC = () => {
             // The playback clock: every timed track shows this frame's moment. One comparison
             // while nothing plays. What a track changes asks for the frame itself.
             playbackClock.tick(performance.now());
-            // After the tick, before either renderer draws: a plugin holding the model undeformed wins.
+            // After the tick, before the draw: a plugin holding the model undeformed wins.
             applyThreeFeaDeformationGate();
             applyFeaUnpaintedColor();
             // What is pinned to the model (a label on an element, an outline) moves to where it is now.
@@ -303,7 +289,7 @@ const ThreeCanvas: React.FC = () => {
             }
             updateCameraLight?.(); // ← Keep the light tracking the camera
             gizmo?.update(); // <-- keep the gizmo synced with the camera
-            orthoView.beforeDraw(); // an orthographic view follows the camera's distance, on both renderers
+            orthoView.beforeDraw(); // an orthographic view follows the camera's distance
 
             // On-demand render: skip the expensive renderer.render when
             // nothing visible has changed and no animation is in flight.
@@ -314,25 +300,7 @@ const ThreeCanvas: React.FC = () => {
             const dirty = consumeDirty();
             const shouldRender =
                 !isRenderSuspended() && (!perfNow.onDemandRender || dirty || animActive || feaPlaying);
-            let adacpp = adacppRef.current;
-            if (adacpp && !adacpp.alive) {
-                // Device lost / render failure: hand the viewport back to three.js.
-                adacppRef.current = adacpp = null;
-                setPickingViewport(null);
-                setCaptureViewport(null);
-                renderer.domElement.style.opacity = "";
-                fallBackToWebGL(useAdacppRenderStatus.getState().error ?? "the WebGPU renderer stopped");
-            }
-            if (shouldRender && adacpp) {
-                adacpp.render(scene, camera, renderer.getPixelRatio(), {
-                    frustum: perfNow.adacppFrustumCull,
-                    cone: perfNow.adacppConeCull,
-                    occlusion: perfNow.adacppOcclusionCull,
-                });
-                const st = adacpp.lastStats;
-                if (st && callsPanel) callsPanel.update(st.drawCalls, 200);
-                if (st && trisPanel) trisPanel.update(st.trianglesDrawn, 500_000);
-            } else if (shouldRender) {
+            if (shouldRender) {
                 // Admin-only render profiler — brackets the draw so it can
                 // capture CPU submission time + a GPU timer query. No-op
                 // (one store read) unless collectRenderMetrics + admin.
@@ -408,53 +376,6 @@ const ThreeCanvas: React.FC = () => {
             }
         };
     }, [defaultOrbitController, zIsUp]);
-
-    // WebGPU-only mode has no WebGL renderer to hand the viewport back to: drop the stand-in and say why,
-    // which remounts the viewport (CanvasWrapper keys on it) with a real one. Never a blank viewport.
-    const fallBackToWebGL = (reason: string) => {
-        if (!isNullRenderer(rendererRef.current)) return;
-        rendererRef.current?.domElement.remove();
-        rendererRef.current = null;
-        useAdacppRenderStatus.setState({webglFallback: reason});
-    };
-
-    // ——— Renderer backend: start / stop the adacpp WebGPU viewport ———
-    // Declared after the setup effect so the WebGLRenderer exists. Switching is live: the WebGL
-    // canvas is made transparent (not removed — it keeps receiving the controls' pointer and touch
-    // input, and GPU picking and screenshots still render through it) and the WebGPU canvas, which
-    // ignores input, shows through it underneath the gizmo and stats.
-    useEffect(() => {
-        const container = containerRef.current;
-        if (renderBackend !== "adacpp-webgpu" || !container) return;
-        let cancelled = false;
-        AdacppViewport.create(container)
-            .then((vp) => {
-                if (cancelled) {
-                    vp.dispose();
-                    return;
-                }
-                adacppRef.current = vp;
-                setPickingViewport(vp);
-                setCaptureViewport(vp);
-                // Transparent, not hidden: the camera controls and pointer handlers listen on this
-                // canvas, and a visibility:hidden element gets no pointer/touch events at all.
-                if (rendererRef.current) rendererRef.current.domElement.style.opacity = "0";
-                requestRender();
-            })
-            .catch((err) => {
-                console.warn("[adacpp-webgpu] unavailable, staying on three.js:", err);
-                if (!cancelled) fallBackToWebGL(err instanceof Error ? err.message : String(err));
-            });
-        return () => {
-            cancelled = true;
-            setPickingViewport(null);
-            setCaptureViewport(null);
-            adacppRef.current?.dispose();
-            adacppRef.current = null;
-            if (rendererRef.current) rendererRef.current.domElement.style.opacity = "";
-            requestRender();
-        };
-    }, [renderBackend]);
 
     // ——— Live-subscribe perf flags that don't need a renderer rebuild ———
     // Shadow map + pixel ratio cap can be flipped on the existing

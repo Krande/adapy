@@ -1,8 +1,7 @@
 // Capturing a run of frames from the viewport on screen, for an animation export
 // (utils/scene/fea/animationExport): the viewport draws each frame at the export's size, filmed from a
 // camera pose when one is given, and copies the picture into the export's canvas. Both viewports
-// implement it: the three.js one renders its scene with a copy of its camera (and through the adacpp
-// WebGPU mirror when captures are handed over to it), the three.js-free one holds its WebGPU drawing
+// implement it: the three.js one renders its scene with a copy of its camera, the three.js-free one holds its WebGPU drawing
 // buffer at the export's size and draws each frame after its own loop has brought the moment up to
 // date. No three.js in this module.
 

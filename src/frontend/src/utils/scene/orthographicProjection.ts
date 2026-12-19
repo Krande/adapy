@@ -13,13 +13,11 @@
 //
 // What a projection alone does not carry, done here:
 //  - the projection follows the distance every frame (a dolly does not ask for it). The frame
-//    loop asks for it before either renderer draws (`beforeDraw`), not from inside a
-//    WebGLRenderer call: the adacpp WebGPU renderer draws without one;
+//    loop asks for it before the draw (`beforeDraw`), not from inside a WebGLRenderer call;
 //  - a ray from the pointer is parallel to the view, not from the eye (Raycaster);
 //  - a sprite drawn at a constant screen size (`sizeAttenuation: false`: labels, snap markers,
 //    the cell builder's readouts) is sized from its depth by the shader in perspective only, so
-//    it is given that size here instead. adacpp's sprite shader does the same as three.js, so
-//    SceneSync gives the sprites it hands over that size too (viewport/adacpp/sceneSync.ts).
+//    it is given that size here instead.
 
 import * as THREE from "three";
 import {followProjection} from "@/state/projectionStore";

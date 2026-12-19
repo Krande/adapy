@@ -7,7 +7,6 @@ import { FEA_STEP_CACHE } from "../../services/fea/stepCache";
 import type { FrameDisplacementBackend } from "../../utils/scene/fea/playbackFrames";
 import { FrameRecorder, frameBackendFor } from "../../utils/scene/fea/playbackFrames";
 import { patchVertexShader, ThreeFrameBackend } from "../../utils/scene/fea/playbackFrames/threeBackend";
-import { WebGpuFrameBackend } from "../../utils/scene/fea/playbackFrames/webgpuBackend";
 import { sourceDisplacementOf } from "../../utils/scene/fea/streaming/frameRecording";
 
 class FakeBackend implements FrameDisplacementBackend {
@@ -85,24 +84,10 @@ test("a mesh that changed under the recording is not shown from it", () => {
   rec.dispose();
 });
 
-test("each renderer gets its own adapter", () => {
+test("the three.js viewport's adapter is the only one, whichever backend is asked for", () => {
   assert.ok(frameBackendFor("three").backend instanceof ThreeFrameBackend);
-  assert.ok(frameBackendFor("adacpp-webgpu").backend instanceof WebGpuFrameBackend);
+  assert.ok(frameBackendFor("adacpp-native").backend instanceof ThreeFrameBackend);
   assert.equal(frameBackendFor("three").maxFrames, 256);
-});
-
-test("the WebGPU adapter writes the frame into the morph in place for the scene mirror", () => {
-  const mesh = triangleMesh();
-  mesh.geometry.morphAttributes.position = [new THREE.BufferAttribute(new Float32Array(9), 3)];
-  const morph = mesh.geometry.morphAttributes.position[0] as THREE.BufferAttribute;
-  const version = morph.version;
-  const be = new WebGpuFrameBackend();
-  be.allocate(3, 2);
-  be.store(1, new Float32Array([1, 2, 3, 4, 5, 6, 7, 8, 9]));
-  be.present(1, mesh, []);
-  assert.equal(mesh.geometry.morphAttributes.position[0], morph, "same attribute: the mirror tracks identity");
-  assert.ok(morph.version > version, "and version");
-  assert.deepEqual(Array.from(morph.array), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
 });
 
 test("the shader patch reads the frame after three's own morph, and only where there is one", () => {

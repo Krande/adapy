@@ -22,8 +22,10 @@ ZIP_VIEWER = THIS_DIR / "resources" / "index.zip"
 HASH_FILE = ZIP_VIEWER.with_suffix(".hash")
 
 RenderBackend = Literal["three", "webgpu"]
-#: ``render_backend`` -> the viewer's ``?renderer=`` value.
-RENDER_BACKENDS: dict[str, str] = {"three": "three", "webgpu": "adacpp"}
+#: ``render_backend`` -> the viewer's ``?renderer=`` value. ``"webgpu"`` is the viewer's adacpp
+#: WebGPU viewport, under the name every viewer bundle that has it reads (``native``; newer ones
+#: also read ``webgpu``).
+RENDER_BACKENDS: dict[str, str] = {"three": "three", "webgpu": "native"}
 
 
 def _strip_absolute_asset_tags(html_content: str) -> str:

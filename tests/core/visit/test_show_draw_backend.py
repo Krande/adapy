@@ -36,7 +36,7 @@ def test_webgpu_opens_a_redirect_to_the_viewer_with_the_adacpp_renderer(renderer
     renderer.show(render_backend="webgpu")
     launcher = renderer.local_html_path.with_name("index.webgpu.html")
     assert renderer.opened == [launcher.resolve().as_uri()]
-    assert 'url=index.html?renderer=adacpp"' in launcher.read_text()
+    assert 'url=index.html?renderer=native"' in launcher.read_text()
 
 
 def test_an_unknown_backend_is_an_error(renderer):

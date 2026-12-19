@@ -3,7 +3,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 
-import {startRendererModule} from "@/viewport/adacpp/adacppViewport";
+import {startRendererModule} from "@/viewport/adacpp/rendererModule";
 import type {AdacppModule} from "@/viewport/adacpp/types";
 
 const never = () => new Promise<AdacppModule>(() => {});

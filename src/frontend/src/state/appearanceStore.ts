@@ -3,9 +3,8 @@ import {createJSONStorage, persist} from "zustand/middleware";
 
 import {linearChannel} from "@/utils/scene/sceneColor";
 
-// How the model looks, whichever renderer draws it: three.js, the adacpp WebGPU renderer that mirrors
-// the three.js scene, or the three.js-free viewport. One store, read by all three, so a setting
-// means the same picture on each. Persisted like the performance options.
+// How the model looks, whichever viewport draws it: the three.js one or the three.js-free one
+// (adacpp WebGPU). One store, read by both, so a setting means the same picture on each. Persisted like the performance options.
 //
 // The lights at brightness 1 are the look the viewer had before the settings existed: an ambient
 // light of irradiance PI / 2 and a headlight of intensity 1.4. The default brightness is half that,

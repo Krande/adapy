@@ -62,7 +62,7 @@ function escapeScriptClosers(content) {
 // the browser then parses as real script tags and 404s on.
 const inlinedStyle = `<style>\n${escapeScriptClosers(cssContent)}\n</style>`;
 const inlinedScript = `<script type="module" crossorigin>\n${escapeScriptClosers(jsContent)}\n</script>`;
-// The WebGPU renderer (adacppViewport.ts) imports /wasm/adacpp_render.js, which a page opened from
+// The WebGPU renderer (viewport/adacpp/rendererModule.ts) imports /wasm/adacpp_render.js, which a page opened from
 // file:// cannot reach: inline it as base64 ahead of the app. Absent from public/wasm (no
 // `pixi run wasm-adacpp`), the bundle is built without it and the renderer falls back to three.js.
 const renderJs = path.join(distPath, 'wasm', 'adacpp_render.js');

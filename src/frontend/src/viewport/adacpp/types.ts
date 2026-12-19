@@ -26,8 +26,6 @@ export interface AdacppStats {
     lineChunksDrawn?: number;
     lineChunksFar?: number;
     lineVerticesDrawn?: number;
-    /** Time spent mirroring the three.js scene into the renderer this frame (JS side). */
-    syncMs?: number;
 }
 
 /** loadGlb's options (adacpp glb_scene.h GlbOptions); all optional. Colours are linear RGBA. */

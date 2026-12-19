@@ -1,7 +1,7 @@
 // A wasm heap past 2 GiB hands back `_malloc` pointers at or above 2^31. Read as a signed int (a pointer
 // a binding returns as one, or `p >> 2`), such a pointer is negative, and a typed-array write at it
-// throws "offset is out of bounds". Every heap index the three.js-free viewport and the adacpp scene
-// sync compute from a pointer is taken unsigned: `p >>> 0` for bytes, `p >>> 2` for 32-bit words.
+// throws "offset is out of bounds". Every heap index the three.js-free viewport computes from a
+// pointer is taken unsigned: `p >>> 0` for bytes, `p >>> 2` for 32-bit words.
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {dirname, join} from "node:path";
@@ -10,7 +10,7 @@ import {fileURLToPath} from "node:url";
 
 const src = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (rel: string) => readFileSync(join(src, rel), "utf8").replace(/\r\n/g, "\n");
-const FILES = ["viewport/native/nativeScene.ts", "viewport/adacpp/sceneSync.ts", "viewport/native/nativeResultLayer.ts"];
+const FILES = ["viewport/native/nativeScene.ts", "viewport/native/nativeResultLayer.ts"];
 
 test("a pointer past 2 GiB, read signed, is a negative index; unsigned it is the right one", () => {
     const signed = (2 ** 31 + 1024) | 0; // what a signed i32 makes of it

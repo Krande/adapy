@@ -17,8 +17,6 @@ import {
   setFeaResultPointMarkersVisible,
   syncFeaOverlayVisibility,
 } from "../../utils/scene/fea/streaming/visibility";
-import { SceneSync } from "../../viewport/adacpp/sceneSync";
-import { Topology, type AdacppModule, type WebRendererApi } from "../../viewport/adacpp/types";
 
 // The result-point markers of a result-point field can be switched off. The switch
 // is a flag on the markers, kept across the repaints that rebuild them.
@@ -99,59 +97,5 @@ test("result colours off hides the markers; back on restores the user's choice",
   setFeaResultColorsVisible(true);
   assert.equal(resultPointMarkers(mesh)?.visible, false);
   setFeaResultPointMarkersVisible(true);
-  feaSession.active = null;
-});
-
-test("the WebGPU mirror drops hidden markers and brings them back when shown", () => {
-  const heap = new ArrayBuffer(1 << 16);
-  let top = 16;
-  const module = {
-    HEAPU8: new Uint8Array(heap),
-    HEAPU32: new Uint32Array(heap),
-    HEAPF32: new Float32Array(heap),
-    _malloc: (n: number) => {
-      const p = top;
-      top += (n + 15) & ~15;
-      return p;
-    },
-    _free: () => {},
-  } as unknown as AdacppModule;
-  const live = new Map<number, number>();
-  let next = 0;
-  const renderer = {
-    addGeometry: (topology: number) => {
-      const id = next++;
-      live.set(id, topology);
-      return id;
-    },
-    addInstance: () => 0,
-    setInstance: () => {},
-    setSegmentStates: () => {},
-    removeGeometry: (g: number) => live.delete(g),
-    removeInstance: () => {},
-    updateColors: () => {},
-    updateMorph: () => {},
-    setClipPlanes: () => {},
-    setCamera: () => {},
-    setBackground: () => {},
-    setLighting: () => {},
-  } as unknown as WebRendererApi;
-  const points = () => [...live.values()].filter((t) => t === Topology.Points).length;
-
-  const { mesh } = setup();
-  install(mesh);
-  const scene = new THREE.Scene();
-  scene.add(mesh);
-  const camera = new THREE.PerspectiveCamera();
-  camera.layers.enableAll();
-  const sync = new SceneSync(module, renderer);
-  sync.sync(scene, camera);
-  assert.equal(points(), 1);
-  setFeaResultPointMarkersVisible(false);
-  sync.sync(scene, camera);
-  assert.equal(points(), 0);
-  setFeaResultPointMarkersVisible(true);
-  sync.sync(scene, camera);
-  assert.equal(points(), 1);
   feaSession.active = null;
 });
