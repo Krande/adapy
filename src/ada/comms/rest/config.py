@@ -154,8 +154,10 @@ class WorkerGrantsConfig:
     min_ada_py: str = ""
     #: Opaque per-capability settings served to workers as they are
     #: (``ADA_VIEWER_WORKER_BOOTSTRAP_EXTRA``, a JSON object). Never interpreted here. PUBLIC: the
-    #: bootstrap route serves it to anyone, signed in or not, so keep no secret in it (a key named
-    #: ``token`` / ``password`` / ``secret`` / ``key`` is dropped from what is served, with a warning).
+    #: bootstrap route serves it to anyone, signed in or not, so keep no secret in it (a key whose
+    #: name looks like one, e.g. ``token`` / ``password`` / ``secret`` / ``credential`` / ``key``, is dropped from what is
+    #: served at any depth, with a warning; see ``routes/worker_bootstrap.looks_secret``). The ``worker_bootstrap_extra``
+    #: app setting is served the same way.
     bootstrap_extra: dict = field(default_factory=dict)
     #: Extra read prefixes per simulation provider id, set by the deployment
     #: (``ADA_VIEWER_WORKER_GRANT_READ_PREFIXES``, ``{"<provider id>": ["assets/x/"]}``), on top of

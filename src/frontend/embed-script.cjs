@@ -9,7 +9,6 @@
 
 const fs = require('fs');
 const path = require('path');
-const archiver = require('archiver');
 
 const distPath = 'dist';
 const assetsPath = path.join(distPath, 'assets');
@@ -84,13 +83,16 @@ htmlContent = htmlContent.replace(SCRIPT_TAG_REGEX, () => inlinedRenderer + inli
 fs.writeFileSync(htmlFilePath, htmlContent);
 console.log(`JavaScript (${jsFileName}) and CSS (${cssFileName}) embedded successfully.`);
 
-const output = fs.createWriteStream(path.join(outputDir, 'index.zip'));
-const archive = archiver('zip', {zlib: {level: 9}});
+// archiver 8 is ESM-only; a dynamic import() works from this CommonJS script on any Node >= 18.
+import('archiver').then(({ZipArchive}) => {
+    const output = fs.createWriteStream(path.join(outputDir, 'index.zip'));
+    const archive = new ZipArchive({zlib: {level: 9}});
 
-output.on('close', () => {
-    console.log(`index.zip was created: ${archive.pointer()} total bytes`);
-});
-archive.on('error', (err) => { throw err; });
-archive.pipe(output);
-archive.append(htmlContent, {name: 'index.html'});
-archive.finalize();
+    output.on('close', () => {
+        console.log(`index.zip was created: ${archive.pointer()} total bytes`);
+    });
+    archive.on('error', (err) => { throw err; });
+    archive.pipe(output);
+    archive.append(htmlContent, {name: 'index.html'});
+    archive.finalize();
+}).catch((err) => { console.error(err); process.exit(1); });
