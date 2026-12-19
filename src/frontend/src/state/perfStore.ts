@@ -1,5 +1,6 @@
 import {create} from "zustand";
 import {persist} from "zustand/middleware";
+import type {LoadingScreenMode} from "./bulkLoadStore";
 
 // Perf toggles for A/B-testing the Phase A render-cost changes
 // (material choice, backface culling, MSAA, DPR, on-demand render,
@@ -39,6 +40,36 @@ export interface PerfState {
     // and no WebGLRenderer constructed for the main viewport at all (read at construction: reload
     // required, like `antialias`). Implies the three above. If WebGPU fails, WebGL is started then.
     adacppNoWebGL: boolean;
+    // The three.js-free viewport draws each model's feature edges (boundaries and folds over 30 degrees)
+    // as a line overlay. The renderer draws every edge segment every frame, hidden or not, so on a scene
+    // of tens of millions of triangles the edges cost more than the faces. Read when a model is loaded.
+    nativeFeatureEdges: boolean;
+    // How the renderer draws those edges, for A/B-ing their cost and their flicker (both apply live):
+    // edge chunks smaller on screen than `nativeEdgeLodPx` are plain lines instead of the depth-exact
+    // strips that keep edges from showing through thin plates (0: strips everywhere; EDGE_LOD_PLAIN:
+    // plain lines everywhere, the cost before the strips); edges whose faces are both narrower than
+    // `nativeEdgeMinFacePx` are left out (0: none are).
+    nativeEdgeLodPx: number;
+    nativeEdgeMinFacePx: number;
+    /** The loaded models' feature edges drawn (live; `nativeFeatureEdges` decides whether a model loads them). */
+    nativeEdgesShown: boolean;
+    /** The native view antialiased (4 samples a pixel) while the camera moves too. Off, the default, frames
+     *  drawn while it moves take 1 sample -- about a fifth more of them where the GPU is the limit -- and the
+     *  view is drawn again antialiased once it rests. */
+    nativeMsaaWhileMoving: boolean;
+    /** GPU pass timing in the native viewport's stats (timestamp queries, where the device has them): 0 off (the default),
+     *  1 each pass, 2 also the last pass split into triangles and the rest (a diagnosis: it adds a pass). */
+    nativeGpuTiming: number;
+    /** A loading screen over the view during a bulk load, which stops drawing until it ends: for loads of
+     *  LOADING_SCREEN_MIN_MODELS or more ("large"), every bulk load, or none. */
+    loadingScreen: LoadingScreenMode;
+    /** Frames the WebGPU viewport lets queue on the GPU (1-3): 1 the least lag, 2 the GPU kept busy -- more fps
+     *  when a frame costs more than one vsync, for at most a frame more lag. */
+    nativeFramesInFlight: number;
+    /** How the next frame starts once the GPU has room: `eager` (the default) the moment the GPU's done-signal
+     *  arrives, `raf` at the next animation frame. As many frames either way where the GPU is the limit; the
+     *  slowest ones come sooner with `eager`, which never draws two frames within one display interval. */
+    nativePacing: "raf" | "eager";
 
     // FEA material gating ----------------------------------------------------
     materialMode: MaterialMode;
@@ -102,6 +133,13 @@ export interface PerfState {
     setAdacppPointPick: (v: boolean) => void;
     setAdacppCapture: (v: boolean) => void;
     setAdacppNoWebGL: (v: boolean) => void;
+    setNativeFeatureEdges: (v: boolean) => void;
+    setNativeEdgeLodPx: (v: number) => void;
+    setNativeEdgeMinFacePx: (v: number) => void;
+    setNativeEdgesShown: (v: boolean) => void;
+    setNativeGpuTiming: (v: number) => void;
+    setLoadingScreen: (v: LoadingScreenMode) => void;
+    setNativeFramesInFlight: (v: number) => void;
     setMaterialMode: (v: MaterialMode) => void;
     setSolidsBackfaceCull: (v: boolean) => void;
     setSolidsSmoothShading: (v: boolean) => void;
@@ -121,6 +159,15 @@ export interface PerfState {
 
 /** Edge-fade full-strength spacing, CSS px. */
 export const EDGE_FADE_FULL_PX_DEFAULT = 5;
+/** The renderer's own default for the feature-edge LOD (adacpp renderer.h). */
+export const EDGE_LOD_PX_DEFAULT = 48;
+/** Feature edges fade out as their faces shrink on screen: gone under this many pixels, whole from three times it
+ *  (adacpp's edge_fade). Above the renderer's own 1.5: the edges of small parts far away cost most of a frame. */
+export const EDGE_MIN_FACE_PX_DEFAULT = 3;
+/** An edge LOD radius no chunk reaches: plain lines everywhere. */
+export const EDGE_LOD_PLAIN = 1e6;
+/** A fade width no face reaches on screen: every feature edge is left out, by the chunk on the GPU. */
+export const EDGE_HIDDEN_FACE_PX = 1e9;
 
 /** Stored perf settings from an older version, brought up to date. */
 export function migratePerfState(persisted: unknown, version: number): Record<string, unknown> {
@@ -128,6 +175,8 @@ export function migratePerfState(persisted: unknown, version: number): Record<st
     // v1: the edge-fade default went 8 -> 5 px. A stored 8 is the old default,
     // not a choice, so it moves with it.
     if (version < 1 && state.edgeFadeFullPx === 8) state.edgeFadeFullPx = EDGE_FADE_FULL_PX_DEFAULT;
+    // v2: feature edges fade instead of dropping, from 3 px faces up; a stored 1.5 is the old default.
+    if (version < 2 && state.nativeEdgeMinFacePx === 1.5) state.nativeEdgeMinFacePx = EDGE_MIN_FACE_PX_DEFAULT;
     return state;
 }
 
@@ -142,6 +191,15 @@ export const usePerfStore = create<PerfState>()(
             adacppPointPick: false,
             adacppCapture: false,
             adacppNoWebGL: false,
+            nativeFeatureEdges: true,
+            nativeEdgeLodPx: EDGE_LOD_PX_DEFAULT,
+            nativeEdgeMinFacePx: EDGE_MIN_FACE_PX_DEFAULT,
+            nativeEdgesShown: true,
+            nativeMsaaWhileMoving: false,
+            nativeGpuTiming: 0,
+            loadingScreen: "large",
+            nativeFramesInFlight: 2,
+            nativePacing: "eager",
 
             materialMode: "standard",
             solidsBackfaceCull: false,
@@ -171,6 +229,13 @@ export const usePerfStore = create<PerfState>()(
             setAdacppPointPick: (v) => set({adacppPointPick: v}),
             setAdacppCapture: (v) => set({adacppCapture: v}),
             setAdacppNoWebGL: (v) => set({adacppNoWebGL: v}),
+            setNativeFeatureEdges: (v) => set({nativeFeatureEdges: v}),
+            setNativeEdgeLodPx: (v) => set({nativeEdgeLodPx: Number.isFinite(v) && v >= 0 ? v : EDGE_LOD_PX_DEFAULT}),
+            setNativeEdgeMinFacePx: (v) => set({nativeEdgeMinFacePx: Number.isFinite(v) && v >= 0 ? Math.min(v, 50) : EDGE_MIN_FACE_PX_DEFAULT}),
+            setNativeEdgesShown: (v) => set({nativeEdgesShown: v}),
+            setNativeGpuTiming: (v) => set({nativeGpuTiming: Number.isFinite(v) ? Math.min(2, Math.max(0, Math.round(v))) : 0}),
+            setLoadingScreen: (v) => set({loadingScreen: v}),
+            setNativeFramesInFlight: (v) => set({nativeFramesInFlight: Number.isFinite(v) ? Math.min(3, Math.max(1, Math.round(v))) : 2}),
             setMaterialMode: (v) => set({materialMode: v}),
             setSolidsBackfaceCull: (v) => set({solidsBackfaceCull: v}),
             setSolidsSmoothShading: (v) => set({solidsSmoothShading: v}),
@@ -189,7 +254,7 @@ export const usePerfStore = create<PerfState>()(
         }),
         {
             name: "ada-perf",
-            version: 1,
+            version: 2,
             migrate: (persisted, version) => migratePerfState(persisted, version) as unknown as PerfState,
         },
     ),

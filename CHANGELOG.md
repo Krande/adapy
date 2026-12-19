@@ -1,6 +1,24 @@
 # CHANGELOG
 
 
+## v0.210.3 (2026-12-19)
+
+### Bug Fixes
+
+- **viewer**: Bulk loads as a pipeline, models prepared in workers for the WebGPU viewport, cheaper
+  cached build claims ([#697](https://github.com/Krande/adapy/pull/697),
+  [`a960a40`](https://github.com/Krande/adapy/commit/a960a40ad7fe03bd5a37a9f5d12d65043186bbba))
+
+### Chores
+
+- Remove the websocket runtime ([#696](https://github.com/Krande/adapy/pull/696),
+  [`de4adfa`](https://github.com/Krande/adapy/commit/de4adfac111b24ba927917f46080d86ea988caf6))
+
+- **tests**: Remove redundant Python tests and fold copies into parametrized tests
+  ([#701](https://github.com/Krande/adapy/pull/701),
+  [`4b93e61`](https://github.com/Krande/adapy/commit/4b93e614ab2f4a1b9ef298b25890390bed6c9a70))
+
+
 ## v0.210.2 (2026-12-18)
 
 ### Bug Fixes
