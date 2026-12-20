@@ -419,13 +419,13 @@ def test_the_log_shows_own_items_with_their_status(tmp_path, fdb):
         },
     ]
     forge = fdb["forge"]
-    forge.by_label[f"audit-fp:{fp}"] = [
+    forge.by_label["audit"] = [
         IssueRef(
             number=3,
             title="t",
-            body="",
+            body=f"**Fingerprint:** `{fp}`",
             html_url="https://forge.example.com/o/r/issues/3",
-            labels=["audit", f"audit-fp:{fp}", "triage:fix", "status:in-progress"],
+            labels=["audit", "triage:fix", "status:in-progress"],
             state="open",
         )
     ]

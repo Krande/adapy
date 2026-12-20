@@ -14,7 +14,7 @@ import json
 import httpx
 import pytest
 
-from ada.comms.rest import audit_issue
+from ada.comms.rest import audit_issue, issue_client
 from ada.comms.rest.audit_issue import LocalIssueClaims, sync_run_issues
 from ada.comms.rest.issue_client import ForgejoClient, IssueClientError, build_client
 
@@ -303,16 +303,15 @@ def test_bot_opens_then_counts_a_recurrence_on_forgejo():
     assert summary["errors"] == [] and summary["opened"] == 1
     issue = fake.issues[-1]
     names = [lab["name"] for lab in issue["labels"]]
-    assert names[0] == "audit" and names[1].startswith("audit-fp:") and names[2] == "target:glb"
-    fp_lab = names[1]
+    assert names == ["audit", "target:glb"]
 
-    # A fresh client (a later poll) finds the issue by label and counts the recurrence.
+    # A fresh client (a later poll) finds the issue by its body and counts the recurrence.
     audit_issue._LOCAL_CLAIMS = LocalIssueClaims()
     summary = asyncio.run(
         sync_run_issues(_client(fake), run={"id": "r2", "started_at": None}, failed_jobs=[_job("b.step", "glb")])
     )
     assert summary["errors"] == [] and summary["opened"] == 0 and summary["commented"] == 1
-    assert len([d for d in fake.issues if fp_lab in {lab["name"] for lab in d["labels"]}]) == 1
+    assert len([d for d in fake.issues if "audit" in {lab["name"] for lab in d["labels"]}]) == 1
 
 
 def test_bot_reopens_a_closed_issue_on_forgejo():
@@ -325,3 +324,40 @@ def test_bot_reopens_a_closed_issue_on_forgejo():
         sync_run_issues(_client(fake), run={"id": "r2", "started_at": None}, failed_jobs=[_job("a.step", "glb")])
     )
     assert summary["reopened"] == 1 and fake.issues[-1]["state"] == "open"
+
+
+def test_listing_by_label_fails_rather_than_coming_back_cut(monkeypatch):
+    fake = FakeForgejo()
+    for n in range(3):
+        fake.add_issue(f"i{n}", labels=["audit"])
+    monkeypatch.setattr(issue_client, "_FORGEJO_MAX_PAGES", 1)
+    monkeypatch.setattr(issue_client, "_FORGEJO_PAGE_LIMIT", 2)
+    with pytest.raises(issue_client.IssueClientError, match="more than 1 pages"):
+        asyncio.run(_client(fake).list_issues_by_label("audit", state="all"))
+
+
+def _github(total: int, seen: list):
+    def handle(request):
+        seen.append(dict(request.url.params))
+        page, size = int(request.url.params["page"]), int(request.url.params["per_page"])
+        rows = [
+            {"number": n, "title": "t", "body": "", "labels": [{"name": "audit"}], "state": "open"}
+            | ({"pull_request": {"url": "x"}} if n == 1 else {})
+            for n in range(1, total + 1)
+        ]
+        return httpx.Response(200, json=rows[(page - 1) * size : page * size])
+
+    return issue_client.GitHubClient(repo="o/r", token="t", transport=httpx.MockTransport(handle))
+
+
+def test_github_listing_reads_every_page_and_leaves_pull_requests_out():
+    seen: list = []
+    got = asyncio.run(_github(205, seen).list_issues_by_label("audit", state="all"))
+    assert [i.number for i in got] == list(range(2, 206)) and len(seen) == 3
+    assert seen[0]["sort"] == "created" and seen[0]["direction"] == "asc"
+
+
+def test_github_listing_fails_rather_than_coming_back_cut(monkeypatch):
+    monkeypatch.setattr(issue_client, "_GITHUB_MAX_PAGES", 2)
+    with pytest.raises(issue_client.IssueClientError, match="more than 2 pages"):
+        asyncio.run(_github(205, []).list_issues_by_label("audit", state="all"))

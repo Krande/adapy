@@ -20,6 +20,7 @@ from ada.comms.rest.audit_issue import (
     fingerprint_job,
     fp_label,
     issue_body,
+    issue_fps,
     issue_title,
     publish_recheck_verdicts,
     recheck_cells,
@@ -28,6 +29,7 @@ from ada.comms.rest.audit_issue import (
     scope_of,
     strip_volatile,
     sync_run_issues,
+    with_fingerprint,
 )
 from ada.comms.rest.issue_client import IssueClientError
 
@@ -262,6 +264,7 @@ def test_comment_body_is_short_and_includes_run_id():
 
 
 def test_fp_label_shape():
+    """Never set any more; issues that have it must still be recognised."""
     assert fp_label("abcd1234") == "audit-fp:abcd1234"
 
 
@@ -279,7 +282,7 @@ class _StubClient:
     exercised."""
 
     def __init__(self, existing: dict | None = None, *, first_number: int = 1):
-        self.existing = existing or {}  # label -> [IssueRef-like dict]
+        self.existing = existing or {}  # any key -> [IssueRef-like dict]
         self.created: list[dict] = []
         self.commented: list[tuple[int, str]] = []
         self.updated: list[tuple[int, str]] = []
@@ -292,7 +295,8 @@ class _StubClient:
 
     async def list_issues_by_label(self, label: str, *, state: str = "open"):
         self.searches += 1
-        rows = [r for r in self.existing.get(label, []) if self._state(r) == state]
+        rows = [r for rs in self.existing.values() for r in rs if label in r["labels"]]
+        rows = [r for r in rows if state in ("all", self._state(r))]
         return [_FakeIssue(**{**r, "state": self._state(r)}) for r in rows]
 
     def _state(self, r: dict) -> str:
@@ -315,7 +319,7 @@ class _StubClient:
         self.created.append(rec)
         number = self._next
         self._next += 1
-        self._by_number[number] = {"number": number, "title": title, "labels": list(labels)}
+        self._by_number[number] = {"number": number, "title": title, "body": body, "labels": list(labels)}
         return _FakeIssue(number=number, title=title, body=body, html_url=None, labels=list(labels), state="open")
 
     async def comment_issue(self, number: int, *, body: str):
@@ -387,7 +391,7 @@ def test_sync_run_issues_dedups_same_fingerprint_within_one_run():
     assert summary["unique_failures"] == 1
 
 
-def test_sync_run_issues_comments_on_existing_label():
+def test_sync_run_issues_counts_on_an_issue_that_has_only_the_old_label():
     """Reproduced fingerprint → comment on the existing issue,
     don't reopen."""
     # Pre-seed an "open" issue under the audit-fp label.
@@ -400,7 +404,7 @@ def test_sync_run_issues_comments_on_existing_label():
     label = fp_label(sample_fp)
     client = _StubClient(
         existing={
-            label: [{"number": 7, "title": "audit: .step → glb", "labels": [label]}],
+            label: [{"number": 7, "title": "audit: .step → glb", "labels": ["audit", label]}],
         }
     )
     summary = asyncio.run(
@@ -418,37 +422,31 @@ def test_sync_run_issues_comments_on_existing_label():
 
 
 def test_sync_run_issues_per_failure_error_doesnt_abort_run():
-    """If one issue lookup blows up, the rest of the failures still
-    sync. We mimic that by overriding one method to raise."""
+    """If one issue can't be read, the rest of the failures still sync."""
 
-    class _BrokenLookupClient(_StubClient):
-        async def list_issues_by_label(self, label, *, state="open"):
-            if label == fp_label(
-                fingerprint(
-                    source_ext=".step",
-                    target_format="glb",
-                    error_msg="ValueError: bad geometry",
-                    traceback=None,
-                )
-            ):
-                raise RuntimeError("simulated transport blip")
-            return []
+    class _BrokenRead(_StubClient):
+        async def get_issue(self, number):
+            raise RuntimeError("simulated transport blip")
 
-    client = _BrokenLookupClient()
-    jobs = [
-        _job("a.step", "glb", error="ValueError: bad geometry"),
-        _job("b.step", "ifc", error="OtherError"),
-    ]
-    summary = asyncio.run(
-        sync_run_issues(
-            client,
-            run={"id": "r3", "started_at": None},
-            failed_jobs=jobs,
-        )
-    )
+    client = _BrokenRead()
+    claims = _DurableClaims({_fp_of(): 7})
+    summary = asyncio.run(_sync(client, _job("a.step", "glb"), _job("b.step", "ifc", error="other"), claims=claims))
     # One failure → opened issue; the broken one is counted as an error.
     assert summary["opened"] == 1
-    assert len(summary["errors"]) == 1
+    assert len(summary["errors"]) == 1 and "simulated transport blip" in summary["errors"][0]
+
+
+def test_a_failed_listing_opens_nothing_and_is_asked_for_once():
+    class _NoListing(_StubClient):
+        async def list_issues_by_label(self, label, *, state="open"):
+            self.searches += 1
+            raise IssueClientError("the listing is incomplete")
+
+    client = _NoListing()
+    summary = asyncio.run(_sync(client, _job("a.step", "glb"), _job("b.step", "ifc", error="other")))
+    assert client.created == [] and summary["opened"] == 0
+    assert len(summary["errors"]) == 2 and all("incomplete" in e for e in summary["errors"])
+    assert client.searches == 1
 
 
 def test_sync_run_issues_handles_no_failures():
@@ -545,7 +543,7 @@ def test_sync_run_issues_forwards_source_label_to_comment():
     label = fp_label(sample_fp)
     client = _StubClient(
         existing={
-            label: [{"number": 9, "title": "audit: .step → glb", "labels": [label]}],
+            label: [{"number": 9, "title": "audit: .step → glb", "labels": ["audit", label]}],
         }
     )
     asyncio.run(
@@ -574,7 +572,7 @@ def test_fingerprint_job_matches_fingerprint():
 
 def test_sync_reopens_a_closed_issue_instead_of_opening_a_duplicate():
     label = fp_label(_fp_of())
-    client = _StubClient(existing={label: [{"number": 4, "title": "t", "labels": [label], "state": "closed"}]})
+    client = _StubClient(existing={label: [{"number": 4, "title": "t", "labels": ["audit", label], "state": "closed"}]})
     summary = asyncio.run(
         sync_run_issues(client, run={"id": "r2", "started_at": None}, failed_jobs=[_job("a.step", "glb")])
     )
@@ -595,7 +593,8 @@ def test_sync_leaves_skip_fps_alone():
         )
     )
     assert summary["opened"] == 1
-    assert [c["labels"][1] for c in client.created] == [fp_label(_fp_of("b.step", "ifc", "other"))]
+    assert len(client.created) == 1
+    assert client.created[0]["body"].startswith(f"**Fingerprint:** `{_fp_of('b.step', 'ifc', 'other')}`\n")
 
 
 # ── single-flight issue creation ───────────────────────────────────
@@ -681,9 +680,9 @@ def test_a_claimed_closed_issue_is_reopened():
 
 
 def test_a_stale_claim_falls_back_to_the_search():
-    """A claimed issue that is gone (or lost its label) is forgotten; the search decides."""
+    """A claimed issue that is gone (or tracks something else) is forgotten; the search decides."""
     label = fp_label(_fp_of())
-    client = _StubClient(existing={label: [{"number": 4, "title": "t", "labels": [label]}]})
+    client = _StubClient(existing={label: [{"number": 4, "title": "t", "labels": ["audit", label]}]})
     claims = _DurableClaims({_fp_of(): 99})
     summary = asyncio.run(_sync(client, _job("a.step", "glb"), claims=claims))
     assert summary["commented"] == 1 and client.updated[0][0] == 4
@@ -692,7 +691,7 @@ def test_a_stale_claim_falls_back_to_the_search():
 
 def test_existing_duplicates_fold_into_the_oldest():
     label = fp_label(_fp_of())
-    client = _StubClient(existing={label: [{"number": n, "title": "t", "labels": [label]} for n in (9, 3, 6)]})
+    client = _StubClient(existing={label: [{"number": n, "title": "t", "labels": ["audit", label]} for n in (9, 3, 6)]})
     claims = _DurableClaims()
     summary = asyncio.run(_sync(client, _job("a.step", "glb"), claims=claims))
     assert sorted(client.states) == [(6, "closed"), (9, "closed")]
@@ -709,10 +708,10 @@ def test_without_a_durable_store_a_duplicate_made_elsewhere_is_closed_after_crea
 
     class _CatchesUp(_StubClient):
         async def list_issues_by_label(self, label_, *, state="open"):
-            if self.created and state == "open":
+            if self.created:
                 return [
-                    _FakeIssue(number=2, title="t", labels=[label]),
-                    _FakeIssue(number=5, title="t", labels=[label]),
+                    _FakeIssue(number=2, title="t", labels=["audit", label]),
+                    _FakeIssue(number=5, title="t", labels=["audit", label]),
                 ]
             return await super().list_issues_by_label(label_, state=state)
 
@@ -726,7 +725,7 @@ def test_without_a_durable_store_a_duplicate_made_elsewhere_is_closed_after_crea
 def test_a_durable_store_skips_the_post_create_search():
     client = _StubClient()
     asyncio.run(_sync(client, _job("a.step", "glb"), claims=_DurableClaims()))
-    assert client.searches == 2  # open + closed before creating, nothing after
+    assert client.searches == 1  # before creating, nothing after
 
 
 def test_local_claims_drop_idle_locks():
@@ -740,6 +739,135 @@ def test_local_claims_drop_idle_locks():
 
     assert asyncio.run(go()) == 7
     assert claims._locks == {}
+
+
+# ── the fingerprint in an issue ────────────────────────────────────
+
+_A, _B, _C = "a" * 16, "b" * 16, "c" * 16
+
+
+def _issue(body=None, labels=("audit",), number=4, state="open"):
+    return _FakeIssue(number=number, title="t", body=body, labels=list(labels), state=state)
+
+
+def _seed(*issues):
+    return _StubClient(existing={"all": [vars(i) | {} for i in issues]})
+
+
+def test_a_new_issue_has_no_label_of_its_own_and_carries_the_fingerprint_in_its_body():
+    client = _StubClient()
+    asyncio.run(_sync(client, _job("a.step", "glb")))
+    assert client.created[0]["labels"] == ["audit", "target:glb"]
+    assert issue_fps(_issue(client.created[0]["body"])) == [_fp_of()]
+
+
+def test_the_fingerprint_is_read_from_the_bots_own_line_only():
+    line = f"**Fingerprint:** `{_A}`"
+    assert issue_fps(_issue(f"{line}\r\n**Conversion:** `.step` → `glb`\r\n")) == [_A]
+    assert issue_fps(_issue(f"A note above.\n\n{line}\n**Also tracked as:** `{_B}`\n")) == [_A, _B]
+    for body in (
+        f"> {line}",
+        f"- {line}",
+        f"see {line}",
+        f"{line} and more",
+        f"```\n{line}\n```",
+        f"  ~~~\n{line}\n~~~",
+        f"<!-- {line}\n{line}\n-->",
+        f"**Error message:**\n\n```\nboom\n```\n{line}",
+        "**Fingerprint:** `ABCDEF0123456789`",
+        "**Fingerprint:** `abc`",
+        f"**Also tracked as:** `{_B}`",
+        None,
+    ):
+        assert issue_fps(_issue(body)) == [], body
+    # A second main line, or an extra one that isn't directly below, doesn't count.
+    assert issue_fps(_issue(f"{line}\n**Fingerprint:** `{_B}`\n**Also tracked as:** `{_C}`")) == [_A]
+
+
+def test_the_old_labels_count_after_the_body_and_the_dashboard_tracks_nothing():
+    body = f"**Fingerprint:** `{_A}`"
+    assert issue_fps(_issue(body, ["audit", fp_label(_A), fp_label(_B)])) == [_A, _B]
+    assert issue_fps(_issue(body, ["audit-dashboard", "audit"])) == []
+
+
+def test_with_fingerprint_keeps_what_is_there():
+    body = f"**Fingerprint:** `{_A}`\nrest"
+    assert with_fingerprint(body, _A) == body
+    assert with_fingerprint("rest", _A) == body
+    assert with_fingerprint(None, _A) == f"**Fingerprint:** `{_A}`\n"
+    replaced = with_fingerprint(body, _B, replaces=_A)
+    assert replaced == f"**Fingerprint:** `{_B}`\n**Also tracked as:** `{_A}`\nrest"
+    added = with_fingerprint(replaced, _C)
+    assert issue_fps(_issue(added)) == [_B, _C, _A] and added.endswith("\nrest")
+
+
+def test_an_issue_is_found_by_its_body_open_or_closed():
+    body = f"**Fingerprint:** `{_fp_of()}`\nrest"
+    for state, outcome in (("open", "commented"), ("closed", "reopened")):
+        audit_issue._LOCAL_CLAIMS = LocalIssueClaims()
+        client = _seed(_issue(body, state=state), _issue(f"**Fingerprint:** `{_A}`", number=2))
+        summary = asyncio.run(_sync(client, _job("a.step", "glb")))
+        assert summary[outcome] == 1 and client.created == []
+        assert [n for n, _ in client.updated] == [4]
+
+
+def test_an_edited_body_is_still_the_claimed_issue_and_gets_its_line_back():
+    client = _seed(_issue("A person rewrote this."))
+    summary = asyncio.run(_sync(client, _job("a.step", "glb"), claims=_DurableClaims({_fp_of(): 4})))
+    assert summary["commented"] == 1 and client.created == [] and client.searches == 0
+    assert issue_fps(_issue(client.updated[0][1])) == [_fp_of()]
+
+
+def test_an_edited_body_is_found_by_its_old_label_without_a_claim():
+    client = _seed(_issue("A person rewrote this.", ["audit", fp_label(_fp_of())]))
+    summary = asyncio.run(_sync(client, _job("a.step", "glb")))
+    assert summary["commented"] == 1 and client.created == []
+    assert issue_fps(_issue(client.updated[0][1])) == [_fp_of()]
+
+
+def test_a_claim_on_another_failures_issue_is_stale():
+    for other in (_issue(f"**Fingerprint:** `{_A}`"), _issue("No line.", ["bug"])):
+        client = _seed(other)
+        client._next = 50
+        claims = _DurableClaims({_fp_of(): 4})
+        summary = asyncio.run(_sync(client, _job("a.step", "glb"), claims=claims))
+        assert summary["opened"] == 1 and claims.numbers[_fp_of()] == 50
+
+
+def test_one_listing_serves_every_fingerprint_of_a_pass():
+    client = _StubClient()
+    jobs = [_job(f"a.{ext}", "glb", error=f"{ext} failed") for ext in ("step", "ifc", "xml")]
+    summary = asyncio.run(_sync(client, *jobs, claims=_DurableClaims()))
+    assert summary["opened"] == 3 and client.searches == 1
+
+
+def test_an_issue_changed_since_the_listing_is_read_again_before_it_is_written():
+    stale = _issue(f"**Fingerprint:** `{_fp_of()}`")
+
+    class _Changed(_StubClient):
+        async def get_issue(self, number):
+            return _issue(stale.body + "\nadded meanwhile")
+
+    client = _Changed(existing={"all": [vars(stale) | {}]})
+    asyncio.run(_sync(client, _job("a.step", "glb")))
+    assert "added meanwhile" in client.updated[0][1]
+
+
+def test_the_dashboard_lists_the_open_issues_that_track_a_failure():
+    class _Dash(_StubClient):
+        async def find_issue_by_title(self, title):
+            return _issue(number=1)
+
+    rows = [
+        {"number": 2, "title": "by body", "labels": ["audit"], "body": f"**Fingerprint:** `{_A}`"},
+        {"number": 3, "title": "by label", "labels": ["audit", fp_label(_B)]},
+        {"number": 4, "title": "by hand", "labels": ["audit"], "body": "no line"},
+    ]
+    client = _Dash(existing={"all": rows})
+    out = asyncio.run(audit_issue.rebuild_dashboard_issue(client, last_run=None))
+    assert out["tracked"] == 2
+    assert "by body" in client.updated[0][1] and "by label" in client.updated[0][1]
+    assert "by hand" not in client.updated[0][1]
 
 
 # ── recheck: which cells ───────────────────────────────────────────
@@ -864,7 +992,7 @@ def _recheck(fp=_FP, cells=(("a.step", "glb"),), rid=1):
 
 def test_publish_fixed_comments_then_closes():
     label = fp_label(_FP)
-    client = _StubClient(existing={label: [{"number": 7, "title": "t", "labels": [label]}]})
+    client = _StubClient(existing={label: [{"number": 7, "title": "t", "labels": ["audit", label]}]})
     out = asyncio.run(
         publish_recheck_verdicts(
             client, run={"id": "rr"}, rechecks=[_recheck()], run_jobs=[_run_job("a.step", "glb", "done", tag="img:1")]
@@ -877,7 +1005,7 @@ def test_publish_fixed_comments_then_closes():
 
 def test_publish_reproduced_comments_and_keeps_open():
     label = fp_label(_FP)
-    client = _StubClient(existing={label: [{"number": 7, "title": "t", "labels": [label]}]})
+    client = _StubClient(existing={label: [{"number": 7, "title": "t", "labels": ["audit", label]}]})
     out = asyncio.run(
         publish_recheck_verdicts(
             client, run={"id": "rr"}, rechecks=[_recheck()], run_jobs=[_run_job("a.step", "glb", "failed", "boom")]

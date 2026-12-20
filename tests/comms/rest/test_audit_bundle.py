@@ -218,11 +218,13 @@ class _Forge:
         self.commented = []
 
     async def list_issues_by_label(self, label, *, state="open"):
-        if self.open_issue and state == "open" and label in self.open_issue["labels"]:
+        if self.open_issue and state in ("open", "all") and label in self.open_issue["labels"]:
             return [issue_client.IssueRef(**self.open_issue)]
         return []
 
     async def get_issue(self, number):
+        if self.open_issue and number == self.open_issue["number"]:
+            return issue_client.IssueRef(**self.open_issue)
         raise IssueClientError("404", status=404)
 
     async def create_issue(self, *, title, body, labels):
@@ -270,7 +272,7 @@ def test_a_recurrence_on_an_open_issue_gets_no_bundle():
             "title": "t",
             "body": "b",
             "html_url": None,
-            "labels": [audit_issue.fp_label(fp)],
+            "labels": ["audit", audit_issue.fp_label(fp)],
             "state": "open",
         }
     )

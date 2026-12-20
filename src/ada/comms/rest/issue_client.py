@@ -8,7 +8,7 @@ protocol so the issue-bot dispatch loop in
 
 Endpoints we exercise:
 
-* ``GET    /repos/{repo}/issues?labels=...&state=...`` — find by label.
+* ``GET    /repos/{repo}/issues?labels=...&state=...`` — every issue with a label.
 * ``GET/POST /repos/{repo}/labels`` — Forgejo only: labels are written by id there,
   so names are resolved (and missing labels created) first.
 * ``GET    /repos/{repo}/issues/{number}`` — read back a claimed issue.
@@ -70,6 +70,10 @@ class IssueRef:
     #: Why a closed issue was closed: ``"completed"``, ``"not_planned"`` (GitHub's
     #: ``state_reason``); ``None`` where the forge does not say (Forgejo) or it is open.
     state_reason: str | None = None
+
+
+#: Pages of 100 issues a GitHub listing may fill: a runaway listing must not pin the poller.
+_GITHUB_MAX_PAGES = 100
 
 
 class GitForgeClient(Protocol):
@@ -302,16 +306,18 @@ class _BaseClient:
         *,
         state: str = "open",
     ) -> list[IssueRef]:
-        # GitHub returns a JSON array; one page of per_page=100
-        # suffices (Forgejo overrides this: it pages differently) — the audit panel won't have
-        # thousands of open fingerprints (if it does, we have bigger
-        # problems than pagination).
-        r = await self._request(
-            "GET",
-            self._issues_url(),
-            params={"labels": label, "state": state, "per_page": 100},
-        )
-        return [_parse_issue(d) for d in r.json()]
+        """Every issue (never a pull request) with the label, oldest first, over all pages: an issue
+        opened while this pages lands on the last one. A listing longer than the page limit raises
+        rather than coming back cut: the caller opens an issue for what it doesn't find here."""
+        params = {"labels": label, "state": state, "sort": "created", "direction": "asc", "per_page": 100}
+        out: list[IssueRef] = []
+        for page in range(1, _GITHUB_MAX_PAGES + 1):
+            r = await self._request("GET", self._issues_url(), params={**params, "page": page})
+            batch = r.json()
+            out += [_parse_issue(d) for d in batch if not d.get("pull_request")]
+            if not batch or (len(batch) < 100 and 'rel="next"' not in r.headers.get("Link", "")):
+                return out
+        raise IssueClientError(f"the issues labelled {label!r} fill more than {_GITHUB_MAX_PAGES} pages")
 
     async def find_issue_by_title(self, title: str) -> IssueRef | None:
         # No dedicated search call — the dashboard is a single row so
@@ -329,7 +335,7 @@ class _BaseClient:
         return None
 
     async def get_issue(self, number: int) -> IssueRef:
-        """One issue by number -- unlike the label search, never behind a fresh write.
+        """One issue by number -- unlike a listing, never behind a fresh write.
         A missing issue raises :class:`IssueClientError` with ``status`` 404 (410 on a
         forge that reports deletions as gone)."""
         r = await self._request("GET", self._issues_url(int(number)))
@@ -550,9 +556,9 @@ class ForgejoClient(_BaseClient):
             "Accept": "application/json",
         }
 
-    async def _pages(self, url: str, params: dict) -> AsyncIterator[list[dict]]:
+    async def _pages(self, url: str, params: dict, *, whole: bool = False) -> AsyncIterator[list[dict]]:
         """Yield each page of a Forgejo listing until an empty page, or until ``X-Total-Count``
-        items have been seen."""
+        items have been seen. With ``whole``, a listing longer than the page limit raises."""
         seen = 0
         for page in range(1, _FORGEJO_MAX_PAGES + 1):
             r = await self._request("GET", url, params={**params, "page": page, "limit": _FORGEJO_PAGE_LIMIT})
@@ -564,11 +570,13 @@ class ForgejoClient(_BaseClient):
             total = r.headers.get("X-Total-Count", "")
             if total.isdigit() and seen >= int(total):
                 return
+        if whole:
+            raise IssueClientError(f"GET {url}: the listing fills more than {_FORGEJO_MAX_PAGES} pages")
         logger.warning("forgejo: stopped paging %s after %d pages", url, _FORGEJO_MAX_PAGES)
 
-    async def _issues(self, params: dict) -> AsyncIterator[dict]:
+    async def _issues(self, params: dict, *, whole: bool = False) -> AsyncIterator[dict]:
         """Every issue (never a pull request) the listing ``params`` select, over all pages."""
-        async for batch in self._pages(self._issues_url(), {**params, "type": "issues"}):
+        async for batch in self._pages(self._issues_url(), {**params, "type": "issues"}, whole=whole):
             for d in batch:
                 if not d.get("pull_request"):
                     yield d
@@ -580,7 +588,7 @@ class ForgejoClient(_BaseClient):
         state: str = "open",
     ) -> list[IssueRef]:
         out = []
-        async for d in self._issues({"labels": label, "state": state}):
+        async for d in self._issues({"labels": label, "state": state, "sort": "oldest"}, whole=True):
             issue = _parse_issue(d)
             # An unknown label name is dropped from Forgejo's filter (the listing comes back
             # unfiltered): keep only issues that really carry the label.

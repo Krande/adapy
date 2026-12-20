@@ -765,15 +765,11 @@ def _forge_client(cfg: dict):
 
 
 async def _open_issue_fps(cfg: dict) -> list[tuple[str, object]]:
-    """``(fingerprint, issue)`` for every open ``audit-fp:*`` issue on the forge."""
+    """``(fingerprint, issue)`` for every open issue on the forge that tracks a failure."""
+    from .. import audit_issue
+
     issues = await _forge_client(cfg).list_issues_by_label("audit", state="open")
-    out: list[tuple[str, object]] = []
-    for issue in issues:
-        for lab in issue.labels:
-            if lab and lab.startswith("audit-fp:"):
-                out.append((lab[len("audit-fp:") :], issue))
-                break
-    return out
+    return [(fps[0], issue) for issue in issues if (fps := audit_issue.issue_fps(issue))]
 
 
 async def _require_issue_target(pool) -> dict:
@@ -845,9 +841,7 @@ async def start_issue_recheck(
             scope=scope_str,
             worker_pool=worker_pool,
             trigger=audit_issue.RECHECK_TRIGGER,
-            note="issue recheck: "
-            + ", ".join(audit_issue.fp_label(f) for f in names[:5])
-            + (f" (+{len(names) - 5})" if len(names) > 5 else ""),
+            note="issue recheck: " + ", ".join(names[:5]) + (f" (+{len(names) - 5})" if len(names) > 5 else ""),
             created_by=user.sub,
             force_rebuild=True,
         )
