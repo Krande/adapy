@@ -47,8 +47,9 @@ jobs:
           done
           dpkg -s mesa-vulkan-drivers > /dev/null
 
+      # `-n auto`: pytest-xdist across the runner's cores, as pr-tests.yml's `test` job.
       - name: Runs Tests
-        run: pixi run -e tests test-core
+        run: pixi run -e tests test-core -n auto
 
   test-full:
     name: Test ada-py-full
@@ -72,9 +73,9 @@ jobs:
       - name: Run Build latest web
         run: pixi run wbuild
 
-      # The browser tests run once, in pr-tests.yml's `browser` job.
+      # The browser tests run once, in pr-tests.yml's `browser` job. `-n auto`: pytest-xdist.
       - name: Run Tests
-        run: pixi run -e tests test-full -m "not browser"
+        run: pixi run -e tests test-full -m "not browser" -n auto
 
   test-fem:
     name: Test ada-py-fem
