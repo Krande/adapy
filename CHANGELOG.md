@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.211.2 (2026-12-20)
+
+### Bug Fixes
+
+- Native STEP reads account for every root, ada build uploads script artefacts, and four smaller
+  fixes ([#704](https://github.com/Krande/adapy/pull/704),
+  [`cd1ea5c`](https://github.com/Krande/adapy/commit/cd1ea5c6f1bb961639dec4d0208cc57858b26693))
+
+
 ## v0.211.1 (2026-12-20)
 
 ### Bug Fixes
