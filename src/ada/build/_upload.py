@@ -211,6 +211,22 @@ def _put_json_direct(
         raise RuntimeError(f"upload failed for {rel_key}: {resp.status_code} {resp.text}")
 
 
+_SIDECAR_SUFFIX = ".build.json"
+
+
+def artefact_pairs(output_dir: pathlib.Path) -> list[tuple[pathlib.Path, pathlib.Path, dict]]:
+    """The ``(artefact, sidecar, sidecar contents)`` of every artefact under ``output_dir`` that has both files."""
+    pairs: list[tuple[pathlib.Path, pathlib.Path, dict]] = []
+    for sidecar in sorted(output_dir.rglob("*" + _SIDECAR_SUFFIX)):
+        artefact = sidecar.parent / sidecar.name[: -len(_SIDECAR_SUFFIX)]
+        if not artefact.exists():
+            logger.warning("orphan sidecar %s — no matching artefact", sidecar)
+            continue
+        meta = json.loads(sidecar.read_text())
+        pairs.append((artefact, sidecar, meta))
+    return pairs
+
+
 def upload_output_dir(
     output_dir: pathlib.Path,
     project_slug: str,
@@ -222,15 +238,8 @@ def upload_output_dir(
     the relative key components (branch, commit, artefact name) so
     upload is self-contained — no need to re-read ada_config.toml here.
     """
-    sidecar_suffix = ".build.json"
-    pairs: list[tuple[pathlib.Path, pathlib.Path, dict]] = []
-    for sidecar in output_dir.rglob("*" + sidecar_suffix):
-        artefact = sidecar.parent / sidecar.name[: -len(sidecar_suffix)]
-        if not artefact.exists():
-            logger.warning("orphan sidecar %s — no matching artefact", sidecar)
-            continue
-        meta = json.loads(sidecar.read_text())
-        pairs.append((artefact, sidecar, meta))
+    sidecar_suffix = _SIDECAR_SUFFIX
+    pairs = artefact_pairs(output_dir)
 
     if not pairs:
         logger.info("no artefacts to upload under %s", output_dir)

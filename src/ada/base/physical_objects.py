@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     import numpy as np
     import trimesh
 
-    from ada import FEM, Boolean, BoolHalfSpace, Point
+    from ada import FEM, Boolean, Point
     from ada.cad import ShapeHandle
     from ada.cadit.ifc.store import IfcStore
     from ada.fem import Elem
@@ -73,19 +73,18 @@ class BackendGeom(Root):
         from ada import Boolean, Shape
         from ada.base.changes import ChangeAction
 
+        # Checked before anything is touched: an unsupported argument leaves both objects as they were.
+        # A BoolHalfSpace is a Shape, so it is wrapped in a Boolean like any other primitive.
+        if not isinstance(boolean, (Shape, Boolean)):
+            raise ValueError(f"Cannot add {type(boolean)} to {type(self)}")
+
         boolean.parent = self
         if isinstance(bool_op, str):
             bool_op = BoolOpEnum.from_str(bool_op)
-        if issubclass(type(boolean), Shape) is True:
-            # Will automatically wrap the shape in a Boolean using the Difference operation
+        if isinstance(boolean, Shape):
+            # Will automatically wrap the shape in a Boolean using the given operation (difference by default)
             boolean = Boolean(boolean, bool_op, parent=self)
-            self._booleans.append(boolean)
-        elif isinstance(boolean, Boolean):
-            self._booleans.append(boolean)
-        elif isinstance(boolean, BoolHalfSpace):
-            self._booleans.append(boolean)
-        else:
-            raise ValueError(f"Cannot add {type(boolean)} to {type(self)}")
+        self._booleans.append(boolean)
 
         if self.change_type in (ChangeAction.NOCHANGE, ChangeAction.NOTDEFINED):
             self.change_type = ChangeAction.MODIFIED

@@ -772,16 +772,28 @@ class Part(BackendGeom):
             elif reader == "native":
                 raise StepStreamUnsupported("reader='native' requires the adacpp stream_step_to_ngeom entry point")
 
-        # The native reader is solid-only; for "auto" a file carrying loose curve/geometric-set
-        # roots (wireframe bodies — SAT wire bodies, evaluated alignment reference curves) would
-        # silently lose them. Route such files to the lossless pure-Python reader instead so
-        # "auto" keeps its no-geometry-left-behind contract. ("native" stays as asked.) The
-        # Python reader stays strict: it reads curve sets as roots, and a solid it cannot read
+        # The native reader is solid-only; for "auto" a file carrying roots of kinds it does not
+        # index (loose curve/geometric sets of wireframe bodies, CSG primitives, faceted and
+        # tessellated bodies) would silently lose them. The file's roots are counted first, in one
+        # chunked pass at any file size, and such a file goes to the lossless pure-Python reader
+        # so "auto" keeps its no-geometry-left-behind contract. ("native" stays as asked, and is
+        # told what it left out below.) The Python reader stays strict: a solid it cannot read
         # must reach "auto"'s OCC fallback (or raise, for "kernel_free"), not be skipped.
-        if use_native and reader in ("auto", "kernel_free"):
-            from ada.cadit.step.write._solid_source import step_has_curve_set_roots
+        root_census = None
+        if use_native:
+            from ada.cadit.step.write._solid_source import (
+                roots_native_cannot_read,
+                step_root_census,
+            )
 
-            if step_has_curve_set_roots(step_path):
+            root_census = step_root_census(step_path)
+            not_indexed = roots_native_cannot_read(root_census)
+            if not_indexed and reader in ("auto", "kernel_free"):
+                logger.info(
+                    "read_step_file: the native STEP reader does not read %s in %s; using the pure-Python reader",
+                    ", ".join(f"{n} {kind}" for kind, n in not_indexed.items()),
+                    step_path,
+                )
                 use_native = False
 
         if use_native:
@@ -789,12 +801,21 @@ class Part(BackendGeom):
                 deserialize_geometries,
                 promote_closed_shell,
             )
-            from ada.cadit.step.read.native_reader import native_stream_read_step_blobs
-            from ada.cadit.step.write._solid_source import NATIVE_DECODE_ERRORS
+            from ada.cadit.step.read.native_reader import (
+                NativeReadStats,
+                native_stream_read_step_blobs,
+            )
+            from ada.cadit.step.write._solid_source import (
+                NATIVE_DECODE_ERRORS,
+                native_losses,
+                report_native_losses,
+            )
             from ada.geom import Geometry
 
+            native_stats = NativeReadStats()
             try:
                 for i, (blob, gid, color, mats, paths) in enumerate(native_stream_read_step_blobs(step_path)):
+                    native_stats.buffers += 1
                     if i == 0:
                         deserialize_geometries(blob)  # hydrate-probe (result discarded)
                     shp_name = gid if gid not in (None, "") else f"{ada_name}_{i}"
@@ -826,10 +847,31 @@ class Part(BackendGeom):
                     raise
                 logger.info("read_step_file: native STEP reader failed (%s); using the pure-Python reader", exc)
                 use_native = False
-            if use_native and not new_shapes and reader in ("auto", "kernel_free"):
-                # Native recognised no solids; the pure-Python reader supports entity
-                # kinds the native one skips, so give it the file before the OCC fallback.
-                use_native = False
+            if use_native:
+                # The stream ran to its end: set what it yielded against the file's roots. Nothing
+                # is committed to the tree yet, so a file the native reader read only in part can
+                # still be read whole by the pure-Python reader, which builds every root or raises.
+                losses = native_losses(native_stats, root_census)
+                fall_back = reader in ("auto", "kernel_free") and (not new_shapes or losses.python_reader_may_recover())
+                if losses.total:
+                    report_native_losses(
+                        step_path,
+                        native_stats,
+                        root_census,
+                        action=(
+                            "reading the file with the pure-Python reader"
+                            if fall_back
+                            else "they are missing from the model"
+                        ),
+                    )
+                if fall_back:
+                    # Native recognised no solids, or passed over some; the pure-Python reader
+                    # supports entity kinds the native one skips, so give it the file before the
+                    # OCC fallback. The lazy store starts over: it holds the partial read.
+                    new_shapes.clear()
+                    if store is not None:
+                        store = ShapeStore(compress=Config().cad_shape_store_compress)
+                    use_native = False
 
         if not use_native:
             geom_iter = stream_read_step(step_path, local_pool=local_pool, tolerant=tolerant)
