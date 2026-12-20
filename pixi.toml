@@ -662,6 +662,9 @@ pytest-benchmark = "*"
 pytest-asyncio = "*"
 pytest-timeout = "*"
 pytest-cov = "*"
+# Spreads a run across the machine's cores (`-n auto`, passed by CI's steps only: the tasks stay
+# serial). Here rather than in `tests` so every test env carries it.
+pytest-xdist = "*"
 paradoc = ">=0.12.0"
 python-dotenv = "*"
 watchdog = "*"

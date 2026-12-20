@@ -87,8 +87,10 @@ jobs:
             dpkg -s mesa-vulkan-drivers > /dev/null
 
         # The browser tests have their own job (`browser` below), so they run once, in parallel.
+        # `-n auto`: pytest-xdist, one worker per runner core. Only here, not in the pixi task:
+        # a local `pixi run test-quick` stays serial unless asked.
         - name: Runs Tests
-          run: pixi run -e tests test-quick -m "not browser"
+          run: pixi run -e tests test-quick -m "not browser" -n auto
 
     # The Playwright browser tests (tests/full/frontend), Linux only: on the Windows and macOS
     # runners they render in software, took most of the run, and covered nothing Linux doesn't.
@@ -183,9 +185,9 @@ jobs:
         - name: Build the viewer
           run: pixi run wbuild
 
-        # The browser tests run once, in the `browser` job.
+        # The browser tests run once, in the `browser` job. `-n auto`: see the `test` job.
         - name: Run Tests
-          run: pixi run -e tests test-full -m "not browser"
+          run: pixi run -e tests test-full -m "not browser" -n auto
 
     # The FEM half: tests/fem writes decks and runs the free solvers on them (Calculix and
     # Code_Aster; Abaqus and Sestra legs skip where they are not installed). Linux AND Windows,
