@@ -1,6 +1,21 @@
 # CHANGELOG
 
 
+## v0.211.1 (2026-12-20)
+
+### Bug Fixes
+
+- **rest**: Build each API route once in create_app
+  ([#708](https://github.com/Krande/adapy/pull/708),
+  [`1bbafe2`](https://github.com/Krande/adapy/commit/1bbafe2bf143f0656b22336d3474532f315b5735))
+
+### Chores
+
+- **ci**: Run the per-PR test leg in parallel with pytest-xdist
+  ([#707](https://github.com/Krande/adapy/pull/707),
+  [`2959c6e`](https://github.com/Krande/adapy/commit/2959c6e49ee0a3713ba7b4f94bb5c8caeb6bf59d))
+
+
 ## v0.211.0 (2026-12-19)
 
 ### Chores
