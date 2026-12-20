@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 a6f0aff9c88599fa3afb543ce061e7b8521b7589c421e7b6318b7460d73d30c3
-bundle-sha256 a25ca37870ed7a6c89ec69d796c4e854b4d6e457826e7baf260d938eab585931
+inputs-sha256 965815b12149f4f8590fe594402ce7320dc3e2de2cc59d555e81ff9c60a3fce2
+bundle-sha256 07115d8d3cb2f45b74fc8ff7f023c3a58d44fa51866c511217f44094a165d779
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.61.0
 pin:ADACPP_RENDER_REF 03138da43239c5176d8bfee4492d4f98dc3cc4ed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -858,7 +858,7 @@ src/frontend/src/plugins/urlParams.ts 6ce1057ed16b5b6197e66321ff5a96ffc875a10f
 src/frontend/src/register.tsx e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 src/frontend/src/runtime/config.ts 82d30ad10d37cbaeded9512388885f0b5c061210
 src/frontend/src/runtime/embedBuild.ts 758922ca736eb6fd788427d63975a7b8c985458b
-src/frontend/src/services/api/adminAudit.ts ce4fa9f81be35a2c6fcf93c6e451800ce9bc4e1f
+src/frontend/src/services/api/adminAudit.ts d21dcb6522a57d4fca6274210be4361c6d38a25c
 src/frontend/src/services/api/adminCorpus.ts e7cc208203c431713f308f9c7b51b9d7db2cef0a
 src/frontend/src/services/api/adminDb.ts a3f17a907ab8db6647fac717741869982748b9dd
 src/frontend/src/services/api/adminProjects.ts 9b17e65014ad038a75bf4146d78dc1873679dd56

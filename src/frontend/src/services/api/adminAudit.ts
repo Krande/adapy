@@ -132,7 +132,7 @@ export interface AuditIssueRecheck {
   verdict_at: string | null;
 }
 
-/** An open ``audit-fp:*`` issue on the configured forge. */
+/** An open issue on the configured forge that tracks one failure fingerprint. */
 export interface AuditIssue {
   fp: string;
   number: number;

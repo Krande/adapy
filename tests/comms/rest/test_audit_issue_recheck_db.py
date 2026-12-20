@@ -18,7 +18,7 @@ import pytest
 from ada.comms.rest import audit_issue
 from ada.comms.rest import db as db_module
 from ada.comms.rest import issue_client
-from ada.comms.rest.audit_issue import fingerprint_job, fp_label, recheck_cells
+from ada.comms.rest.audit_issue import fingerprint_job, recheck_cells
 from ada.comms.rest.routes import admin_audit_perf
 
 POSTGRES_URL = os.environ.get("ADA_TEST_POSTGRES_URL", "").strip()
@@ -77,15 +77,16 @@ def test_backfill_links_rows_and_a_recheck_resolves_the_failure_corpus_copy(db):
 
 
 class _Forge:
-    def __init__(self, label):
-        self.label = label
+    def __init__(self, fp):
+        self.body = f"**Fingerprint:** `{fp}`"
         self.commented: list[tuple[int, str]] = []
         self.states: list[tuple[int, str]] = []
         self.created: list[dict] = []
 
     async def list_issues_by_label(self, label, *, state="open"):
-        if label == self.label and state == "open" and not self.states:
-            return [type("I", (), {"number": 7, "title": "t", "html_url": None, "labels": [label], "state": "open"})()]
+        if label == "audit" and state in ("open", "all") and not self.states:
+            row = {"number": 7, "title": "t", "html_url": None, "labels": [label], "state": "open", "body": self.body}
+            return [type("I", (), row)()]
         return []
 
     async def find_issue_by_title(self, title):
@@ -166,7 +167,7 @@ def test_a_finished_recheck_run_closes_its_issue(db, monkeypatch):
     assert run(db_module.get_audit_run(pool, rc_run["id"]))["status"] == "finished"
     assert run(db_module.pending_recheck_fps(pool, [fp])) == set()
 
-    forge = _Forge(fp_label(fp))
+    forge = _Forge(fp)
 
     async def _cfg(_pool):
         return {"kind": "github", "repo": "o/r", "token": "t", "base_url": None, "token_env": "X"}

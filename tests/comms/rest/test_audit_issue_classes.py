@@ -115,7 +115,7 @@ class _Forge:
         self.added: list[tuple[int, list[str]]] = []
 
     async def list_issues_by_label(self, label, *, state="open"):
-        return [i for i in self.issues.values() if label in i.labels and i.state == state]
+        return [i for i in self.issues.values() if label in i.labels and state in ("all", i.state)]
 
     async def get_issue(self, number):
         return self.issues[number]
@@ -205,8 +205,22 @@ def test_an_open_issue_under_the_version_1_fingerprint_is_adopted():
     forge = _Forge([old])
     s = _sync(forge, [job])
     assert s["commented"] == 1 and forge.created == []
-    assert forge.added == [(5, [ai.fp_label(ai.fingerprint_job(job))])]
-    assert "`QQA` × 1" in forge.issues[5].body and forge.issues[5].body.startswith("old body")
+    assert forge.added == []
+    body = forge.issues[5].body
+    assert body.startswith(f"**Fingerprint:** `{ai.fingerprint_job(job)}`\nold body") and "`QQA` × 1" in body
+
+
+def test_a_version_1_issue_known_by_its_body_is_recorded_under_version_2_there():
+    """Without a database and without labels, the body is the only place that remembers it."""
+    job = _job(BOOT.format(p="QQA"))
+    new, old = ai.fingerprint_job(job), ai.fingerprint_job_v1(job)
+    forge = _Forge([_Issue(5, ["audit"], body=f"**Fingerprint:** `{old}`\nrest")])
+    _sync(forge, [job])
+    assert ai.issue_fps(forge.issues[5]) == [new, old]
+    # Closed since, and the claims are gone: found again under the new fingerprint.
+    forge.issues[5].state = "closed"
+    s = _sync(forge, [job])
+    assert s["reopened"] == 1 and forge.created == [] and forge.added == []
 
 
 def test_a_message_without_its_reason_gets_the_log_tail_and_a_log_link():

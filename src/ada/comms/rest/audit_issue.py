@@ -8,9 +8,9 @@ Two responsibilities, both deterministic and free of I/O:
   keys, line numbers, counts and ids, timestamps, UUIDs, hex blobs).
   Failures with the same root
   cause collapse to the same fingerprint across audit runs, which
-  is what powers the dedup logic in the issue-bot ("does an
-  ``audit-fp:<hash>`` label already exist? then comment instead of
-  reopen").
+  is what powers the dedup logic in the issue-bot ("does an issue
+  with this ``**Fingerprint:**`` line already exist? then count the
+  recurrence there instead of opening another").
 
 * :func:`sanitize_corpus_key` — strip proprietary filenames from
   issue bodies. A corpus may carry files customers don't want
@@ -109,7 +109,7 @@ _SUBJECT_READERS: tuple[re.Pattern[str], ...] = (
 )
 
 #: The current fingerprint version. Issues opened under version 1 are found again through
-#: :func:`fingerprint_v1` and given the version-2 label (:func:`_sync_one`).
+#: :func:`fingerprint_v1` and given the version-2 fingerprint in their body (:func:`_sync_one`).
 FINGERPRINT_VERSION = 2
 
 
@@ -200,7 +200,7 @@ def fingerprint_job(job: dict) -> str:
 
 
 def fingerprint_job_v1(job: dict) -> str:
-    """The version-1 fingerprint of a row: the label issues opened before version 2 carry."""
+    """The version-1 fingerprint of a row: the one issues opened before version 2 carry."""
     return fingerprint(
         source_ext=_ext_of(job.get("key")),
         target_format=(job.get("target_format") or "").strip().lower(),
@@ -431,7 +431,7 @@ def issue_body(
     audit-run wording so old call sites stay correct.
     """
     parts: list[str] = []
-    parts.append(f"**Fingerprint:** `{fp}`")
+    parts.append(_fp_line(fp))
     parts.append(f"**Conversion:** `{source_ext}` → `{target_format}`")
     parts.append(f"**First source:** `{sanitized_source}`")
     parts.append(f"**First seen in {source_label}:** `{run_id}`")
@@ -525,7 +525,7 @@ def comment_body(
     source_label: str = "audit run",
     worker_image: str | None = None,
 ) -> str:
-    """Comment posted on an existing audit-fp issue when the
+    """Comment posted on the issue of a fingerprint when the
     fingerprint reproduces. Short by design — a triager wants the
     count to grow without reading duplicate stacks.
 
@@ -632,25 +632,115 @@ _AUDIT_LABEL = "audit"
 _DASHBOARD_LABEL = "audit-dashboard"
 
 
+_FP_LABEL_PREFIX = "audit-fp:"
+
+
 def fp_label(fp: str) -> str:
-    """Standard label name embedding the fingerprint. The bot finds
-    open issues by exact-label match on this string, so any change
-    here must be considered carefully (existing issues won't be
-    found by the new label name)."""
-    return f"audit-fp:{fp}"
+    """The label that carried the fingerprint before the issue body did. Never set any more (one
+    label per failure buried the useful ones); only read, to recognise issues that have it."""
+    return f"{_FP_LABEL_PREFIX}{fp}"
+
+
+# ── The fingerprint in an issue ────────────────────────────────────
+#
+# The bot's own first line of a body, ``**Fingerprint:** `<16 hex>` ``, says which failure an issue
+# tracks. An issue that tracks more than one (opened under an earlier fingerprint version, say) has
+# an ``**Also tracked as:**`` line for each other, directly below. Only those lines count, and only
+# above the first code block or HTML comment: an error, a traceback or a quoted issue may hold
+# anything.
+
+_FP_LINE = re.compile(r"\*\*Fingerprint:\*\* `([0-9a-f]{16})`")
+_ALSO_LINE = re.compile(r"\*\*Also tracked as:\*\* `([0-9a-f]{16})`")
+_BODY_HEAD_END = re.compile(r"^ {0,3}(?:```|~~~)|<!--", re.M)
+
+
+def _fp_line(fp: str) -> str:
+    return f"**Fingerprint:** `{fp}`"
+
+
+def _also_line(fp: str) -> str:
+    return f"**Also tracked as:** `{fp}`"
+
+
+def _fp_lines(body: str) -> tuple[int, list[str]]:
+    """``(line index, fingerprints)`` of the bot's fingerprint lines in ``body``; ``(-1, [])`` when
+    it has none."""
+    end = _BODY_HEAD_END.search(body)
+    lines = [line.rstrip() for line in (body[: end.start()] if end else body).split("\n")]
+    for at, line in enumerate(lines):
+        if m := _FP_LINE.fullmatch(line):
+            found = [m[1]]
+            for below in lines[at + 1 :]:
+                if not (also := _ALSO_LINE.fullmatch(below)):
+                    break
+                found.append(also[1])
+            return at, found
+    return -1, []
+
+
+def issue_fps(issue) -> list[str]:
+    """The fingerprints an issue tracks, its main one first: from its body, then from the labels
+    older versions set. Empty for an issue that is not one failure's (the dashboard)."""
+    labels = issue.labels or []
+    if _DASHBOARD_LABEL in labels:
+        return []
+    _, found = _fp_lines(issue.body or "")
+    found += [lab[len(_FP_LABEL_PREFIX) :] for lab in labels if lab and lab.startswith(_FP_LABEL_PREFIX)]
+    return list(dict.fromkeys(found))
+
+
+def with_fingerprint(body: str | None, fp: str, *, replaces: str | None = None) -> str:
+    """``body`` with ``fp`` among its fingerprint lines: unchanged when it is there already, the
+    main one when there is none or when the main one is ``replaces`` (then kept below it), else
+    one more below the main one."""
+    body = body or ""
+    at, found = _fp_lines(body)
+    if fp in found:
+        return body
+    if not found:
+        return _fp_line(fp) + "\n" + body
+    lines = body.split("\n")
+    if found[0] == replaces:
+        lines[at : at + 1] = [_fp_line(fp), _also_line(replaces)]
+    else:
+        lines.insert(at + 1, _also_line(fp))
+    return "\n".join(lines)
+
+
+class AuditIssues:
+    """The repository's audit issues, open and closed, listed once for a whole pass, at the first
+    question. A listing that failed or is incomplete fails every question, so nothing is opened on
+    a guess."""
+
+    def __init__(self, client):
+        self._client = client
+        self._found: list | None = None
+        self._error: Exception | None = None
+
+    async def tracking(self, fp: str, *, state: str) -> list:
+        """The issues in ``state`` (``open`` or ``closed``) that track ``fp``."""
+        if self._error is not None:
+            raise self._error
+        if self._found is None:
+            try:
+                self._found = await self._client.list_issues_by_label(_AUDIT_LABEL, state="all")
+            except Exception as exc:
+                self._error = exc
+                raise
+        return [i for i in self._found if (i.state or "open") == state and fp in issue_fps(i)]
 
 
 # ── Single-flight issue creation ───────────────────────────────────
 #
-# Finding "the issue for this fingerprint" by label search and creating one when the search
+# Finding "the issue for this fingerprint" in a listing and creating one when the listing
 # comes back empty is a check-then-act race: two syncs of the same fingerprint (an audit
 # run's pass and a user conversion's, or two API replicas) can both search, both see
-# nothing, and both create. The forge's label search also lags a fresh issue by seconds,
+# nothing, and both create. The forge's listing also lags a fresh issue by seconds,
 # so even one-at-a-time syncs can miss the issue the previous one just opened.
 #
 # A claim store closes both holes. ``hold(fp)`` serialises every sync of one fingerprint,
 # and inside it the store remembers which issue the fingerprint was given, so the next
-# sync goes straight to that issue instead of asking the lagging search.
+# sync goes straight to that issue instead of asking the lagging listing.
 
 
 class HeldClaim(Protocol):
@@ -723,16 +813,24 @@ _LOCAL_CLAIMS = LocalIssueClaims()
 AttachBundle = Callable[[object, int, str, dict, dict], Awaitable[None]]
 
 
-async def _issue_by_number(client, number: int, label: str):
-    """The claimed issue, or ``None`` when it is gone (deleted, transferred) or no longer
-    carries the fingerprint's label -- the claim is stale then, and the caller forgets it."""
+async def _issue_by_number(client, number: int, fps: set[str] | None = None):
+    """The issue, or ``None`` when it is gone (deleted, transferred). With ``fps``, also ``None``
+    when it tracks none of them -- a claim on it is stale then, and the caller forgets it. One that
+    names no fingerprint at all (its body was edited) is still the claimed one while it is an audit
+    issue."""
     try:
         issue = await client.get_issue(number)
     except IssueClientError as exc:
         if exc.status in (404, 410):
             return None
         raise
-    return issue if label in (issue.labels or []) else None
+    if fps is None:
+        return issue
+    found = issue_fps(issue)
+    labels = issue.labels or []
+    if not found and _AUDIT_LABEL in labels and _DASHBOARD_LABEL not in labels:
+        return issue
+    return issue if fps & set(found) else None
 
 
 async def _close_duplicates(client, issues: list, keep: int) -> int:
@@ -776,9 +874,9 @@ async def sync_run_issues(
     lets the body link the job log (``/api/admin/audit/<id>/log``) of a row with ``log_key``; a
     row whose message names no reason has its ``log_text`` tail quoted as the root cause.
 
-    For each failed job: fingerprint the failure, look up an open
-    issue by ``audit-fp:<hash>`` label, post a reproduction comment
-    if it exists or open a new issue if not. Returns a summary
+    For each failed job: fingerprint the failure, find the issue that
+    tracks it (:func:`_sync_one`), count the recurrence there if there
+    is one or open a new issue if not. Returns a summary
     dict (``opened``, ``commented``, ``errors``) so the caller can
     log a one-liner per run.
 
@@ -855,11 +953,11 @@ async def sync_run_issues(
     store = claims if claims is not None else _LOCAL_CLAIMS
     bundles = 0
     bundle_errors: list[str] = []
+    listed = AuditIssues(client)
     for fp, ctx in seen_fps.items():
-        label = fp_label(fp)
         try:
             async with store.hold(fp) as held:
-                outcome = await _sync_one(client, held, store, fp, label, ctx, run, source_label, admin_link)
+                outcome = await _sync_one(client, held, store, listed, fp, ctx, run, source_label, admin_link)
                 # A debug bundle goes with a new or reopened issue only: a recurrence on an open
                 # issue is a count in its body, and the issue already has the bundle it opened with.
                 if attach_bundle is not None and outcome in ("opened", "reopened"):
@@ -902,39 +1000,38 @@ def _count_occurrences(ctx: dict, when: str | None, body: str) -> str:
 
 
 async def _sync_one(
-    client, held: HeldClaim, store: IssueClaims, fp, label, ctx, run, source_label, admin_link=None
+    client, held: HeldClaim, store: IssueClaims, listed: AuditIssues, fp, ctx, run, source_label, admin_link=None
 ) -> str:
     """Count a recurrence on, reopen, or open the issue for one fingerprint, with its claim held.
     Returns ``"commented"`` (counted in the body), ``"reopened"``, ``"suppressed"`` (closed as not
     planned: left alone) or ``"opened"``.
 
-    The claimed issue number is asked first; the forge's label search only when there is
-    no claim (or a stale one); then an OPEN issue under the row's version-1 fingerprint (opened
-    before version 2), which is given this fingerprint's label; and a new issue only when none of
-    them finds one. Whatever issue the fingerprint lands on is recorded, so the next sync skips
-    the search.
+    The claimed issue number is asked first; the pass's listing of the audit issues (``listed``)
+    only when there is no claim (or a stale one); then an OPEN issue under the row's version-1
+    fingerprint (opened before version 2); and a new issue only when none of them finds one.
+    Whatever issue the fingerprint lands on is recorded, so the next sync skips the listing, and
+    its body is given the fingerprint's line when it lacks it, so it is found without the claim too.
     """
     issue = None
+    legacy = ctx.get("fp_v1")
     number = await held.get()
     if number is not None:
-        issue = await _issue_by_number(client, number, label)
+        issue = await _issue_by_number(client, number, {fp, legacy} - {None})
         if issue is None:
             await held.forget()
     if issue is None:
-        existing = await client.list_issues_by_label(label, state="open")
+        existing = await listed.tracking(fp, state="open")
         if len(existing) > 1:
             # Duplicates from before this fingerprint had a claim: keep the oldest.
             keep = min(i.number for i in existing)
             await _close_duplicates(client, existing, keep)
             existing = [i for i in existing if i.number == keep]
-        found = existing or await client.list_issues_by_label(label, state="closed")
-        issue = min(found, key=lambda i: i.number) if found else None
-    legacy = ctx.get("fp_v1")
-    if issue is None and legacy and legacy != fp:
-        older = await client.list_issues_by_label(fp_label(legacy), state="open")
-        if older:
-            issue = min(older, key=lambda i: i.number)
-            await client.add_labels(issue.number, labels=[label])
+        found = existing or await listed.tracking(fp, state="closed")
+        if not found and legacy and legacy != fp:
+            found = await listed.tracking(legacy, state="open")
+        if found:
+            # Read again: the listing may be as old as the pass, and the body is written back.
+            issue = await _issue_by_number(client, min(i.number for i in found))
 
     if issue is not None:
         await held.record(issue.number)
@@ -960,7 +1057,7 @@ async def _sync_one(
             outcome = "reopened"
         else:
             outcome = "commented"
-        body = issue.body or ""
+        body = with_fingerprint(issue.body, fp, replaces=legacy)
         for what in ctx.get("occurrences") or [ctx["sanitized_source"]]:
             body = with_occurrence(body, what, when)
         if body != (issue.body or ""):
@@ -994,15 +1091,14 @@ async def _sync_one(
         ),
         labels=[
             _AUDIT_LABEL,
-            label,
             f"target:{ctx['target_format']}",
         ],
     )
     keep = created.number
     if not store.durable:
         # The lock only covered this process: another one may have opened the same
-        # fingerprint meanwhile. Whatever the search shows now, the oldest issue wins.
-        now_open = await client.list_issues_by_label(label, state="open")
+        # fingerprint meanwhile. Whatever a fresh listing shows now, the oldest issue wins.
+        now_open = await AuditIssues(client).tracking(fp, state="open")
         if len(now_open) > 1:
             keep = min(i.number for i in now_open)
             await _close_duplicates(client, now_open, keep)
@@ -1017,7 +1113,7 @@ async def rebuild_dashboard_issue(
 ) -> dict:
     """Rebuild the single "Audit status" dashboard issue.
 
-    Lists every currently-open ``audit-fp:*`` issue, sorts by
+    Lists every currently-open issue that tracks a failure, sorts by
     reproduction count (estimated from comment counts where the
     client supports it; falls back to 1 otherwise), and either
     updates the existing dashboard issue's body or opens a fresh
@@ -1033,16 +1129,12 @@ async def rebuild_dashboard_issue(
 
     open_fps: list[dict] = []
     for issue in labelled:
-        fp = None
-        for lab in issue.labels:
-            if lab and lab.startswith("audit-fp:"):
-                fp = lab[len("audit-fp:") :]
-                break
-        if fp is None:
+        fps = issue_fps(issue)
+        if not fps:
             continue
         open_fps.append(
             {
-                "fp": fp,
+                "fp": fps[0],
                 "title": issue.title,
                 "url": issue.html_url,
                 # Without a per-issue comments call we approximate count
@@ -1254,7 +1346,7 @@ def recheck_comment(*, fp: str, run_id: str, result: dict, worker_image_tags: li
     if worker_image_tags:
         lines.append("- Worker image: " + ", ".join(f"`{t}`" for t in worker_image_tags))
     if result["new_fps"]:
-        lines.append("- Now failing as: " + ", ".join(f"`{fp_label(f)}`" for f in result["new_fps"]))
+        lines.append("- Now failing as: " + ", ".join(f"`{f}`" for f in result["new_fps"]))
     lines.append(f"- Fingerprint: `{fp}`")
     return "\n".join(lines)
 
@@ -1275,14 +1367,15 @@ async def publish_recheck_verdicts(
     issue -- closed by hand meanwhile -- still gets its verdict recorded."""
     tags = sorted({j["worker_image_tag"] for j in run_jobs if j.get("worker_image_tag")})
     out: list[dict] = []
+    listed = AuditIssues(client)
     for rc in rechecks:
         fp = rc["fp"]
         result = recheck_verdict(fp, [tuple(c) for c in rc["cells"]], run_jobs)
         detail = recheck_summary(result)
         try:
-            issues = await client.list_issues_by_label(fp_label(fp), state="open")
+            issues = await listed.tracking(fp, state="open")
             if issues:
-                number = issues[0].number
+                number = min(i.number for i in issues)
                 await client.comment_issue(
                     number,
                     body=recheck_comment(fp=fp, run_id=run["id"], result=result, worker_image_tags=tags),

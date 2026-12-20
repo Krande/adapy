@@ -111,21 +111,27 @@ async def _issue_by_number(cfg: dict, client, number: int):
     return value
 
 
-async def _issue_by_fp(cfg: dict, client, fp: str):
-    from .. import audit_issue
-
-    key = ("fp", cfg["kind"], cfg["repo"], fp)
+async def _audit_issues(cfg: dict, client) -> list:
+    """Every audit issue, open and closed. Cached: the log asks for many fingerprints at once."""
+    key = ("audit", cfg["kind"], cfg["repo"], cfg.get("base_url"))
     hit, value = _cached(key)
     if hit:
         return value
     try:
-        found = await client.list_issues_by_label(audit_issue.fp_label(fp), state="all")
-        value = max(found, key=lambda i: i.number) if found else None
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("feedback: issue of %s unreadable: %s", fp, ir.redact(str(exc))[:200])
-        value = None
+        value = await client.list_issues_by_label("audit", state="all")
+    except Exception as exc:  # noqa: BLE001 - shown as "status unknown"
+        logger.debug("feedback: audit issues unreadable: %s", ir.redact(str(exc))[:200])
+        value = []
     _remember(key, value)
     return value
+
+
+async def _issue_by_fp(cfg: dict, client, fp: str):
+    """The newest issue that tracks the fingerprint, or None."""
+    from .. import audit_issue
+
+    found = [i for i in await _audit_issues(cfg, client) if fp in audit_issue.issue_fps(i)]
+    return max(found, key=lambda i: i.number) if found else None
 
 
 # ── Settings ────────────────────────────────────────────────────────────────────────────────────
@@ -393,6 +399,8 @@ async def feedback_log(
         private = await repo_private(cfg, client)
         link_ok = user.is_admin or private is False
         sem = asyncio.Semaphore(_FORGE_CONCURRENCY)
+        if any(i["kind"] == "crash" for i in items[:STATUS_MAX]):
+            await _audit_issues(cfg, client)  # once, before the items ask for it side by side
 
         async def fill(item: dict) -> None:
             async with sem:
