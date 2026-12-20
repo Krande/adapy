@@ -384,23 +384,54 @@ def pytest_collection_finish(session):
         tr.write_line(_IFCGEOM_PROBE.report(), red=True)
 
 
-_IFCGEOM_SKIPPED: list = []
+_IFCGEOM_SKIPPED: list = []  # (nodeid, skip message)
+#: Probe reports of broken builds handed up by pytest-xdist workers (the controller runs no probe).
+_IFCGEOM_WORKER_REPORTS: list = []
 
 
 def pytest_runtest_logreport(report):
-    """Remember which tests the broken-geometry probe skipped: that list IS the blast radius."""
+    """Remember which tests the broken-geometry probe skipped: that list IS the blast radius.
+
+    Under pytest-xdist this runs on the controller, from the workers' reports, so the list is
+    complete there even though the probe itself only ran in the workers."""
     if report.skipped and isinstance(report.longrepr, tuple) and "session probe:" in str(report.longrepr[-1]):
-        _IFCGEOM_SKIPPED.append(report.nodeid)
+        _IFCGEOM_SKIPPED.append((report.nodeid, str(report.longrepr[-1])))
+
+
+def pytest_sessionfinish(session):
+    """On an xdist worker, hand a broken probe's report to the controller (``workeroutput``)."""
+    workeroutput = getattr(session.config, "workeroutput", None)
+    if workeroutput is not None and _IFCGEOM_PROBE is not None and not _IFCGEOM_PROBE.healthy:
+        workeroutput["ifcgeom_probe_report"] = _IFCGEOM_PROBE.report()
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error):
+    """Controller side of the above (a pytest-xdist hook: ignored when xdist isn't installed)."""
+    report = getattr(node, "workeroutput", {}).get("ifcgeom_probe_report")
+    if report and report not in _IFCGEOM_WORKER_REPORTS:
+        _IFCGEOM_WORKER_REPORTS.append(report)
 
 
 def pytest_terminal_summary(terminalreporter):
-    """Repeat a broken probe at the END too, where a CI log reader actually looks."""
+    """Repeat a broken probe at the END too, where a CI log reader actually looks.
+
+    Serial: the probe ran in this process and its report is printed. Under pytest-xdist the probe
+    ran in each worker instead, so the controller prints the report a worker handed up or, failing
+    that, the distinct skip reasons (they name the probe's result) -- whenever anything was skipped
+    because of it."""
     if _IFCGEOM_PROBE is not None and not _IFCGEOM_PROBE.healthy:
-        terminalreporter.section("ifcopenshell geometry probe", red=True)
-        terminalreporter.write_line(_IFCGEOM_PROBE.report())
-        terminalreporter.write_line(f"{len(_IFCGEOM_SKIPPED)} test(s) skipped because of it:")
-        for nodeid in _IFCGEOM_SKIPPED:
-            terminalreporter.write_line(f"  {nodeid}")
+        reports = [_IFCGEOM_PROBE.report()]
+    elif _IFCGEOM_WORKER_REPORTS or _IFCGEOM_SKIPPED:
+        reports = _IFCGEOM_WORKER_REPORTS or list(dict.fromkeys(reason for _, reason in _IFCGEOM_SKIPPED))
+    else:
+        return
+    terminalreporter.section("ifcopenshell geometry probe", red=True)
+    for report in reports:
+        terminalreporter.write_line(report)
+    terminalreporter.write_line(f"{len(_IFCGEOM_SKIPPED)} test(s) skipped because of it:")
+    for nodeid, _ in _IFCGEOM_SKIPPED:
+        terminalreporter.write_line(f"  {nodeid}")
 
 
 def pytest_unconfigure(config):
