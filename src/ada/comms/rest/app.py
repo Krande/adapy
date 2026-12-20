@@ -95,6 +95,18 @@ QUEUE_CONNECT_BACKOFF_START_S = 1.0
 QUEUE_CONNECT_BACKOFF_MAX_S = 30.0
 
 
+class _Mount:
+    """Include routers straight into ``app`` under one prefix and one list of dependencies."""
+
+    def __init__(self, app: FastAPI, *, prefix: str, dependencies: list) -> None:
+        self._app = app
+        self._prefix = prefix
+        self._dependencies = dependencies
+
+    def include_router(self, router: APIRouter) -> None:
+        self._app.include_router(router, prefix=self._prefix, dependencies=self._dependencies)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or load_settings()
     storage = Storage.from_settings(settings)
@@ -556,7 +568,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # `Depends(current_user)`. When auth is disabled the dep returns the
     # synthetic local-dev user, so dev / desktop paths see no behavior
     # change beyond an extra (free) function call per request.
-    api = APIRouter(prefix="/api", dependencies=[Depends(auth_module.current_user)])
+    #
+    # Each router is included straight into the app with the prefix and the dependency, rather
+    # than through an intermediate APIRouter: FastAPI rebuilds every route at each include_router,
+    # so the two-step include built all of them twice. The dependencies compose the same way
+    # (include-level deps first, then the router's, then the route's own).
+    api = _Mount(app, prefix="/api", dependencies=[Depends(auth_module.current_user)])
 
     # The FlatBuffer RPC envelope (routes/rpc.py).
     api.include_router(rpc_router)
@@ -690,17 +707,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     api.include_router(feedback_router)
 
-    app.include_router(api)
-
     # ── /api/admin/* ────────────────────────────────────────────────
     #
     # Every endpoint below is admin-gated via require_admin (composes
     # with current_user). Without DB everything 503s — there's no
     # in-memory fallback for project membership, by design.
-    admin = APIRouter(
-        prefix="/api/admin",
-        dependencies=[Depends(auth_module.require_admin)],
-    )
+    admin = _Mount(app, prefix="/api/admin", dependencies=[Depends(auth_module.require_admin)])
 
     admin.include_router(admin_settings_router)
     admin.include_router(admin_storage_compression_router)
@@ -754,8 +766,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .routes.feedback import admin_router as admin_feedback_router
 
     admin.include_router(admin_feedback_router)
-
-    app.include_router(admin)
 
     if settings.static_path:
         static_dir = pathlib.Path(settings.static_path)
