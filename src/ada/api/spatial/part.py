@@ -1595,7 +1595,7 @@ class Part(BackendGeom):
         adds its rules for that object; everything is then meshed at once, so an overridden object conforms to its
         neighbours. ``use_mesh_override=False`` meshes without them.
         """
-        from ada import Beam, Plate, Shape
+        from ada import Beam, Equipment, Plate, Shape
         from ada.fem.concept.loads_to_fem import (
             add_load_concepts_to_fem,
             concept_load_points,
@@ -1614,10 +1614,18 @@ class Part(BackendGeom):
 
         options = GmshOptions(Mesh_Algorithm=8) if options is None else options
         masses: list[tuple[Shape, Any]] = []
+        simplified_equipment: dict[str, Equipment] = {}
 
         with GmshSession(silent=silent, options=options, debug_mode=debug_mode) as gs:
             # One synchronisation after all objects are added, not one per object (each walks the whole model).
             for obj in self.get_all_physical_objects(sub_elements_only=False):
+                parent = obj.parent
+                if isinstance(parent, Equipment) and parent.eq_repr != EquipRepr.AS_IS:
+                    # As in the Genie XML writer, the equipment stands for its body: meshed, the body would be loose
+                    # geometry with no connection to the structure. A shape with a mass is still a point mass.
+                    if not (isinstance(obj, Shape) and obj.mass is not None):
+                        simplified_equipment[parent.guid] = parent
+                        continue
                 if isinstance(obj, Beam):
                     gs.add_obj(obj, geom_repr=bm_repr, build_native_lines=False, synchronize=False)
                 elif isinstance(obj, Plate):
@@ -1636,6 +1644,14 @@ class Part(BackendGeom):
                         "not meshed: the mesher takes beams, flat plates and shapes and has no route for this kind "
                         "of object, so whatever acts on it (a load, a support) acts on nothing",
                     )
+            for eq in simplified_equipment.values():
+                report().omitted(
+                    STAGE,
+                    "Equipment",
+                    eq.name,
+                    f"body not meshed: the equipment is represented as {eq.eq_repr.name}, which the mesher does not "
+                    "convert, so its mass is only in the FE model if a point mass or a load carries it",
+                )
             gs.synchronize()
 
             if interactive is True:
