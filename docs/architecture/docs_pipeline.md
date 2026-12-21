@@ -11,7 +11,7 @@ flowchart TB
         NB["docs/**/*.ipynb"]
         VER["verification/<br/>paradoc project"]
         PYSRC["src/ada<br/>docstrings"]
-        STATIC["docs/_static/<br/>figures · profiling app · extra.css"]
+        STATIC["docs/_static/<br/>figures · extra.css"]
     end
 
     subgraph steps["pixi run -e docs docs"]

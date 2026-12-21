@@ -227,10 +227,9 @@ _MARKERS = (
 def pytest_configure(config):
     for marker in _MARKERS:
         config.addinivalue_line("markers", marker)
-    # `benchmark` belongs to pytest-benchmark, which registers it itself. Envs without that plugin
-    # (the feedstock's test run among them) still collect the marked tests, so name it there too.
-    if not config.pluginmanager.hasplugin("benchmark"):
-        config.addinivalue_line("markers", "benchmark: pytest-benchmark timing test (plugin not installed)")
+    # Some tests carry a bare `benchmark` marker (an opt-in memory check, FEM read groups); no
+    # timing plugin is installed, so register the name here.
+    config.addinivalue_line("markers", "benchmark: opt-in or grouped test, not a timing gate")
 
 
 def pytest_collection_modifyitems(config, items):
