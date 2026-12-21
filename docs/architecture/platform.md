@@ -676,5 +676,5 @@ The `ada audit …` CLI commands fetch and reproduce runs.
 
 CI: `.forgejo/workflows/build.yaml` detects changed paths, builds the viewer, worker and
 docs images (full or fast) and bumps image tags in the GitOps manifests. GitHub Actions run
-the test suites, publish images to GHCR, release to PyPI, track profiling, and publish these
+the test suites, publish images to GHCR, release to PyPI, and publish these
 docs to GitHub Pages (`ci-pages.yml`).

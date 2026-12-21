@@ -69,9 +69,6 @@ nav = [
   { "Code" = [
     "code.md",
   ] },
-  { "Profiling" = [
-    "profiling.md",
-  ] },
 ]
 
 extra_css = ["_static/extra.css"]

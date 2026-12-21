@@ -127,7 +127,7 @@ exclude = '''
   /(
       \.git | \.hg | \.svn | \.mypy_cache | \.nox | \.tox | \.venv | venv | \.direnv | \.eggs
     | \.vscode | __pypackages__ | buck-out | _build | \.pytest_cache | \.ruff_cache
-    | \.ipynb_checkpoints | __pycache__ | \.pixi | node_modules | \.benchmarks | \.claude
+    | \.ipynb_checkpoints | __pycache__ | \.pixi | node_modules | \.claude
     | temp | \.temp | output | htmlcov | junit | dist | dist-[^/]* | dist_pyodide | [^/]*\.egg-info
     | adacpp-src | audit_repro[^/]*
   )/
