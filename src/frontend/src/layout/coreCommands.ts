@@ -37,6 +37,8 @@ import {useBBoxSelectionStore} from "@/state/bboxSelectionStore";
 import {useSectionStore, type SectionPlane} from "@/state/sectionStore";
 import {useObjectInfoStore} from "@/state/objectInfoStore";
 import {useOptionsStore} from "@/state/optionsStore";
+import {useOpenProjectStore} from "@/state/openProjectStore";
+import {useAssetBrowserStore} from "@/state/assetBrowserStore";
 import {useProjectionStore} from "@/state/projectionStore";
 import {useGroundGridStore} from "@/state/groundGridStore";
 import {useTopologyViewStore} from "@/state/topologyViewStore";
@@ -317,6 +319,32 @@ export function coreCommandSpecs(): CommandSpec[] {
       disabledReason: noScene,
       // The picker opens synchronously, inside the click: a browser shows one only from a gesture.
       run: () => openLocalFilePicker(),
+    },
+    {
+      // A project is a collection of the Sources tab; this loads the one chosen there
+      // (`openProject(collection)` chooses one first).
+      id: ID.openProject,
+      label: "Load project models",
+      group: "File",
+      keywords: ["open", "project", "collection", "published", "sources", "provider"],
+      when: () => runtime.isRestMode(),
+      disabledReason: () =>
+        useOpenProjectStore.getState().running
+          ? "A project's models are loading"
+          : useAssetBrowserStore.getState().collection
+            ? null
+            : "Choose a project in the Sources tab first",
+      watch: (onChange) => {
+        const a = useOpenProjectStore.subscribe(onChange);
+        const b = useAssetBrowserStore.subscribe((s, prev) => {
+          if (s.collection !== prev.collection) onChange();
+        });
+        return () => {
+          a();
+          b();
+        };
+      },
+      run: () => void import("@/utils/scene/openProject").then((m) => m.runOpenProjectCommand()),
     },
     {
       id: ID.exportSelection,

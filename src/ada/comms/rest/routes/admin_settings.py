@@ -14,6 +14,11 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from ada.assets.open_order import (
+    OPEN_ORDER_SETTING,
+    OpenOrderError,
+    normalise_open_order,
+)
 from ada.assets.provider_labels import (
     PROVIDER_LABELS_SETTING,
     ProviderLabelError,
@@ -81,6 +86,12 @@ async def admin_set_setting(
         try:
             value = normalise_provider_aliases(value)
         except ProviderLabelError as exc:
+            raise HTTPException(status_code=400, detail=f"{key}: {exc}") from exc
+    if key == OPEN_ORDER_SETTING:
+        # Validated here, the one place it is written: the viewer drops a value it cannot read.
+        try:
+            value = normalise_open_order(value)
+        except OpenOrderError as exc:
             raise HTTPException(status_code=400, detail=f"{key}: {exc}") from exc
     if key == PLUGIN_ACCESS_BINDINGS_SETTING:
         # Checked here, the one place it is written: an unreadable value would refuse every gated
