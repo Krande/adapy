@@ -41,6 +41,7 @@ import numpy as np
 
 if TYPE_CHECKING:
     from ada import Part
+    from ada.api.mass_cache import MassCache
 
 # Discipline keys — kept in sync with the frontend's four hues.
 Discipline = Literal["structural", "piping", "hvac", "electrical", "other"]
@@ -220,7 +221,7 @@ class _Acc:
         return round(float(self.mass) / _KG_PER_TONNE, 4)
 
 
-def model_takeoff(part: "Part", *, source_name: str | None = None) -> dict:
+def model_takeoff(part: "Part", *, source_name: str | None = None, mass_cache: "MassCache | None" = None) -> dict:
     """Compute the discipline-organised quantity take-off for ``part``.
 
     ``part`` is a compiled :class:`ada.Part`/:class:`ada.Assembly` (the procedural
@@ -230,8 +231,12 @@ def model_takeoff(part: "Part", *, source_name: str | None = None) -> dict:
     plus the non-discipline one (``non_discipline``), and per-discipline take-off
     tables (beams-by-section, plates-by-thickness, pipe/duct/tray segments by size,
     fittings, major items). All lengths are metres, areas m^2, masses tonnes.
+
+    ``mass_cache``: a :class:`ada.api.mass_cache.MassCache` shared with the other readers of the
+    same model's beam and plate masses in one run, so each object is solved once.
     """
     import ada
+    from ada.api.mass_cache import mass_props
 
     disc_acc: dict[str, _Acc] = {k: _Acc() for k in DISCIPLINE_ORDER}
     non_disc_acc: dict[str, _Acc] = {k: _Acc() for k in NON_DISCIPLINE_ORDER}
@@ -252,10 +257,10 @@ def model_takeoff(part: "Part", *, source_name: str | None = None) -> dict:
     # --- structural: beams by section -------------------------------------
     beams_by_section: dict[str, dict] = {}
     for bm in part.get_all_physical_objects(by_type=ada.Beam):
-        try:
-            cog, mass_kg = bm.get_cog_and_mass()
-        except Exception:
+        props = mass_props(bm, mass_cache)
+        if not props.has_cog_and_mass:
             continue
+        cog, mass_kg = props.cog, props.mass
         length = float(bm.length)
         sec = bm.section.name
         row = beams_by_section.setdefault(sec, {"section": sec, "count": 0, "length": 0.0, "mass": 0.0})
@@ -269,12 +274,15 @@ def model_takeoff(part: "Part", *, source_name: str | None = None) -> dict:
     # --- structural: plates by thickness ----------------------------------
     plates_by_thk: dict[float, dict] = {}
     for pl in part.get_all_physical_objects(by_type=ada.Plate):
+        props = mass_props(pl, mass_cache)
+        if not props.has_cog_and_mass:
+            continue
         try:
             area = float(pl.poly.get_area())
-            mass_kg = float(pl.get_mass())
-            cog = pl.get_cog()
+            mass_kg = float(props.mass)
         except Exception:
             continue
+        cog = props.cog
         thk = round(float(pl.t), 6)
         label = f"PL{round(thk * 1000):g}"
         row = plates_by_thk.setdefault(thk, {"label": label, "thickness": thk, "count": 0, "area": 0.0, "mass": 0.0})

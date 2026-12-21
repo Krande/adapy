@@ -230,6 +230,7 @@ _NATIVE_PARAM_FIELDS = {
     "serve_web_port",
     "serve_html",
     "gltf_export_to_file",
+    "gltf_asset_extras_dict",
 }
 
 
@@ -422,15 +423,19 @@ def _write_native(
 def _finish_native(model, glb_path: pathlib.Path, params) -> None:
     """Give the record writer's GLB the model data the scene writer's carries: the design block of
     ``ADA_EXT_data``, the assembly guid, and ``asset.extras`` (take-off, procedural document)."""
+    from ada.api.mass_cache import MassCache
     from ada.cadit.ngeom.export import _add_design_extension
     from ada.visit.render_params import RenderParams
     from ada.visit.scene_converter import SceneConverter
 
     params = params or RenderParams()
     extras: dict = {}
+    # The take-off and the design block read the same beam and plate COGs and masses: solve each
+    # object once for this export. Local to the call, so an edited model never reads stale values.
+    mass_cache = MassCache()
     conv = SceneConverter(model, params)
     if params.embed_model_stats:
-        stats = conv.build_model_stats()
+        stats = conv.build_model_stats(mass_cache=mass_cache)
         if stats is not None:
             extras["model_stats"] = stats
     if params.embed_procedural_doc:
@@ -451,6 +456,7 @@ def _finish_native(model, glb_path: pathlib.Path, params) -> None:
         embed_metadata=bool(params.embed_object_metadata),
         assembly_guid=guid,
         asset_extras=extras or None,
+        mass_cache=mass_cache,
     )
 
 

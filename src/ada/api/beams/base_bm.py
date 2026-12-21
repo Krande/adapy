@@ -250,8 +250,17 @@ class Beam(BackendGeom):
         length = self.offset_helper.get_effective_length()  # takes axial offsets into account
         return area * length
 
+    def mass_from_volume(self, volume: float) -> float:
+        """The mass of ``volume`` of this beam's material (raises without a material density)."""
+        return volume * self.material.model.rho
+
     def get_mass(self) -> float:
-        return self.get_volume() * self.material.model.rho
+        return self.mass_from_volume(self.get_volume())
+
+    def get_cog_and_volume(self) -> tuple[Point, float]:
+        """COG and volume from a single curve-offset solve: (get_cog(), get_volume())."""
+        cog, length = self.offset_helper.get_cog_and_length()
+        return cog, self.section.properties.Ax * length
 
     def get_cog_and_mass(self) -> tuple[Point, float]:
         """COG and mass from a single curve-offset solve.
@@ -260,9 +269,8 @@ class Beam(BackendGeom):
         offsets / absolute placement once instead of twice — Part.calculate_cog
         needs both per beam.
         """
-        cog, length = self.offset_helper.get_cog_and_length()
-        mass = self.section.properties.Ax * length * self.material.model.rho
-        return cog, mass
+        cog, volume = self.get_cog_and_volume()
+        return cog, self.mass_from_volume(volume)
 
     def is_point_on_beam(self, point: Union[np.ndarray, Node]) -> bool:
         if isinstance(point, Node):

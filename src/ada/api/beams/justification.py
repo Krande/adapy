@@ -5,7 +5,11 @@ from typing import TYPE_CHECKING, NamedTuple, Optional
 
 import numpy as np
 
-from ada.core.vector_utils import is_identity_rot_matrix, vectors_are_close
+from ada.core.vector_utils import (
+    is_exact_identity_rot_matrix,
+    is_identity_rot_matrix,
+    vectors_are_close,
+)
 from ada.sections.categories import BaseTypes
 
 if TYPE_CHECKING:
@@ -182,6 +186,15 @@ def no_offset_node_line_local(section, strict: bool = False) -> np.ndarray:
     return section_centroid_offset_local(section, strict=strict)
 
 
+def _pure_translation(place_abs: "Placement") -> np.ndarray | None:
+    """The origin of ``place_abs`` as a float array when its rotation is the identity to the last bit
+    (moving a point by it is then exactly ``p + origin``), else None."""
+    if not (place_abs._xdir is None and place_abs._ydir is None and place_abs._zdir is None):
+        if not is_exact_identity_rot_matrix(place_abs.rot_matrix):
+            return None
+    return np.asarray(place_abs.origin, dtype=float)
+
+
 class CurveOffsetResult(NamedTuple):
     end1: tuple[float, float, float]
     end2: tuple[float, float, float]
@@ -210,13 +223,13 @@ class OffsetHelper:
         up = self.beam.up
 
         if self.beam.placement is not None:
-            if ident_place is None:
-                ident_place = Placement()
             if place_abs is None:
                 place_abs = self.beam.placement.get_absolute_placement(include_rotations=True)
 
             # Only transform if rotation differs
             if not is_identity_rot_matrix(place_abs.rot_matrix):
+                if ident_place is None:
+                    ident_place = Placement()
                 ori_vectors = place_abs.transform_array_from_other_place(
                     np.asarray([xvec, yvec, up]), ident_place, ignore_translation=True
                 )
@@ -242,10 +255,10 @@ class OffsetHelper:
         if self.beam.placement is None:
             return p
 
-        if ident_place is None:
-            ident_place = Placement()
         if place_abs is None:
             place_abs = self.beam.placement.get_absolute_placement(include_rotations=True)
+        if ident_place is None:
+            ident_place = Placement()
 
         # include translation
         return place_abs.transform_array_from_other_place(np.asarray([p]), ident_place, ignore_translation=False)[0]
@@ -433,7 +446,54 @@ class OffsetHelper:
         return to_vector(data.end1), to_vector(data.end2)
 
     def _offset_endpoints_abs(self) -> tuple[np.ndarray, np.ndarray]:
-        """Absolute, offset-adjusted beam endpoints ``(start, end)``.
+        """Absolute, offset-adjusted beam endpoints ``(start, end)`` (see :meth:`_offset_frame_abs`)."""
+        start, end, _ = self._offset_frame_abs()
+        return start, end
+
+    def _offset_frame_abs(self, *, general: bool = False):
+        """Absolute, offset-adjusted beam endpoints and the absolute beam axes: ``(start, end, (x, y, up))``.
+
+        A beam whose absolute placement does not rotate -- no placement, the identity, or a pure
+        translation, the common case -- takes a fast path: its axes are its own and its nodes only
+        move by the placement's origin, so no reference placement is built and no matrix product
+        is taken. It gives the same numbers as the general path (``general=True``), which is kept
+        for every rotated placement.
+        """
+        placement = self.beam.placement
+        if placement is None:
+            shift = None
+        else:
+            place_abs = placement.get_absolute_placement(include_rotations=True)
+            shift = _pure_translation(place_abs)
+            if shift is None or general:
+                return self._offset_frame_abs_general(place_abs)
+
+        p1_abs = np.asarray(self.beam.n1.p, dtype=float)
+        p2_abs = np.asarray(self.beam.n2.p, dtype=float)
+        if shift is not None:
+            p1_abs = p1_abs + shift
+            p2_abs = p2_abs + shift
+        axes = (self.beam.xvec, self.beam.yvec, self.beam.up)
+        return (*self._apply_curve_offsets(p1_abs, p2_abs, axes), axes)
+
+    def _apply_curve_offsets(self, p1_abs: np.ndarray, p2_abs: np.ndarray, axes) -> tuple[np.ndarray, np.ndarray]:
+        """``p1_abs``/``p2_abs`` shifted by the end1/end2 curve offsets, in the absolute ``axes``."""
+        x_abs = np.asarray(axes[0], dtype=float)
+        y_abs = np.asarray(axes[1], dtype=float)
+        up_abs = np.asarray(axes[2], dtype=float)
+
+        # Curve offsets at BOTH ends (local components in beam basis)
+        data = self.curve_offset_local(axes=axes)
+        ox1, oy1, oz1 = data.end1
+        ox2, oy2, oz2 = data.end2
+
+        off1_abs = float(ox1) * x_abs + float(oy1) * y_abs + float(oz1) * up_abs
+        off2_abs = float(ox2) * x_abs + float(oy2) * y_abs + float(oz2) * up_abs
+
+        return p1_abs + off1_abs, p2_abs + off2_abs
+
+    def _offset_frame_abs_general(self, place_abs: "Placement" = None):
+        """The general path of :meth:`_offset_frame_abs`, for any absolute placement.
 
         The endpoints are the beam-line nodes transformed to global coords and
         shifted by the end1/end2 curve offsets:
@@ -449,9 +509,8 @@ class OffsetHelper:
         """
         from ada import Placement
 
-        place_abs = None
         ident_place = Placement()
-        if self.beam.placement is not None:
+        if place_abs is None and self.beam.placement is not None:
             place_abs = self.beam.placement.get_absolute_placement(include_rotations=True)
 
         # Endpoints of the *beam line* in absolute/global coordinates
@@ -464,19 +523,7 @@ class OffsetHelper:
 
         # Local beam basis expressed in absolute/global coords (placement rotation applied)
         axes = self._local_axes_in_absolute(place_abs=place_abs, ident_place=ident_place)
-        x_abs = np.asarray(axes[0], dtype=float)
-        y_abs = np.asarray(axes[1], dtype=float)
-        up_abs = np.asarray(axes[2], dtype=float)
-
-        # Curve offsets at BOTH ends (local components in beam basis)
-        data = self.curve_offset_local(axes=axes)
-        ox1, oy1, oz1 = data.end1
-        ox2, oy2, oz2 = data.end2
-
-        off1_abs = float(ox1) * x_abs + float(oy1) * y_abs + float(oz1) * up_abs
-        off2_abs = float(ox2) * x_abs + float(oy2) * y_abs + float(oz2) * up_abs
-
-        return p1_abs + off1_abs, p2_abs + off2_abs
+        return (*self._apply_curve_offsets(p1_abs, p2_abs, axes), axes)
 
     def get_cog(self) -> "Point":
         """

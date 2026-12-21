@@ -923,7 +923,11 @@
 //          it keeps today's `adapy-default`-only behaviour.
 //   1.49.0 Registry ownership (see PLUGIN_API_VERSION's 1.49.0 note): commands, viewport HUDs and
 //          job finishers stay with the owner that registered them.
-export const VIEWER_CORE_API_VERSION = "1.49.0";
+//   1.50.0 Additive, on `@/viewer-core/scene`: `setDefaultTopologyViewModes`, `setTopologyViewMode`,
+//          `applyTopologyTransparentView`, `reapplyTopologyTransparentView(forceInScope?)`,
+//          `useTopologyViewStore` and `TopologyViewMode` -- per-mode Default/Transparent defaults
+//          and picks; a directly loaded model now also gets the current view.
+export const VIEWER_CORE_API_VERSION = "1.50.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —

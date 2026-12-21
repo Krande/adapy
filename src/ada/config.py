@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import pathlib
+import sys
 import tempfile
 from typing import (
     Any,
@@ -78,6 +79,11 @@ def _beam_no_offset_reference(value) -> str:
             f"{', '.join(repr(v) for v in BEAM_NO_OFFSET_REFERENCES)}"
         )
     return text
+
+
+def _default_ngeom_blob_cache_mb() -> float:
+    """The default cap of the NGEOM blob cache in MB: smaller in a browser (pyodide)."""
+    return 32.0 if sys.platform == "emscripten" else 256.0
 
 
 class ConfigEntry(NamedTuple):
@@ -252,6 +258,13 @@ class Config:
                 # the wholesale fallback whenever adacpp is absent or any object fails to
                 # serialize. Env: ADA_CAD_NATIVE_NGEOM_EXPORT.
                 ConfigEntry("native_ngeom_export", bool, True, required=False),
+                # Keep the encoded NGEOM blob of each plain straight beam and polygonal plate between
+                # exports (ada.cadit.ngeom.blob_cache), keyed on every input its solid_geom() reads, so
+                # an unchanged object is not rebuilt and re-encoded. Env: ADA_CAD_NGEOM_BLOB_CACHE.
+                ConfigEntry("ngeom_blob_cache", bool, True, required=False),
+                # The cap on the cached blobs' total size, in MB (least recently used out first):
+                # 256 by default, 32 under emscripten. Env: ADA_CAD_NGEOM_BLOB_CACHE_MB.
+                ConfigEntry("ngeom_blob_cache_mb", float, _default_ngeom_blob_cache_mb, required=False),
             ],
         ),
         ConfigSection(

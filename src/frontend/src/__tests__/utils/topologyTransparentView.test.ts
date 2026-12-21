@@ -56,7 +56,7 @@ function groupWithHierarchy(m: unknown, idHierarchy: Record<string, [string, str
 function setup() {
     useLineageStore.getState().clear();
     loadedSourceGroups.clear();
-    useTopologyViewStore.setState({mode: "default"});
+    useTopologyViewStore.setState({mode: "default", activeModeId: null, defaultsByMode: {}, picksByMode: {}, unscopedPick: null});
     setShellModes([]);
 }
 
@@ -422,6 +422,107 @@ test("the viewport's keep set also resolves a compiled model's INTEGER range ids
         assert.deepEqual([...calls[0]!.keep.get("ship.glb")!], ["5"]);
     } finally {
         withdraw();
+        setup();
+    }
+});
+
+const modes = (active: string) =>
+    setShellModes(
+        [
+            {id: "a", label: "A", order: 0, toolbars: ["view"]},
+            {id: "b", label: "B", order: 1, toolbars: ["view"]},
+            {id: "c", label: "C", order: 2},
+        ],
+        active,
+    );
+
+function plateScene() {
+    const m = stubMesh(["Plate1"], true);
+    loadedSourceGroups.set("ship.glb", group(m));
+    useLineageStore.getState().register({
+        kind: "cad", fileName: "ship.glb", assemblyGuid: "a1", root: null, objectGuids: {},
+        objectMetadata: {Plate1: {type: "Plate"}},
+    });
+    return m;
+}
+
+test("topology view store: pick > default > 'default'", () => {
+    setup();
+    try {
+        const s = useTopologyViewStore.getState();
+        s.setDefaultModes({a: "transparent"});
+        assert.equal(s.modeFor("a"), "transparent");
+        assert.equal(s.modeFor("b"), "default");
+        s.syncActiveMode("a");
+        assert.equal(useTopologyViewStore.getState().mode, "transparent");
+        useTopologyViewStore.getState().setMode("default");
+        assert.equal(useTopologyViewStore.getState().mode, "default", "own pick beats the default");
+        assert.equal(useTopologyViewStore.getState().modeFor("a"), "default");
+        useTopologyViewStore.getState().setDefaultModes({b: "transparent"});
+        assert.equal(useTopologyViewStore.getState().defaultsByMode.a, "transparent", "defaults merge");
+    } finally {
+        setup();
+    }
+});
+
+test("topology view store: a pick before the first mode sync is adopted by the first mode", () => {
+    setup();
+    try {
+        useTopologyViewStore.getState().setMode("transparent");
+        assert.equal(useTopologyViewStore.getState().mode, "transparent", "unscoped pick, no defaults");
+        useTopologyViewStore.getState().syncActiveMode("a");
+        assert.equal(useTopologyViewStore.getState().picksByMode.a, "transparent");
+        assert.equal(useTopologyViewStore.getState().mode, "transparent");
+    } finally {
+        setup();
+    }
+});
+
+test("switching modes restores each mode's own pick; out-of-scope modes draw Default", () => {
+    setup();
+    try {
+        modes("a");
+        const m = plateScene();
+        TV.setDefaultTopologyViewModes({a: "default", b: "transparent"});
+        TV.setTopologyViewMode("transparent"); // pick in a
+        assert.deepEqual([...m.calls.at(-1)!], ["Plate1"]);
+
+        modes("b");
+        TV.notifyActiveModeTopologyView(true);
+        assert.equal(useTopologyViewStore.getState().mode, "transparent", "b's default");
+        TV.setTopologyViewMode("default"); // pick in b
+        assert.equal(m.calls.at(-1), null);
+
+        modes("a");
+        TV.notifyActiveModeTopologyView(true);
+        assert.equal(useTopologyViewStore.getState().mode, "transparent", "a's own pick restored");
+        assert.deepEqual([...m.calls.at(-1)!], ["Plate1"]);
+
+        modes("c");
+        TV.notifyActiveModeTopologyView(false);
+        assert.equal(m.calls.at(-1), null, "out of scope draws Default");
+        TV.reapplyTopologyTransparentView();
+        assert.equal(m.calls.at(-1), null);
+        TV.reapplyTopologyTransparentView(true);
+        assert.equal(useTopologyViewStore.getState().mode, "default", "c has neither pick nor default");
+
+        modes("a");
+        assert.equal(useTopologyViewStore.getState().modeFor("a"), "transparent");
+    } finally {
+        setup();
+    }
+});
+
+test("a model loaded while Transparent is on gets it from reapplyTopologyTransparentView", () => {
+    setup();
+    try {
+        modes("a");
+        TV.setTopologyViewMode("transparent");
+        const m = plateScene(); // lands after the pick, as a directly opened model does
+        assert.equal(m.calls.length, 0);
+        TV.reapplyTopologyTransparentView();
+        assert.deepEqual([...m.calls[0]!], ["Plate1"]);
+    } finally {
         setup();
     }
 });

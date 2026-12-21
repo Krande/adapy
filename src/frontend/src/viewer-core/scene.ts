@@ -244,3 +244,18 @@ export { massIncluded, massTakeoffNow, useMassOverlayStore } from "@/state/massS
 export { MASS_CATEGORY_DEFS } from "@/utils/scene/massTakeoff";
 export type { MassCategoryKey, MassCategoryResult, MassTakeoffResult } from "@/utils/scene/massTakeoff";
 export { formatLength } from "@/components/viewer/cellbuilder/cellDimensions";
+
+// ---------------------------------------------------------------------------
+// Topology View (Default / Transparent), per shell mode (1.50.0; feature-detect with
+// `typeof setDefaultTopologyViewModes === "function"` on an older core). A shell registers the
+// modes that start Transparent; the user's own pick in a mode wins and is remembered per mode.
+// `reapplyTopologyTransparentView(true)` is for a mode that hosts the View toolbar conditionally.
+// ---------------------------------------------------------------------------
+export {
+  applyTopologyTransparentView,
+  reapplyTopologyTransparentView,
+  setDefaultTopologyViewModes,
+  setTopologyViewMode,
+} from "@/utils/scene/topologyTransparentView";
+export { useTopologyViewStore } from "@/state/topologyViewStore";
+export type { TopologyViewMode } from "@/state/topologyViewStore";

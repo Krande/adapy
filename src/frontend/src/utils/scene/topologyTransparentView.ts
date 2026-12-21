@@ -30,7 +30,7 @@
 import {loadedSourceGroups} from "@/state/modelState";
 import {useLineageStore, type LoadedCad} from "@/state/lineageStore";
 import {requestRender} from "@/state/perfStore";
-import {activeModeDef} from "@/layout/shellModes";
+import {activeModeDef, activeShellMode} from "@/layout/shellModes";
 import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 import {idHierarchyOf, resolveRangeName} from "@/utils/scene/meshLookup";
 import {useTopologyViewStore, type TopologyViewMode} from "@/state/topologyViewStore";
@@ -127,24 +127,37 @@ export function applyTopologyTransparentView(on: boolean): void {
     requestRender();
 }
 
-/** Pick the toolbar's View mode: updates `useTopologyViewStore` and applies it to the scene in
- *  one call -- the one path both the mode toolbar's `<select>` and the core command use, so
- *  neither can move the store without the other. */
+/** Register the modes a shell wants Transparent (or Default) by default, e.g.
+ *  `{output: "transparent"}`; merges with earlier calls. Syncs the store to the active shell mode and
+ *  re-applies, so the scene follows at once. A user's own pick in a mode still wins. */
+export function setDefaultTopologyViewModes(defaults: Record<string, TopologyViewMode>): void {
+    const store = useTopologyViewStore.getState();
+    store.setDefaultModes(defaults);
+    store.syncActiveMode(activeShellMode());
+    reapplyTopologyTransparentView();
+}
+
+/** Pick the toolbar's View mode: syncs the active mode, records the pick for it in
+ *  `useTopologyViewStore` and applies it to the scene in one call -- the one path both the mode
+ *  toolbar's `<select>` and the core command use, so neither can move the store without the other. */
 export function setTopologyViewMode(mode: TopologyViewMode): void {
+    useTopologyViewStore.getState().syncActiveMode(activeShellMode());
     useTopologyViewStore.getState().setMode(mode);
     applyTopologyTransparentView(mode === "transparent");
 }
 
-/** Re-apply the CURRENT View mode -- called wherever a (re)compiled result lands in the scene
- *  (`jobsSlice.ts`'s `viewResult`/`runBrowserCompile`), since a freshly loaded `CustomBatchedMesh`
- *  starts with nothing of its own even while Transparent view is already on. A no-op in "default",
- *  and gated by the SAME scope check `notifyActiveModeTopologyView` applies on a mode switch: a
- *  compile landing while the active mode shows no View toolbar at all (Build, FEM Results, ...)
- *  must not turn the scene translucent with no control on screen to turn it back off -- it leaves
- *  the user's own pick untouched in `useTopologyViewStore`, same as leaving the scope does, ready
- *  to re-apply itself the next time a mode with the toolbar re-enters scope or recompiles. */
-export function reapplyTopologyTransparentView(): void {
-    const inScope = !!activeModeDef()?.toolbars?.includes("view");
+/** Re-apply the CURRENT View mode -- called wherever a (re)compiled result or a directly loaded
+ *  model lands in the scene, since a freshly loaded `CustomBatchedMesh` starts with nothing of its
+ *  own even while Transparent view is already on. A no-op in "default", and gated by the SAME scope
+ *  check `notifyActiveModeTopologyView` applies on a mode switch: a result landing while the active
+ *  mode shows no View toolbar at all (Build, FEM Results, ...) must not turn the scene translucent
+ *  with no control on screen to turn it back off -- it leaves the user's own pick untouched in
+ *  `useTopologyViewStore`, ready to re-apply itself when a mode with the toolbar re-enters scope.
+ *  `forceInScope` is for a mode that hosts the toolbar conditionally (not in its `toolbars` list). */
+export function reapplyTopologyTransparentView(forceInScope = false): void {
+    const store = useTopologyViewStore.getState();
+    store.syncActiveMode(activeShellMode());
+    const inScope = forceInScope || !!activeModeDef()?.toolbars?.includes("view");
     applyTopologyTransparentView(inScope && useTopologyViewStore.getState().mode === "transparent");
 }
 
@@ -163,5 +176,6 @@ export function reapplyTopologyTransparentView(): void {
  * drawn where there is no control for it; returning to the scope re-applies that pick exactly as
  * it was left. A no-op whenever the stored pick is already "default". */
 export function notifyActiveModeTopologyView(inScope: boolean): void {
+    useTopologyViewStore.getState().syncActiveMode(activeShellMode());
     applyTopologyTransparentView(inScope && useTopologyViewStore.getState().mode === "transparent");
 }

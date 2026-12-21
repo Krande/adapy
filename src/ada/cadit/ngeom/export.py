@@ -130,6 +130,33 @@ def _world_transforms(obj) -> list[list[float]] | None:
     return [[float(v) for v in m.T.ravel()] for m in mats]
 
 
+def _shared_world_transforms(obj, memo: dict) -> list[list[float]] | None:
+    """:func:`_world_transforms` of ``obj``, shared between the objects of one Part that sit at the
+    Part's own placement.
+
+    An object whose placement is its own (``placement.parent is obj``) and the local identity, with
+    no instance transforms on its geometry, resolves its absolute placement to its Part's
+    (``Placement.get_absolute_placement``), so its world transform is the Part's: resolved for the
+    first such object in each Part and reused for the rest. ``memo`` is local to one walk."""
+    placement = getattr(obj, "placement", None)
+    container = getattr(obj, "parent", None)
+    if (
+        placement is None
+        or container is None
+        or placement.parent is not obj
+        or not placement._is_local_identity()
+        or getattr(getattr(container, "placement", None), "parent", None) is not container
+        or _geometry_transforms(obj)
+    ):
+        return _world_transforms(obj)
+    hit = memo.get(id(container))
+    if hit is not None and hit[0] is container:
+        return hit[1]
+    transforms = _world_transforms(obj)
+    memo[id(container)] = (container, transforms)
+    return transforms
+
+
 def collect_ngeom_records(
     part: Part,
     *,
@@ -161,7 +188,15 @@ def collect_ngeom_records(
     """
     from ada.api.mass import MassPoint
     from ada.api.shapes import ShapeProxy
+    from ada.cadit.ngeom.blob_cache import blob_key, ngeom_blob_cache, walk_context
     from ada.cadit.ngeom.serialize import _Encoder, _Unsupported
+
+    blob_cache = ngeom_blob_cache()
+    key_context = walk_context(mesh_kinds) if blob_cache is not None else None
+    key_memo: dict = {}
+    # id(Part) -> (Part, transforms): the world transforms of the objects that sit at their Part's
+    # own placement, resolved once per Part for this walk.
+    part_transforms: dict[int, tuple] = {}
 
     records: list[tuple] = []
     unsupported: dict[str, int] = {}
@@ -224,7 +259,7 @@ def collect_ngeom_records(
         if isinstance(obj, MassPoint) and not include_mass_points:
             continue  # a concept, not a part -- the Python STEP / IFC writers skip these too
         n_objects += 1
-        transforms = _world_transforms(obj)
+        transforms = _shared_world_transforms(obj, part_transforms)
         if isinstance(obj, ShapeProxy):
             # A lazily-loaded shape already holds its body as an NGEOM buffer: hand it over as is
             # (no hydration, no re-encode), unless it is a bare curve -- the GLB has no lines.
@@ -236,21 +271,28 @@ def collect_ngeom_records(
                 )
                 owners.append(obj)
                 continue
-        try:
-            geom = obj.solid_geom()
-        except Exception as ex:  # no parametric solid_geom (e.g. raw-OCC import)
-            _fallback(obj, f"{type(obj).__name__}: no solid_geom ({type(ex).__name__})")
-            continue
-        enc = _Encoder(mesh_kinds=mesh_kinds)
-        try:
-            idx = enc.root(geom)
-        except _Unsupported as ex:
-            inner = getattr(geom, "geometry", geom)
-            _fallback(obj, f"{type(inner).__name__}: {ex}")
-            continue
-        blob = enc.finish([(idx, str(obj.name))])
-        inner = getattr(geom, "geometry", geom)
-        kinds[type(inner).__name__] = kinds.get(type(inner).__name__, 0) + 1
+        key = blob_key(obj, key_context, key_memo) if blob_cache is not None else None
+        hit = blob_cache.get(key) if key is not None else None
+        if hit is not None:
+            blob, kind = hit
+        else:
+            try:
+                geom = obj.solid_geom()
+            except Exception as ex:  # no parametric solid_geom (e.g. raw-OCC import)
+                _fallback(obj, f"{type(obj).__name__}: no solid_geom ({type(ex).__name__})")
+                continue
+            enc = _Encoder(mesh_kinds=mesh_kinds)
+            try:
+                idx = enc.root(geom)
+            except _Unsupported as ex:
+                inner = getattr(geom, "geometry", geom)
+                _fallback(obj, f"{type(inner).__name__}: {ex}")
+                continue
+            blob = enc.finish([(idx, str(obj.name))])
+            kind = type(getattr(geom, "geometry", geom)).__name__
+            if key is not None:
+                blob_cache.put(key, blob, kind)
+        kinds[kind] = kinds.get(kind, 0) + 1
         records.append((str(obj.name), blob, _object_color_rgba(obj), transforms, _paths_for(obj, transforms)))
         owners.append(obj)
 
@@ -499,6 +541,7 @@ def _add_design_extension(
     embed_metadata: bool = True,
     assembly_guid: str | None = None,
     asset_extras: dict | None = None,
+    mass_cache=None,
 ) -> None:
     """Give a native GLB the design block of its ``ADA_EXT_data`` the Python writer gives its own.
 
@@ -510,6 +553,9 @@ def _add_design_extension(
     The GLB is in metres whatever the model's units, and the FEM concepts are in model
     coordinates, so a model in other units goes without them rather than with glyphs in the
     wrong place.
+
+    ``mass_cache``: an :class:`ada.api.mass_cache.MassCache` shared with the take-off of the same
+    export, so each beam and plate is solved once.
     """
     import json
     import struct
@@ -530,7 +576,9 @@ def _add_design_extension(
     ada_ext = doc.setdefault("extensions", {}).setdefault("ADA_EXT_data", {})
     if not ada_ext.get("design_objects"):
         face_nodes = [n["name"] for n in doc.get("nodes", []) if "mesh" in n and n.get("name")]
-        design = build_design_data_extension(part, face_nodes=face_nodes, embed_metadata=embed_metadata)
+        design = build_design_data_extension(
+            part, face_nodes=face_nodes, embed_metadata=embed_metadata, mass_cache=mass_cache
+        )
         if _unit_scale(part) != 1.0 and design.fem_concepts is not None:
             logger.info("native NGEOM->GLB: FEM concepts left out of a model not in metres")
             design.fem_concepts = None

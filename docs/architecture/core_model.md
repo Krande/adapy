@@ -168,7 +168,7 @@ variable and reloads.
 |---|---|
 | `general` | `point_tol`, `mtol`, `use_experimental_cache`, `guid_cache_enabled` |
 | `ifc` | `export_props`, `import_shape_geom` |
-| `cad` | `lazy_shape_store`, `shape_store_compress`, `native_ngeom_export` |
+| `cad` | `lazy_shape_store`, `shape_store_compress`, `native_ngeom_export`, `ngeom_blob_cache`, `ngeom_blob_cache_mb` |
 | `occ_tess` | `linear_deflection`, `angular_deg` |
 | `meshing` | `check_hanging_nodes`, `array_backed` (default on: FEM meshes use `MeshArrays`) |
 | `fem_convert_options` | `ecc_to_mpc`, `hinges_to_coupling` |

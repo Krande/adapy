@@ -265,8 +265,12 @@ class Plate(BackendGeom):
     def get_volume(self) -> float:
         return self.t * self.poly.get_area()
 
+    def mass_from_volume(self, volume: float) -> float:
+        """The mass of ``volume`` of this plate's material (raises without a material density)."""
+        return volume * self.material.model.rho
+
     def get_mass(self) -> float:
-        return self.get_volume() * self.material.model.rho
+        return self.mass_from_volume(self.get_volume())
 
     @property
     def id(self):
