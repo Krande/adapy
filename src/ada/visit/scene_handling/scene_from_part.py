@@ -56,15 +56,22 @@ def scene_from_part_or_assembly(part_or_assembly: Part | Assembly, converter: Sc
     return scene
 
 
-def build_design_data_extension(part_or_assembly: Part | Assembly, *, face_nodes: list[str], embed_metadata=True):
+def build_design_data_extension(
+    part_or_assembly: Part | Assembly, *, face_nodes: list[str], embed_metadata=True, mass_cache=None
+):
     """The design-side ADA extension block for ``part_or_assembly``: groups, guids, per-object
     metadata, stats, connections and FEM concepts, pointing at the GLB nodes ``face_nodes``.
 
     Everything here comes from the model, nothing from the tessellation, so a GLB some other
     writer produced (the native record route) gets the same block once its node names are known.
+
+    ``mass_cache``: an :class:`ada.api.mass_cache.MassCache` shared with the other readers of the
+    model's beam and plate masses in one run (the take-off), so each object is solved once. Without
+    one, each object is still solved once within this call.
     """
     import ada.extension.design_extension_schema as design_ext
     from ada import Beam, MassPoint, Plate, PlateCurved, Shape
+    from ada.api.mass_cache import MassCache
     from ada.api.object_metadata import (
         beam_metadata,
         curved_plate_metadata,
@@ -95,12 +102,14 @@ def build_design_data_extension(part_or_assembly: Part | Assembly, *, face_nodes
     # Costs roughly the typed dict size (~140-270 B / Beam, ~100-170 B / Plate) per physical object —
     # for a 1000-object model that's ~100-270 KB of extra JSON.
     object_metadata: dict[str, dict] | None = {} if embed_metadata else None
+    if mass_cache is None:
+        mass_cache = MassCache()
     for obj in part_or_assembly.get_all_physical_objects():
         if obj.name and obj.guid:
             object_guids[obj.name] = obj.guid
         if object_metadata is not None and obj.name:
             if isinstance(obj, Beam):
-                mass_kg, cog = _beam_mass_cog(obj)
+                mass_kg, cog = _beam_mass_cog(obj, mass_cache)
                 object_metadata[obj.name] = beam_metadata(
                     obj.name, obj.section, obj.material, beam=obj, mass_kg=mass_kg, cog=cog
                 )
@@ -111,7 +120,7 @@ def build_design_data_extension(part_or_assembly: Part | Assembly, *, face_nodes
                 # "Plates", picks up anything that reaches the scene with neither set.
                 object_metadata[obj.name] = curved_plate_metadata(obj.name, obj.t, obj.material)
             elif isinstance(obj, Plate):
-                mass_kg, cog = _plate_mass_cog(obj)
+                mass_kg, cog = _plate_mass_cog(obj, mass_cache)
                 object_metadata[obj.name] = plate_metadata(obj.name, obj.t, obj.material, mass_kg=mass_kg, cog=cog)
             elif isinstance(obj, MassPoint):
                 # A concept point mass: already carried into the scene as its own MassGlyph
@@ -150,27 +159,32 @@ def build_design_data_extension(part_or_assembly: Part | Assembly, *, face_nodes
         node_references=design_ext.DesignNodeReference(faces=list(face_nodes)),
         object_guids=object_guids or None,
         object_metadata=object_metadata or None,
-        stats=_build_design_stats(part_or_assembly),
+        stats=_build_design_stats(part_or_assembly, mass_cache=mass_cache),
         connections=connections or None,
         fem_concepts=build_design_fem_concepts(part_or_assembly),
     )
 
 
-def _beam_mass_cog(beam):
+def _beam_mass_cog(beam, mass_cache=None):
     """``(mass_kg, cog)`` for ``beam``, or ``(None, None)`` when it cannot be resolved (no
     material/density -- the same failure :func:`ada.topo_model.takeoff.model_takeoff` swallows per
     beam so one bad member does not blank out an otherwise-good model)."""
-    try:
-        cog, mass_kg = beam.get_cog_and_mass()
-        return float(mass_kg), cog
-    except Exception:  # noqa: BLE001 - metadata never fails a scene for what it cannot say
-        return None, None
+    return _mass_cog(beam, mass_cache)
 
 
-def _plate_mass_cog(plate):
+def _plate_mass_cog(plate, mass_cache=None):
     """``(mass_kg, cog)`` for ``plate``, or ``(None, None)`` when it cannot be resolved."""
+    return _mass_cog(plate, mass_cache)
+
+
+def _mass_cog(obj, mass_cache):
+    from ada.api.mass_cache import mass_props
+
+    props = mass_props(obj, mass_cache)
+    if not props.has_cog_and_mass:
+        return None, None
     try:
-        return float(plate.get_mass()), plate.get_cog()
+        return float(props.mass), props.cog
     except Exception:  # noqa: BLE001 - metadata never fails a scene for what it cannot say
         return None, None
 
@@ -325,18 +339,22 @@ def _halfway_along(line: list[list[float]]) -> list[float]:
     return list(line[-1])
 
 
-def _build_design_stats(part_or_assembly):
+def _build_design_stats(part_or_assembly, *, mass_cache=None):
     """Aggregate per-type counts + COG (volume- and mass-weighted) for the Scene > Stats panel.
 
     cog_volume is emitted whenever any contributing object has a non-zero volume.
     cog_mass is only emitted when every physical object successfully contributed a
     mass value — Shape/Pipe/Wall don't expose uniform volume helpers, so their
-    presence suppresses cog_mass to keep the aggregate honest."""
+    presence suppresses cog_mass to keep the aggregate honest.
+
+    ``mass_cache``: an :class:`ada.api.mass_cache.MassCache` shared with the per-object metadata and
+    the take-off, so each object's COG and volume are solved once."""
     from collections import Counter
 
     import numpy as np
 
     from ada import Beam, Plate
+    from ada.api.mass_cache import mass_props
     from ada.config import logger
     from ada.extension import design_extension_schema as design_ext
 
@@ -356,9 +374,12 @@ def _build_design_stats(part_or_assembly):
             all_have_mass = False
             continue
 
+        props = mass_props(obj, mass_cache)
         try:
-            cog = np.asarray(obj.get_cog(), dtype=float)
-            vol = float(obj.get_volume())
+            if not props.has_cog_and_volume:
+                raise ValueError("no COG or volume")
+            cog = np.asarray(props.cog, dtype=float)
+            vol = float(props.volume)
         except Exception as e:
             logger.debug(f"Design stats: skipping {obj.name!r} ({type(e).__name__}: {e})")
             all_have_mass = False

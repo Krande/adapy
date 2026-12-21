@@ -214,3 +214,16 @@ test("the layout entry publishes every split core panel's content", () => {
     assert.match(src, new RegExp(`\\b${name}\\b`), `${name} is not on @/viewer-core/layout`);
   }
 });
+test("the scene entry point exports the Topology View helpers and store", () => {
+  const src = readFileSync(join(facadeDir, "scene.ts"), "utf8");
+  for (const name of [
+    "applyTopologyTransparentView",
+    "reapplyTopologyTransparentView",
+    "setDefaultTopologyViewModes",
+    "setTopologyViewMode",
+    "useTopologyViewStore",
+    "TopologyViewMode",
+  ]) {
+    assert.match(src, new RegExp(`\\b${name}\\b`), `${name} is exported from viewer-core/scene`);
+  }
+});

@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 965815b12149f4f8590fe594402ce7320dc3e2de2cc59d555e81ff9c60a3fce2
-bundle-sha256 07115d8d3cb2f45b74fc8ff7f023c3a58d44fa51866c511217f44094a165d779
+inputs-sha256 4580a7dd18479886ee804b5ed891fd1f5c3a4729055e5b6e9b9a9d2f76a67a9b
+bundle-sha256 08bd121ce77e292cffad5145d49f0c0eb54f532a4edc1a5e07632e0d19015af5
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.61.0
 pin:ADACPP_RENDER_REF 03138da43239c5176d8bfee4492d4f98dc3cc4ed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -615,7 +615,7 @@ src/frontend/src/components/viewer/sceneHelpers/cameraHomeOnEmpty.ts 26148489a68
 src/frontend/src/components/viewer/sceneHelpers/cameraKeys.ts b8d6d7f937db8e104ab6cf30153be29c00ed3da9
 src/frontend/src/components/viewer/sceneHelpers/dracoDecoder.ts 4c011a33de10240e91f79d158fd3aad3b1f3ec8b
 src/frontend/src/components/viewer/sceneHelpers/dracoDecoderFiles.ts fed1e168940a3a289620d1d273ee8131ef7ee3dc
-src/frontend/src/components/viewer/sceneHelpers/loadModel.ts 0bcbe0c56167e7fe8a397435bd1a9f8993cd1fe1
+src/frontend/src/components/viewer/sceneHelpers/loadModel.ts bd49abcccbedf049c02cf89d20eb231a0673d9d5
 src/frontend/src/components/viewer/sceneHelpers/loadedModelJournal.ts 84aede875f20e911fce0447fa627095b264a32da
 src/frontend/src/components/viewer/sceneHelpers/namedViews.ts 4802cb1101adc3d3e1dcc6ae1f06576ccf3a65de
 src/frontend/src/components/viewer/sceneHelpers/prepareLoadedModel.ts e821dc4546cccb7bbf414edf2655c261f49277db
@@ -837,7 +837,7 @@ src/frontend/src/plugins/pluginUiStore.ts 964311171a9ea8c32114d52b7f901abc2c24f1
 src/frontend/src/plugins/propertyProviders.ts 0b4cd1fcadaef8183cf2ef30d3b35025914822dd
 src/frontend/src/plugins/registry.generated.css 65b0f00a8c6dd85ec7550f5e38bd7d4679f56066
 src/frontend/src/plugins/registry.generated.ts a16322ca6cc5ded5f53b9333634397e460569d5e
-src/frontend/src/plugins/registry.ts 8e3da207f1a1b6d181bfe484d2dd085dde4ace1f
+src/frontend/src/plugins/registry.ts b0b86627778449714f4b005e1eb336d1543cd523
 src/frontend/src/plugins/registryTypes/playback.ts 3971fca8b3a69ab0b9d4e0b5055d0240a2fff3c0
 src/frontend/src/plugins/registryTypes/scene.ts ae5dea8afa772897d36aeacda821440bf716e930
 src/frontend/src/plugins/registryTypes/slots.ts 15e16c8a3ab78ac0245c840bb60134e55954797b
@@ -1196,7 +1196,7 @@ src/frontend/src/state/statsStore.ts fc335f6b8dadc2eee5ddca3fb55af764b03becc4
 src/frontend/src/state/tableNavStore.ts ac8cb56051389413a4baec37d0a32264ea6bdf9a
 src/frontend/src/state/themeStore.ts 39d64ea96dc2b0f55a340da1e4d25c3d02ad4778
 src/frontend/src/state/toolbarButtonsStore.ts cbde0d990044c9565a1a90bd327ae6418e9bb365
-src/frontend/src/state/topologyViewStore.ts 747cd8ceea5c745d5306ef6d1c90d099d479f350
+src/frontend/src/state/topologyViewStore.ts 76ab4528fac346fe63e5841fd43777194014b731
 src/frontend/src/state/treeSetsStore.ts 697576029f90d361defd776c645b7920835cc17a
 src/frontend/src/state/treeViewStore.ts e45e7ca25008b54a5356a81d73bc01ef82f94599
 src/frontend/src/state/typeIconsStore.ts 7e234440029327c969bba29049527a13ce6b36d2
@@ -1651,7 +1651,7 @@ src/frontend/src/utils/scene/threeAppearance.ts 6552c93f67cfd327308889d6ce79e66f
 src/frontend/src/utils/scene/threeObjectColors.ts a6ccb209277461e12641b7784baf07f110d57ce9
 src/frontend/src/utils/scene/threeObjectFade.ts 035a103e10a052cf0f539ef8b401471c070b10ae
 src/frontend/src/utils/scene/threeViewportState.ts 677507fbeebb136c2a900ade95b1839f7db47cf5
-src/frontend/src/utils/scene/topologyTransparentView.ts a97641ea1721a1c9f96a913012f77b710f6e7fac
+src/frontend/src/utils/scene/topologyTransparentView.ts b1eaff6ed85e64c6f64224102f12a7d290dbf834
 src/frontend/src/utils/scene/updatePointSizes.ts 03fea5981020d8142368fef90d2bc4631deb0ced
 src/frontend/src/utils/scene/viewerHistory.ts bf6192832f9ecfbced659e54754e59495bfabf26
 src/frontend/src/utils/scene/viewerHistoryBindings.ts abfb2d364cfbc9a1932c144217b76087d1066c99
@@ -1713,10 +1713,10 @@ src/frontend/src/utils/weldSymbols.ts 5591f36077c474b3cb2fc0075b60a81f1a7c80e9
 src/frontend/src/utils/weldTypeNames.ts 44a66f31d3a44606fde7a8da308c5b2c4c3d667d
 src/frontend/src/vendor-gifenc.d.ts a1eedc5ae72023ac9cd0f251d9ab8e7cc664ffdd
 src/frontend/src/viewer-core/app.ts 055679ec135b8f29946f1b525857fd079fb8af6f
-src/frontend/src/viewer-core/index.ts b514a3486081e12b1bb055f5039c1f9f74a85b24
+src/frontend/src/viewer-core/index.ts c9eb33e7b5102aab991295bb3cc70ec7b9a98197
 src/frontend/src/viewer-core/layout.ts 0912a7e866533120f2eebdf2fd254c16b28fcf83
 src/frontend/src/viewer-core/plugins.ts ba538bd6eeeee5a6a245836f202caf20c8677530
-src/frontend/src/viewer-core/scene.ts a7faae40b149857d7bc5e95c8e82672cf5afc8aa
+src/frontend/src/viewer-core/scene.ts 553ed78a8f074b88e8b5b83f42e3cea65734782e
 src/frontend/src/viewer-core/theme.ts ea22faadc2520371ef6149b97437359f63a109b5
 src/frontend/src/viewport/adacpp/rendererModule.ts 811d4627b280dbdf600e1a2e36dcbc9d3be02ac0
 src/frontend/src/viewport/adacpp/types.ts 11fc6f3c92d51f7b6cfac7a4ef231259f0a9a136

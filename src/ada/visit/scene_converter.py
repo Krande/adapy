@@ -529,7 +529,7 @@ class SceneConverter:
             self._procedural_doc = safe
         return self._procedural_doc
 
-    def build_model_stats(self) -> dict | None:
+    def build_model_stats(self, *, mass_cache=None) -> dict | None:
         """Discipline-organised quantity take-off for a Part/Assembly source.
 
         The GLB carries only triangles, so per-discipline mass / centre-of-
@@ -541,7 +541,10 @@ class SceneConverter:
 
         Returns ``None`` for non-Part sources (FEA results, raw scenes) and for
         a take-off that raised — statistics are a nicety, never a reason for a
-        render to fail."""
+        render to fail.
+
+        ``mass_cache``: an :class:`ada.api.mass_cache.MassCache` the caller shares with the other
+        readers of the model's beam and plate masses (see :func:`model_takeoff`)."""
         if self._model_stats_done:
             return self._model_stats
 
@@ -555,7 +558,7 @@ class SceneConverter:
         try:
             from ada.topo_model.takeoff import model_takeoff
 
-            self._model_stats = model_takeoff(self.source, source_name=self.source.name)
+            self._model_stats = model_takeoff(self.source, source_name=self.source.name, mass_cache=mass_cache)
         except Exception as e:
             logger.warning(f"Unable to compute model take-off for {self.source!r}: {e}")
             self._model_stats = None
