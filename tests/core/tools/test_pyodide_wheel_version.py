@@ -18,6 +18,13 @@ import pytest
 REPO = pathlib.Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "scripts" / "packaging" / "build_pyodide_adapy_wheel.py"
 
+# A repo-checkout test: the conda package's test files carry tests/ and files/, not scripts/ or
+# pyproject.toml. The script is loaded in a fixture, not at import, so a module mark is enough.
+pytestmark = pytest.mark.skipif(
+    not (SCRIPT.is_file() and (REPO / "pyproject.toml").is_file()),
+    reason="scripts/ and pyproject.toml are only in a repo checkout",
+)
+
 
 @pytest.fixture
 def builder():
