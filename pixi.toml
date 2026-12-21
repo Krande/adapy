@@ -132,11 +132,9 @@ pre-install = { cmd = "mkdir -p $PIXI_PROJECT_ROOT/.temp && playwright install c
 # tests/fem and the frontend e2e tests under tests/full both actually run. In a
 # lighter env the same command collects them and errors.
 #
-# TWO DIRECTORIES ARE STILL EXCLUDED, both because they cannot run here rather
-# than because they are optional:
+# ONE DIRECTORY IS STILL EXCLUDED, because it cannot run here rather
+# than because it is optional:
 #   * tests/comms/rest needs the viewer-api stack -- `test-rest`, its own env.
-#   * tests/profiling is pytest-benchmark, minutes of timing runs whose numbers
-#     mean nothing on a busy machine -- `bench-cad`.
 # Anything else that is skipped is skipped by the test, which says why.
 # `tests/compat` is IGNORED here, not deselected: its modules import pythonocc at module scope,
 # which skips at collection before any marker can speak. The compat leg (`test-compat`, in an env
@@ -148,7 +146,7 @@ test = { cmd = "bash scripts/testing/run_test.sh", depends-on = ["pre-install", 
 # FEM/e2e halves have their own jobs and running them twice buys nothing.
 # Deliberately left ambiguous across environments (no default): it exists to be
 # pointed at a backend, and every caller passes -e.
-test-quick = { cmd = "pytest tests --ignore=tests/profiling --ignore=tests/fem --ignore=tests/comms/rest --ignore=tests/compat --durations=0", depends-on = ["pre-install", "fetch-dexpi"], env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src" } }
+test-quick = { cmd = "pytest tests --ignore=tests/fem --ignore=tests/comms/rest --ignore=tests/compat --durations=0", depends-on = ["pre-install", "fetch-dexpi"], env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src" } }
 test-core = { cmd = "pytest tests/core --durations=0", depends-on = ["fetch-dexpi"], env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src" } }
 # The DEXPI TrainingTestCases corpus (~220 official P&IDs, CC BY 4.0) that
 # `tests/core/cadit/dexpi/test_external_corpus.py` runs T1 over. NOT fetched by pytest: a test
@@ -164,14 +162,8 @@ fetch-dexpi = { cmd = "python scripts/codegen/fetch_dexpi_testcases.py", outputs
 # job (pr-tests.yml `browser`), so test-quick there deselects them with -m "not browser".
 test-browser = { cmd = "pytest tests/full/frontend -m browser --durations=0", depends-on = ["pre-install"], env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src" } }
 test-full = { cmd = "pytest tests/full --durations=0", env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src" } }
-test-cov = { cmd = "pytest tests --ignore=tests/profiling --ignore=tests/fem --ignore=tests/comms/rest --cov=src/ada --cov-report=html --cov-report=term --durations=0", depends-on = ["pre-install"], env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src" } }
+test-cov = { cmd = "pytest tests --ignore=tests/fem --ignore=tests/comms/rest --cov=src/ada --cov-report=html --cov-report=term --durations=0", depends-on = ["pre-install"], env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src" } }
 
-# CAD-backend abstraction regression gate (dap plan/v3). bench-cad-save
-# captures a baseline before Phase 1; bench-cad-compare re-runs after and
-# fails on a >10% mean regression. Baselines live in .benchmarks/.
-bench-cad = { cmd = "pytest tests/profiling/test_cad_backend_bench.py --benchmark-only -q", env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src" } }
-bench-cad-save = { cmd = "pytest tests/profiling/test_cad_backend_bench.py --benchmark-only --benchmark-save=phase0 -q", env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src" } }
-bench-cad-compare = { cmd = "pytest tests/profiling/test_cad_backend_bench.py --benchmark-only --benchmark-compare --benchmark-compare-fail=mean:10% -q", env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src" } }
 
 [feature.fem.tasks]
 # Full non-REST suite across BOTH CAD backends, report-both. Orchestrated by
@@ -234,12 +226,7 @@ json-code-gen-ts = { cmd = [
     "--output","$PIXI_PROJECT_ROOT/src/frontend/src/extensions/design_and_analysis_extension.d.ts"], depends-on = ["json-code-gen-py"], env = { "npm_config_cache" = "$PIXI_PROJECT_ROOT/temp/npm_config" }, cwd="src/gltf_extension_schema/" }
 
 [feature.profile.tasks]
-benchmark-profile = { cmd = "python scripts/profiling/benchmark_profile.py", env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src" } }
-scalene = { cmd = "scalene --json -m pytest ./tests/profiling --outfile=profile.json", env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src" } }
-cprofile = { cmd = "python -m cProfile -o profile.prof -m pytest ./tests/profiling", env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src" } }
-pyprofile = { cmd = "pyinstrument -m pytest ./tests/profiling", env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src" } }
 pyprofile-all = { cmd = "pyinstrument -m pytest ./tests", env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src" } }
-pyprofile-html = { cmd = "pyinstrument -r html -o profile_profiling_tests.html -m pytest ./tests/profiling", env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src" } }
 pyprofile-html-all = { cmd = "pyinstrument -r html -o profile_all_tests.html -m pytest ./tests", env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src" } }
 
 [environments]
@@ -390,7 +377,7 @@ test-xkernel = { cmd = "pytest tests/core/cad", env = { "PYTHONPATH" = "$PIXI_PR
 # ADAPY_REQUIRE_BOTH_KERNELS is what makes this leg honest: with it set, a kernel that fails to
 # import FAILS instead of deselecting, so this job cannot pass by quietly running nothing -- which
 # is exactly how a missing kernel used to read as 117 green skips.
-test-compat = { cmd = "pytest tests -m pyocc --ignore=tests/profiling --ignore=tests/comms/rest --durations=0", env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src", "ADAPY_REQUIRE_BOTH_KERNELS" = "1" } }
+test-compat = { cmd = "pytest tests -m pyocc --ignore=tests/comms/rest --durations=0", env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src", "ADAPY_REQUIRE_BOTH_KERNELS" = "1" } }
 
 # ada-cpp with no ADAPY_CAD_BACKEND flip (unlike the `adacpp` feature), so the backend
 # is whatever `select_backend()` auto-detects -- adacpp, wherever pythonocc is not carried.
@@ -658,7 +645,6 @@ code-aster = ">=18.1.7"
 
 [feature.tests-core.dependencies]
 pytest = "*"
-pytest-benchmark = "*"
 pytest-asyncio = "*"
 pytest-timeout = "*"
 pytest-cov = "*"
@@ -671,7 +657,6 @@ watchdog = "*"
 
 [feature.profile.dependencies]
 pytest = "*"
-pytest-benchmark = "*"
 pytest-asyncio = "*"
 pyinstrument = "*"
 

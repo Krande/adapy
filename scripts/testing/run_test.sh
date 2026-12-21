@@ -16,7 +16,6 @@ root="${PIXI_PROJECT_ROOT:-$PWD}"
 
 echo "######## test [1/2]: main suite (this env) ########"
 PYTHONPATH="$root/src" pytest tests \
-    --ignore=tests/profiling \
     --ignore=tests/comms/rest \
     --ignore=tests/compat \
     --durations=0
