@@ -1,6 +1,31 @@
 # CHANGELOG
 
 
+## v0.212.0 (2026-12-21)
+
+### Bug Fixes
+
+- **rest**: Find an audit issue by the fingerprint in its body, not by a label
+  ([#709](https://github.com/Krande/adapy/pull/709),
+  [`43a838b`](https://github.com/Krande/adapy/commit/43a838bd7a74ea37f2c87fb20132b7830e7104da))
+
+- **sat**: Find the nearest weld vertex through a grid, so Genie XML and .gnx writes with curved
+  plates no longer scan every vertex per beam end ([#712](https://github.com/Krande/adapy/pull/712),
+  [`a699a2c`](https://github.com/Krande/adapy/commit/a699a2cb23d658877ccd5befbe7bcdfa5a739386))
+
+### Chores
+
+- Remove the CI benchmark and profiling-history setup
+  ([#711](https://github.com/Krande/adapy/pull/711),
+  [`ee0b507`](https://github.com/Krande/adapy/commit/ee0b507788a1c2d9063e12107a0ea479c613b948))
+
+### Features
+
+- Faster native GLB export with a per-export mass cache and an NGEOM blob cache, and per-mode
+  topology view ([#710](https://github.com/Krande/adapy/pull/710),
+  [`13f9338`](https://github.com/Krande/adapy/commit/13f93383c0c473e90652b3d15332e82342d0f94c))
+
+
 ## v0.211.2 (2026-12-20)
 
 ### Bug Fixes
