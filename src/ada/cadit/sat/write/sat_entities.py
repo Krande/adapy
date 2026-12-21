@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 import ada
@@ -438,9 +438,21 @@ class SplineSurface(SATEntity):
 
     surface: object  # RationalBSplineSurfaceWithKnots
     sense: Literal["forward", "reversed"] = "forward"
+    # (surface, formatted body): every pcurve on the face embeds the same body,
+    # so it is formatted once. Keyed on the surface object, so assigning another
+    # surface re-formats; the geometry is not edited in place during a write.
+    _subtype_cache: tuple | None = field(default=None, init=False, repr=False, compare=False)
 
     def subtype(self) -> str:
         """The ``{ ... }`` spl_sur body, also embedded inside a pcurve."""
+        cached = self._subtype_cache
+        if cached is not None and cached[0] is self.surface:
+            return cached[1]
+        body = self._format_subtype()
+        self._subtype_cache = (self.surface, body)
+        return body
+
+    def _format_subtype(self) -> str:
         s = self.surface
         n_u = len(s.control_points_list)
         n_v = len(s.control_points_list[0])
