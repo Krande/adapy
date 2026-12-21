@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ada.cadit.sat.write.from_brep import brep_store_to_sat_writer
+from ada.cadit.sat.write.nearest_key import NearestKeyIndex, nearest_key_in
 from ada.config import logger
 from ada.geom import curves as geo_cu
 
@@ -46,6 +47,7 @@ class _StoreEdgeMatcher:
         self.nd = conn_nd
         self._straight = None  # vertex-key -> [(other-key, edge)]
         self._curved = None
+        self._key_indexes: dict[int, NearestKeyIndex] = {}
 
     def _adj(self, straight: bool):
         cache = self._straight if straight else self._curved
@@ -78,13 +80,7 @@ class _StoreEdgeMatcher:
         k = _vk(p, self.nd)
         if k in adj:
             return k
-        a = np.asarray(p, float)
-        best, bd = None, tol
-        for key in adj:
-            d = float(np.linalg.norm(np.asarray(key, float) - a))
-            if d <= bd:
-                best, bd = key, d
-        return best
+        return nearest_key_in(adj, p, tol, self._key_indexes)
 
     def axis_edges(self, p1, p2, tol=1e-3):
         """Straight-chain walk: the collinear named edges tiling p1->p2."""
@@ -135,8 +131,10 @@ class _StoreEdgeMatcher:
         """Curved-chain BFS: the arc-edge chain between p1 and p2 within a corridor."""
         adj = self._adj(straight=False)
         k1 = self._nearest(adj, _p3(p1), tol)
+        if k1 is None:
+            return []
         k2 = self._nearest(adj, _p3(p2), tol)
-        if k1 is None or k2 is None or k1 == k2:
+        if k2 is None or k1 == k2:
             return []
         a = np.asarray(_p3(p1), float)
         b = np.asarray(_p3(p2), float)

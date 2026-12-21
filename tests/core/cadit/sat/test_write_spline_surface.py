@@ -329,3 +329,18 @@ def test_fit_tolerance_survives_a_pcurve_reversal():
         fit_tolerance=0.001,
     )
     assert _reverse_pcurve_2d(pc).fit_tolerance == 0.001
+
+
+def test_spline_body_is_formatted_once_per_surface():
+    """Every pcurve on a face embeds its surface's body; it is formatted once and
+    re-formatted when the record is given another surface."""
+    rec = SplineSurface(7, _surface())
+    first = rec.subtype()
+    assert rec.subtype() is first
+    assert rec.subtype() == rec._format_subtype()
+    assert rec.to_string() == f"-7 spline-surface $-1 -1 -1 $-1 forward {first} I I I I #"
+
+    rec.surface = _surface(u_degree=3, v_degree=2)
+    second = rec.subtype()
+    assert second != first
+    assert second == rec._format_subtype()

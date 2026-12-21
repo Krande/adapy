@@ -8,6 +8,7 @@ import numpy as np
 import ada
 from ada.cadit.sat.utils import make_ints_if_possible
 from ada.cadit.sat.write import sat_entities as se
+from ada.cadit.sat.write.nearest_key import NearestKeyIndex, nearest_key_in
 from ada.config import logger
 from ada.geom import curves as geo_cu
 from ada.geom import surfaces as geo_su
@@ -100,6 +101,8 @@ class TopologyWeld:
         # exact-key chain walk. 1e-5 m (0.01 mm) merges that noise while staying
         # far below any real vertex spacing. Geometry checks still use full precision.
         self._conn_nd: int = 5
+        # id(adjacency) -> grid over its keys for _nearest_key's tolerance search
+        self._key_indexes: dict[int, NearestKeyIndex] = {}
 
     def vertex_at(self, p) -> se.Vertex:
         key = _vkey(p, self.nd)
@@ -165,8 +168,10 @@ class TopologyWeld:
         """
         adj = self._curved_adjacency()
         k1 = self._nearest_key(adj, p1, tol)
+        if k1 is None:
+            return None
         k2 = self._nearest_key(adj, p2, tol)
-        if k1 is None or k2 is None:
+        if k2 is None:
             return None
         want = {k1, k2}
         for edge in adj.get(k1, ()):
@@ -196,8 +201,10 @@ class TopologyWeld:
 
         adj = self._curved_adjacency()
         k1 = self._nearest_key(adj, p1, tol)
+        if k1 is None:
+            return []
         k2 = self._nearest_key(adj, p2, tol)
-        if k1 is None or k2 is None or k1 == k2:
+        if k2 is None or k1 == k2:
             return []
         a = np.asarray(p1, dtype=float)
         b = np.asarray(p2, dtype=float)
@@ -273,19 +280,15 @@ class TopologyWeld:
 
         A beam endpoint and the plate corner it sits on come from separate reads
         and can disagree in the last rounded digit, so an exact ``_vkey`` lookup
-        misses a small tail of genuine matches. Only consulted when the exact key
-        misses, so the linear scan runs on that tail alone.
+        misses a small tail of genuine matches. On a miss the closest key within
+        ``tol`` wins (the last in ``adj``'s order on a tie), found through a grid
+        over ``adj``'s keys instead of a scan of all of them (see
+        :mod:`~ada.cadit.sat.write.nearest_key`).
         """
         k = _vkey(p, self._conn_nd)
         if k in adj:
             return k
-        a = np.asarray(p, dtype=float)
-        best, best_d = None, tol
-        for key in adj:
-            dist = float(np.linalg.norm(np.asarray(key, dtype=float) - a))
-            if dist <= best_d:
-                best, best_d = key, dist
-        return best
+        return nearest_key_in(adj, p, tol, self._key_indexes)
 
     def find_axis_edges_on(self, p1, p2, tol: float = 1e-4) -> list[se.Edge]:
         """The already-built edges tiling the straight segment ``p1``–``p2``.
