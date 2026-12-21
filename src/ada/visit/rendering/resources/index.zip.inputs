@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 4580a7dd18479886ee804b5ed891fd1f5c3a4729055e5b6e9b9a9d2f76a67a9b
-bundle-sha256 08bd121ce77e292cffad5145d49f0c0eb54f532a4edc1a5e07632e0d19015af5
+inputs-sha256 448df86bc83e6919a3376bd12928619aa64f0de054a3f33b3ba1d3b6a743fbae
+bundle-sha256 87b3e9bad6c58f1215a380bf0f72a65b3649502d24f42685e4b51ca747fa8336
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.61.0
 pin:ADACPP_RENDER_REF 03138da43239c5176d8bfee4492d4f98dc3cc4ed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -43,6 +43,7 @@ src/frontend/src/assets/indexedAttributes.ts b2e0ceaade46ff53a3dae8d65bcde0c6e7e
 src/frontend/src/assets/keys.ts 4457d4d51f0d1a5d67bae956394861ce76528b6f
 src/frontend/src/assets/kindTile.ts 3b4bfc6ef57b9b3f14ad76310f31df851d957241
 src/frontend/src/assets/merge.ts 20226c87edd89bef44eba3c8389ff53d30b1a852
+src/frontend/src/assets/openProject.ts 8b490198202b5203af95988e51f488c55223a61d
 src/frontend/src/assets/orphans.ts 99808712b5feec290b1fe95c25d546524643d97d
 src/frontend/src/assets/otherProviders.ts 58efb99dbf75fc4c22b436aa590c8d1c04243608
 src/frontend/src/assets/partitions.ts a30767f291b8168a8c2ad5e5ede9e8138f3ca9ff
@@ -65,7 +66,7 @@ src/frontend/src/assets/treeKeys.ts 4b8c26b920df3021bad155a825c170c3f7e34278
 src/frontend/src/assets/treeServerSearch.ts ebe4ded69e2c1783df44fe3b938509b8387a3cce
 src/frontend/src/assets/treeSets.ts 21b4a3d0c1444cf6d4f562a0a85b2675d11be3e8
 src/frontend/src/assets/treeView.ts 58a412483eb148bb7186c703a25cec1f023d5f14
-src/frontend/src/assets/types.ts 27cf1863e89303f60d54ea99a5ff9a4b56d2322a
+src/frontend/src/assets/types.ts 880b66dbba470fe95a56de17394c383b8c9a6b73
 src/frontend/src/assets/valueSuggestions.ts a761651692b2de6a942599405fa4954e2b27e31f
 src/frontend/src/components/OptionsComponent.tsx f6266bc4631a3600fc88d9fd16a427f95c0e5b05
 src/frontend/src/components/ViewerWindow.tsx a9568e397344f73ead0c6606e829783590878ce5
@@ -99,10 +100,11 @@ src/frontend/src/components/admin/ProceduralTab.tsx 4cfcf42d9d4bf0ac9f314367e6da
 src/frontend/src/components/admin/ProjectsTab.tsx aabf2905b2052a33e499cf276a3146a62623e444
 src/frontend/src/components/admin/ProviderAccessSection.tsx a10bef5521fa7a188cf82d8862718e7781a4e433
 src/frontend/src/components/admin/ProviderMaxParallel.tsx 05702c465a8f38ecd5f7e2807bde81328f072d40
+src/frontend/src/components/admin/ProviderOpenOrderSection.tsx a257eff67fc9977c6c5822860eed1d0c5384d9b8
 src/frontend/src/components/admin/ProviderSchedulesSection.tsx 5e1be24dcbbad851d42f80788d1967dad98ccd63
 src/frontend/src/components/admin/ProviderSplitsSection.tsx 5573dcb2981c9f09cdd7d9416f49db0722c77d7a
 src/frontend/src/components/admin/ProviderSweepRuns.tsx 47ec49948a14ce2dad15f643d10d6332466609f4
-src/frontend/src/components/admin/ProvidersTab.tsx b18c9fd3acff57b4f195795ea4c0c31a810e2370
+src/frontend/src/components/admin/ProvidersTab.tsx b8237a40b5672088db953829e3687f0c50f98c1c
 src/frontend/src/components/admin/ReferenceDataSection.tsx 4d6bb4eb3d9bb2181ea0020350ade23723535a62
 src/frontend/src/components/admin/RobotBundlesTab.tsx e40610e63c8dd62f762e908db4da16e5a4c70e2a
 src/frontend/src/components/admin/SchedulesTab.tsx 08f5f2aa3b551a6c9bd147d58041fed63106fed2
@@ -179,7 +181,7 @@ src/frontend/src/components/admin/workerPackages.ts 2d66e0296c6dd7dd37e9a87b308e
 src/frontend/src/components/asset_browser/AssetBrowser.tsx 9cbb5e101653b6d35666abd995ba106ae48d770b
 src/frontend/src/components/asset_browser/AssetFiles.tsx 02b903872e2974b362ea9f513ee079323259c66c
 src/frontend/src/components/asset_browser/AssetTree.tsx e423de79ed45e0ea2794ef46648455cee72efd93
-src/frontend/src/components/asset_browser/AssetsTab.tsx b370494974b1796d80f422036649c4079521031d
+src/frontend/src/components/asset_browser/AssetsTab.tsx 0c486be4613d434615097f6f4dddb663a68614ea
 src/frontend/src/components/asset_browser/AttributeSearchPanel.tsx 1c2779c99f96048499a642bf8fb608af40bbdc5e
 src/frontend/src/components/asset_browser/AttributeSearchWindow.tsx 664bb0d9d1312a24429c2c5b8aae01c804046222
 src/frontend/src/components/asset_browser/ChangeRunsPanel.tsx ccfe82da7e8fe950a573df77fe2a81e073c041b6
@@ -208,7 +210,7 @@ src/frontend/src/components/asset_browser/assetsTab/bulkLoad.ts 0090569211e38d07
 src/frontend/src/components/asset_browser/assetsTab/chrome.tsx be5ac1869a73817b350ce233a291c2b7ecc5cbc4
 src/frontend/src/components/asset_browser/assetsTab/delivery.ts aa741e5d6a3995a98df17541e1d50746b68108b9
 src/frontend/src/components/asset_browser/assetsTab/loadAll.ts 09244b4b29159661ac53767ca53e7326675090cc
-src/frontend/src/components/asset_browser/assetsTab/loads.ts 1309949db48d0a22673ef7c19d999b4730b5eb8c
+src/frontend/src/components/asset_browser/assetsTab/loads.ts b3291a12c3df8e733e0554461f94f22255206005
 src/frontend/src/components/asset_browser/assetsTab/useJointsCheck.ts 5fb536648d4455a97c02686898f7a108d46b68e1
 src/frontend/src/components/asset_browser/assetsTab/useNodeRequests.ts 3014a1b6a79d2c6c0b7fa85ded02fb52bd383210
 src/frontend/src/components/asset_browser/assetsTab/useSavedTreeView.ts e214fb51519e1cd126a7bfa5f1a6ea7d068efdb3
@@ -691,6 +693,7 @@ src/frontend/src/hooks/useCompressionSweepPoll.ts 16f66e6e348dca9e5dd5dcba6c40d8
 src/frontend/src/hooks/useConnectionBuilderBoot.ts 78bff819f10901b49723bf85129277b437da3c5e
 src/frontend/src/hooks/useElementLinks.ts a19e0fb6aa85d685e904c4925f28940fb76e9384
 src/frontend/src/hooks/useJobPoll.ts 6f25269db15b5a2d08d258d597d2ca0424a24b23
+src/frontend/src/hooks/useProjectsToOpen.ts d16fdc8eeb93f2c63ce0d2bfe0f313a94467a8b9
 src/frontend/src/hooks/useRelatedActions.ts 2a54783d9dce6198dc9965189b1e1f361a5c9e85
 src/frontend/src/hooks/useRestoreInflightJobs.ts f3298af49bcb62f96251dac1fd160ee2b6517fc5
 src/frontend/src/hooks/useSceneModelNames.ts 299abe6877968d84c87896bf77dace7227194e59
@@ -734,13 +737,13 @@ src/frontend/src/layout/bodyPalette.ts ecf7aab328f9e7e56f5a9048445094f59fde2276
 src/frontend/src/layout/breakpoints.ts 417d9f694c9e606c3f50552e3686d3ca418e7860
 src/frontend/src/layout/classicBodies.ts e3a4945883e9c0c0839f69337807d8ca5ddadafd
 src/frontend/src/layout/cleanPanels.ts 7421acb6f340e3011e130914e5bfe1c72af98474
-src/frontend/src/layout/commandIcons.tsx 4d7d03832c99e5156a186611c7c0f8c4aa772666
+src/frontend/src/layout/commandIcons.tsx 91edb810ef5b4fb65bd8bf17cb6f7cd9f7b95628
 src/frontend/src/layout/commands.ts 643ef0eded3f66c786b1c6b5d56467abf7c59a72
 src/frontend/src/layout/connectionsTabActions.ts 275800809774b2f370d8bfc7d1f049830e71c2df
 src/frontend/src/layout/controller.ts 2cc17aac57a2408dfc3cf7d8398bead42f4a6951
-src/frontend/src/layout/coreCommandIds.ts fcd75e0bc580fcaa3df496a5836efd3d8a0b9945
+src/frontend/src/layout/coreCommandIds.ts 6fa5629fbcc9f16a79bbda408520996a68abfc71
 src/frontend/src/layout/coreCommandModes.ts 0eb37fc5139c40b67da102545543bec67999be36
-src/frontend/src/layout/coreCommands.ts c791f0711b58041691d8355fb2a6462d4484d25c
+src/frontend/src/layout/coreCommands.ts a6b8e1f72b635b942159f97ddf27d7b676c4d760
 src/frontend/src/layout/coreDialogs.ts c307df03188b83ed8dc244b70d391b569cc4a7c3
 src/frontend/src/layout/corePanelIds.ts cafe67e1a0e75f81115768fdc7ad90cf83d266ac
 src/frontend/src/layout/corePanels.ts 831efc8eab8775350e780bce9771c9664e36780f
@@ -1151,6 +1154,7 @@ src/frontend/src/state/model_worker/cacheModelUtils.ts 01b8ca66320cdc77d71f44668
 src/frontend/src/state/model_worker/modelCache.worker.ts 88b632e07d6dda30465be8b6971f396955b39ba7
 src/frontend/src/state/model_worker/modelStore.ts cc701e10624b5d3559a10b8926bf33fadf7ddade
 src/frontend/src/state/objectInfoStore.ts f5c9f4eb3eb082e5bbdcc4ce1d3bdff018579f79
+src/frontend/src/state/openProjectStore.ts 12cc8d0469186eb07cbf3be5b0d639806f89402f
 src/frontend/src/state/optionsStore.ts 2b78fb7889c4ec39a47211c8c5843f5f9f7de499
 src/frontend/src/state/overlayStore.ts 605a079ef3a83dc1efda165bfb1dfa22b85a0a99
 src/frontend/src/state/partition/cellOutcomeContext.ts 01a68438503848b59f1c93780b3545b7c04c039c
@@ -1627,6 +1631,7 @@ src/frontend/src/utils/scene/modelHistory.ts 305630c1ae4ee72e06fa52e28172c4282e9
 src/frontend/src/utils/scene/modelPrefetch.ts 3d5cf3f3b3d74281a5c3012dde42ce60b464b479
 src/frontend/src/utils/scene/modelViews.ts a679b8678850661bedfa25f82a3b76d953efc22d
 src/frontend/src/utils/scene/objectColorActions.ts 3793ebb685d8563ee562f44d09b07d99ee87d7c4
+src/frontend/src/utils/scene/openProject.ts fadc897ab1f4fffe70312130928886611cc32caa
 src/frontend/src/utils/scene/orthographicProjection.ts 53c0803ac5fcbc03f86492c04c02880c7d3d71cd
 src/frontend/src/utils/scene/overlaySources.ts 9f88a523847572c5ce947979cdb77a1894f39348
 src/frontend/src/utils/scene/ownedSceneObjects.ts e1383d2ef8a8dd07b4310f6b519fba815205d40e
