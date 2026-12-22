@@ -6,7 +6,7 @@ thread cannot be killed: a user who cancelled a long contributed-checker run saw
 conversion path solved exactly this with a forked child the parent can SIGTERM/SIGKILL
 (``subprocess_convert.run_isolated``), polled against ``audit_log`` for cancellation, with the same
 timeout and RSS watchdogs. This module puts the clash jobs on that same machinery rather than a
-second copy of it.
+second copy of it. The partition runs (``fem_partition.py``) use it too.
 
 WHERE THE I/O HAPPENS. The child inherits the parent's asyncio loop, NATS and asyncpg handles and
 the obstore client, none of which survive a fork as working clients -- so the child never touches
@@ -29,6 +29,8 @@ child process of its own (``local_jobs.start_worker_job``), so they come through
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import json
 import os
 import pathlib
 import shutil
@@ -43,7 +45,7 @@ from ..queue import JOB_STATUS_ERROR, Job
 from ..worker.audit import _audit_done
 from ..worker.cancel import is_cancelled
 
-__all__ = ["ChildStorage", "run_clash_work", "storage_serve"]
+__all__ = ["ChildAttributes", "ChildStorage", "run_clash_work", "storage_serve"]
 
 #: ``work(out_dir, storage, progress)`` -- the heavy half of a clash job. Writes its outputs into
 #: ``out_dir``; ``storage`` is a synchronous facade (or None when the job asked for none);
@@ -53,7 +55,7 @@ ClashWork = Callable[[pathlib.Path, Any, Callable[[str, float], None]], None]
 
 #: Exceptions whose message is the whole story -- no traceback on the audit row, same as the
 #: in-thread handlers recorded them.
-_QUIET_ERRORS = frozenset({"UnsupportedFormat"})
+_QUIET_ERRORS = frozenset({"SelectionExportError", "UnsupportedFormat"})
 
 
 class ChildStorage:
@@ -66,6 +68,7 @@ class ChildStorage:
     def __init__(self, child: "subprocess_convert.IsolatedChild") -> None:
         self._child = child
         self._n = 0
+        self.attributes = None  # a :class:`ChildAttributes`, when the job has a lookup
 
     def _scratch(self) -> pathlib.Path:
         self._n += 1
@@ -102,8 +105,42 @@ class ChildStorage:
             tmp.unlink(missing_ok=True)
 
 
-def storage_serve(storage, scope, db_pool=None) -> "subprocess_convert.ServeFn":
+class ChildAttributes:
+    """A ``NodeAttributeLookup`` served by the parent, whose lookup holds the database pool (or the
+    API client) and the event loop. The answer crosses through a file, like a blob."""
+
+    def __init__(self, child: "subprocess_convert.IsolatedChild") -> None:
+        self._child = child
+        self._n = 0
+
+    def lookup(self, collection, *, node_ids=(), full_names=(), keys=None, ancestors=0):
+        from ada.assets.attribute_lookup import NodeAttributes
+
+        self._n += 1
+        ask = self._child.work_dir / f".attr-{self._n}.ask"
+        dest = self._child.work_dir / f".attr-{self._n}"
+        try:
+            ask.write_text(
+                json.dumps(
+                    {
+                        "node_ids": list(node_ids),
+                        "full_names": list(full_names),
+                        "keys": None if keys is None else list(keys),
+                        "ancestors": ancestors,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self._child.call("attributes", collection=collection, ask=str(ask), dest=str(dest))
+            return NodeAttributes.from_dict(json.loads(dest.read_text(encoding="utf-8")))
+        finally:
+            ask.unlink(missing_ok=True)
+            dest.unlink(missing_ok=True)
+
+
+def storage_serve(storage, scope, db_pool=None, attributes=None) -> "subprocess_convert.ServeFn":
     """The parent half of :class:`ChildStorage`: each op runs against the real async storage.
+    ``attributes``: the lookup :class:`ChildAttributes` asks.
 
     Reads resolve as the API routes resolve them (``provider_reads.py``): with ``db_pool``, a
     key of a provider dataset the scope is granted, and the provider store holds, is read from the
@@ -123,6 +160,17 @@ def storage_serve(storage, scope, db_pool=None) -> "subprocess_convert.ServeFn":
             return args["dest"]
         if op == "provider_denial":
             return await reads.denial(str(args["key"]))
+        if op == "attributes" and attributes is not None:
+            ask = json.loads(pathlib.Path(args["ask"]).read_text(encoding="utf-8"))
+            # In a thread: the lookup blocks on this loop for its queries.
+            answer = await asyncio.to_thread(attributes.lookup, args["collection"], **ask)
+            doc = {
+                "indexed": answer.indexed,
+                "nodes": [dataclasses.asdict(n) for n in answer.nodes.values()],
+                "ancestors": [dataclasses.asdict(n) for n in answer.ancestors.values()],
+            }
+            pathlib.Path(args["dest"]).write_text(json.dumps(doc, default=str), encoding="utf-8")
+            return args["dest"]
         if op == "put_bytes":
             data = pathlib.Path(args["src"]).read_bytes()
             extra = {"pre_compressed": True} if args.get("pre_compressed") else {}
@@ -160,6 +208,7 @@ async def run_clash_work(
     scope=None,
     timeout_s: float | None = None,
     label: str = "clash check",
+    attributes=None,
 ) -> pathlib.Path | None:
     """Run ``work`` killably and return its output dir, or None once the job's fate is reported.
 
@@ -173,6 +222,9 @@ async def run_clash_work(
     forked); leave them None for work that needs nothing beyond what the caller fetched. Its reads
     of provider data follow the scope's grants through ``db_pool`` (``provider_reads.py``),
     so a member published to the provider store is read there when the scope may read it.
+
+    ``attributes``: a ``NodeAttributeLookup`` of the parent's; ``work`` then finds the one it may use
+    as ``storage.attributes`` (a :class:`ChildAttributes` in the child). Needs ``storage``.
     """
     job_id = job.job_id
     last_stage = stage
@@ -202,6 +254,8 @@ async def run_clash_work(
 
         def _in_child(child) -> None:
             child_storage = ChildStorage(child) if storage is not None else None
+            if attributes is not None and child_storage is not None:
+                child_storage.attributes = ChildAttributes(child)
             work(child.work_dir, child_storage, child.progress)
 
         try:
@@ -215,7 +269,7 @@ async def run_clash_work(
                 on_sample=_on_sample,
                 timeout_s=timeout_s,
                 cancel_check=_cancel_check,
-                serve=storage_serve(storage, scope, db_pool) if storage is not None else None,
+                serve=storage_serve(storage, scope, db_pool, attributes) if storage is not None else None,
             )
         except Exception as exc:
             # The parent-side machinery failed (fork, pipes): the child never ran or we lost it.
@@ -249,6 +303,8 @@ async def run_clash_work(
         loop = asyncio.get_running_loop()
         out_dir = pathlib.Path(tempfile.mkdtemp(prefix="adapy-clash-"))
         sync_storage = _SyncStorageFacade(storage, scope, loop, db_pool) if storage is not None else None
+        if attributes is not None and sync_storage is not None:
+            sync_storage.attributes = attributes
 
         def _progress(st: str, frac: float) -> None:
             nonlocal last_stage
