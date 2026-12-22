@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 28881e5d1fdab1dfb2f7bbe36baad14a9a27ad4d9c0091b4ae12fbbe232182de
-bundle-sha256 5545108f286df0c3a7f46ea343dc31cf4c6b6a2d490bba923e60d054878e1c12
+inputs-sha256 51478c1c3c637f15b6c6656b702cc048f1dd9ea8267c16abab0703e72c9f3295
+bundle-sha256 6678b5110c0a8dab64f80aed8a0a8b6b5b21205d9b3feecc317a2ebcaa1ccda9
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.62.0
 pin:ADACPP_RENDER_REF 03138da43239c5176d8bfee4492d4f98dc3cc4ed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -535,7 +535,7 @@ src/frontend/src/components/viewer/BoxRequestSection.tsx 87546de217ac1ee2617a142
 src/frontend/src/components/viewer/CanvasWrapper.tsx fc18e56db11239300015404e59d4cb0add5f9964
 src/frontend/src/components/viewer/CellBuilderContextMenu.tsx 2f59b80586f073af59fdda8de563f1e25157f699
 src/frontend/src/components/viewer/CellBuilderController.tsx 5ae49c175812a442d5fdbd9880cd35fa47e24fb5
-src/frontend/src/components/viewer/CellBuilderGizmoHud.tsx 992af8e59f890edff95bca9ab0f9fccc08c5db8d
+src/frontend/src/components/viewer/CellBuilderGizmoHud.tsx bd7ca9f489abdc9e6b4e95cc2549dacaf4a4af64
 src/frontend/src/components/viewer/CellBuilderInsertMenu.tsx d2f78d9f04ddfca872bdbfd1d5139301efa14e57
 src/frontend/src/components/viewer/CellBuilderMirrorPanel.tsx f59e5b4f3ed47f7fb1d45f2dbed509574da8fc5e
 src/frontend/src/components/viewer/CellBuilderPanel.tsx 1ce753f855b601dd7508042fca5cb8ce54d72a90
@@ -560,19 +560,19 @@ src/frontend/src/components/viewer/cellbuilder/builderGrid.ts 18c798354d2473a2a9
 src/frontend/src/components/viewer/cellbuilder/cadPreview.ts d2739d51616ce0b882bfc1b2111ecf90ecce792d
 src/frontend/src/components/viewer/cellbuilder/cellBoxSelect.ts 669955393c442860195857c4c01b782cb7eb3345
 src/frontend/src/components/viewer/cellbuilder/cellDimensions.ts 1aca18a75b4154f38c71acd7f589e85dbe6e17f2
-src/frontend/src/components/viewer/cellbuilder/cellGizmo.ts dd4dd37ca438afa358c229a8024ffbef00e1c0eb
+src/frontend/src/components/viewer/cellbuilder/cellGizmo.ts fddbb840f26bc87d8b71a0d73f90c9ced9795acb
 src/frontend/src/components/viewer/cellbuilder/cogOverlay.ts ce04709652d3c4c7e603ed51d36fa71914d5d0ed
 src/frontend/src/components/viewer/cellbuilder/frameOpened.ts b3359891f1bf3cb4060fa86f26b93f8a2bacfd0e
 src/frontend/src/components/viewer/cellbuilder/geometryHelpers.ts 9546d7e63329bf3107d1ca00600f58ac33e7d80b
 src/frontend/src/components/viewer/cellbuilder/gizmoBox.ts e434937b4612c8a859d8d8377382c86fc41be7b2
 src/frontend/src/components/viewer/cellbuilder/infoLabel.ts ead01fe0df4e983c37790d050870d4bd953c82f1
-src/frontend/src/components/viewer/cellbuilder/initScene.ts b448f226b3bf018f757dcd8af70cfd96480bb0c4
+src/frontend/src/components/viewer/cellbuilder/initScene.ts 7db1bce558b87d7ac5486d9f08e10c1938c9f3cd
 src/frontend/src/components/viewer/cellbuilder/insertTools.ts 773c486f5e25fb3f5ebf1330ddf75bd70506c560
-src/frontend/src/components/viewer/cellbuilder/keyboard.ts 7fc762fb2c044bb2f043e3824c33de0162e4bc58
+src/frontend/src/components/viewer/cellbuilder/keyboard.ts 40a2a96cbf68a5bdc9a2681bc2562f4512657bb9
 src/frontend/src/components/viewer/cellbuilder/meshRebuild.ts a74ea21a522b4a1b54a402232bc7b55a01f89972
 src/frontend/src/components/viewer/cellbuilder/mirrorPreview.ts 23159b74d20e1be1fc28bafac6419a438f49a7df
 src/frontend/src/components/viewer/cellbuilder/mirrorPreviewOverlay.ts 1753cd1c5e5c8febbfb7900b6fe7c5264140123f
-src/frontend/src/components/viewer/cellbuilder/multiMove.ts cfadbd8ed383151d257dc104a5a4ecfea39db380
+src/frontend/src/components/viewer/cellbuilder/multiMove.ts b9044d9b49397e38841c26162d1e98fe6cb02d06
 src/frontend/src/components/viewer/cellbuilder/nativeViewHost.ts 9ff9d678574a47178ff2b92608f19367982e12bd
 src/frontend/src/components/viewer/cellbuilder/numericEntry.ts 225bedc707b920fa166d48422f42fe4c9cfd1ffd
 src/frontend/src/components/viewer/cellbuilder/overlays.ts db018165dce2d3d5e50f931ade92698c966cfcef
@@ -715,11 +715,11 @@ src/frontend/src/layout/FloatLayer.tsx 3ae568a25aa7761ee4574e4683ddc08917d01c7f
 src/frontend/src/layout/LayoutHost.tsx 67eb1a931d197dcfe01e66fcb9cefacc3f1d980d
 src/frontend/src/layout/LayoutRoot.tsx 005c3b6e508da5d14b2a2ed801b6b31abc084fcf
 src/frontend/src/layout/MarkingMenu.tsx 8956dbf555823e0711aebdfc917871052e2dcb65
-src/frontend/src/layout/MassOverlay.tsx 6e7638f64cc174cd06b1b97674d54cd93a3a8aad
-src/frontend/src/layout/MassOverlayController.tsx 6279ae12cf9207c16461eee2840a94c867f58d98
+src/frontend/src/layout/MassOverlay.tsx a8d95a7724dad4430b88d15a352dd60c3b3d5063
+src/frontend/src/layout/MassOverlayController.tsx f202968f204f3720e390bc31dedfca7a3dd4c064
 src/frontend/src/layout/ModeSceneScope.tsx bb240880913ca9c9c024bec2c3b89419e03d3092
 src/frontend/src/layout/ModeToolbarRegion.tsx 6edc6381f97262cfa50c24d27fb4628c87f896ce
-src/frontend/src/layout/ModeToolbars.tsx 12b625bbb237149392f67be62c5dea65f00d1f99
+src/frontend/src/layout/ModeToolbars.tsx c3b3bad8410191b6ef38f568192c622aefd5e8f0
 src/frontend/src/layout/NumberLabels.tsx bdf2358146dc07bd3635694c5ba373963bcc5ad7
 src/frontend/src/layout/OverflowRow.tsx f4a98f8c22767d0d9850394723091dc482822303
 src/frontend/src/layout/PageHeader.tsx 600545bcb98af345e818c3655ae94832db26d611
@@ -842,7 +842,7 @@ src/frontend/src/plugins/pluginUiStore.ts 964311171a9ea8c32114d52b7f901abc2c24f1
 src/frontend/src/plugins/propertyProviders.ts 0b4cd1fcadaef8183cf2ef30d3b35025914822dd
 src/frontend/src/plugins/registry.generated.css 65b0f00a8c6dd85ec7550f5e38bd7d4679f56066
 src/frontend/src/plugins/registry.generated.ts a16322ca6cc5ded5f53b9333634397e460569d5e
-src/frontend/src/plugins/registry.ts b0b86627778449714f4b005e1eb336d1543cd523
+src/frontend/src/plugins/registry.ts 7261a0528cdd11fec2876545eb2f4a507ad6ae2d
 src/frontend/src/plugins/registryTypes/playback.ts 3971fca8b3a69ab0b9d4e0b5055d0240a2fff3c0
 src/frontend/src/plugins/registryTypes/scene.ts ae5dea8afa772897d36aeacda821440bf716e930
 src/frontend/src/plugins/registryTypes/slots.ts 15e16c8a3ab78ac0245c840bb60134e55954797b
@@ -883,7 +883,7 @@ src/frontend/src/services/api/equipmentTypes.ts fae2a1072c784acdc6e62bfdc946b637
 src/frontend/src/services/api/fea.ts aaebbf81dbfb3bdad82d1726ecfe0710f7d51eac
 src/frontend/src/services/api/feedback.ts 5bc8708e4beee5056c97cb84d32c97e28206ebb5
 src/frontend/src/services/api/femPartition.ts 26a71d0b95cc58119a9a96652ab31f7863e440e6
-src/frontend/src/services/api/files.ts f9ca0545d8854958c806c1d7ffbd629e8d783c4f
+src/frontend/src/services/api/files.ts f05956ae99d410fb65d0a03f61c0930e31145734
 src/frontend/src/services/api/geometryCompare.ts 130336a08b2439cafc55e46b70e1c7e4fba24f84
 src/frontend/src/services/api/issueReports.ts de8af1ca5bd79e3b6d4885715baafe4fca280364
 src/frontend/src/services/api/localBridge.ts cac7428f7ae27f3e1c82ec8996fd5358367654d9
@@ -934,7 +934,7 @@ src/frontend/src/services/compute/localArtefactStore.ts 09d09788709dcebdd4844880
 src/frontend/src/services/compute/pluginJobRouter.ts 4b6814b73848bd36fa6b305bd452914fbbaa60a9
 src/frontend/src/services/compute/pluginPrewarm.ts 34e5b6b92095564420f3bd5e0ccf44172424c162
 src/frontend/src/services/compute/proceduralBrowserEngine.ts dbf31851ea17736e00797dce2f049fa132be622b
-src/frontend/src/services/compute/proceduralIo.ts 9d57916f109c2d41b662829b057ef1010f53fe29
+src/frontend/src/services/compute/proceduralIo.ts ee9dfad9076d48fed09f004ad9b31e6d80dbbaa4
 src/frontend/src/services/compute/workerAccess.ts 7c4cbc6291d324d3cea2ab51e976c1b2fec6225c
 src/frontend/src/services/connectionScopes.ts 62aad2eeeb80610b74e844e1dcbbe8fcb3e7915a
 src/frontend/src/services/conversion/browserProgress.ts 3e41cd08b907d3bd3db419394f9aae9a50920d94
@@ -1034,8 +1034,8 @@ src/frontend/src/state/animation/timelineStore.ts 85944dfa4c780fdd7a92669fa6e161
 src/frontend/src/state/animationStore.ts 79b8eb664bbcd85f59bc8fe362ec21d1f18c2e90
 src/frontend/src/state/appearanceStore.ts 5e7858109d93d8fa68053934fad7c2c483353f60
 src/frontend/src/state/assetBrowserCache.ts 835b601fc6ada24d0f05ea73e2256bd78821dc6a
-src/frontend/src/state/assetBrowserLoader.ts 786739e34fc58b55a05beff5dd97159e966318a8
-src/frontend/src/state/assetBrowserStore.ts a16f0e051b3894415f83060d828b0d4fcfbfede2
+src/frontend/src/state/assetBrowserLoader.ts d200e5788936462c6b24e6a4279974a0e5483fd6
+src/frontend/src/state/assetBrowserStore.ts 921f4157a72cef0935e583036bf2d2f174c1452a
 src/frontend/src/state/attributeSearchStore.ts bbd72b5bb213f9b2ffb1070c42f293ddadd74126
 src/frontend/src/state/auditFilterStore.ts 1520b58553d7e0607fb7e218782428b64c91068d
 src/frontend/src/state/auditToastStore.ts e76a1949541a4deae58d4672618402a208a9e37a
@@ -1065,7 +1065,7 @@ src/frontend/src/state/cellbuilder/dexpiSlice.ts 04433efe000a56f8fc502fac4ec2819
 src/frontend/src/state/cellbuilder/docCodec.ts e516766d62a83bca59d03a3b3568f301f78da049
 src/frontend/src/state/cellbuilder/documentSlice.ts c5a2b747c9feee5f6a70da5b60eb06332c07e8a2
 src/frontend/src/state/cellbuilder/duplicateSlice.ts e3da9fe8bdfa7f380465be5a272d107790a03a8b
-src/frontend/src/state/cellbuilder/exportImportSlice.ts 76e1b3234fd26159415e52372ddc08c76db698c8
+src/frontend/src/state/cellbuilder/exportImportSlice.ts f0aac74ba683dc2438bd67ef457bdec3b8eb9e27
 src/frontend/src/state/cellbuilder/fieldHelp.ts 92ca4f5686aa7a4546ffc9202e722a179d4ca185
 src/frontend/src/state/cellbuilder/groupViewStore.ts fde31e90a377894102ca6614fb35ac7798668574
 src/frontend/src/state/cellbuilder/historySlice.ts ea5c326cff3dab27428b1cd167833aaf7fec2438
@@ -1143,7 +1143,7 @@ src/frontend/src/state/legacyPersist.ts 5bf59c0eb6fdc2ee8d15f1370d0de6562dcc8d74
 src/frontend/src/state/lineageStore.ts 40acd82e626fb45b0641f86d114c0d6fd559c45f
 src/frontend/src/state/loadQueueStore.ts 7a00f525292c1738f989e58fecdc9e3dea5f3b1b
 src/frontend/src/state/localBridgeStore.ts 4e8955b0697feb88e477f4952e298ac3ccb827d7
-src/frontend/src/state/massStore.ts ddc4738342f8974a399e85fc53695542efa388a0
+src/frontend/src/state/massStore.ts a49ef724e237dd020cb0ca66b1261effb4c37ae9
 src/frontend/src/state/meStore.ts f1dfcf38520c57f1eba613c5e45fc7a11c5166ed
 src/frontend/src/state/measureStore.ts d0a13ca4d58f25085b998d531931d8cf7454ab5f
 src/frontend/src/state/meshPanelStore.ts 70cebbdb1694f99be3c7243c65f42d3bb6031dde
@@ -1466,7 +1466,7 @@ src/frontend/src/utils/scene/clashJointFocus.ts a7d5b8d51ba66766daa9269e948626a6
 src/frontend/src/utils/scene/clashJointMarkers.ts a9f91b3d8c55eef97afe9e9ed2932e4bb4e7c140
 src/frontend/src/utils/scene/clashOverlayPicks.ts 6bef198311411c07dd775ad6fe5b01324d3a3d04
 src/frontend/src/utils/scene/clearThreeSceneModels.ts f9095e6748c5c3dd82486d1d0e61e7655b85784a
-src/frontend/src/utils/scene/colorBy.ts 7aed45bd168c21c36446fe3ba844a93edf75af76
+src/frontend/src/utils/scene/colorBy.ts ccb23065e50970b6f33972642c4d79eebab44071
 src/frontend/src/utils/scene/connectionOverlay.ts 74160507398f73393af8e014192f36b50e2a2565
 src/frontend/src/utils/scene/connectionWeldMarks.ts 431b5fc7858ba74705a8d20b2c2f97c8ee959aaf
 src/frontend/src/utils/scene/connectionWeldTint.ts 64022df4b31cb69b0d512132f50e9d9c509e6fb7
@@ -1623,7 +1623,7 @@ src/frontend/src/utils/scene/handlers/view_picked_fea_render.ts 9d94e78c0f053c97
 src/frontend/src/utils/scene/heldHidden.ts f9173e3b7204731f64b1f4a8bae8233833bd898c
 src/frontend/src/utils/scene/jointFocusOverlay.ts 624671c121bcd783b3eef8765daa72d1bac0f450
 src/frontend/src/utils/scene/jointViewExit.ts da5bb28cc8466c5abcca6e3e8a9f042028ffa964
-src/frontend/src/utils/scene/labelDeclutter.ts 1ed7548cfd732638247031d6b27128fd7bbf817b
+src/frontend/src/utils/scene/labelDeclutter.ts 8f4b892f99da90f5a4e456fa45836004c19f1aa1
 src/frontend/src/utils/scene/loadGLTFfrombase64.ts 9be0fcfbace3351201807cacd3fd84533272a34e
 src/frontend/src/utils/scene/loadMetrics.ts ddf719174a605b0886c7beb59b6bca5a7f4206ae
 src/frontend/src/utils/scene/loadTimeline.ts e0d0b7904e257d5911a473f5b34895f7d102f089
@@ -1645,7 +1645,7 @@ src/frontend/src/utils/scene/refreshEdgeOverlays.ts af543de2058b5c071c1d7c2f7eec
 src/frontend/src/utils/scene/renderInputSummary.ts 3c061065ea917620c528ae1ffafe9ed02bb2df57
 src/frontend/src/utils/scene/renderProfiler.ts a25b6a6a4c2fb036fb5651b2ab610163682bbe03
 src/frontend/src/utils/scene/savedSceneStates.ts 849812b4d695d4206208a874938d4c5900c80152
-src/frontend/src/utils/scene/sceneAnnotations.ts fa18d8773b862436241b5299321d729e6ed4e3ee
+src/frontend/src/utils/scene/sceneAnnotations.ts 76b707b7d31d82374eae06d629548435d6e93b82
 src/frontend/src/utils/scene/sceneColor.ts 86000e7b9fe18379e05cbc9cde22389bf2ef60c8
 src/frontend/src/utils/scene/sceneExtents.ts 17d62c33259c851cbdf6c221946c70676326a232
 src/frontend/src/utils/scene/sceneRecord.ts 236139c28c5836965a489b2f121dff59b9af7073
@@ -1723,7 +1723,7 @@ src/frontend/src/utils/weldSymbols.ts 5591f36077c474b3cb2fc0075b60a81f1a7c80e9
 src/frontend/src/utils/weldTypeNames.ts 44a66f31d3a44606fde7a8da308c5b2c4c3d667d
 src/frontend/src/vendor-gifenc.d.ts a1eedc5ae72023ac9cd0f251d9ab8e7cc664ffdd
 src/frontend/src/viewer-core/app.ts 055679ec135b8f29946f1b525857fd079fb8af6f
-src/frontend/src/viewer-core/index.ts c9eb33e7b5102aab991295bb3cc70ec7b9a98197
+src/frontend/src/viewer-core/index.ts f2506d911e4ea7f2327a658c7d46b84ce1109656
 src/frontend/src/viewer-core/layout.ts 0912a7e866533120f2eebdf2fd254c16b28fcf83
 src/frontend/src/viewer-core/plugins.ts ba538bd6eeeee5a6a245836f202caf20c8677530
 src/frontend/src/viewer-core/scene.ts 553ed78a8f074b88e8b5b83f42e3cea65734782e
@@ -1751,7 +1751,7 @@ src/frontend/src/viewport/api/sceneClicks.ts 47e0030ba134b1f7009c3df5e48def2de94
 src/frontend/src/viewport/api/sceneContextClick.ts d69371e87c48a00eedf6a69cfe72015610b68efb
 src/frontend/src/viewport/api/sceneFrame.ts 4bc13fb9cfbdb9549a61830cc7b5c15fd8043ee6
 src/frontend/src/viewport/api/sourceViews.ts bae2b66eebb6e03c5bed8f87a0d3b457286dae60
-src/frontend/src/viewport/api/threeBillboards.ts ab065ae376bd97556190b0cd2b79bdac73f1d9c4
+src/frontend/src/viewport/api/threeBillboards.ts 747b854f0dd9a8a7c566f08e1487436038b0d029
 src/frontend/src/viewport/api/threeFrameCapture.ts c87918312d875587dc48a77b88db92367dc23995
 src/frontend/src/viewport/api/threeImages.ts 1eea9e2b58c067b3b463efb0e663f95aab44e872
 src/frontend/src/viewport/api/threeModelPose.ts c08ec143022b25b6f40a31ce2b20d03664cf726a
@@ -1759,7 +1759,7 @@ src/frontend/src/viewport/api/threeOverlays.ts 5b42c94ac2f280a810b1a59e9faa7e203
 src/frontend/src/viewport/api/threeViewport.ts 97ce0a8cd836656b2e6e26ba4cf768262a5e775e
 src/frontend/src/viewport/api/transparentView.ts 434c696351f7b0997fa7aa963f4d6a5589e6c765
 src/frontend/src/viewport/api/useViewportSelection.ts ecbaae7600fd2c09960278146491bf372643275a
-src/frontend/src/viewport/api/viewportApi.ts 732bea6e36199435330f8a60fa389238bc81e321
+src/frontend/src/viewport/api/viewportApi.ts 7c1d419925d1a3bef83525a4d4b12cee57227466
 src/frontend/src/viewport/api/viewportEffects.ts 80dfe8c11192423bf041ff94fc75a37a3bd9b6a7
 src/frontend/src/viewport/api/viewportShortcuts.ts 19fe5bd8c6fd461a07fb60a1e6a2435ef9fa151a
 src/frontend/src/viewport/api/viewportState.ts 1ae1fbda94e77d1cd6519d455ad8c43d8b9279ee
@@ -1782,7 +1782,7 @@ src/frontend/src/viewport/native/nativeModel.ts 45b81896c81df98c655e6147923293cd
 src/frontend/src/viewport/native/nativeOverlays.ts eaf1a7315421c79f70fab0f4f7743c06222b4e14
 src/frontend/src/viewport/native/nativeResultLayer.ts 6441477f74b4c002399713c47af48add745e4112
 src/frontend/src/viewport/native/nativeScene.ts f84b73c9a2e298d9ebfb7e28401bb54edfce4961
-src/frontend/src/viewport/native/nativeViewportApi.ts c709b4f05e2c73d615ca6d19ebf48bc01cd9d19a
+src/frontend/src/viewport/native/nativeViewportApi.ts ac0d45427808b2bfd612c0060eb0ee14c80d2398
 src/frontend/src/viewport/native/nativeViewportHistory.ts 84f53000bb879c6929042bf82461a94e432323a5
 src/frontend/src/viewport/native/nodePlacement.ts c41034464a0fd19af49620b4317e8274b730210c
 src/frontend/src/viewport/native/orientationGizmo.ts b4de3350f4d4c3de540c559ac2143f910676487b

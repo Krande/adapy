@@ -23,7 +23,7 @@ import type {ApplyEffectsOptions, EffectsDescription, ViewportEffects} from "./v
 export type ViewportKind = "three" | "native";
 
 /** Things one viewport can do and another cannot yet. A caller asks before offering it. */
-export type ViewportFeature = "fit-selection" | "orthographic";
+export type ViewportFeature = "fit-selection" | "orthographic" | "scene-annotations";
 
 /** The node animation of the models on screen (their parts moving over time), shown a moment at a
  *  time. What the playback clock (state/playbackClock.ts) plays as one of its tracks. */

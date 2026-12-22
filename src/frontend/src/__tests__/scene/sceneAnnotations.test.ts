@@ -43,11 +43,11 @@ function reset(): void {
  *  with no three.js renderer or real canvas involved. `projectToScreen` reuses the SAME pure
  *  `projectToView` the real billboard layers project with, so a test's camera behaves exactly
  *  as a real one would. */
-function fakeViewport(pose: ViewportCameraPose, width = 800, height = 600) {
+function fakeViewport(pose: ViewportCameraPose, width = 800, height = 600, startHandle = 1) {
   let current = pose;
   const cameraListeners = new Set<() => void>();
   const layers = new Map<string, Map<number, Billboard>>();
-  let nextHandle = 1;
+  let nextHandle = startHandle;
   const layerFor = (name: string): BillboardLayer => {
     let map = layers.get(name);
     if (!map) {
@@ -414,7 +414,7 @@ test("two labels at very different depths get the SAME pixel size -- the billboa
     );
     try {
       const heights = [...fv.rawLayer().values()].map((b) => b.height);
-      assert.deepEqual(heights.sort(), [12, 12], "both at the same default pixel height regardless of their very different depths");
+      assert.deepEqual(heights.sort(), [20, 20], "both at the same default pixel height regardless of their very different depths");
     } finally {
       off();
     }
@@ -537,5 +537,249 @@ test("currentViewAxis: a change of axis redraws every registered spec, so lines(
     unmount();
     withdraw();
     reset();
+  }
+});
+
+test("a label's billboard adds the scene's own translation, the same as the line it belongs to", () => {
+  reset();
+  const fv = fakeViewport(TOP);
+  const withdraw = setActiveViewport(fv.viewport);
+  const { unmount } = mount();
+  try {
+    useModelState.getState().setTranslation(new THREE.Vector3(5, 0, 0));
+    const off = SA.registerSceneAnnotations(
+      { id: "n", lines: () => [{ id: "l1", from: [0, 0, 0], to: [1, 0, 0], label: "X1", labelAt: [0, 0, 0] }] },
+      "test",
+    );
+    try {
+      const [billboard] = [...fv.rawLayer().values()];
+      assert.deepEqual(billboard.position, [5, 0, 0], "model-space (0,0,0) plus the 5 on X translation");
+    } finally {
+      off();
+    }
+  } finally {
+    unmount();
+    withdraw();
+    reset();
+  }
+});
+
+test("moving the translation after the label is already drawn redraws it at the new scene position, not just the line", () => {
+  reset();
+  const fv = fakeViewport(TOP);
+  const withdraw = setActiveViewport(fv.viewport);
+  const { unmount } = mount();
+  try {
+    const off = SA.registerSceneAnnotations(
+      { id: "o", lines: () => [{ id: "l1", from: [0, 0, 0], to: [1, 0, 0], label: "X1", labelAt: [0, 0, 0] }] },
+      "test",
+    );
+    try {
+      assert.deepEqual([...fv.rawLayer().values()][0].position, [0, 0, 0]);
+      useModelState.getState().setTranslation(new THREE.Vector3(0, 7, 0));
+      assert.deepEqual([...fv.rawLayer().values()][0].position, [0, 7, 0], "re-synced on the translation change, not stuck at the old spot");
+    } finally {
+      off();
+    }
+  } finally {
+    unmount();
+    withdraw();
+    reset();
+  }
+});
+
+test("a spec that goes invisible (when() false) removes its billboard from the layer, not just forgets the handle", () => {
+  reset();
+  const fv = fakeViewport(TOP);
+  const withdraw = setActiveViewport(fv.viewport);
+  const { scene, unmount } = mount();
+  try {
+    let on = true;
+    const off = SA.registerSceneAnnotations(
+      {
+        id: "p",
+        when: () => on,
+        lines: () => [{ id: "l1", from: [0, 0, 0], to: [1, 0, 0], label: "X1", labelAt: [0, 0, 0] }],
+      },
+      "test",
+    );
+    try {
+      assert.equal(fv.rawLayer().size, 1, "drawn while visible");
+      on = false;
+      tick(scene); // the next render frame catches the when() flip
+      // The bug this guards: the old code only cleared this module's OWN bookkeeping map
+      // (`billboardHandles.clear()`), never telling the layer itself to remove the billboard --
+      // it stayed drawn there, stale, with nothing left on this module's side to ever remove it.
+      assert.equal(fv.rawLayer().size, 0, "removed from the layer itself, not just forgotten here");
+    } finally {
+      off();
+    }
+  } finally {
+    unmount();
+    withdraw();
+    reset();
+  }
+});
+
+test("unregistering the last visible spec removes its billboard from the layer too", () => {
+  reset();
+  const fv = fakeViewport(TOP);
+  const withdraw = setActiveViewport(fv.viewport);
+  const { unmount } = mount();
+  try {
+    const off = SA.registerSceneAnnotations(
+      { id: "q", lines: () => [{ id: "l1", from: [0, 0, 0], to: [1, 0, 0], label: "X1", labelAt: [0, 0, 0] }] },
+      "test",
+    );
+    assert.equal(fv.rawLayer().size, 1);
+    off();
+    assert.equal(fv.rawLayer().size, 0, "the billboard left with its line, not stranded in the layer");
+  } finally {
+    unmount();
+    withdraw();
+    reset();
+  }
+});
+
+test("a renderer switch hands the label to the NEW layer through add(), never a stale handle left over from the old one", () => {
+  reset();
+  // Two distinct fake viewports/layers, with handle numbering that cannot coincide, so reusing a
+  // stale handle id from the first layer against the second would land under a telltale wrong key.
+  const fvA = fakeViewport(TOP, 800, 600, 1);
+  const fvB = fakeViewport(TOP, 800, 600, 500);
+  const withdrawA = setActiveViewport(fvA.viewport);
+  const { unmount } = mount();
+  try {
+    const off = SA.registerSceneAnnotations(
+      { id: "r", lines: () => [{ id: "l1", from: [0, 0, 0], to: [1, 0, 0], label: "X1", labelAt: [0, 0, 0] }] },
+      "test",
+    );
+    try {
+      assert.deepEqual([...fvA.rawLayer().keys()], [1], "added through layer A's own add()");
+      const withdrawB = setActiveViewport(fvB.viewport);
+      try {
+        fvB.setPose(TOP); // a camera event on the now-active viewport is what re-syncs the labels
+        assert.deepEqual([...fvA.rawLayer().keys()], [], "layer A's billboard went with it (disposed on detach)");
+        assert.deepEqual(
+          [...fvB.rawLayer().keys()],
+          [500],
+          "layer B's own freshly-added handle -- not handle 1 reused from layer A, which would silently " +
+            "corrupt whatever layer B already had under that key",
+        );
+      } finally {
+        withdrawB();
+      }
+    } finally {
+      off();
+    }
+  } finally {
+    unmount();
+    withdrawA();
+    reset();
+  }
+});
+
+test("a section plane tags the annotation's lines and arrowheads to clip with the model, like its label", () => {
+  reset();
+  const { scene, unmount } = mount();
+  try {
+    const off = SA.registerSceneAnnotations(
+      { id: "s", lines: () => [{ id: "l1", from: [0, 0, 0], to: [1, 0, 0], arrows: "both" }] },
+      "test",
+    );
+    try {
+      const group = scene.getObjectByName("__scene_annotation__s") as THREE.Group;
+      assert.ok(group.children.length >= 3, "a line plus two arrowheads");
+      for (const child of group.children) {
+        assert.equal(child.userData.__clipWithModel, true, `${child.type} is tagged to clip with the model`);
+      }
+    } finally {
+      off();
+    }
+  } finally {
+    unmount();
+  }
+});
+
+test("a label's plate widens for a longer label instead of a fixed box that clips or wastes space", () => {
+  reset();
+  // Far apart in x and both near the camera, so neither declutters the other away.
+  const fv = fakeViewport(TOP);
+  const withdraw = setActiveViewport(fv.viewport);
+  const { unmount } = mount();
+  try {
+    const off = SA.registerSceneAnnotations(
+      {
+        id: "t",
+        lines: () => [
+          { id: "short", from: [0, 0, 0], to: [1, 0, 0], label: "X1", labelAt: [0, 0, 0] },
+          { id: "long", from: [0, 0, 0], to: [1, 0, 0], label: "a much longer dimension label", labelAt: [10, 0, 0] },
+        ],
+      },
+      "test",
+    );
+    try {
+      const billboards = [...fv.rawLayer().values()];
+      assert.equal(billboards.length, 2);
+      const widthOf = (text: string): number => {
+        const b = billboards.find((bb) => bb.image.key.includes(text));
+        assert.ok(b, `a billboard for "${text}"`);
+        return b!.image.draw().width;
+      };
+      assert.ok(widthOf("a much longer dimension label") > widthOf("X1"), "the longer label gets a wider plate, not the same fixed box");
+    } finally {
+      off();
+    }
+  } finally {
+    unmount();
+    withdraw();
+    reset();
+  }
+});
+
+test("declutter uses the measured plate width: two labels that only overlap by the estimate both show", () => {
+  reset();
+  // 20 canvas px per character: a 10-character plate is 232 x 64, aspect 3.6 (the estimate: 4.85).
+  const realCreateElement = document.createElement;
+  let measurements = 0;
+  document.createElement = (() => ({
+    style: {},
+    getContext: () => ({
+      measureText: (text: string) => {
+        measurements++;
+        return { width: text.length * 20 };
+      },
+    }),
+  })) as unknown as typeof document.createElement;
+  const fv = fakeViewport(TOP);
+  const withdraw = setActiveViewport(fv.viewport);
+  const { unmount } = mount();
+  try {
+    // Centres 85 screen px apart at 20 px tall: plates are 72.5 px wide, the estimates 97 px.
+    const camera: BillboardCamera = { eye: TOP.eye, target: TOP.target, up: TOP.up, fovDeg: TOP.fovDeg };
+    const pxPerUnit = projectToView(camera, 800, 600, [1, 0, 0])!.x - projectToView(camera, 800, 600, [0, 0, 0])!.x;
+    const at = 85 / pxPerUnit;
+    const off = SA.registerSceneAnnotations(
+      {
+        id: "width",
+        lines: () => [
+          { id: "a", from: [0, 0, 0], to: [1, 0, 0], label: "AAAAAAAAAA", labelAt: [0, 0, 0] },
+          { id: "b", from: [0, 0, 0], to: [1, 0, 0], label: "BBBBBBBBBB", labelAt: [at, 0, 0] },
+        ],
+      },
+      "test",
+    );
+    try {
+      assert.equal(fv.rawLayer().size, 2, "the plates do not overlap");
+      fv.setPose({ ...TOP });
+      assert.equal(measurements, 2, "each text is measured once, not on every camera change");
+    } finally {
+      off();
+    }
+  } finally {
+    unmount();
+    withdraw();
+    reset();
+    document.createElement = realCreateElement;
   }
 });

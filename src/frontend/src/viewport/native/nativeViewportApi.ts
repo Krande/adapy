@@ -36,7 +36,9 @@ export function createNativeViewportApi(scene: NativeScene): ViewportApi {
         kind: "native",
         // Every feature: the renderer's camera projects orthographically too (NativeScene follows the
         // projection setting), and the billboards are sized and clicked for either projection.
-        unavailable: () => null,
+        // Plugin scene annotations are three.js objects, mounted on the three.js viewport alone.
+        unavailable: (feature) =>
+            feature === "scene-annotations" ? "Annotation lines and labels from plugins are not drawn in this view yet" : null,
         selectionCount: () => scene.selectionSize,
         selection: () => scene.selectedIds.map(splitObjectKey),
         selectionToken: () => scene.selectionVersion,

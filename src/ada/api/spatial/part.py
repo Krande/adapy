@@ -1594,6 +1594,10 @@ class Part(BackendGeom):
         Each object's ``mesh_override`` runs after partitioning and point embedding, against the shared session, and
         adds its rules for that object; everything is then meshed at once, so an overridden object conforms to its
         neighbours. ``use_mesh_override=False`` meshes without them.
+
+        The solid shapes without a mass below an :class:`~ada.Equipment` whose ``eq_repr`` is not ``AS_IS``, at any
+        depth, are not meshed (its beams, plates and point masses are); only parts strictly below this one count, so
+        calling this on the equipment itself meshes its body.
         """
         from ada import Beam, Plate, Shape
         from ada.fem.concept.loads_to_fem import (
@@ -1614,10 +1618,19 @@ class Part(BackendGeom):
 
         options = GmshOptions(Mesh_Algorithm=8) if options is None else options
         masses: list[tuple[Shape, Any]] = []
+        simplified_equipment: dict[str, Part] = {}
 
         with GmshSession(silent=silent, options=options, debug_mode=debug_mode) as gs:
             # One synchronisation after all objects are added, not one per object (each walks the whole model).
             for obj in self.get_all_physical_objects(sub_elements_only=False):
+                # A simplified equipment stands for its body: meshed, a solid body would be loose geometry with no
+                # connection to the structure. Its beams and plates can be what connects it (a frame carrying a point
+                # mass), so they are meshed, and a shape with a mass is still a point mass.
+                if isinstance(obj, Shape) and obj.mass is None:
+                    equipment = _outermost_simplified_equipment(obj, below=self)
+                    if equipment is not None:
+                        simplified_equipment[equipment.guid] = equipment
+                        continue
                 if isinstance(obj, Beam):
                     gs.add_obj(obj, geom_repr=bm_repr, build_native_lines=False, synchronize=False)
                 elif isinstance(obj, Plate):
@@ -1636,6 +1649,14 @@ class Part(BackendGeom):
                         "not meshed: the mesher takes beams, flat plates and shapes and has no route for this kind "
                         "of object, so whatever acts on it (a load, a support) acts on nothing",
                     )
+            for eq in simplified_equipment.values():
+                report().omitted(
+                    STAGE,
+                    "Equipment",
+                    eq.name,
+                    f"solid shapes not meshed: the equipment is represented as {eq.eq_repr.name}, which the mesher "
+                    "does not convert, so its mass is only in the FE model if a point mass or a load carries it",
+                )
             gs.synchronize()
 
             if interactive is True:
@@ -2221,6 +2242,20 @@ def _mass_position(mass_shape: Shape):
 
     cog = mass_shape.cog if mass_shape.cog is not None else mass_shape.bbox().volume_cog
     return np.asarray(to_global_points(mass_shape, cog), dtype=float).reshape(3)
+
+
+def _outermost_simplified_equipment(obj, below: Part) -> Part | None:
+    """The outermost ancestor of ``obj`` strictly below ``below`` that is an equipment with a simplified representation
+    (``eq_repr`` other than ``AS_IS``), if any."""
+    from ada import Equipment
+
+    found = None
+    ancestor = obj.parent
+    while ancestor is not None and ancestor is not below:
+        if isinstance(ancestor, Equipment) and ancestor.eq_repr != EquipRepr.AS_IS:
+            found = ancestor
+        ancestor = ancestor.parent
+    return found
 
 
 def _report_free_point_masses(fem, point_masses) -> None:
