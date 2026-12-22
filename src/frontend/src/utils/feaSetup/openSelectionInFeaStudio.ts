@@ -17,6 +17,7 @@ import { useConversionStore, type ConvertStatus } from "@/state/conversionStore"
 import { useObjectInfoStore } from "@/state/objectInfoStore";
 import { usePartitionStore } from "@/state/partition/partitionStore";
 import { beginSelectionOpen, endSelectionOpen, isSelectionOpening, updateSelectionOpen } from "@/state/partition/selectionOpenStore";
+import { rememberSelectionRun } from "@/state/partition/selectionRunStore";
 import { providerName } from "@/state/providerNamesStore";
 import { scopeUrlPart, useScopeStore } from "@/state/scopeStore";
 import { useTreeViewStore } from "@/state/treeViewStore";
@@ -152,6 +153,7 @@ export async function openSelectionInFeaStudio(rows?: readonly TreeNodeData[]): 
         updateSelectionOpen(token, { label });
       }
       updateSelectionOpen(token, { stage: "Asking the server for the partition" });
+      const body = { ...plan.body, tag: "selection" };
       const out = await runPartitionSelection(
         {
           api: {
@@ -168,7 +170,7 @@ export async function openSelectionInFeaStudio(rows?: readonly TreeNodeData[]): 
           },
         },
         scope,
-        { ...plan.body, tag: "selection" },
+        body,
         label,
       );
       tracked = false; // the job is done: a failure to open its files is this flow's to say
@@ -180,6 +182,7 @@ export async function openSelectionInFeaStudio(rows?: readonly TreeNodeData[]): 
       usePartitionStore.getState().open(input);
       const { key, error } = usePartitionStore.getState();
       if (key !== input.key) throw new Error(error ?? "the partition could not be read");
+      rememberSelectionRun(input.key, { scope, body, label });
       endSelectionOpen(token);
     } catch (e) {
       console.error(`${OPEN_IN_FEA_STUDIO_LABEL} failed:`, e);
