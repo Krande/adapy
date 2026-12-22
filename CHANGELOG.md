@@ -1,6 +1,20 @@
 # CHANGELOG
 
 
+## v0.215.0 (2026-12-22)
+
+### Chores
+
+- **ci**: Let a replaced test run end at once ([#729](https://github.com/Krande/adapy/pull/729),
+  [`b0fd2de`](https://github.com/Krande/adapy/commit/b0fd2de091699f08b6a55b2e2c6e7305819b77ab))
+
+### Features
+
+- **viewer**: Create the mesh of a partitioned selection from the Hex mesh pane
+  ([#730](https://github.com/Krande/adapy/pull/730),
+  [`2d9e2b0`](https://github.com/Krande/adapy/commit/2d9e2b063fdb035a874ca89dfa4342772d5c7a57))
+
+
 ## v0.214.0 (2026-12-22)
 
 ### Bug Fixes
