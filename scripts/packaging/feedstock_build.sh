@@ -4,7 +4,7 @@
 # WHY THE SAME PATH AND NOT JUST THE SAME RECIPE. Running rattler-build on a bare runner with the
 # feedstock's recipe checks what is packaged, but not where the packaged tests run -- and that
 # difference hid a real failure. conda-forge builds inside quay.io/condaforge/linux-anvil-* with the
-# feedstock mounted at /home/conda/feedstock_root, so the packaged tests run INSIDE the feedstock's
+# feedstock mounted (MOUNT below), so the packaged tests run INSIDE the feedstock's
 # git checkout. The bare-runner job put them outside any repo, so two gates that shelled out to
 # `git grep` saw "not a git repository", skipped, and went green; on conda-forge the same `git grep`
 # searched the feedstock repo, found nothing, and failed (conda-forge/ada-py-feedstock#221). Only
@@ -38,8 +38,13 @@ mkdir -p "$SRC"
 (cd "$REPO" && git ls-files -z --cached --others --exclude-standard |
     rsync -a --from0 --ignore-missing-args --files-from=- ./ "$SRC/")
 
+# Where the container sees the feedstock, read from the feedstock's own script: conda-smithy moved it
+# from /home/conda/feedstock_root to /opt/conda-bld/feedstock_root.
+MOUNT="$(sed -n 's|.*-v "\${FEEDSTOCK_ROOT}":\([^:]*\):.*|\1|p' "$FEEDSTOCK/.scripts/run_docker_build.sh" | head -n 1)"
+[ -n "$MOUNT" ] || { echo "no feedstock mount found in .scripts/run_docker_build.sh" >&2; exit 1; }
+
 python3 "$REPO/scripts/packaging/localise_feedstock_recipe.py" "$FEEDSTOCK/recipe/recipe.yaml" \
-    --checkout /home/conda/feedstock_root/adapy-src --pyproject "$REPO/pyproject.toml"
+    --checkout "$MOUNT/adapy-src" --pyproject "$REPO/pyproject.toml"
 sed -n '1,25p' "$FEEDSTOCK/recipe/recipe.yaml"
 
 cd "$FEEDSTOCK"
