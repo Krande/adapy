@@ -895,7 +895,11 @@ def snap_coplanar(
             if name in plans:  # the kernel moves the faces
                 plan = plans[name]
                 # (the planes, not the cluster ids: a cluster's plane changes when it is re-targeted)
-                key = (name, "native", tuple((fi, tuple(map(float, n)), float(d)) for fi, (n, d) in sorted(plan.items())))
+                key = (
+                    name,
+                    "native",
+                    tuple((fi, tuple(map(float, n)), float(d)) for fi, (n, d) in sorted(plan.items())),
+                )
                 if key not in cache:
                     cache[key] = _native_trial(be, info[name], plan, acfg)
                 t = cache[key]
