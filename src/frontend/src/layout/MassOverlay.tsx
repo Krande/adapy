@@ -46,6 +46,22 @@ export function MassOverlay() {
     // than let the table below quietly read "0.000 t everywhere", which looks identical to (and
     // is easy to misread as) an empty model.
     const emptySelection = takeoff.scoped && takeoff.categories.every((c) => c.count === 0);
+    // A loaded CAD model whose GLB predates per-object mass/cog metadata (object_metadata.py):
+    // it has object_metadata entries (so it is not simply unloaded or still empty), but none of
+    // them carries a `mass` -- an older compile, before beams/plates got their own mass/cog, with
+    // only whatever FemConcepts point masses/equipment happen to be on screen. The table below
+    // still adds those up correctly; this only says why beams/plates themselves never show.
+    const hasCadWithoutMass = (() => {
+        let anyMeta = false;
+        for (const entry of useLineageStore.getState().entries.values()) {
+            if (!entry.cad) continue;
+            for (const meta of entry.cad.metadataByName.values()) {
+                anyMeta = true;
+                if (typeof (meta as {mass?: unknown} | undefined)?.mass === "number") return false;
+            }
+        }
+        return anyMeta;
+    })();
 
     return (
         <div
@@ -57,7 +73,11 @@ export function MassOverlay() {
                 <span>{fmtTonne(takeoff.totalMass)} t</span>
             </div>
             {emptySelection ? (
-                <p className="italic opacity-70">Selection has no mass data.</p>
+                <p className="italic opacity-70">
+                    {hasCadWithoutMass
+                        ? "Selection has no mass data — recompile the model to populate beam/plate mass metadata."
+                        : "Selection has no mass data."}
+                </p>
             ) : (
                 <>
                     <div className="mb-2 grid grid-cols-3 gap-1 text-[10px] opacity-80">
@@ -98,6 +118,11 @@ export function MassOverlay() {
                             })}
                         </tbody>
                     </table>
+                    {hasCadWithoutMass && (
+                        <p className="mt-1.5 text-[10px] italic opacity-70">
+                            Model GLB has no beam/plate mass metadata — recompile to update.
+                        </p>
+                    )}
                 </>
             )}
         </div>
