@@ -70,6 +70,12 @@ export function hasProviderGeometry(rollup: WireGeometryRollup): boolean {
   return has(rollup.any) || Object.values(rollup.providers ?? {}).some(has);
 }
 
+/** Whether the collection has a published tree: the roll-up counts the hierarchy rows it read, and
+ *  it always reads the collection's own index documents. */
+export function hasPublishedTree(rollup: WireGeometryRollup): boolean {
+  return (rollup.stats?.rows ?? 0) > 0;
+}
+
 export function createAssetBrowserLoader(
   store: StoreLike,
   api: AssetsApiLike,
@@ -156,11 +162,12 @@ export function createAssetBrowserLoader(
     return { names: await sourceCollections(scope, sortProjects([...all.collections.keys()])), all };
   }
 
-  /** The Sources tab lists projects a source provider published geometry
+  /** The Sources tab lists projects a source provider published geometry or a tree
    *  for, and nothing else kept under `assets/`: a robot library, a hand-uploaded database. Asked
    *  of each collection's geometry roll-up (the one the tab reads when it opens a collection, and
    *  which the server caches); a collection is kept when any provider has geometry in it, at a row
-   *  or below one. A roll-up that cannot be read keeps its collection: a hiccup must not hide a
+   *  or below one, or when it has a tree: geometry can be requested from a tree that has none yet,
+   *  and only from here. A roll-up that cannot be read keeps its collection: a hiccup must not hide a
    *  project. Without the route nothing is left out. */
   async function sourceCollections(scope: string, names: string[]): Promise<string[]> {
     const rollup = api.getGeometryRollup?.bind(api);
@@ -168,7 +175,8 @@ export function createAssetBrowserLoader(
     const keep = await Promise.all(
       names.map(async (name) => {
         try {
-          return hasProviderGeometry(await rollup(scope, name));
+          const answer = await rollup(scope, name);
+          return hasProviderGeometry(answer) || hasPublishedTree(answer);
         } catch {
           return true;
         }
