@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 020473938bb814f84e3c9a07436ad71da255d5c423262b12cd730d78aadf4834
-bundle-sha256 524cc319dc2000fd1c0d9cfcd898f30a17acd802e0dab8e9400411f40b9e08ce
+inputs-sha256 93017cbca8e9590e14678579d49e5a570809404c3385353e4f36c283cd31586c
+bundle-sha256 d26085bd18033ee27e522fd2781b50f7f1f23d0fbb973bb7bece77907cad487a
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.61.0
 pin:ADACPP_RENDER_REF 03138da43239c5176d8bfee4492d4f98dc3cc4ed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -414,7 +414,7 @@ src/frontend/src/components/partition/IgnorePanel.tsx 3b9a26a7cb35a40028101940bf
 src/frontend/src/components/partition/MeshPaneHeader.tsx e51d19399df518a55837ebb407f849b2214a2377
 src/frontend/src/components/partition/MeshQualityInspector.tsx c3d64acf7842196131db78e54409687055446f6f
 src/frontend/src/components/partition/MicroTab.tsx ee44fe6ef5ae58b970d7e48ffae3d337dcb94c17
-src/frontend/src/components/partition/PaneStage.tsx 1f4937f44767c6a6f190beb5549fe60a7c727a9a
+src/frontend/src/components/partition/PaneStage.tsx 69fd08877bdf5e8b958692b3ea5f28538cbc9490
 src/frontend/src/components/partition/PartitionPanel.tsx 5d149fbe327fb1ff81189d2ea903bb70dcbd313d
 src/frontend/src/components/partition/PartitionPanes.tsx 92578928ae86939c0aa914a144f808a572470e69
 src/frontend/src/components/partition/PartitionTabs.tsx 6a291a928159ae579aec7644cd0f7458f5094807
@@ -422,6 +422,7 @@ src/frontend/src/components/partition/PartitionToolbar.tsx df1317b50dab00cad45f6
 src/frontend/src/components/partition/PlaneCutPanel.tsx 8780134326f0cff00b820c7a15a99f4f53fe0403
 src/frontend/src/components/partition/QueryPanel.tsx b398190d28f69e9a5000e9cbaa95eae5a70a7c70
 src/frontend/src/components/partition/SavedTopoGroups.tsx ec03dac8590d3a0ddf733f46841d21ea0914a0d3
+src/frontend/src/components/partition/SelectionOpening.tsx 2e9b5a07a50062a5ed61675e2e7e9542038f4954
 src/frontend/src/components/partition/TracePanel.tsx 80c43615bdaba31ea9d2ddceb705b752035588d6
 src/frontend/src/components/partition/VerifyPaneHeader.tsx 6b5b40666eb8dca0be64fb031a8ce9dc8c4597cf
 src/frontend/src/components/partition/ignoreActions.ts 3a696b084085ad41b7563d0f1ed36a90e18465fb
@@ -1160,6 +1161,7 @@ src/frontend/src/state/partition/faceOpsStore.ts 4be8cc4b30323f9a8b73b6b3cf247bf
 src/frontend/src/state/partition/partitionPanelStore.ts 9fe6d3fe866b5a49190657a5a64561704c5c70e8
 src/frontend/src/state/partition/partitionStore.ts 6a601d02646f14bdc2b08a859010def1027833a7
 src/frontend/src/state/partition/planeCutStore.ts 29a176481e92500b0694390a20e04650b1335b05
+src/frontend/src/state/partition/selectionOpenStore.ts fda7e97f527fa0a973db1e1bcd017aff5b3a884a
 src/frontend/src/state/partition/traceStore.ts ef1c089f946d1b052bb017df05c0a70d0bc0a6e3
 src/frontend/src/state/partition/verifyStore.ts acfd6969ae38c2e0afd974c2586735d30de94e88
 src/frontend/src/state/perfStore.ts 4be777daafcd3438d29608686e50252fd3a53d37
@@ -1300,7 +1302,7 @@ src/frontend/src/utils/feaSetup/exportInp.ts ba90af0da5c0ca876f388d422d23188b270
 src/frontend/src/utils/feaSetup/glyphs.ts 9fc3a5d6a2035bf56bdb3c6e798a449af9aa1878
 src/frontend/src/utils/feaSetup/meshPick.ts 3a9ac33eff2c3353a90bf96dab56f0f1dc99fa2b
 src/frontend/src/utils/feaSetup/openFeaObject.ts 6c6598ebce7456f02c42bdecdb0a953f7b4f9a95
-src/frontend/src/utils/feaSetup/openSelectionInFeaStudio.ts a5c21274040eb9c97f8230bf688e8cb7b597aaea
+src/frontend/src/utils/feaSetup/openSelectionInFeaStudio.ts 89ea4c52c87bb09ed129854cb9d6d31de32593ca
 src/frontend/src/utils/feaSetup/partitionSelection.ts 8fe3c6e7637e80c230ed2d5dfe33b9dec6978372
 src/frontend/src/utils/feaSetup/resolveTargets.ts 4bc332ea666fff8d93dad9f1f0fabc5994a352fa
 src/frontend/src/utils/feaSetup/types.ts 69942d7fc90f487c70c3e3c0314a69d54c55ecd9
