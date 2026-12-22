@@ -674,6 +674,8 @@ pygltflib = "*"
 
 [feature.tests.pypi-dependencies]
 pytest-playwright = "*"
+# The exact pin decides the Chromium build (1260), so a re-lock can't move it.
+playwright = "==1.66.1"
 
 [feature.lint.dependencies]
 black = "==24.4.2"

@@ -96,7 +96,10 @@ jobs:
           cache: true
 
       - name: Run Tests
-        run: pixi run test-fem
+        env:
+          OMP_NUM_THREADS: 1
+          OPENBLAS_NUM_THREADS: 1
+        run: pixi run test-fem -n 4 --dist worksteal
 
   test-adacpp:
     name: Test ada-cpp integration
@@ -171,7 +174,7 @@ jobs:
       - name: Run Tests
         env:
           ADA_TEST_POSTGRES_URL: postgresql://postgres:test@localhost:5432/adapytest
-        run: pixi run -e viewer-api-tests test-rest
+        run: pixi run -e viewer-api-tests test-rest -n 4
 
       # Streaming-path coverage: re-run the adacpp_stream-marked REST tests against the native
       # ada-cpp backend (tessellate_stream / NGEOM libtess2), which the adacpp-less viewer-api-tests
