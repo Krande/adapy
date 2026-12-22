@@ -13,6 +13,7 @@ import numpy as np
 
 from ..config import HexPipeConfig
 from ..geom.facade import Kernel
+from .condition import join_split
 from .overlaps import drop_degenerate_cells, kink_trim, layer_split, resolve_overlaps
 from .snaps import ReconstructState, short_name
 from .solid_align import align_end_faces_to_neighbors
@@ -80,6 +81,21 @@ def single_part(
     for n, s in zip(argn, shp):
         v_in[n] += float(bk.volume(s))
 
+    # faces and edges a boolean left split: joined before the bodies imprint each other
+    split_joined: dict[str, int] = {}
+
+    def _join_split(shapes: list, owners: list[str]) -> list:
+        out = []
+        for s_, n_ in zip(shapes, owners):
+            s_, k_ = join_split(kernel, s_)
+            if k_:
+                split_joined[short_name(n_)] = split_joined.get(short_name(n_), 0) + k_
+            out.append(s_)
+        return out
+
+    if do_resolve:
+        shp = _join_split(shp, argn)
+
     t0 = time.perf_counter()
     if do_resolve and rc.layers:
         shp, argn = layer_split(kernel, shp, argn, meta, cfg, state, ovcut)
@@ -109,6 +125,7 @@ def single_part(
                             shp[i_u] = su
                     except Exception:  # noqa: BLE001
                         pass
+            shp = _join_split(shp, argn)
             # Align any kink/butt seams newly exposed after overlap trimming (e.g. plate-to-solid kinks).
             by_cnt: dict[str, int] = {}
             for n_ in argn:
@@ -165,6 +182,7 @@ def single_part(
         "cells": len(cells),
         "inputs": len(names),
         "tolerance_refresh": tight,
+        "split_edges_joined": split_joined,
         "open_shells": [[j, short_name(owner.get(j, "?"))] for j, c in enumerate(cells) if not bk.shell_closed(c)],
         "invalid_cells": [
             [j, short_name(owner.get(j, "?")), float(bk.max_tolerance(c))]

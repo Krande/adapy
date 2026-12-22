@@ -58,6 +58,8 @@ PARTITION_METHODS = (
     "rebuild_planar_solid",
     "replace_face_plane",
     "replace_face_planes",
+    # hexpipe input (faces and edges a boolean left split)
+    "unify_same_domain",
 )
 
 

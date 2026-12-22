@@ -18,6 +18,23 @@ def _hit(a: np.ndarray, b: np.ndarray, pad: float = 0.0) -> bool:
     return not (np.any(a[:3] > b[3:] + pad) or np.any(a[3:] < b[:3] - pad))
 
 
+def join_split(kernel: Kernel, solid, tolerance: float = 1e-7):
+    """``(solid, joined)``: the solid with the faces and edges a boolean left split joined again (see
+    :mod:`ada.cad.unify`), and how many edges fewer it has. The mesher would have to put nodes along every
+    such seam, on one end of a body and not on the other. The solid as given when it has none, or when the
+    kernel cannot do it."""
+    bk = kernel.backend
+    try:
+        new = bk.unify_same_domain(solid, tolerance)
+        if new is solid:
+            return solid, 0
+        if not (bk.is_valid(new) and bk.shell_closed(new)):
+            return solid, 0
+        return new, len(bk.edges(solid)) - len(bk.edges(new))
+    except (NotImplementedError, ValueError, RuntimeError):
+        return solid, 0
+
+
 def condition_inputs(
     kernel: Kernel,
     breps: dict[str, str],
