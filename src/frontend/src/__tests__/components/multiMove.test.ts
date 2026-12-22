@@ -2,7 +2,8 @@
 // (movableSet/movableCount/movableWorldCentre, cellGizmo.ts's multi-move) without a scene: what
 // counts towards the "2 or more" threshold, what rides along for free, what cannot move at all,
 // and the shared delta math (structureFrames.ts's movedStructureOrigin) applied to a cell, a ref
-// and a loft member.
+// and a loft member. Also translateSelectionAlongAxis: the HUD's typed-distance counterpart --
+// the same movable set, moved by an exact amount instead of a drag, in one undo step.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -13,7 +14,9 @@ await import("../fixtures/panelRealm");
 
 const { useCellBuilderStore } = await import("@/state/cellBuilderStore");
 const { registerBuilderRefs } = await import("@/plugins/builderRefs");
-const { movableSet, movableCount, movableWorldCentre, multiMoveActive } = await import("@/components/viewer/cellbuilder/multiMove");
+const { movableSet, movableCount, movableWorldCentre, multiMoveActive, translateSelectionAlongAxis } = await import(
+  "@/components/viewer/cellbuilder/multiMove"
+);
 const { movedStructureOrigin } = await import("@/components/viewer/cellbuilder/structureFrames");
 
 const st = () => useCellBuilderStore.getState();
@@ -30,7 +33,15 @@ const doc = {
   equipments: [{ NAME: "E1", SPACE_NAME: "S1", GLOBAL_COORDS: true, X: 0.5, Y: 0.5, Z: 0, LX: 1, LY: 1, LZ: 1 }],
 } as unknown as ProceduralDoc;
 
-function withModel(run: () => void, refs: { key: string; structure?: string; move?: boolean }[] = []): void {
+function withModel(
+  run: () => void,
+  refs: { key: string; structure?: string; move?: boolean }[] = [],
+  // A no-op write is enough for the pure "what's in/out of the set" tests above; a spy lets the
+  // translateSelectionAlongAxis tests below prove a ref's write actually ran (and with what),
+  // since this fixture's own `project()` never changes, so re-reading `st().refs[id].origin`
+  // after a write proves nothing -- it is always the provider's own, unchanged, origin.
+  onWrite?: (key: string, box: { origin: [number, number, number]; size: [number, number, number] }) => void,
+): void {
   st().open("m", "Model", 1, doc);
   const off = registerBuilderRefs({
     owner: "mm-test",
@@ -46,7 +57,10 @@ function withModel(run: () => void, refs: { key: string; structure?: string; mov
       })),
     // `edit.move` is only ever true when the provider can actually write back (refsSlice.ts);
     // a no-op write is enough for these pure-logic tests.
-    write: () => true,
+    write: (ref, box) => {
+      onWrite?.(ref.key, box);
+      return true;
+    },
   });
   try {
     run();
@@ -191,4 +205,100 @@ test("the shared delta math (movedStructureOrigin) applied to a cell, a ref and 
   // delta so far, minus what was already applied -- here, nothing yet, so the whole 3.
   const groupDeltaSoFar = centre[0] - startCentre[0];
   assert.equal(groupDeltaSoFar, 3, "a loft member: the group's own delta, applied as one increment");
+});
+
+// --- translateSelectionAlongAxis: the HUD's typed-distance path ---------------------------------
+
+test("translateSelectionAlongAxis: 2 selected spaces move together by the same delta, as ONE undo step", () => {
+  withModel(() => {
+    const s1 = cellId("S1");
+    const s2 = cellId("S2");
+    useCellBuilderStore.setState({ selectedCellIds: [s1, s2] } as never);
+    const pastBefore = st().past.length;
+    const moved = translateSelectionAlongAxis(0, 5);
+    assert.equal(moved, 2);
+    assert.deepEqual(st().cells[s1].origin, [5, 0, 0]);
+    assert.deepEqual(st().cells[s2].origin, [15, 0, 0]);
+    assert.equal(st().past.length, pastBefore + 1, "a burst of writes coalesced into one undo step");
+    st().undo();
+    assert.deepEqual(st().cells[s1].origin, [0, 0, 0], "undo restores both, together");
+    assert.deepEqual(st().cells[s2].origin, [10, 0, 0]);
+  });
+});
+
+test("translateSelectionAlongAxis: a rider moves with its space, by the same delta, though it was never independently selected", () => {
+  withModel(() => {
+    const s1 = cellId("S1");
+    const s2 = cellId("S2");
+    const e1 = cellId("E1");
+    const before = [...st().cells[e1].origin];
+    useCellBuilderStore.setState({ selectedCellIds: [s1, s2] } as never);
+    translateSelectionAlongAxis(0, 5);
+    assert.deepEqual(st().cells[e1].origin, [before[0] + 5, before[1], before[2]], "E1 rides with S1");
+  });
+});
+
+test("translateSelectionAlongAxis: a blocked ref's write is never called, and the tool hint says so", () => {
+  const writes: { key: string; box: { origin: [number, number, number]; size: [number, number, number] } }[] = [];
+  withModel(
+    () => {
+      const s1 = cellId("S1");
+      useCellBuilderStore.setState({ selectedCellIds: [s1], selectedRefIds: ["mm-test:fixed"], toolHint: null } as never);
+      const moved = translateSelectionAlongAxis(2, 3);
+      assert.equal(moved, 1, "only S1 counts; the blocked ref does not");
+      assert.deepEqual(st().cells[s1].origin, [0, 0, 3]);
+      assert.equal(writes.length, 0, "the blocked ref's write is never called");
+      assert.match(st().toolHint ?? "", /1 item not moved/);
+    },
+    [{ key: "fixed", move: false }],
+    (key, box) => writes.push({ key, box }),
+  );
+});
+
+test("translateSelectionAlongAxis: a movable ref's write runs with the same delta as the rest", () => {
+  const writes: { key: string; box: { origin: [number, number, number]; size: [number, number, number] } }[] = [];
+  withModel(
+    () => {
+      const s1 = cellId("S1");
+      useCellBuilderStore.setState({ selectedCellIds: [s1], selectedRefIds: ["mm-test:movable"] } as never);
+      translateSelectionAlongAxis(1, 4);
+      assert.deepEqual(st().cells[s1].origin, [0, 4, 0]);
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0].key, "movable");
+      assert.deepEqual(writes[0].box.origin, [0, 4, 0], "the ref's own origin [0,0,0] plus the same delta");
+    },
+    [{ key: "movable", move: true }],
+    (key, box) => writes.push({ key, box }),
+  );
+});
+
+test("translateSelectionAlongAxis: zero, or not a real number, moves nothing and opens no transaction", () => {
+  withModel(() => {
+    const s1 = cellId("S1");
+    const s2 = cellId("S2");
+    useCellBuilderStore.setState({ selectedCellIds: [s1, s2] } as never);
+    const pastBefore = st().past.length;
+    assert.equal(translateSelectionAlongAxis(0, 0), 0);
+    assert.equal(translateSelectionAlongAxis(0, NaN), 0);
+    assert.deepEqual(st().cells[s1].origin, [0, 0, 0]);
+    assert.equal(st().past.length, pastBefore, "no history entry for a no-op");
+  });
+});
+
+test("translateSelectionAlongAxis: nothing selected (or nothing movable) moves nothing, returns 0", () => {
+  withModel(() => {
+    const pastBefore = st().past.length;
+    assert.equal(translateSelectionAlongAxis(0, 5), 0);
+    assert.equal(st().past.length, pastBefore);
+  });
+});
+
+test("translateSelectionAlongAxis: even a single selected item moves (the HUD itself gates multi-vs-single, not this function)", () => {
+  withModel(() => {
+    const s1 = cellId("S1");
+    useCellBuilderStore.setState({ selectedCellIds: [s1] } as never);
+    const moved = translateSelectionAlongAxis(1, 2.5);
+    assert.equal(moved, 1);
+    assert.deepEqual(st().cells[s1].origin, [0, 2.5, 0]);
+  });
 });
