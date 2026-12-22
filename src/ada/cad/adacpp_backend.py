@@ -2136,17 +2136,31 @@ class AdacppBackend:
         imprint_curves: "list[list[tuple[float, float, float]]]",
         tolerance: float = 1e-6,
     ) -> "tuple[list, list]":
-        # Curved-plate imprint (General Fuse of an AdvancedFace against beam-axis edges, returning
-        # ada.geom sub-faces). adacpp exposes imprint_planar_faces but not yet a curved-face imprint
-        # binding, so refuse rather than borrow pythonocc — the SAT writer's caller degrades to the
-        # OCC backend when pythonocc is installed, else authors plates monolithically.
-        fn = getattr(self._cad, "imprint_advanced_faces", None)
-        if fn is None:
+        # Curved-plate imprint (General Fuse of an AdvancedFace against beam-axis edges), returning
+        # (sub_faces, beam_edges) with the sub-faces as ada.geom AdvancedFaces the SAT writer can
+        # author. adacpp.cad.imprint_advanced_faces (ada-cpp >= 0.61) does the split: it takes the
+        # faces as ShapeHandles (built through `build`) and the curves as point lists, and returns
+        # a CurvedImprint whose `sub_faces[i]` are ShapeHandles and whose `curve_edges[j]` are the
+        # flat (x0, y0, z0, x1, y1, z1) ends of the face-bounding edges curve j became. Handing it
+        # ada.geom faces directly is a TypeError ("incompatible function arguments").
+        #
+        # The split itself works; turning a sub-face back into an AdvancedFace does not yet.
+        # adacpp.cad.face_to_advanced_face only takes B-spline faces (a flat plate's plane
+        # sub-faces are refused) and gives each edge its ends and pcurve but neither its 3D curve
+        # nor its parameter range on that curve, nor the pcurve's sense against it. The SAT writer
+        # needs all three on every non-line edge (`_author_loop`), so the sub-faces cannot be
+        # authored. Refuse rather than borrow pythonocc: the SAT writer's caller then falls back
+        # to the OCC backend when pythonocc is installed, else authors the plates whole.
+        if getattr(self._cad, "imprint_advanced_faces", None) is None:
             raise NotImplementedError(
-                "adacpp.cad has no curved-face imprint binding yet — use ADAPY_CAD_BACKEND=occ (or "
-                "keep pythonocc installed) for the imprinted Genie SAT curved-plate export."
+                "adacpp.cad.imprint_advanced_faces is not available in this build — rebuild ada-cpp, or "
+                "keep pythonocc installed for the imprinted Genie SAT curved-plate export."
             )
-        return fn(advanced_faces, imprint_curves, tolerance)
+        raise NotImplementedError(
+            "adacpp.cad.face_to_advanced_face cannot decompose the imprinted sub-faces yet (no plane "
+            "faces; no 3D edge curve, parameter range or pcurve sense) — keep pythonocc installed for "
+            "the imprinted Genie SAT curved-plate export."
+        )
 
     # --- partition / hex-mesh verbs (hexpipe stage 1; see ada.cad.partition) ----------------
 

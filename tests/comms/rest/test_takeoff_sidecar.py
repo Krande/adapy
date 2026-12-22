@@ -21,6 +21,12 @@ from ada.comms.rest.converters.takeoff import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _nothing_recorded_before():
+    """The recorded take-off is process-wide, and an exporter another test ran in this process leaves one behind."""
+    consume_takeoff()
+
+
 def test_the_sidecar_is_the_glb_key_with_stats_json_in_its_place():
     assert stats_sidecar_key("_derived/a/b.glb") == "_derived/a/b.stats.json"
     # Every GLB variant a conversion can emit follows the one rule, so the two keys cannot drift.
