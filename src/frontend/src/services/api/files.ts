@@ -9,6 +9,7 @@ import {
   refreshAccessToken,
 } from "@/services/auth/oidc";
 import { localArtefactStore } from "@/services/compute/localArtefactStore";
+import { downloadBasename } from "@/services/compute/proceduralIo";
 import {
   ApiError,
   authedFetch,
@@ -28,11 +29,14 @@ import type {
 /** Click a hidden `<a href download>`: saves a blob: URL under `name`, or
  * hands a presigned attachment URL to the browser's download manager (where
  * `download=` is ignored cross-origin and the signed Content-Disposition names
- * the file). No `target`, so no new tab and nothing for a popup blocker. */
+ * the file). No `target`, so no new tab and nothing for a popup blocker.
+ * `name` is stripped to its own basename first: a caller's "suggested name" is sometimes a
+ * storage key (folders and all), and the browser turns any `/` in `download=` into `_` rather
+ * than saving under just the file's own name. */
 function clickDownloadAnchor(href: string, name: string): void {
   const a = document.createElement("a");
   a.href = href;
-  a.download = name;
+  a.download = downloadBasename(name, name);
   a.style.display = "none";
   document.body.appendChild(a);
   a.click();

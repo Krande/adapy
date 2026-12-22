@@ -105,12 +105,21 @@ export function createThreeBillboardLayer(scene: THREE.Scene, name: string): Bil
         }
         // A constant size on screen: without size attenuation a sprite's scale is a fraction of the
         // view's height (times the projection's focal term), so it follows the canvas' CSS height.
+        // Start at scale (0, 0, 1) and refresh matrixWorld inside onBeforeRender: three.js computes
+        // matrixWorld BEFORE calling onBeforeRender, so mutating scale without also updating
+        // matrixWorld drew a newly created billboard at its default scale (1, 1, 1) -- about half
+        // the viewport tall -- for one frame, before the next frame's matrixWorld finally picked up
+        // the corrected scale.
         const {height} = b;
         const {aspect} = shared;
+        sprite.scale.set(0, 0, 1);
         sprite.onBeforeRender = (renderer, _scene, camera) => {
             const cssHeight = Math.max(1, renderer.domElement.clientHeight);
             const s = (2 * height) / (cssHeight * camera.projectionMatrix.elements[5]);
             sprite.scale.set(s * aspect, s, 1);
+            sprite.updateMatrix();
+            if (sprite.parent) sprite.matrixWorld.multiplyMatrices(sprite.parent.matrixWorld, sprite.matrix);
+            else sprite.matrixWorld.copy(sprite.matrix);
         };
     };
 

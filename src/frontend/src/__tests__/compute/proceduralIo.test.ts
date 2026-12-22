@@ -341,4 +341,35 @@ describe("the builder's call sites go through the router", () => {
     assert.match(body, /\*\*_wc_progress_kw\(_pio\.run, _pio_progress\)/);
     assert.match(worker, /runProceduralIo\(reqId, data\.action/);
   });
+
+  it("Export to Excel and Export model both run the active model's name through downloadBasename, not raw", () => {
+    // The bug this guards: a model whose own NAME happens to carry a path (a storage key read
+    // back as its display name, e.g. "foo/foo") downloaded as "foo_foo.xlsx" -- the browser's own
+    // `download=` attribute turns a `/` into `_` -- instead of just "foo.xlsx".
+    const exp = read("state/cellbuilder/exportImportSlice.ts");
+    assert.match(exp, /downloadBasename\(active\.name \|\| ""\)/);
+    assert.doesNotMatch(exp, /filename:\s*`\$\{active\.name/, "the filename is built from the stripped stem, not active.name directly");
+  });
+});
+
+describe("downloadBasename", () => {
+  it("strips a leading folder path, forward or back slashes alike", () => {
+    assert.equal(io.downloadBasename("foo/foo"), "foo");
+    assert.equal(io.downloadBasename("a/b/c.xlsx"), "c.xlsx");
+    assert.equal(io.downloadBasename("a\\b\\c.xlsx"), "c.xlsx");
+  });
+
+  it("a plain name with no path at all is left alone", () => {
+    assert.equal(io.downloadBasename("MyModel"), "MyModel");
+  });
+
+  it("trims whitespace around the basename it keeps", () => {
+    assert.equal(io.downloadBasename("a/ b.xlsx "), "b.xlsx");
+  });
+
+  it("falls back (default 'procedural-model', or the caller's own) when nothing is left", () => {
+    assert.equal(io.downloadBasename(""), "procedural-model");
+    assert.equal(io.downloadBasename("///"), "procedural-model");
+    assert.equal(io.downloadBasename("   ", "download"), "download");
+  });
 });
