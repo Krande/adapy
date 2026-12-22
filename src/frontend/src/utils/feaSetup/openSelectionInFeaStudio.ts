@@ -5,8 +5,6 @@
 // viewport's selection).
 
 import type { TreeNodeData } from "@/components/tree_view/CustomNode";
-import { Mode } from "@/layout/modes";
-import { activeShellMode, setShellMode } from "@/layout/shellModes";
 import { runtime } from "@/runtime/config";
 import { confirmDialog } from "@/plugins/dialogs";
 import { clashCheckApi, type WireGeometryProvider } from "@/services/api/clashCheck";
@@ -27,6 +25,7 @@ import { captureRows, captureSelection } from "@/utils/groups/groupScene";
 import { buildTreeIndices } from "@/utils/tree_view/treeGraph";
 import { activeViewport } from "@/viewport/api/viewportApi";
 
+import { enterPartitionMode } from "./partitionMode";
 import {
   confirmGeometryCoverage,
   describePartitionError,
@@ -115,7 +114,7 @@ export async function openSelectionInFeaStudio(rows?: readonly TreeNodeData[]): 
   const running = inFlight.get(dedupe);
   // One given up, or replaced by another selection since, no longer opens: it is asked for anew.
   if (running && (running.opening === null || isSelectionOpening(running.opening))) {
-    if (running.opening !== null) setShellMode(Mode.FemPartition);
+    if (running.opening !== null) await enterPartitionMode();
     return running.run;
   }
   const entry: { run: Promise<void>; opening: number | null } = { run: Promise.resolve(), opening: null };
@@ -130,9 +129,9 @@ export async function openSelectionInFeaStudio(rows?: readonly TreeNodeData[]): 
         return;
       }
       label = plan.label;
-      const before = activeShellMode();
       const token = (entry.opening = beginSelectionOpen(label, plan.count));
-      setShellMode(Mode.FemPartition);
+      // On screen before anything is asked of the server.
+      const back = await enterPartitionMode();
       if (plan.geometryProvider) {
         const go = await confirmGeometryCoverage(
           {
@@ -146,7 +145,7 @@ export async function openSelectionInFeaStudio(rows?: readonly TreeNodeData[]): 
         );
         if (!go) {
           endSelectionOpen(token);
-          if (before) setShellMode(before);
+          back();
           return;
         }
         label = `${plan.label} · from ${providerName(plan.geometryProvider)}`;

@@ -9,6 +9,8 @@ await import("../fixtures/panelRealm");
 const { runtime } = await import("@/runtime/config");
 const { Mode } = await import("@/layout/modes");
 const { activeShellMode, setShellMode, setShellModes } = await import("@/layout/shellModes");
+const { DESKTOP_UI_SHELL_ID, registerDesktopUiShell } = await import("@/layout/desktop/desktopShell");
+const uiShells = await import("@/plugins/uiShells");
 const { femPartitionApi } = await import("@/services/api/femPartition");
 const { conversionApi } = await import("@/services/api/conversion");
 const { clashCheckApi } = await import("@/services/api/clashCheck");
@@ -104,6 +106,30 @@ test("a second click on the same selection joins the first", async () => {
   await Promise.all([first, second]);
   assert.deepEqual(opened, ["runs/1/partition.json"]);
 });
+test("from the classic UI, the Desktop UI's Partition mode is on screen before the server is asked", async () => {
+  registerDesktopUiShell();
+  if (!uiShells.getUiShell(uiShells.CORE_UI_SHELL_ID)) uiShells.registerUiShell({ id: uiShells.CORE_UI_SHELL_ID, label: "Classic", component: async () => ({ default: () => null }) } as never, "core");
+  uiShells.setActiveUiShell(uiShells.CORE_UI_SHELL_ID, { reload: false });
+  const unhost = uiShells.setUiShellSwitchHost(() => true);
+  setShellModes([]); // the classic UI has none
+  // The host installs the shell's modes when it renders, after the switch.
+  const unsub = uiShells.subscribeActiveUiShell(() => void setTimeout(() => setShellModes([{ id: Mode.TopologyOutput, label: "Model", order: 1 }, { id: Mode.FemPartition, label: "Partition", order: 2 }]), 2));
+  const asked: unknown[] = [];
+  femPartitionApi.partitionFromSelection = (async () => {
+    asked.push([uiShells.activeUiShellId(), activeShellMode()]);
+    return { job_id: null, derived_key: "d", run_prefix: "runs/1", specs_key: "s", cached: true };
+  }) as never;
+  try {
+    release();
+    await openSelectionInFeaStudio(rows);
+    assert.deepEqual(asked, [[DESKTOP_UI_SHELL_ID, Mode.FemPartition]]);
+    assert.equal(opened.length, 1);
+  } finally {
+    unsub();
+    unhost();
+  }
+});
+
 test("a failure is said in the partition mode", async () => {
   femPartitionApi.partitionFromSelection = (async () => {
     throw new Error("no solid bodies");

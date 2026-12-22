@@ -542,10 +542,10 @@ const _activeListeners = new Set<() => void>();
 let _activeVersion = 0;
 
 /** Why `setActiveUiShell` was called -- carried through to the switch toast so it reads
- * "Switched to <name> (<reason>)" instead of silently. The three callers that exist today: the
+ * "Switched to <name> (<reason>)" instead of silently. The four callers that exist today: the
  * Docked header's interface dropdown, the command palette's "User interface" entries, and the
- * Options panel's interface select. */
-export type UiShellSwitchReason = "switcher" | "palette" | "options";
+ * Options panel's interface select, and "Open in FEA Studio" from a UI without its mode. */
+export type UiShellSwitchReason = "switcher" | "palette" | "options" | "fea-studio";
 
 /** What a switch toast needs: the shell switched TO (its id and label) and why. No toast is
  * notified for a switch FROM core (Classic unchanged — see `setActiveUiShell`), nor for a switch

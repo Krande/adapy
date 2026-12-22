@@ -217,6 +217,7 @@ const SWITCH_REASON_WORDS: Record<UiShellSwitchNotice["reason"], string> = {
   switcher: "interface switcher",
   palette: "command palette",
   options: "Options panel",
+  "fea-studio": "for FEA Studio",
 };
 
 /** Every deliberate switch carries a reason and shows a toast, instead of happening
