@@ -139,3 +139,17 @@ test("programmatic callers get the plain URL request they always sent", async ()
   await filesApi.requestDownloadUrl("user:me", "models/a.glb");
   assert.deepEqual(JSON.parse(String(calls[0].init?.body)), { key: "models/a.glb" });
 });
+
+// A "suggested name" is sometimes a storage key, folders and all (a model's own display name read
+// back from one) -- the browser's `download=` attribute turns any `/` in it into `_` rather than
+// saving under just the file's own name, so the anchor is given just the basename.
+test("presigned: a suggested name carrying a path downloads under its own basename, not foo_foo.xlsx", async () => {
+  await filesApi.downloadBlob("user:me", "models/a.glb", "foo/foo.xlsx");
+  assert.deepEqual(clicks, [{ href: PRESIGNED, download: "foo.xlsx" }]);
+});
+
+test("API-tunnelled: the same basename stripping applies to the blob: path", async () => {
+  win.ADA_NO_PRESIGNED_URLS = true;
+  await filesApi.downloadBlob("user:me", "models/a.glb", "foo/foo.xlsx");
+  assert.deepEqual(clicks, [{ href: "blob:local/1", download: "foo.xlsx" }]);
+});

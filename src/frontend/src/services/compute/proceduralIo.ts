@@ -151,6 +151,16 @@ export async function catalogEquipmentDocs(
     return out;
 }
 
+/** Strip any leading folder path (`a/b/name` -> `name`), so a model name that happens to carry
+ *  one (a storage key read back as its own display name, say `foo/foo`) never reaches a download
+ *  as a path -- which the browser would otherwise turn into underscores (`foo/foo.xlsx` ->
+ *  `foo_foo.xlsx`) rather than just the file's own name (`foo.xlsx`). `fallback` is what an
+ *  empty/all-separators name leaves behind. */
+export function downloadBasename(name: string, fallback = "procedural-model"): string {
+    const base = name.replace(/\\/g, "/").split("/").filter(Boolean).pop()?.trim();
+    return base || fallback;
+}
+
 /** Hand bytes to the user as a file download. */
 export function downloadBytes(bytes: Uint8Array, filename: string, mime = "application/octet-stream"): void {
     const blob = new Blob([bytes as BlobPart], {type: mime});
@@ -158,7 +168,7 @@ export function downloadBytes(bytes: Uint8Array, filename: string, mime = "appli
     try {
         const a = document.createElement("a");
         a.href = url;
-        a.download = filename;
+        a.download = downloadBasename(filename, "download");
         a.style.display = "none";
         document.body.appendChild(a);
         a.click();
