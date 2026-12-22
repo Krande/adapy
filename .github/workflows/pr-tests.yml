@@ -144,12 +144,12 @@ jobs:
 
     # The one check for the browser tests, under the name the single job had: the shards above are
     # an implementation detail, and a check that is required (or later made so) should not have to
-    # know how many there are. `if: always()` so a failed or cancelled shard fails this too instead
-    # of leaving it skipped.
+    # know how many there are. `!cancelled()` so a failed shard fails this too instead of leaving
+    # it skipped, while a cancelled run is not held open by this job (always() would be).
     browser:
         name: Browser tests (Playwright)
         needs: browser-shard
-        if: always()
+        if: ${{ !cancelled() }}
         runs-on: ubuntu-latest
         steps:
         - name: Every shard passed
