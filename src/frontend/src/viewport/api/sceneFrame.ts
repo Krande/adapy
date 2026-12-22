@@ -6,13 +6,16 @@ export type Vec3 = [number, number, number];
 /** min xyz, max xyz. */
 export type Box6 = readonly [number, number, number, number, number, number];
 
+/** The gap between the ground plane and a model's bottom, as a fraction of the model's height. */
+export const GROUND_CLEARANCE = 0.05;
+
 /** The translation that recentres `box`: its centre over the origin, its bottom 5% of its height above
  *  the ground plane (z = 0, or y = 0 in a Y-up world). */
 export function recentreTranslation(box: Box6, zIsUp: boolean): Vec3 {
     const t: Vec3 = [-(box[0] + box[3]) / 2, -(box[1] + box[4]) / 2, -(box[2] + box[5]) / 2];
     const up = zIsUp ? 2 : 1;
     const height = box[up + 3] - box[up];
-    t[up] = -box[up] + height * 0.05;
+    t[up] = -box[up] + height * GROUND_CLEARANCE;
     return t;
 }
 

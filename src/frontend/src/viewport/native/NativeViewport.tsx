@@ -23,6 +23,7 @@ import {objectAt} from "@/viewport/api/objectAt";
 import {bindSectionGizmo} from "./sectionGizmo";
 import {bindBoxSelectionGizmo} from "./boxSelectionGizmo";
 import {bindSceneExtents} from "./sceneExtentsBinding";
+import {bindGroundGrid} from "@/utils/scene/groundGridPlacement";
 import {createNativeViewportApi} from "./nativeViewportApi";
 import {bindNativeHistory} from "./nativeViewportHistory";
 import {nativeLoadOptions, useNativeViewport} from "./nativeModel";
@@ -155,6 +156,17 @@ const NativeViewport: React.FC = () => {
             const unbindBoxes = bindBoxSelectionGizmo(scene);
             // Scene extents: hides the geometry stray from the model's body, with a box gizmo to edit.
             const unbindExtents = bindSceneExtents(scene);
+            // The ground grid follows the models: under their body once they are in.
+            const unbindGrid = bindGroundGrid({
+                objectBoxes: () => scene.objectBoxes().boxes,
+                bounds: () => scene.modelBounds,
+                zIsUp: true,
+                place: (centre) => scene.setGroundGridCentre(centre),
+                onModels: (listener) => {
+                    scene.onModelsChanged.add(listener);
+                    return () => void scene.onModelsChanged.delete(listener);
+                },
+            });
             // Undo and Redo: their keys, and a history that never outlives the scene it names.
             const unbindHistory = bindNativeHistory(scene);
             // Benchmark scripts' replay hook (dev server only).
@@ -166,6 +178,7 @@ const NativeViewport: React.FC = () => {
                 unwake();
                 unbindBench();
                 unbindHistory();
+                unbindGrid();
                 unbindExtents();
                 unbindBoxes();
                 unbindGizmo();
