@@ -13,6 +13,9 @@ import {useAppearanceStore} from "@/state/appearanceStore";
 import {bindThreeAppearance} from "@/utils/scene/threeAppearance";
 import {claimSceneObjects} from "@/utils/scene/ownedSceneObjects";
 import {addDynamicGridHelper} from "./sceneHelpers/addDynamicGridHelper";
+import {threeObjectBoxes} from "./sceneHelpers/threeObjectBoxes";
+import {bindGroundGrid} from "@/utils/scene/groundGridPlacement";
+import {getViewerRuntime} from "@/state/viewerRuntime";
 import {setupGizmo} from "./sceneHelpers/setupGizmo";
 import {setupStats} from "./sceneHelpers/setupStats";
 import {setupResizeHandler} from "./sceneHelpers/setupResizeHandler";
@@ -181,6 +184,22 @@ const ThreeCanvas: React.FC = () => {
             grid_helper.visible = s.visible;
             requestRender();
         });
+        // It follows the models: under their body once they are in.
+        const unbindGrid = bindGroundGrid({
+            objectBoxes: () => threeObjectBoxes(getViewerRuntime().modelKeyMap.current?.values() ?? []),
+            bounds: () => {
+                const {boundingBox: b, loadedSourceNames} = useModelState.getState();
+                return b && loadedSourceNames.size > 0 && !b.isEmpty() ? [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z] : null;
+            },
+            zIsUp,
+            place: (centre) => {
+                grid_helper.position.set(...centre);
+                requestRender();
+            },
+            onModels: (listener) => useModelState.subscribe((s, p) => {
+                if (s.loadedSourceNames !== p.loadedSourceNames) listener();
+            }),
+        });
 
         let gizmo: OrientationGizmo | null = null;
         if (containerRef.current && camera && controls) {
@@ -336,6 +355,7 @@ const ThreeCanvas: React.FC = () => {
             releaseViewport();
             orthoView.release();
             unsubGrid();
+            unbindGrid();
             // renderer.dispose();
             // containerRef.current?.removeChild(renderer.domElement);
             if (gizmo && containerRef.current?.contains(gizmo)) {

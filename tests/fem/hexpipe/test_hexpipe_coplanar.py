@@ -278,3 +278,33 @@ def test_partial_cluster_retargets_onto_refused_anchor(kernel):
     # 'b' must land flush on 'a' at z=0.2000 (0 step), NOT halfway at the initial mean ~0.2002.
     b_top_z = _top(kernel, res.shapes["b"], 0.2000, 1e-4)[0].centroid[2]
     assert abs(b_top_z - 0.2000) < 1e-7
+
+
+def test_a_cluster_whose_nudges_all_fail_ends_on_its_anchor_plane(kernel, monkeypatch):
+    """A face whose rebuild is refused at every plane sends its cluster to the refused face's plane and
+    to nudged planes beside it. Each nudge is tried once (they used to alternate for ever), and the
+    other member ends flush with the refused face, not on the last nudge."""
+    if not _native(kernel):
+        pytest.skip("the backend has no replace_face_plane")
+    be = kernel.backend
+    a = _box(kernel, (0.0, 0.0, 0.0), (1.0, 1.0, 0.2))
+    b = _box(kernel, (1.0, 0.0, 0.0), (2.0, 1.0, 0.20002))
+    real_replace, real_tol = be.replace_face_planes, be.max_tolerance
+    tried: list[float] = []
+    loose: list = []  # the rebuilds of 'a' (kept, so an id is never another shape's)
+
+    def replace(shape, items, *args):
+        out = real_replace(shape, items, *args)
+        if be.bbox(shape)[0] < 0.5:
+            tried.append(round(float(items[0][1][0][2]), 9))
+            if len(tried) > 60:
+                pytest.fail("the re-targets do not end")  # (not an Exception: the snap takes those as refusals)
+            loose.append(out)
+        return out
+
+    monkeypatch.setattr(be, "replace_face_planes", replace)
+    monkeypatch.setattr(be, "max_tolerance", lambda s: 1.0 if any(s is x for x in loose) else real_tol(s))
+    res = snap_coplanar({"a": a, "b": b}, kernel, _cfg())
+    assert len(set(tried)) > 2, tried  # (the cluster was nudged)
+    assert res.changed == ["b"], res.stats
+    assert abs(_top(kernel, res.shapes["b"], 0.2, 1e-4)[0].centroid[2] - 0.2) < 1e-8

@@ -10,6 +10,7 @@ import type { TreeNodeData } from "@/components/tree_view/CustomNode";
 import { planSelectionExport, type LoadedAssetFacts } from "@/utils/export/selectionExport";
 import {
   PartitionSelectionError,
+  confirmGeometryCoverage,
   partitionRunOpenInput,
   planPartitionSelection,
   runPartitionSelection,
@@ -112,6 +113,81 @@ test("without a server, or with nothing loaded from storage, there is nothing to
   assert.match(off.reason, /not connected/);
   const none = planPartitionSelection({ restMode: true, single: null, members: [], captureReason: "nothing here", loadedAssets: [] });
   assert.deepEqual(none, { ok: false, reason: "nothing here" });
+});
+
+// --- read from another provider ------------------------------------------------------------
+
+const solids = { id: "fixture-solids", label: "Solids", readable: true };
+
+test("a model the server cannot read is read from a provider it can, whether built or a mesh", () => {
+  const { idx, box } = scene();
+  const members = [nodeMember("box_a"), nodeMember("box_b")];
+  for (const loadedAssets of [built, meshed]) {
+    const plan = planPartitionSelection({ restMode: true, single: null, members, loadedAssets, providers: [solids], label: "picked" });
+    assert.ok(plan.ok);
+    assert.equal(plan.geometryProvider, "fixture-solids");
+    assert.deepEqual(plan.body, { group: { name: "picked", members }, label: "picked", geometry_provider: "fixture-solids" });
+    // One element goes as a group too: only that form takes a geometry provider.
+    const single = planSelectionExport({ restMode: true, row: box, indices: idx, loadedAssets });
+    const one = planPartitionSelection({ restMode: true, single, members: members.slice(0, 1), loadedAssets, providers: [solids] });
+    assert.ok(one.ok);
+    assert.equal(one.body.geometry_provider, "fixture-solids");
+    assert.deepEqual((one.body.group as { members: unknown }).members, members.slice(0, 1));
+  }
+});
+
+test("a provider the server can read is read as itself, and files ask for no provider", () => {
+  const own = { id: "fixture-boxes", readable: true };
+  const members = [nodeMember("box_a"), fileMember("models/deck.step", "pl1")];
+  const plan = planPartitionSelection({ restMode: true, single: null, members, loadedAssets: built, providers: [solids, own] });
+  assert.ok(plan.ok);
+  assert.equal(plan.geometryProvider, null);
+  assert.equal("geometry_provider" in plan.body, false);
+  const files = planPartitionSelection({ restMode: true, single: null, members: members.slice(1), loadedAssets: [], providers: [] });
+  assert.ok(files.ok);
+});
+
+test("with no provider the server can read, the action is disabled with the reason", () => {
+  for (const providers of [[], [{ ...solids, readable: false }]]) {
+    const plan = planPartitionSelection({ restMode: true, single: null, members: [nodeMember("box_a")], loadedAssets: built, providers });
+    assert.ok(!plan.ok);
+    assert.match(plan.reason, /cannot read fixture-boxes into objects/);
+  }
+});
+
+test("what the other provider lacks is asked about before the run; having none of it is an error", async () => {
+  const [a, b] = [nodeMember("box_a"), nodeMember("box_b")];
+  const answer = (matched: GroupMember[], unmatched: GroupMember[]) => ({
+    geometry_provider: "fixture-solids",
+    matched: matched.map((m) => ({ from: m, to: m })),
+    unmatched: unmatched.map((m) => ({ member: m, reason: "no node", label: m.element })),
+    unchanged: [],
+  });
+  const asked: { title: string; body: string }[] = [];
+  const check = (plan: () => ReturnType<typeof answer>, reply = true) =>
+    confirmGeometryCoverage(
+      {
+        geometryPlan: async () => plan(),
+        confirm: async (q) => (asked.push(q), reply),
+      },
+      [a, b],
+      "fixture-solids",
+    );
+
+  assert.equal(await check(() => answer([a, b], [])), true);
+  assert.equal(asked.length, 0);
+  assert.equal(await check(() => answer([a], [b])), true);
+  assert.equal(await check(() => answer([a], [b]), false), false);
+  assert.match(asked[0].title, /1 of 2/);
+  assert.match(asked[0].body, /box_b/);
+  await assert.rejects(check(() => answer([], [a, b])), PartitionSelectionError);
+  // A server that cannot plan does not stop the run.
+  assert.equal(
+    await check(() => {
+      throw new Error("404");
+    }),
+    true,
+  );
 });
 
 // --- the flow ----------------------------------------------------------------------------

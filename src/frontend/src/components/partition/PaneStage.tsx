@@ -45,6 +45,7 @@ import { usePlaneCutStore } from "@/state/partition/planeCutStore";
 import { toggleIgnoreSelected, useIgnoreTargets } from "./ignoreActions";
 import { removalRefusal, removalTargets, removeFaces } from "./partitionEditActions";
 
+import SelectionOpening from "./SelectionOpening";
 import PartitionPanes, { viewerDrawsWebGpu } from "./PartitionPanes";
 import PartitionToolbar from "./PartitionToolbar";
 import { CheckLegend, TechniqueLegend } from "./PartitionTabs";
@@ -187,8 +188,9 @@ export default function PaneStage({ editable }: { editable: boolean }) {
       <div ref={top} className="pointer-events-auto shrink-0">
         <PartitionToolbar editable={editable} />
       </div>
-      <div className="flex-1 min-h-0">
+      <div className="relative flex-1 min-h-0">
         <PartitionPanes />
+        <SelectionOpening />
       </div>
       <div ref={bottom} className="pointer-events-auto shrink-0 px-2 py-0.5 bg-gray-900/90 border-t border-gray-700" data-testid="partition-legend">
         {colourBy === "check" ? <CheckLegend /> : traceModeOf(colourBy) ? <TraceLegend /> : <TechniqueLegend />}
