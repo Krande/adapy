@@ -24,6 +24,7 @@ const { registerCoreCommands } = await import("@/layout/coreCommands");
 const { ColorByToolbar } = await import("@/layout/ModeToolbars");
 const { useLineageStore } = await import("@/state/lineageStore");
 const { loadedSourceGroups } = await import("@/state/modelState");
+const { useFeaAnimationStore } = await import("@/state/feaAnimationStore");
 
 const flush = () =>
   act(async () => {
@@ -76,6 +77,30 @@ test("Colour by redraws once a design model's own metadata registers after the t
     await act(async () => root.unmount());
     useLineageStore.getState().clear();
     loadedSourceGroups.clear();
+    C.resetCommands();
+  }
+});
+
+test("Colour by redraws when only the manifest changes, with no result open", async () => {
+  C.resetCommands();
+  registerCoreCommands();
+  useLineageStore.getState().clear();
+  loadedSourceGroups.clear();
+  useFeaAnimationStore.getState().reset();
+  const manifest = (name: string) => ({ fields: [{ name_canonical: name, category: "property" }] }) as never;
+  const root = createRoot(dom.container() as unknown as Element);
+  try {
+    useFeaAnimationStore.getState().setManifest(manifest("props.material"));
+    await act(async () => root.render(React.createElement(ColorByToolbar)));
+    await flush();
+    assert.deepEqual(optionLabels(), ["None", "props.material"]);
+
+    await act(async () => useFeaAnimationStore.getState().setManifest(manifest("props.section")));
+    await flush();
+    assert.deepEqual(optionLabels(), ["None", "props.section"], "as many fields, but other ones");
+  } finally {
+    await act(async () => root.unmount());
+    useFeaAnimationStore.getState().reset();
     C.resetCommands();
   }
 });

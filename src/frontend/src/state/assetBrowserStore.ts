@@ -102,7 +102,8 @@ export interface AssetBrowserState {
   levelLoading: ReadonlySet<string>;
   levelErrors: ReadonlyMap<string, string>;
 
-  /** PROVIDER id -> the change feed's last answer for that provider, or
+  /** PROVIDER id -> what the change feed has answered for that provider so
+   *  far, every batch of refs folded together, or
    *  `null` for that provider's own no-feed (§Decision 4's four states,
    *  `@/assets/changes`). Keyed by provider, not flattened, because a mixed
    *  collection can straddle providers with different feed availability --
@@ -267,6 +268,25 @@ const FOREST_RESET = {
   viewHints: null,
 };
 
+/** `answer` to `askedRefs`, added to what the same provider answered before: a level's answer says
+ *  nothing about the roots asked earlier. For a ref asked again the new answer counts. */
+function foldSourceAnswer(
+  before: SourceNodesAnswer | null | undefined,
+  answer: SourceNodesAnswer | null,
+  askedRefs: readonly string[],
+): SourceNodesAnswer | null {
+  if (!before || !answer) return answer;
+  const rows = new Map(before.rows);
+  const unknown = new Set(before.unknown);
+  for (const ref of askedRefs) {
+    rows.delete(ref);
+    unknown.delete(ref);
+  }
+  for (const [ref, row] of answer.rows) rows.set(ref, row);
+  for (const ref of answer.unknown) unknown.add(ref);
+  return { source: answer.source, rows, unknown };
+}
+
 let revealNonce = 0;
 
 export const useAssetBrowserStore = create<AssetBrowserState>((set) => ({
@@ -361,7 +381,7 @@ export const useAssetBrowserStore = create<AssetBrowserState>((set) => ({
       const asked = new Set(s.evidenceAsked);
       for (const ref of askedRefs) asked.add(ref);
       const bySource = new Map(s.sourceAnswer);
-      bySource.set(source, answer);
+      bySource.set(source, foldSourceAnswer(s.sourceAnswer.get(source), answer, askedRefs));
       // Re-flattened from every provider's answer rather than patched
       // incrementally: a provider going from a real answer to `null` (its
       // own no-feed) must make ITS rows disappear from `changedRows` too, and

@@ -1841,7 +1841,17 @@ export class NativeScene {
         this.invalidate();
     }
 
-    /** The ground grid every viewport draws (viewport/api/groundGrid), at the origin. Drawn before the
+    /** The ground grid's centre: under the models (utils/scene/groundGridPlacement). */
+    private gridCentre: Vec3 = [0, 0, 0];
+
+    setGroundGridCentre(centre: Vec3): void {
+        if (centre.every((v, a) => v === this.gridCentre[a])) return;
+        this.gridCentre = [centre[0], centre[1], centre[2]];
+        this.addGrid();
+        this.invalidate();
+    }
+
+    /** The ground grid every viewport draws (viewport/api/groundGrid), at its centre. Drawn before the
      *  faces, so the model hides it; renderer.clear() takes it with the helper lines, so it is drawn
      *  again after each. */
     private addGrid(): void {
@@ -1849,7 +1859,7 @@ export class NativeScene {
         this.gridHandles = [];
         if (!useGroundGridStore.getState().visible || this.gridHidden) return;
         const flags = InstanceFlag.Unlit | InstanceFlag.NoPick | InstanceFlag.Underlay;
-        const {lines, centre} = groundGridLines(true);
+        const {lines, centre} = groundGridLines(true, GROUND_GRID, this.gridCentre);
         this.gridHandles = [
             this.addLineHelper(lines, linearColor(GROUND_GRID.lineColor), 1, flags),
             this.addLineHelper(centre, linearColor(GROUND_GRID.centreColor), 1, flags),

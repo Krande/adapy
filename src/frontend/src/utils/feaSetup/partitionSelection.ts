@@ -9,23 +9,38 @@
 //
 //   - no server, or nothing selected that was loaded from storage;
 //   - a GLB, or a source whose tree is not built from objects: no solid bodies behind it;
-//   - a provider's node delivered as a MESH: triangles only.
+//   - a provider's node nothing can read into objects: delivered as a MESH, or published by a
+//     provider the server has no reader for -- and no other provider the server can read either.
+//
+// Where another provider CAN be read, the bodies are taken from its publish of the same elements
+// (`geometry_provider`), chosen as "Download as…" chooses it (`planGroupExport`); what that provider
+// lacks of the selection is asked about before the run (`confirmGeometryCoverage`).
 //
 // React-free and store-free (types only), so it runs under `node --test` without stubs;
 // `openSelectionInFeaStudio.ts` assembles the real dependencies.
 
+import type { WireGeometryPlan, WireGeometryProvider } from "@/services/api/clashCheck";
+import { missingFromPlan } from "@/utils/export/missingGeometry";
 import type { GroupMember } from "@/utils/groups/savedGroups";
 
 import {
   SELECTION_SOURCE_EXTS,
   meshDeliveredProviders,
+  planGroupExport,
   selectionExportBody,
   type LoadedAssetFacts,
   type SelectionExportPlan,
 } from "@/utils/export/selectionExport";
 
 export type PartitionSelectionPlan =
-  | { readonly ok: true; readonly body: Record<string, unknown>; readonly label: string; readonly count: number }
+  | {
+      readonly ok: true;
+      readonly body: Record<string, unknown>;
+      readonly label: string;
+      readonly count: number;
+      /** The provider the bodies are read from in place of the members' own; null for their own. */
+      readonly geometryProvider: string | null;
+    }
   | { readonly ok: false; readonly reason: string };
 
 function extOf(key: string): string {
@@ -39,13 +54,16 @@ function extOf(key: string): string {
  *  `single`: `planSelectionExport` of the panel's one selected row (null when there is none);
  *  `members`: the selection as group members (`captureSelection`); `captureReason`: why there are
  *  none. One member and a usable `single` plan go as one element, anything else as a group --
- *  the server treats one element as a group of one, so both name the same run. */
+ *  the server treats one element as a group of one, so both name the same run.
+ *  `providers`: the server's list of providers it can read into objects; null while not known,
+ *  and then no other provider is chosen. */
 export function planPartitionSelection(args: {
   readonly restMode: boolean;
   readonly single: SelectionExportPlan | null;
   readonly members: readonly GroupMember[];
   readonly captureReason?: string | null;
   readonly loadedAssets: readonly LoadedAssetFacts[];
+  readonly providers?: readonly WireGeometryProvider[] | null;
   /** The selection's name, for the run's tag and the progress toast. */
   readonly label?: string;
 }): PartitionSelectionPlan {
@@ -53,17 +71,28 @@ export function planPartitionSelection(args: {
   if (!restMode) {
     return { ok: false, reason: "Partitioning runs on the server, and this viewer is not connected to one." };
   }
-  if (members.length <= 1 && single && !single.ok) return { ok: false, reason: single.reason };
+  const source = planGroupExport({ members, loadedAssets, providers: args.providers ?? null });
+  const geometryProvider = source.defaultProvider;
+  // `single` refuses a mesh, which another provider's objects can stand in for.
+  if (members.length <= 1 && single && !single.ok && !geometryProvider) return { ok: false, reason: single.reason };
   if (members.length === 0 && !single?.ok) {
     return { ok: false, reason: args.captureReason || "Select objects of a model loaded from storage." };
   }
   const meshes = meshDeliveredProviders(members, loadedAssets);
-  if (meshes.length) {
+  if (meshes.length && !geometryProvider) {
     return {
       ok: false,
       reason:
         `${meshes.join(", ")} delivered ${meshes.length > 1 ? "these models" : "this model"} as a mesh: there are no ` +
         "solid bodies behind it to partition. Load the selection from a provider that publishes objects.",
+    };
+  }
+  if (source.meshProviders.length && !geometryProvider) {
+    return {
+      ok: false,
+      reason:
+        `The server cannot read ${source.meshProviders.join(", ")} into objects, and no provider it can read is ` +
+        "available: there are no solid bodies to partition.",
     };
   }
   for (const m of members) {
@@ -80,11 +109,15 @@ export function planPartitionSelection(args: {
     }
   }
   const label = (args.label || (single?.ok ? single.request.element || single.request.label : "") || "selection").trim();
+  if (geometryProvider) {
+    const body = { group: { name: label, members }, label, geometry_provider: geometryProvider };
+    return { ok: true, body, label, count: members.length, geometryProvider };
+  }
   if (members.length <= 1 && single?.ok) {
     const { format: _format, ...body } = selectionExportBody(single.request, "step");
-    return { ok: true, body, label, count: 1 };
+    return { ok: true, body, label, count: 1, geometryProvider: null };
   }
-  return { ok: true, body: { group: { name: label, members }, label }, label, count: members.length };
+  return { ok: true, body: { group: { name: label, members }, label }, label, count: members.length, geometryProvider: null };
 }
 
 // --- the flow ------------------------------------------------------------------------------
@@ -115,6 +148,40 @@ export class PartitionSelectionError extends Error {
     super(message);
     this.name = "PartitionSelectionError";
   }
+}
+
+/** Before a run read from another provider: whether that provider has the selection. True to go on,
+ *  false when the user declined to run without what it lacks; an error when it has none of it. */
+export async function confirmGeometryCoverage(
+  deps: {
+    geometryPlan(members: readonly GroupMember[], geometryProvider: string): Promise<WireGeometryPlan>;
+    confirm(question: { title: string; body: string }): Promise<boolean>;
+    readonly providerName?: (id: string) => string;
+  },
+  members: readonly GroupMember[],
+  geometryProvider: string,
+): Promise<boolean> {
+  let plan: WireGeometryPlan;
+  try {
+    plan = await deps.geometryPlan(members, geometryProvider);
+  } catch {
+    return true; // the run says what it can when it reads the members
+  }
+  const missing = missingFromPlan(plan);
+  if (!missing) return true;
+  const from = deps.providerName?.(geometryProvider) ?? geometryProvider;
+  const n = missing.unmatched.length;
+  if (!missing.present) {
+    throw new PartitionSelectionError(
+      `The selection has to be read from ${from}, which has published none of it. Request its geometry from ${from} first.`,
+    );
+  }
+  const names = missing.unmatched.map((u) => u.label || u.reason || "").filter(Boolean);
+  const shown = names.slice(0, 10).join("\n") + (names.length > 10 ? `\n… and ${names.length - 10} more` : "");
+  return deps.confirm({
+    title: `${n} of ${missing.members} selected are not in ${from}`,
+    body: `The solid bodies are read from ${from}, which has not published:\n${shown}`,
+  });
 }
 
 const POLL_INTERVAL_MS = 2000;

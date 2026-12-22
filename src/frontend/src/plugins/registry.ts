@@ -874,8 +874,6 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          (`currentViewAxis()`, same note). A plugin on an older core simply keeps today's
 //          behaviour on all three -- nothing here is required to draw the overlay at all, only
 //          to draw it better.
-//          Not an API change, but seen by a plugin that does not set `labelPixelHeight`: the
-//          default is now 20 px (it was 12), so its labels are drawn larger. Set it to keep 12.
 //          `groupColorOverrides(modelId)` / `onGroupColorOverrideChange(cb)` -- the user's own
 //          "Colour by group" per-group swatch, read-only, for a shell drawing its own copy of a
 //          structure's colour (the Docked UI's grid overlay). Also additive: the cell-type /
@@ -894,7 +892,10 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //   1.50.0 Kept in step with VIEWER_CORE_API_VERSION: the per-mode Topology View exports on
 //          `@/viewer-core/scene` (`setDefaultTopologyViewModes`, `setTopologyViewMode`, ...).
 //          No change to the plugin context itself.
-export const PLUGIN_API_VERSION = "1.50.0";
+//   1.51.0 Kept in step with VIEWER_CORE_API_VERSION: on `@/viewer-core/scene`, the default of
+//          `SceneAnnotationLine.labelPixelHeight` is now 20 px, was 12. A plugin that sets it sees
+//          no change; set 12 to keep the old size.
+export const PLUGIN_API_VERSION = "1.51.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(

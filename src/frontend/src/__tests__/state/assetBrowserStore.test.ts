@@ -133,6 +133,15 @@ test("mergeSourceAnswer with a null answer (no-feed) replaces that provider's ro
   assert.ok(after.evidenceAsked.has("member-3"), "still asked -- the feed answered no-feed, it did not go unasked");
 });
 
+test("mergeSourceAnswer keeps what the same provider answered for other refs, and the new answer for a ref asked again", () => {
+  const s = useAssetBrowserStore.getState();
+  s.mergeSourceAnswer("provider-x", answer("provider-x", [row("site-a"), row("member-3", "modified")]), ["site-a", "member-3"]);
+  s.mergeSourceAnswer("provider-x", answer("provider-x", [row("member-4", "added")]), ["member-3", "member-4"]);
+  const st = useAssetBrowserStore.getState();
+  assert.deepEqual([...st.sourceAnswer.get("provider-x")!.rows.keys()], ["site-a", "member-4"]);
+  assert.deepEqual([...st.changedRows.keys()], ["member-4"]);
+});
+
 test("mergeSourceAnswer for one provider does not disturb another provider's rows", () => {
   const s = useAssetBrowserStore.getState();
   s.mergeSourceAnswer("provider-x", answer("provider-x", [row("member-3", "modified")]), ["member-3"]);

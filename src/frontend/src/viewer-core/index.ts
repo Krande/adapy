@@ -914,8 +914,6 @@
 //          `typeof ... === "function"`), and a plugin's `labelPixelHeight` is harmless on a core
 //          that has not yet moved its labels onto the billboard layer -- it simply has nothing
 //          there to read the field at all.
-//          Not an API change, but seen by a plugin that does not set `labelPixelHeight`: the
-//          default is now 20 px (it was 12), so its labels are drawn larger. Set it to keep 12.
 //          Also additive: `groupColorOverrides(modelId)` / `onGroupColorOverrideChange(cb)` -- the
 //          user's own "Colour by group" per-group swatch, read-only, for a shell drawing its own
 //          copy of a structure's colour (the Docked UI's grid overlay). Also additive: the
@@ -929,7 +927,11 @@
 //          `applyTopologyTransparentView`, `reapplyTopologyTransparentView(forceInScope?)`,
 //          `useTopologyViewStore` and `TopologyViewMode` -- per-mode Default/Transparent defaults
 //          and picks; a directly loaded model now also gets the current view.
-export const VIEWER_CORE_API_VERSION = "1.50.0";
+//   1.51.0 No new exports. On `@/viewer-core/scene`, the default of
+//          `SceneAnnotationLine.labelPixelHeight` is now 20 px, was 12: a plugin that does not set
+//          it has its labels drawn larger. A plugin that sets it sees no change; set 12 to keep
+//          the old size.
+export const VIEWER_CORE_API_VERSION = "1.51.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —

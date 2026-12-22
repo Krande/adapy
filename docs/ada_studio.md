@@ -95,7 +95,8 @@ member counts. **Properties** lists each model property the bake carries, such a
 thickness, material and beam section, with every value and how many elements have it. Which
 element has which value is read from the result the first time the tree, or a picked
 element, needs it. Node sets are listed for information only, because nodes carry no faces
-to isolate.
+to isolate. **Colour by** paints the mesh by one of
+these properties, also when it has no results.
 
 Select one or more element sets or property values to **isolate** them, together. The
 isolated elements keep their result colours and their deformation, the colour legend
@@ -323,13 +324,16 @@ perspective or orthographic setting as the free view. A time history in the Simu
 ## What else is in it
 
 - **Assets and sources:** project trees that providers publish into a scope, with a
-  **Sources** tab next to the scene tree, attributes per object, and geometry roll-ups.
+  **Sources** tab next to the scene tree, attributes per object, and geometry roll-ups. The tab
+  also lists a project whose tree is published but that has no geometry yet.
 - **Groups:** named selections that are saved with the scope and shared with everyone who can
   read it.
 - **Procedural models:** cell-model documents compiled into structures, equipment and routed
   systems by the [topology engine](architecture/topology_engine.md), with equipment and system catalogs.
   While the cell builder's resize gizmo (**S**) is on, the selected cell shows its three
-  dimensions on the edges facing you, updated as you drag.
+  dimensions on the edges facing you, updated as you drag. While moving (**G**), a distance typed
+  with an axis locked (**X** / **Y** / **Z**, then **Enter**) moves the whole selection, as one
+  undo step.
 - **Plugins:** UI shells, panels and URL handlers on the frontend side, and plugin backends,
   artefact contributors and job kinds on the worker side.
 - **Administration:** users, projects, storage, workers, scheduled audits of conversions,

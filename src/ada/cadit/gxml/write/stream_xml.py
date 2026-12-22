@@ -50,7 +50,7 @@ from .write_sat_embedded import (
 )
 from .write_sections import add_sections
 from .write_sets import add_sets
-from .write_xml import _XML_TEMPLATE
+from .write_xml import parse_xml_template
 
 # A childless placeholder we serialise, then split the scaffold string on, so the
 # streamed beam/plate structures land exactly where the DOM writer would emit
@@ -164,7 +164,7 @@ def write_xml_stream(
     else:
         sw = part_to_sat_writer(part) if embed_sat else None
 
-    tree = ET.parse(_XML_TEMPLATE)
+    tree = parse_xml_template()
     root = tree.getroot()
     structure_domain = root.find("./model/structure_domain")
     structures_elem = ET.SubElement(structure_domain, "structures")
@@ -314,13 +314,11 @@ def _stream_structures(
     import itertools
 
     from ada.api.beams import BeamRevolve, BeamSweep
-    from ada.api.spatial.eq_types import EquipRepr
-    from ada.api.spatial.equipment import Equipment
     from ada.config import logger as _logger
 
-    from .write_beams import add_straight_beam
+    from .write_beams import add_straight_beam, beams_to_write
 
-    for beam in itertools.chain(
+    materialised = itertools.chain(
         part.get_all_physical_objects(by_type=Beam),
         part.get_all_physical_objects(by_type=BeamTapered),
         # Curved-axis beams: Genie XML's curved_beam element reads back as
@@ -328,12 +326,9 @@ def _stream_structures(
         # straight chord rather than silently dropping the member.
         part.get_all_physical_objects(by_type=BeamRevolve),
         part.get_all_physical_objects(by_type=BeamSweep),
-    ):
-        # mirror add_beams: equipment beams that aren't AS_IS are emitted by the
-        # equipment writer, not as standalone structures.
-        parent = beam.parent
-        if isinstance(parent, Equipment) and parent.eq_repr != EquipRepr.AS_IS:
-            continue
+    )
+    # As add_beams: the beams of a simplified equipment are not written, and are reported.
+    for beam in beams_to_write(materialised):
         if isinstance(beam, (BeamRevolve, BeamSweep)):
             _logger.warning(
                 f"gxml-write: {type(beam).__name__} {beam.name!r} written as a straight chord beam "
