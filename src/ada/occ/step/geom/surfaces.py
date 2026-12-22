@@ -41,30 +41,30 @@ def occ_face_to_ada_face(face: TopoDS_Face) -> geo_su.AdvancedFace | None:
             return geo_su.AdvancedFace(bounds=bounds, face_surface=bspline_surf)
         else:
             raise NotImplementedError("Failed to retrieve B-Spline surface with knots")
-    elif surf_name == "Geom_Plane":
-        # A planar face — e.g. a flat plate after the beam imprint split it into
-        # sub-faces. Same bound structure as the B-spline case; the surface is a
-        # plane taken straight off the OCC ``gp_Pln``. ``get_wires_from_face``
+    elif surf_name in ("Geom_Plane", "Geom_CylindricalSurface"):
+        # A planar or cylindrical face — e.g. a plate after the beam imprint split it into
+        # sub-faces. Same bound structure as the B-spline case; the surface is
+        # taken straight off the OCC ``gp_Pln`` / ``gp_Cylinder``. ``get_wires_from_face``
         # already yields line/arc edges, so the AdvancedFace authors through the
         # shared weld exactly like ``flat_plate_to_advanced_face`` does.
-        from OCC.Core.Geom import Geom_Plane
+        from OCC.Core.Geom import Geom_CylindricalSurface, Geom_Plane
 
         from ada import Direction, Point
 
         edge_loops = get_wires_from_face(face, surface)
         if not edge_loops:
             return None
-        pln = Geom_Plane.DownCast(surface).Pln()
-        loc, ax, xd = pln.Location(), pln.Axis().Direction(), pln.XAxis().Direction()
-        plane = geo_su.Plane(
-            position=geo_su.Axis2Placement3D(
-                location=Point(loc.X(), loc.Y(), loc.Z()),
-                axis=Direction(ax.X(), ax.Y(), ax.Z()),
-                ref_direction=Direction(xd.X(), xd.Y(), xd.Z()),
-            )
+        is_plane = surf_name == "Geom_Plane"
+        form = Geom_Plane.DownCast(surface).Pln() if is_plane else Geom_CylindricalSurface.DownCast(surface).Cylinder()
+        loc, ax, xd = form.Location(), form.Axis().Direction(), form.XAxis().Direction()
+        position = geo_su.Axis2Placement3D(
+            location=Point(loc.X(), loc.Y(), loc.Z()),
+            axis=Direction(ax.X(), ax.Y(), ax.Z()),
+            ref_direction=Direction(xd.X(), xd.Y(), xd.Z()),
         )
+        ada_surface = geo_su.Plane(position) if is_plane else geo_su.CylindricalSurface(position, form.Radius())
         bounds = [geo_su.FaceBound(bound=el, orientation=True) for el in edge_loops]
-        return geo_su.AdvancedFace(bounds=bounds, face_surface=plane, same_sense=True)
+        return geo_su.AdvancedFace(bounds=bounds, face_surface=ada_surface, same_sense=True)
     else:
         logger.error(f"Geometry type {surf_name} not implemented")
     return None

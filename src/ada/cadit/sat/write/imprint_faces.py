@@ -10,7 +10,7 @@ face edge, and raises ``ACIS 21013 - attempt to relink other than vertex or
 wire``.
 
 This module pre-splits the faces the same way, for flat *and* curved plates, via
-OCC General Fuse (``BOPAlgo_Builder``). It fuses **one plate at a time** against
+the CAD backend's General Fuse (``BOPAlgo_Builder`` in both kernels). It fuses **one plate at a time** against
 only the beams whose bounding box meets it: the plate-to-plate sharing is
 recovered downstream by the weld (position + curve), so the fuse only has to cut
 each plate along its own beams. Per-plate keeps every fuse tiny and robust — a
@@ -57,11 +57,11 @@ def imprint_advanced_faces(
     sub-faces and the edges each beam became. ``None`` if no backend can imprint (caller keeps
     the un-imprinted behaviour).
 
-    The OCC General-Fuse implementation lives in ``ada.occ.imprint_faces_occ`` and is reached
-    through the CAD backend (``CadBackend.imprint_advanced_faces``) — this module imports no OCC.
-    The active backend is tried first; if it refuses (``NotImplementedError``: the adacpp backend
-    cannot hand the split faces back as ``ada.geom`` yet) the OCC backend is used whenever
-    pythonocc is installed, preserving the curved-plate imprint regardless of the default backend.
+    Reached through the CAD backend (``CadBackend.imprint_advanced_faces``) — this module imports no
+    kernel.
+    The active backend is tried first; if it refuses (``NotImplementedError``: the adacpp backend on
+    an ada-cpp older than 0.62) the OCC backend is used whenever pythonocc is installed, preserving
+    the curved-plate imprint regardless of the default backend. Both share ``ada.cad.curved_imprint``.
 
     A ``TypeError`` is not caught: it is what a binding raises for arguments of the wrong type,
     which fails on every face of every model alike and is a bug here, not a face the kernel

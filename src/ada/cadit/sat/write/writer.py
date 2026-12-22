@@ -113,7 +113,7 @@ def _cover_wires(sw: SatWriter) -> None:
     wires = sw.get_entities_by_type(se.Wire)
     # The plates' extent is their outlines' -- a curved plate's, its boundary nodes' -- and an
     # arc bulges past its ends: GeniE's swept arc reaches y = 0.5 where its nodes are at y = 0.
-    # Every loop's box holds its arcs (``_edge_box_points``), so the body's is widened over them
+    # Every loop's box holds its arcs (``edge_box_points``), so the body's is widened over them
     # too; Abaqus/CAE trusts it (findAt at the apex found no face before).
     loops = sw.get_entities_by_type(se.Loop)
     if not (wires or loops) or sw.body is None:
