@@ -426,7 +426,8 @@ test-compat = { cmd = "pytest tests -m pyocc --ignore=tests/comms/rest --duratio
 # a millimetre defined through LENGTH_MEASURE_WITH_UNIT), so its GLB/STL/OBJ come out in metres.
 # 0.61.0 (adacpp#117): the WebGPU renderer culls by a cluster's exact screen rectangle, draws pixel-wide
 # feature edges as lines at their faces' depth, and can drop to one sample a pixel while the camera moves.
-ada-cpp = ">=0.61.0,<0.62"  # release-watch: adacpp
+# 0.62.0 (adacpp#120): `decompose_face` returns any face's surface, ordered wires, 3D edge curves and pcurve senses.
+ada-cpp = ">=0.62.0,<0.63"  # release-watch: adacpp
 
 # ada-cpp CAD backend (AdacppBackend) with ADAPY_CAD_BACKEND=adacpp set explicitly --
 # native CPython build of the wasm-capable kernel. Brings its own occt (8.0.1 since the
@@ -536,7 +537,8 @@ ada-cpp = ">=0.61.0,<0.62"  # release-watch: adacpp
 # a millimetre defined through LENGTH_MEASURE_WITH_UNIT), so its GLB/STL/OBJ come out in metres.
 # 0.61.0 (adacpp#117): the WebGPU renderer culls by a cluster's exact screen rectangle, draws pixel-wide
 # feature edges as lines at their faces' depth, and can drop to one sample a pixel while the camera moves.
-ada-cpp = ">=0.61.0,<0.62"  # release-watch: adacpp
+# 0.62.0 (adacpp#120): `decompose_face` returns any face's surface, ordered wires, 3D edge curves and pcurve senses.
+ada-cpp = ">=0.62.0,<0.63"  # release-watch: adacpp
 
 [feature.adacpp.activation.env]
 ADAPY_CAD_BACKEND = "adacpp"

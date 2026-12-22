@@ -212,6 +212,8 @@ def _members(path) -> dict[str, bytes]:
 @pytest.fixture(autouse=True)
 def _no_imprint(monkeypatch):
     monkeypatch.setattr(imprint_faces, "imprint_advanced_faces", lambda *args, **kwargs: None)
+    # the XML header stamps the write time; two writes must still compare equal
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")
 
 
 def _write(model, out, stats=None):
