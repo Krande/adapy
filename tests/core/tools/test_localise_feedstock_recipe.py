@@ -43,6 +43,7 @@ from localise_feedstock_recipe import (  # noqa: E402
     RecipeRewriteError,
     localise,
     project_version,
+    run_tests_in_parallel,
 )
 
 RECIPE = """schema_version: 1
@@ -168,3 +169,29 @@ def test_the_source_block_pattern_does_not_backtrack_on_blank_lines():
     t0 = time.perf_counter()
     _SOURCE_BLOCK.search(hostile)
     assert time.perf_counter() - t0 < 0.5
+
+
+TESTS = """      - files:
+          source:
+            - tests
+        requirements:
+          run:
+            - pytest
+            - pytest-cov
+        script:
+          - pytest tests --ignore=tests/fem --cov=ada --cov-report=xml --deselect
+            tests/a.py::test_b
+"""
+
+
+def test_the_packaged_tests_run_in_parallel_without_coverage():
+    assert run_tests_in_parallel(TESTS, 4) == TESTS.replace(
+        "            - pytest\n", "            - pytest\n            - pytest-xdist\n"
+    ).replace("pytest tests --ignore=tests/fem --cov=ada --cov-report=xml", "pytest tests -n 4 --ignore=tests/fem")
+
+
+@pytest.mark.parametrize(
+    "text", [RECIPE, TESTS.replace("pytest tests ", "pytest tests -n auto "), TESTS.replace("pytest tests", "ada test")]
+)
+def test_a_recipe_that_needs_no_change_or_is_not_recognised_runs_as_it_is(text):
+    assert run_tests_in_parallel(text, 4) == text

@@ -76,6 +76,7 @@ def _grep_package(pattern: str, pkg: Path, *, flags: int = re.IGNORECASE) -> lis
     ]
 
 
+@pytest.mark.source_check
 def test_asset_vocabulary_gate_is_empty():
     """``ada.assets`` is held to the same vocabulary as ``ada.clash``, and for a stronger reason.
 
@@ -100,6 +101,7 @@ def test_asset_vocabulary_gate_is_empty():
 GEOM_COMPARE_FORBIDDEN = (*FORBIDDEN, "aveva", "rvm")
 
 
+@pytest.mark.source_check
 def test_geometry_comparison_names_no_source():
     import ada.geom_compare
 
@@ -112,6 +114,7 @@ def test_geometry_comparison_names_no_source():
     )
 
 
+@pytest.mark.source_check
 def test_clash_names_no_vendor_system_or_detailing_package():
     pattern = "|".join(FORBIDDEN)
     hits = _grep_package(pattern, CLASH_PKG)
@@ -123,6 +126,7 @@ def test_clash_names_no_vendor_system_or_detailing_package():
     )
 
 
+@pytest.mark.source_check
 def test_clash_builds_no_weld_type():
     """The half of Decision 10 that is about coupling rather than wording.
 
@@ -140,6 +144,7 @@ def test_clash_builds_no_weld_type():
     )
 
 
+@pytest.mark.source_check
 def test_the_gate_can_actually_fail():
     """A gate that cannot fail proves nothing -- the type IS findable where it belongs."""
     hits = _grep_package(FORBIDDEN_TYPE, TOPO_MODEL_PKG, flags=0)
@@ -191,6 +196,7 @@ def test_a_key_naming_something_outside_the_vocabulary_is_rejected_by_the_parser
         _assert_key_uses_only_core_vocabulary("2|BEAM:WELD:GIRDER+BEAM:I:GIRDER|perpendicular")
 
 
+@pytest.mark.source_check
 def test_core_asset_style_gate_also_covers_the_result_and_match_modules():
     # Explicit per-module check in addition to the directory-wide grep above, so a future file
     # split under src/ada/clash cannot narrow the gate by accident. builtin_specs.py carries the
@@ -217,6 +223,7 @@ def test_core_asset_style_gate_also_covers_the_result_and_match_modules():
     )
 
 
+@pytest.mark.source_check
 def test_the_vendor_gate_catches_a_planted_vendor_name(tmp_path):
     """The vendor half of the gate can fail too: a vendor name planted in a package is
     found, by substring for the core list and bounded for geom_compare's."""
