@@ -25,6 +25,7 @@ import {requestRender} from "@/state/perfStore";
 import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 import {idHierarchyOf, resolveRangeName} from "@/utils/scene/meshLookup";
 import {categoryColor, isPropertyField} from "@/utils/scene/fea/propertyColors";
+import {defaultResultField} from "@/utils/scene/fea/streaming/defaultField";
 import {noteOwnerPainted} from "@/utils/scene/fea/modeSceneColor";
 import {selectFeaResultComponent} from "@/utils/scene/fea/resultSelection";
 import {activeModeDef, modeShowsFeaMesh} from "@/layout/shellModes";
@@ -78,11 +79,12 @@ function cssRgb(rank: number): string {
     return `rgb(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)})`;
 }
 
-/** The FEA model-property fields of the loaded result -- offered only while the active mode's own
- *  content actually includes the FEA mesh (`behaviour.feaMesh`, see `@/layout/modes.ts`; default
- *  true -- a shell with no modes, or a mode that says nothing, is unaffected). `sessionActive`
- *  alone is not enough: it stays true across a mode switch (cleared only when the scene is
- *  replaced or the FEA picker is closed), so a session opened in FEM Results used to keep offering
+/** The FEA model-property fields of the loaded FE mesh, with or without results (`sessionActive`
+ *  says results are open, which a freshly meshed model has none of) -- offered only while the
+ *  active mode's own content actually includes the FEA mesh (`behaviour.feaMesh`, see
+ *  `@/layout/modes.ts`; default true -- a shell with no modes, or a mode that says nothing, is
+ *  unaffected). A loaded mesh alone is not enough: it stays loaded across a mode switch (cleared
+ *  only when the scene is replaced), so one opened in FEM Results used to keep offering
  *  "Properties/MATERIAL" in Topology Output too -- where there is no FEA mesh to paint at all, not
  *  the compiled model the "Material" design-property entry already colours correctly.
  *
@@ -91,8 +93,8 @@ function cssRgb(rank: number): string {
  *  with its own material/section/thickness but no result loaded yet -- and that mode must keep
  *  offering these fields, as the scene-colour owner on its own cannot tell the two cases apart. */
 export function feaPropertyFields(): {id: string; label: string}[] {
-    const {manifest, sessionActive} = useFeaAnimationStore.getState();
-    if (!sessionActive || !manifest) return [];
+    const {manifest} = useFeaAnimationStore.getState();
+    if (!manifest) return [];
     if (!modeShowsFeaMesh(activeModeDef())) return [];
     return manifest.fields
         .filter((f) => isPropertyField(f))
@@ -314,6 +316,22 @@ export async function applyColorBy(id: string): Promise<void> {
     requestRender();
 }
 
+/** Take the property colours off a mesh that has no results: back to a mesh with no result open,
+ *  as it was loaded. The colours are off for this mesh only, not for a result opened after it. */
+function endPropertyColors(): void {
+    const fea = useFeaAnimationStore.getState();
+    fea.setResultColorsVisible(false);
+    fea.setSessionActive(false);
+    fea.setFieldName(null);
+    useColorStore.getState().setShowLegend(false);
+    const stop = useFeaAnimationStore.subscribe((s) => {
+        if (s.resultColorsVisible) return stop();
+        if (s.manifest === fea.manifest) return;
+        stop();
+        s.setResultColorsVisible(true);
+    });
+}
+
 /** Undo the colouring: the previous result field (or no result colours), no range colours, no legend. */
 export async function resetColorBy(): Promise<void> {
     const {activeId, previousField} = useColorByStore.getState();
@@ -321,6 +339,7 @@ export async function resetColorBy(): Promise<void> {
     useColorByStore.getState().set({activeId: null, legend: null, previousField: null});
     if (activeId.startsWith(COLOR_BY_FEA_PREFIX)) {
         if (previousField) await selectFeaResultComponent(previousField.fieldName, previousField.reduction);
+        else if (!defaultResultField(useFeaAnimationStore.getState().manifest?.fields)) endPropertyColors();
         else useFeaAnimationStore.getState().setResultColorsVisible(false);
     } else if (activeId === COLOR_BY_MODEL || activeId.startsWith(COLOR_BY_DESIGN_PREFIX)) {
         // Both paint through the SAME `CustomBatchedMesh.setRangeColors` mechanism and the SAME

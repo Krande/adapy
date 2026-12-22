@@ -23,6 +23,7 @@ const { ColorByLegend } = await import("@/layout/ColorByLegend");
 const { AdaViewerProvider } = await import("@/state/AdaViewerContext");
 const { useFeaAnimationStore } = await import("@/state/feaAnimationStore");
 const { useColorByStore } = await import("@/state/colorByStore");
+const { useColorStore } = await import("@/state/colorLegendStore");
 const { useLabelsStore } = await import("@/state/labelsStore");
 const { loadedSourceGroups } = await import("@/state/modelState");
 const { CustomBatchedMesh } = await import("@/utils/mesh_select/CustomBatchedMesh");
@@ -223,6 +224,31 @@ test("an FEA result's property fields are offered, and the others are not", () =
     { id: "fea:thickness", label: "thickness" },
   ]);
   assert.deepEqual(CB.colorBySources().map((s) => s.id), ["fea:section", "fea:thickness"]);
+  fea.reset();
+});
+
+test("a mesh without results offers its property fields, and a reset leaves no result open", async () => {
+  const fea = useFeaAnimationStore.getState();
+  fea.reset();
+  fea.setManifest({
+    fields: [{ name_canonical: "props.material", category: "property", group_path: ["Properties", "MATERIAL"] }],
+  } as never);
+  assert.equal(useFeaAnimationStore.getState().sessionActive, false);
+  assert.deepEqual(CB.feaPropertyFields(), [{ id: "fea:props.material", label: "Properties / MATERIAL" }]);
+
+  // What the loader leaves after painting the property.
+  fea.setSessionActive(true);
+  fea.setFieldName("props.material");
+  useColorByStore.getState().set({ activeId: "fea:props.material", previousField: null });
+  await CB.resetColorBy();
+  const after = useFeaAnimationStore.getState();
+  assert.deepEqual([after.sessionActive, after.fieldName, after.resultColorsVisible], [false, null, false]);
+  assert.equal(useColorStore.getState().showLegend, false);
+  assert.equal(CB.feaPropertyFields().length, 1, "still offered");
+
+  // The next result opened shows its colours again.
+  fea.setManifest({ fields: [{ name_canonical: "stress", category: "result" }] } as never);
+  assert.equal(useFeaAnimationStore.getState().resultColorsVisible, true);
   fea.reset();
 });
 
