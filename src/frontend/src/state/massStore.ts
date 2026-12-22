@@ -13,7 +13,7 @@ import {create} from "zustand";
 import {persist} from "zustand/middleware";
 
 import {useFemConceptsStore} from "@/state/femConceptsStore";
-import {useLineageStore} from "@/state/lineageStore";
+import {useLineageStore, type LineageEntry} from "@/state/lineageStore";
 import {legacyAwareStorage} from "@/state/legacyPersist";
 import {equipmentCog} from "@/utils/fem/femTakeoff";
 import {
@@ -101,6 +101,21 @@ function objectMassEntries(): MassObjectEntry[] {
         }
     }
     return out;
+}
+
+/** Whether a recompile would add missing beam/plate mass: some loaded model has a "Beam" or
+ *  "Plate" and no beam or plate anywhere carries a numeric mass. Other kinds (shapes, welds,
+ *  "PlateCurved") may have none in a current file either, so they count neither way. */
+export function needsMassRecompile(entries: ReadonlyMap<string, LineageEntry>): boolean {
+    let found = false;
+    for (const entry of entries.values()) {
+        for (const meta of entry.cad?.metadataByName.values() ?? []) {
+            if (meta?.type !== "Beam" && meta?.type !== "Plate") continue;
+            if (typeof meta.mass === "number") return false;
+            found = true;
+        }
+    }
+    return found;
 }
 
 function massGlyphEntries(): MassGlyphEntry[] {

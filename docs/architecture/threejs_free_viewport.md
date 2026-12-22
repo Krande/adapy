@@ -651,6 +651,12 @@ These are open design points, ordered by how much of the viewer depends on them.
 
 The slice is there to make these concrete on real models before any of them is decided.
 
+## Not on the three.js-free viewport yet
+
+- **Scene annotations** (`registerSceneAnnotations`): neither a plugin's lines nor their labels are
+  drawn. `SceneAnnotationsController` is mounted on the three.js viewport only, and the lines are
+  three.js objects. `ViewportApi.unavailable("scene-annotations")` answers with the reason.
+
 ## The cell builder
 
 The procedural cell builder (`components/viewer/cellbuilder`) works on both viewports with one scene
