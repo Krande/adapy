@@ -39,7 +39,13 @@ def _overlap(a, b, m) -> bool:
 
 
 def _face_points(af) -> list:
+    """Points whose box holds the face: its boundary ends and, for a B-spline surface, its control
+    points. A curved face bulges past its boundary (a beam along the crown of a shell plate lies
+    off the box of its corners), and a B-spline surface lies in the hull of its control points."""
     pts = []
+    for row in getattr(af.face_surface, "control_points_list", None) or []:
+        for cp in row:
+            pts.append(tuple(float(c) for c in cp))
     for bound in af.bounds:
         loop = bound.bound
         for oe in getattr(loop, "edge_list", []):

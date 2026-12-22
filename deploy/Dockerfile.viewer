@@ -67,7 +67,7 @@
 # and the package in the conda envs are the same adacpp release. They drifted
 # once already (this said 0.25.3 while pixi.toml had moved to 0.29), which is
 # survivable only until the browser needs a verb the older base lacks.
-ARG ADACPP_BASE_IMAGE=ghcr.io/krande/adacpp-wasm-base:0.61.0
+ARG ADACPP_BASE_IMAGE=ghcr.io/krande/adacpp-wasm-base:0.62.0
 FROM ${ADACPP_BASE_IMAGE} AS adacpp-wheel
 
 # Stage 0b: build the pure-python adapy wheel for pyodide. The browser
@@ -79,6 +79,8 @@ FROM ${ADACPP_BASE_IMAGE} AS adacpp-wheel
 FROM python:3.12-slim AS adapy-wheel
 WORKDIR /repo
 COPY src/ada/ ./src/ada/
+# the wheel's version is read from [project].version
+COPY pyproject.toml ./pyproject.toml
 COPY scripts/packaging/build_pyodide_adapy_wheel.py ./scripts/packaging/build_pyodide_adapy_wheel.py
 RUN python scripts/packaging/build_pyodide_adapy_wheel.py /out
 

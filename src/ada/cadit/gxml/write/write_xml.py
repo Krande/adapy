@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import datetime
+import os
 import pathlib
 import xml.etree.ElementTree as ET
 from typing import TYPE_CHECKING, Callable
@@ -26,6 +28,38 @@ if TYPE_CHECKING:
 
 _XML_TEMPLATE = pathlib.Path(__file__).parent / "resources/xml_blank.xml"
 
+#: The user written into <session_info>: a constant, never the account that ran the export.
+SESSION_USER = "adapy"
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def session_stamp(now: datetime.datetime | None = None) -> tuple[str, str]:
+    """``(date, time)`` for <session_info>, as GeniE writes them: ``21-Dec-2026``, ``13:05:09``.
+
+    The local time of the write. ``SOURCE_DATE_EPOCH`` (seconds since 1970, UTC), when set, fixes
+    it instead, so two writes of one model can be compared byte for byte. The month is spelled
+    from a fixed table rather than ``%b``, which follows the process locale.
+    """
+    if now is None:
+        epoch = os.environ.get("SOURCE_DATE_EPOCH")
+        if epoch:
+            now = datetime.datetime.fromtimestamp(int(epoch), tz=datetime.timezone.utc)
+        else:
+            now = datetime.datetime.now()
+    return f"{now.day:02d}-{_MONTHS[now.month - 1]}-{now.year:04d}", now.strftime("%H:%M:%S")
+
+
+def parse_xml_template() -> ET.ElementTree:
+    """The blank concept-XML document, its <session_info> stamped with this write's date and time."""
+    tree = ET.parse(_XML_TEMPLATE)
+    info = tree.getroot().find("./administrative/session_info")
+    if info is not None:
+        date, time = session_stamp()
+        info.set("date", date)
+        info.set("time", time)
+        info.set("user", SESSION_USER)
+    return tree
+
 
 def build_xml_tree(part: Part, embed_sat=False, writer_postprocessor: Callable[[ET.Element, Part], None] = None):
     """Build the concept-XML tree for ``part`` without the ACIS body spliced in.
@@ -36,7 +70,7 @@ def build_xml_tree(part: Part, embed_sat=False, writer_postprocessor: Callable[[
     the XML (``write_xml``) or beside it (the ``.gnx`` workspace writer).
     """
 
-    tree = ET.parse(_XML_TEMPLATE)
+    tree = parse_xml_template()
     root = tree.getroot()
 
     part.consolidate_sections()
