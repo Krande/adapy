@@ -2,7 +2,7 @@
 // framing, copying, adding to a saved group, other providers and unloading for the selection, and expanding or collapsing
 // the row it was opened on (when opened in the tree).
 
-import React, {useEffect, useMemo} from "react";
+import React, {useEffect, useMemo, useState} from "react";
 
 import {useSceneMenuStore, type SceneMenuState} from "@/state/sceneMenuStore";
 import {onSceneContextClick} from "@/viewport/api/sceneContextClick";
@@ -44,6 +44,7 @@ import {
     OPEN_IN_FEA_STUDIO_LABEL,
     openInFeaStudioBlocker,
     openSelectionInFeaStudio,
+    readableProviders,
 } from "@/utils/feaSetup/openSelectionInFeaStudio";
 import type {RelatedAction} from "@/utils/systems/relatedActions";
 
@@ -146,7 +147,16 @@ const SceneTreeMenu: React.FC<SceneMenuState & {onClose: () => void}> = ({row, r
     const what = rows.length === 1 ? "" : ` ${rows.length} rows`;
     const noGeometry = total === 0 ? "Nothing under the selection is drawn in the scene" : undefined;
     const groupBlocker = useMemo(() => addToGroupBlocker(rows), [selection]); // eslint-disable-line react-hooks/exhaustive-deps
-    const feaBlocker = useMemo(() => openInFeaStudioBlocker(rows), [selection]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Which providers the server can read decides whether a mesh-only model can be partitioned.
+    const [providers, setProviders] = useState<Awaited<ReturnType<typeof readableProviders>>>(null);
+    useEffect(() => {
+        let live = true;
+        void readableProviders().then((list) => live && setProviders(list));
+        return () => {
+            live = false;
+        };
+    }, []);
+    const feaBlocker = useMemo(() => openInFeaStudioBlocker(rows, providers), [selection, providers]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const items: KebabMenuItem[] = [
         {

@@ -14,6 +14,7 @@ from ada.fem.hexpipe.geom.facade import Kernel
 from ada.fem.hexpipe.input.build import build_bodies
 from ada.fem.hexpipe.input.reconstruct import reconstruct_input, reconstruct_specs
 from ada.fem.hexpipe.input.solid_align import (
+    _replace_planes,
     align_end_faces_to_neighbors,
     flush_boundary_plane_trim,
     snap_plate_arcs_to_solids,
@@ -250,6 +251,42 @@ def test_project_plates_to_cylindrical_solid(kernel):
     assert any(fi.kind == "cylinder" for fi in bk.face_infos(fin_sh))
     pts = np.asarray(bk.vertex_points(fin_sh), float).reshape(-1, 3)
     assert float(np.hypot(pts[:, 0], pts[:, 2]).min()) == pytest.approx(r_cyl, abs=1e-4)
+
+
+def test_a_face_move_the_kernel_refuses_is_made_on_a_step_copy(kernel, monkeypatch):
+    """A refused move is tried again on the body read back from STEP, and the moved faces are named in it."""
+    bk = kernel.backend
+    if not hasattr(bk, "replace_face_planes"):
+        pytest.skip("backend has no replace_face_planes")
+    box = bk.deserialize_brep(_box_brep(kernel, (0.0, 0.0, 0.0), (0.4, 0.2, 0.1)))
+    top = next(i for i, f in enumerate(bk.face_infos(box)) if f.centroid[2] > 0.099)
+    side = next(i for i, f in enumerate(bk.face_infos(box)) if f.centroid[0] > 0.399)
+    moves = [(top, ((0.2, 0.1, 0.101), Z)), (side, ((0.401, 0.1, 0.05), X))]
+    real, tried = bk.replace_face_planes, []
+    try:
+        real(box, moves, 1e-7)
+    except NotImplementedError:
+        pytest.skip(f"{kernel.name}: replace_face_planes not implemented in this backend build")
+
+    def refuse_the_body(shape, planes, tolerance):
+        tried.append(shape is box)
+        if shape is box:
+            raise ValueError("the rebuilt solid is not valid")
+        return real(shape, planes, tolerance)
+
+    monkeypatch.setattr(bk, "replace_face_planes", refuse_the_body)
+    moved, found = _replace_planes(bk, box, moves)
+    assert tried == [True, False]
+    assert float(bk.volume(moved)) == pytest.approx(0.401 * 0.2 * 0.101, rel=1e-6)
+    infos = bk.face_infos(moved)
+    assert infos[found[0]].centroid[2] == pytest.approx(0.101) and infos[found[1]].centroid[0] == pytest.approx(0.401)
+
+    def refuse(shape, planes, tolerance):
+        raise ValueError("the rebuilt solid is not valid")
+
+    monkeypatch.setattr(bk, "replace_face_planes", refuse)
+    with pytest.raises(ValueError, match="not valid"):
+        _replace_planes(bk, box, moves)
 
 
 def test_align_end_faces_to_neighbors_same_sense_and_micro_gap(kernel):

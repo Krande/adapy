@@ -19,8 +19,12 @@ CI can check before a release rather than after.
 
 The rewrite is deliberately textual and minimal. A YAML round-trip would drop the
 recipe's comments, and those comments are load-bearing: one of them records why a
-particular test is deselected. Only two things change, and both are named in the
+particular test is deselected. Only the source and the version change, and both are named in the
 result so a reader of the modified file can see what was done to it.
+
+``--test-workers N`` also changes how the packaged tests are run, never which: N at a time instead of
+one, and without the coverage report nothing here reads. A pull request waits for this run; the
+feedstock's own build keeps the recipe as it is.
 """
 
 from __future__ import annotations
@@ -42,6 +46,12 @@ _SOURCE_BLOCK = re.compile(
 )
 
 _VERSION_LINE = re.compile(r'^(?P<indent>\s*)version:\s*"[^"]*"\s*$', re.MULTILINE)
+
+
+#: The packaged suite's own command, and the requirement its plugin is listed after.
+_PYTEST_TESTS = re.compile(r"^(?P<lead>\s*- pytest tests)(?= )(?P<rest>[^\n]*)$", re.MULTILINE)
+_PYTEST_REQUIREMENT = re.compile(r"^(?P<indent>[ \t]*)- pytest[ \t]*$", re.MULTILINE)
+_COVERAGE = re.compile(r" --cov(?:-report)?=\S+")
 
 
 class RecipeRewriteError(RuntimeError):
@@ -88,6 +98,23 @@ def localise(recipe_text: str, checkout: str, version: str | None = None) -> str
     return new_text
 
 
+def run_tests_in_parallel(recipe_text: str, workers: int) -> str:
+    """Return `recipe_text` with its packaged tests run `workers` at a time, without coverage.
+
+    A recipe that already says how many (``-n``), or whose test command isn't recognised, is returned
+    as it is: that build is slow, not wrong, and a pull request must not fail over it.
+    """
+    command = _PYTEST_TESTS.search(recipe_text)
+    requirement = _PYTEST_REQUIREMENT.search(recipe_text)
+    if not command or not requirement or re.search(r" -n[ =]?\w", command["rest"]):
+        return recipe_text
+    faster = f"{command['lead']} -n {workers}{_COVERAGE.sub('', command['rest'])}"
+    text = recipe_text[: command.start()] + faster + recipe_text[command.end() :]
+    if "- pytest-xdist" not in text:
+        text = _PYTEST_REQUIREMENT.sub(lambda m: f"{m[0]}\n{m['indent']}- pytest-xdist", text, count=1)
+    return text
+
+
 def project_version(pyproject: pathlib.Path) -> str:
     """The version this checkout declares, so the built package is named honestly."""
     text = pyproject.read_text(encoding="utf-8")
@@ -103,10 +130,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--checkout", required=True, help="path the recipe should build from")
     parser.add_argument("--pyproject", type=pathlib.Path, default=None, help="take the version from here")
     parser.add_argument("-o", "--output", type=pathlib.Path, default=None, help="write here (default: in place)")
+    parser.add_argument("--test-workers", type=int, default=0, help="run the packaged tests this many at a time")
     args = parser.parse_args(argv)
 
     version = project_version(args.pyproject) if args.pyproject else None
     rewritten = localise(args.recipe.read_text(encoding="utf-8"), args.checkout, version)
+    if args.test_workers:
+        faster = run_tests_in_parallel(rewritten, args.test_workers)
+        print(
+            "the packaged tests run "
+            + ("as the recipe says" if faster == rewritten else f"{args.test_workers} at a time")
+        )
+        rewritten = faster
     (args.output or args.recipe).write_text(rewritten, encoding="utf-8")
     print(f"recipe now builds {args.checkout}" + (f" as version {version}" if version else ""))
     return 0

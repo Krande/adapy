@@ -37,7 +37,9 @@ def test_create_sesam_xml_from_mixed(mixed_model, tmp_path):
     mixed_model.to_genie_xml(xml_file)
 
 
-def test_streaming_xml_byte_identical_to_dom(tmp_path):
+def test_streaming_xml_byte_identical_to_dom(tmp_path, monkeypatch):
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")  # the header stamps the write time
+
     # The streaming writer must produce byte-identical output to the DOM writer;
     # it only changes the assembly strategy (per-object flush vs whole-tree),
     # not the geometry. Cover beams + a (mergeable) plate pair. ``to_genie_xml``
@@ -90,7 +92,9 @@ def test_streaming_xml_face_source_object_free(fem_files, tmp_path):
     assert sum(_poly_area(p.nodes) for p in plates) == pytest.approx(ref_area, rel=1e-4)
 
 
-def test_streaming_xml_from_fem_byte_identical(fem_files, tmp_path):
+def test_streaming_xml_from_fem_byte_identical(fem_files, tmp_path, monkeypatch):
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")  # the header stamps the write time
+
     # FEM-source path: load a Sesam mesh, rebuild + merge concept objects, then
     # confirm the streaming writer matches the DOM writer byte-for-byte on the
     # merged model (the case the streaming writer exists for). Fresh load per
@@ -398,7 +402,8 @@ class TestGenieXmlFlags:
         pl = ada.Plate("pl", [(0, 0), (10, 0), (10, 10), (0, 10)], 0.1)
         return ada.Assembly("a") / (ada.Part("p") / pl)
 
-    def test_streaming_matches_dom_with_sat(self, tmp_path):
+    def test_streaming_matches_dom_with_sat(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")  # the header stamps the write time
         dom, stream = tmp_path / "dom.xml", tmp_path / "stream.xml"
         self._model().to_genie_xml(dom, embed_sat=True)
         self._model().to_genie_xml(stream, embed_sat=True, streaming=True)

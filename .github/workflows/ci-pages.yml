@@ -26,21 +26,16 @@ on:
       - 'pixi.lock'
       - 'pyproject.toml'
       - '.github/workflows/ci-pages.yml'
-  # PR builds don't deploy (see the gated upload step) — they just smoke-test
-  # that the docs/report build succeeds before merge.
-  pull_request:
-    branches:
-      - main
+  # Not on pull requests: pr-tests.yml's docs-image job builds the same docs there.
 
 # Serialize gh-pages publishes. peaceiris force-pushes the branch, so two
 # overlapping deploys (e.g. the main push and the tag push of a release) race
 # the ref lock — the symptom is `cannot lock ref 'refs/heads/gh-pages': is at X
 # but expected Y`. All deploying runs (push to main + tags) share one group so
 # only one publishes at a time, and a newer run supersedes an in-flight one (it
-# carries the newer docs anyway). PR builds stay per-ref so a new commit cancels
-# the previous build without blocking on the deploy group.
+# carries the newer docs anyway).
 concurrency:
-  group: ci-docs-${{ github.event_name == 'pull_request' && github.ref || 'pages-deploy' }}
+  group: ci-docs-pages-deploy
   cancel-in-progress: true
 
 jobs:
@@ -70,22 +65,9 @@ jobs:
       # (wgpu-native). A bare runner has no graphics adapter, so wgpu
       # can't init a device and `bake_with_posters` swallows the failure
       # — the published docs then ship without poster images.
-      # mesa-vulkan-drivers provides the lavapipe software Vulkan adapter
-      # (reports as "llvmpipe … via Vulkan") and libvulkan1 the loader;
-      # together they're the minimal closure for the offscreen renderer
-      # (matches the Vulkan deps baked into deploy/Dockerfile.docs).
-      - name: Install offscreen render deps (wgpu software Vulkan)
-        run: |
-          # The runners' own Ubuntu mirror has failed to resolve for hours at a time, taking the job down
-          # before any test ran. After a failed attempt apt is pointed at another mirror of the same
-          # archive (packages are verified against Ubuntu's keys whichever mirror serves them).
-          for i in 1 2 3; do
-            sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 && break
-            echo "apt failed (attempt $i): switching to another mirror"
-            printf 'https://mirrors.kernel.org/ubuntu/\tpriority:1\n' | sudo tee /etc/apt/apt-mirrors.txt
-            sleep 10
-          done
-          dpkg -s mesa-vulkan-drivers > /dev/null
+      # lavapipe is a software Vulkan driver (it reports as "llvmpipe … via Vulkan").
+      - name: Software Vulkan driver
+        uses: ./.github/actions/software-vulkan
 
       # The report as downloadable DOCX / ODT / PDF, linked from the FEA verification docs page. They land
       # in docs/_static/fea-report-files/, so they must exist before zensical copies _static into the
@@ -108,7 +90,6 @@ jobs:
         run: pixi run docs
 
       - name: Upload to GitHub Pages
-        if: github.event_name != 'pull_request'
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}

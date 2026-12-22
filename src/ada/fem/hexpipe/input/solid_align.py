@@ -17,6 +17,8 @@ kernel imports). Provides three general pre-fuse alignment passes:
 from __future__ import annotations
 
 import math
+import tempfile
+from pathlib import Path
 from typing import Mapping, Sequence
 
 import numpy as np
@@ -1476,6 +1478,42 @@ def flush_boundary_plane_trim(
                 )
 
 
+def _same_face(bk, shape, info) -> int | None:
+    """Index of the planar face of ``shape`` that is ``info``'s (within 3 mm and 5 degrees), or None."""
+    c, n = np.asarray(info.centroid, float), np.asarray(info.normal, float)
+    near = [
+        (float(np.linalg.norm(np.asarray(f.centroid, float) - c)), j)
+        for j, f in enumerate(bk.face_infos(shape))
+        if f.kind == "plane" and f.normal is not None and abs(float(np.asarray(f.normal, float) @ n)) >= 0.996
+    ]
+    return min(near)[1] if near and min(near)[0] < 3e-3 else None
+
+
+def _replace_planes(bk, shape, moves: list[tuple[int, tuple]], tolerance: float = 1e-7) -> tuple[object, list[int]]:
+    """``replace_face_planes``, tried once more on a STEP copy of ``shape`` when the kernel refuses it.
+
+    The kernel may refuse a body for how its surfaces are written (left-handed cylinders of a sweep, stale vertex
+    data after a cut), and the copy is written afresh. Neither form always works, so the body itself goes first.
+    Returns the new shape and the index in it of each moved face. Raises when both attempts fail.
+    """
+    try:
+        return bk.replace_face_planes(shape, moves, tolerance), [i for i, _ in moves]
+    except Exception:  # noqa: BLE001
+        infos = bk.face_infos(shape)
+        with tempfile.TemporaryDirectory() as td:
+            st = Path(td) / "norm.step"
+            bk.write_step([shape], ["norm"], [(0.7, 0.7, 0.7)], str(st), unit="m", schema="AP214")
+            copies = [d.shape for d in bk.read_step_shapes(st.read_bytes(), "M") if bk.faces(d.shape)]
+        if len(copies) != 1:
+            raise
+        if len(bk.faces(copies[0])) != len(infos):
+            raise
+        found = [_same_face(bk, copies[0], infos[i]) for i, _ in moves]
+        if None in found or len(set(found)) != len(found):
+            raise
+        return bk.replace_face_planes(copies[0], [(j, pl) for j, (_, pl) in zip(found, moves)], tolerance), found
+
+
 def align_end_faces_to_neighbors(
     kernel: Kernel,
     bodies_map: dict[str, str],
@@ -1549,7 +1587,7 @@ def align_end_faces_to_neighbors(
         n_faces0 = len(fis0)
         min_a0 = min((float(fi.area) for fi in fis0), default=0.0)
 
-        def _ok(cand_sh, moves_used) -> bool:
+        def _ok(cand_sh, moves_used, idx) -> bool:
             if not (bk.is_valid(cand_sh) and bk.shell_closed(cand_sh)):
                 return False
             if float(bk.max_tolerance(cand_sh)) > tol_lim:
@@ -1560,7 +1598,7 @@ def align_end_faces_to_neighbors(
             # Reject moves that collapse any face into a degenerate sliver
             if min((float(fi.area) for fi in fis1), default=0.0) < 0.5 * min_a0:
                 return False
-            for fi_idx, _pl, a, _b, _mv, _lbl in moves_used:
+            for fi_idx, (_fi, _pl, a, _b, _mv, _lbl) in zip(idx, moves_used):
                 if float(fis1[fi_idx].area) < 0.5 * a["area"]:
                     return False
             v1 = float(bk.volume(cand_sh))
@@ -1568,8 +1606,8 @@ def align_end_faces_to_neighbors(
 
         applied: list[tuple[int, tuple, dict, dict, float, str]] = []
         try:
-            res = bk.replace_face_planes(sh0, [(m[0], m[1]) for m in cand_moves], 1e-7)
-            if _ok(res, cand_moves):
+            res, idx = _replace_planes(bk, sh0, [(m[0], m[1]) for m in cand_moves])
+            if _ok(res, cand_moves, idx):
                 shapes[nm] = res
                 bodies_map[nm] = bk.serialize(res)
                 applied = cand_moves
@@ -1579,8 +1617,12 @@ def align_end_faces_to_neighbors(
             cur = sh0
             for m in cand_moves:
                 try:
-                    r1 = bk.replace_face_planes(cur, [(m[0], m[1])], 1e-7)
-                    if _ok(r1, [m]):
+                    # each on the shape the last one left: found again there, a STEP copy renumbers
+                    at = _same_face(bk, cur, fis0[m[0]])
+                    if at is None:
+                        continue
+                    r1, idx = _replace_planes(bk, cur, [(at, m[1])])
+                    if _ok(r1, [m], idx):
                         cur = r1
                         applied.append(m)
                 except Exception:  # noqa: BLE001
@@ -1725,44 +1767,9 @@ def align_end_faces_to_neighbors(
             fis0 = bk.face_infos(sh0)
             n_faces0 = len(fis0)
             min_a0 = min((float(fi.area) for fi in fis0), default=0.0)
-            res = None
             try:
-                res = bk.replace_face_planes(sh0, [(fi_idx, plane)], 1e-7)
+                res, (fi_idx,) = _replace_planes(bk, sh0, [(fi_idx, plane)])
             except Exception:  # noqa: BLE001
-                # Some boolean-trimmed solids carry stale pcurve/vertex data that causes OCCT
-                # replace_face_planes to fail until normalized through a STEP round-trip.
-                try:
-                    import tempfile
-                    from pathlib import Path
-
-                    ref_fi = fis0[fi_idx]
-                    ref_c = np.asarray(ref_fi.centroid, float)
-                    ref_n = np.asarray(ref_fi.normal, float)
-                    with tempfile.TemporaryDirectory() as td:
-                        st = Path(td) / "norm.step"
-                        bk.write_step([sh0], ["norm"], [(0.7, 0.7, 0.7)], str(st), unit="m", schema="AP214")
-                        items = [d for d in bk.read_step_shapes(st.read_bytes(), "M") if bk.faces(d.shape)]
-                    if items:
-                        sh_n = items[0].shape
-                        fis_n = bk.face_infos(sh_n)
-                        if len(fis_n) == n_faces0:
-                            best_i = None
-                            best_d = 1e-3
-                            for j, fj in enumerate(fis_n):
-                                if fj.kind != "plane" or fj.normal is None:
-                                    continue
-                                if abs(float(np.asarray(fj.normal, float) @ ref_n)) < 0.999:
-                                    continue
-                                dd = float(np.linalg.norm(np.asarray(fj.centroid, float) - ref_c))
-                                if dd < best_d:
-                                    best_d = dd
-                                    best_i = j
-                            if best_i is not None:
-                                res = bk.replace_face_planes(sh_n, [(best_i, plane)], 1e-7)
-                                fi_idx = best_i
-                except Exception:  # noqa: BLE001
-                    return None
-            if res is None:
                 return None
             if not (bk.is_valid(res) and bk.shell_closed(res)):
                 return None

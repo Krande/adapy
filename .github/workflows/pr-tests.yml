@@ -23,6 +23,7 @@ jobs:
             with:
               pixi-version: v0.84.2
               cache: true
+              cache-write: false # main saves them: env-caches.yml
               environments: lint
 
           # NOT `pixi run lint`: that is black + `ruff check --fix` + isort, which all MUTATE the
@@ -49,6 +50,7 @@ jobs:
             pixi-version: v0.84.2
             environments: tests
             cache: true
+            cache-write: false # main saves them: env-caches.yml
 
         # `test-quick` not `test`: this leg is the fast per-PR gate on three
         # OSes, and `test` now means the WHOLE suite. The FEM half needs the
@@ -69,22 +71,11 @@ jobs:
             restore-keys: dexpi-corpus-
 
         # The offscreen render tests draw with adacpp's WebGPU renderer (wgpu-native). A Linux
-        # runner has no graphics adapter: mesa-vulkan-drivers is lavapipe, a software Vulkan
-        # adapter, and libvulkan1 the loader (as in ci-pages.yml and deploy/Dockerfile.docs).
+        # runner has no graphics adapter, so it gets lavapipe, a software Vulkan driver.
         # The Windows and macOS runners have an adapter already (D3D12 / Metal).
-        - name: Install offscreen render deps (wgpu software Vulkan)
+        - name: Software Vulkan driver
           if: runner.os == 'Linux'
-          run: |
-            # The runners' own Ubuntu mirror has failed to resolve for hours at a time, taking the job down
-            # before any test ran. After a failed attempt apt is pointed at another mirror of the same
-            # archive (packages are verified against Ubuntu's keys whichever mirror serves them).
-            for i in 1 2 3; do
-              sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 && break
-              echo "apt failed (attempt $i): switching to another mirror"
-              printf 'https://mirrors.kernel.org/ubuntu/\tpriority:1\n' | sudo tee /etc/apt/apt-mirrors.txt
-              sleep 10
-            done
-            dpkg -s mesa-vulkan-drivers > /dev/null
+          uses: ./.github/actions/software-vulkan
 
         # The browser tests have their own job (`browser` below), so they run once, in parallel.
         # `-n auto`: pytest-xdist, one worker per runner core. Only here, not in the pixi task:
@@ -124,17 +115,11 @@ jobs:
               tests
               viewer-api-tests
             cache: true
+            cache-write: false # main saves them: env-caches.yml
 
         # Software Vulkan, so the adacpp WebGPU viewport has an adapter: see the `test` job.
-        - name: Install offscreen render deps (wgpu software Vulkan)
-          run: |
-            for i in 1 2 3; do
-              sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 && break
-              echo "apt failed (attempt $i): switching to another mirror"
-              printf 'https://mirrors.kernel.org/ubuntu/\tpriority:1\n' | sudo tee /etc/apt/apt-mirrors.txt
-              sleep 10
-            done
-            dpkg -s mesa-vulkan-drivers > /dev/null
+        - name: Software Vulkan driver
+          uses: ./.github/actions/software-vulkan
 
         - name: Run browser tests (shard ${{ matrix.shard }}/4)
           env:
@@ -181,6 +166,7 @@ jobs:
               tests
               frontend
             cache: true
+            cache-write: false # main saves them: env-caches.yml
 
         - name: Build the viewer
           run: pixi run wbuild
@@ -215,12 +201,18 @@ jobs:
             pixi-version: v0.84.2
             environments: fem
             cache: true
+            cache-write: false # main saves them: env-caches.yml
 
         - name: Solver versions
           run: pixi list -e fem | grep -iE "^(code-aster|calculix|libmed|hdf5|python) "
 
+        # `-n 4`: the runner's four processors (`auto` counts its two cores), one test to each. The
+        # solvers must not start threads of their own on top of that.
         - name: Run FEM tests
-          run: pixi run -e fem test-fem
+          env:
+            OMP_NUM_THREADS: 1
+            OPENBLAS_NUM_THREADS: 1
+          run: pixi run -e fem test-fem -n 4 --dist worksteal
 
     # Every other env carries one CAD kernel, so the parity suites' `both_backends` cases skip
     # everywhere else and a divergence between ada-cpp and pythonocc can land unseen. This env
@@ -239,6 +231,7 @@ jobs:
             pixi-version: v0.84.2
             environments: tests-xkernel
             cache: true
+            cache-write: false # main saves them: env-caches.yml
 
         - name: Run parity suites with both kernels
           run: pixi run -e tests-xkernel test-xkernel
@@ -301,11 +294,13 @@ jobs:
               viewer-api-tests
               viewer-api-tests-adacpp
             cache: true
+            cache-write: false # main saves them: env-caches.yml
 
         - name: Run Tests
           env:
             ADA_TEST_POSTGRES_URL: postgresql://postgres:test@localhost:5432/adapytest
-          run: pixi run -e viewer-api-tests test-rest
+          # Each worker makes a database of its own (tests/comms/rest/conftest.py).
+          run: pixi run -e viewer-api-tests test-rest -n 4
 
         # Streaming-path coverage against the native ada-cpp backend (tessellate_stream / NGEOM
         # libtess2), which the adacpp-less leg above can only reach via the OCC object-path
@@ -485,6 +480,7 @@ jobs:
               tests
               test-pyodide
             cache: true
+            cache-write: false # main saves them: env-caches.yml
 
         - name: Log in to GitHub Container Registry
           if: steps.scope.outputs.run == 'true'
@@ -670,13 +666,9 @@ jobs:
             tags: adapy-viewer:pr
             build-args: |
               IMAGE_TAG=pr-${{ github.event.pull_request.number }}
-            # Read the release cache when it's reachable, but write a PR-scoped one: a PR can only
-            # restore caches from its base branch or its own, so tag-built layers usually aren't
-            # visible here. First run on a PR is cold; later pushes to it hit this.
-            cache-from: |
-              type=gha,scope=viewer-pr
-              type=gha,scope=viewer
-            cache-to: type=gha,mode=max,scope=viewer-pr
+            # No layer cache: a PR can't restore the tag builds' layers, and writing its own took longer
+            # than the build (4 of 6 minutes), while the repository's caches together are over GitHub's
+            # 10 GB, so they push each other out, pixi's environments included.
 
         - name: Smoke-test the viewer image
           if: steps.scope.outputs.build == 'true'
@@ -718,6 +710,7 @@ jobs:
           if: steps.scope.outputs.build == 'true'
 
         # Never pushed: a build that completes is the check (the builder stage runs `pixi run docs`).
+        # It is the PR's only docs build: ci-pages.yml publishes, after the merge.
         - name: Build docs image
           if: steps.scope.outputs.build == 'true'
           uses: docker/build-push-action@v7
@@ -728,7 +721,4 @@ jobs:
             tags: adapy-docs:pr
             build-args: |
               IMAGE_TAG=pr-${{ github.event.pull_request.number }}
-            cache-from: |
-              type=gha,scope=docs-pr
-              type=gha,scope=docs
-            cache-to: type=gha,mode=max,scope=docs-pr
+            # No layer cache, as for the viewer image: writing it took 11 of 18 minutes.

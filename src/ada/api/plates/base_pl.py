@@ -10,7 +10,6 @@ from ada.api.nodes import Node
 from ada.base.physical_objects import BackendGeom
 from ada.base.units import Units
 from ada.config import Config, logger
-from ada.core.vector_utils import poly2d_center_of_gravity
 from ada.geom import Geometry
 from ada.geom.direction import Direction
 from ada.geom.points import Point
@@ -233,7 +232,7 @@ class Plate(BackendGeom):
         from ada.api.transforms import to_global_points
 
         # 2D centroid
-        c2 = poly2d_center_of_gravity(np.asarray(self.poly.points2d, dtype=float))
+        c2 = self.poly.area_and_centroid()[1]
         if c2 is None:
             # degenerate polygon
             return Point(to_global_points(self, self.poly.origin), units=self.units)

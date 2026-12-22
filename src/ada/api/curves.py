@@ -9,6 +9,7 @@ from ada.api.nodes import Node
 from ada.api.transforms import Placement
 from ada.config import Config
 from ada.core.curve_utils import (
+    area_and_centroid_of_segments,
     build_polycurve,
     calc_2darc_start_end_from_lines_radius,
     calc_arc_radius_center_from_3points,
@@ -19,7 +20,11 @@ from ada.core.curve_utils import (
     transform_2d_arc_segment_to_3d,
 )
 from ada.core.vector_transforms import global_2_local_nodes, local_2_global_points
-from ada.core.vector_utils import is_clockwise, poly_area_from_list
+from ada.core.vector_utils import (
+    is_clockwise,
+    poly2d_center_of_gravity,
+    poly_area_from_list,
+)
 from ada.geom.direction import Direction
 from ada.geom.points import Point
 from ada.geom.surfaces import ArbitraryProfileDef, ProfileType
@@ -266,11 +271,29 @@ class CurveOpen2d:
     def scale(self, scale_factor, tol):
         self.orientation.origin = np.array([x * scale_factor for x in self.orientation.origin])
         self._points2d = [Point(*[x * scale_factor for x in p]) for p in self._points2d]
+        self._radiis = {i: r * scale_factor for i, r in self._radiis.items()}
+        self._raw_points = self._corners_with_radii()
         self._points3d = [Point(*x) for x in self.orientation.transform_local_points_to_global(self._points2d)]
-        self._points_to_segments(self.points2d, tol=tol)
+        self._points_to_segments(self._raw_points, tol=tol)
+
+    def _corners_with_radii(self) -> list[tuple]:
+        """The corners as they are given to the constructor: ``(x, y)``, or ``(x, y, r)`` where one has a fillet."""
+        return [(*p, self._radiis[i]) if i in self._radiis else tuple(p) for i, p in enumerate(self._points2d)]
+
+    def _has_arcs(self) -> bool:
+        """Whether the outline has an arc: a fillet radius, or an arc segment of a curve made from segments."""
+        return bool(self._radiis) or any(isinstance(s, ArcSegment) for s in self._segments or ())
+
+    def area_and_centroid(self) -> tuple[float, tuple[float, float] | None]:
+        """The area the outline encloses and its centroid in the curve's plane, its arcs counted as arcs. The
+        centroid is None where there is no area."""
+        if self._has_arcs() and not any(isinstance(s, SplineSegment) for s in self.segments):
+            return area_and_centroid_of_segments(self.segments)
+        centroid = poly2d_center_of_gravity(np.asarray(self.points2d, dtype=float))
+        return poly_area_from_list(self.points2d), None if centroid is None else (centroid[0], centroid[1])
 
     def get_area(self) -> float:
-        return poly_area_from_list(self.points2d)
+        return self.area_and_centroid()[0] if self._has_arcs() else poly_area_from_list(self.points2d)
 
     @property
     def orientation(self) -> Placement:
@@ -280,8 +303,7 @@ class CurveOpen2d:
     def orientation(self, value: Placement):
         self._orientation = value
         self._points3d = [Point(*x) for x in value.transform_local_points_to_global(self._points2d)]
-        points = [(*p, self.radiis[i]) if i in self.radiis.keys() else tuple(p) for i, p in enumerate(self.points2d)]
-        self._points_to_segments(points, tol=self._tol)
+        self._points_to_segments(self._corners_with_radii(), tol=self._tol)
 
     @property
     def seg_global_points(self):
@@ -649,7 +671,7 @@ class CurvePoly2d(CurveOpen2d):
             origin = self.origin
 
         return CurvePoly2d(
-            [x for x in self.points2d], origin=origin, xdir=xdir, normal=n, tol=self._tol, parent=self._parent
+            self._corners_with_radii(), origin=origin, xdir=xdir, normal=n, tol=self._tol, parent=self._parent
         )
 
 

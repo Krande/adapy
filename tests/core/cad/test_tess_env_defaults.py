@@ -111,6 +111,7 @@ def test_opt_in_flags_default_off(monkeypatch, fn, key):
         assert fn() is True, f"{key}={v!r} must be on"
 
 
+@pytest.mark.source_check
 def test_no_call_site_reimplements_the_env_parse():
     """Source-level guard: only registry.py may parse an ADA_STREAM_TESS_* value.
 

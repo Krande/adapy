@@ -270,6 +270,7 @@ def test_reader_rejects_a_foreign_or_truncated_file(tmp_path):
         read_beam_solids_compact(truncated)
 
 
+@pytest.mark.source_check
 def test_committed_frontend_fixture_is_current():
     """The TypeScript expander is tested against a fixture this expander
     produced. Regenerate it (``python scripts/codegen/gen_beam_solids_compact_fixture.py``)

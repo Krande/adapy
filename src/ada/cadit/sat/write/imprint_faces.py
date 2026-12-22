@@ -10,7 +10,7 @@ face edge, and raises ``ACIS 21013 - attempt to relink other than vertex or
 wire``.
 
 This module pre-splits the faces the same way, for flat *and* curved plates, via
-OCC General Fuse (``BOPAlgo_Builder``). It fuses **one plate at a time** against
+the CAD backend's General Fuse (``BOPAlgo_Builder`` in both kernels). It fuses **one plate at a time** against
 only the beams whose bounding box meets it: the plate-to-plate sharing is
 recovered downstream by the weld (position + curve), so the fuse only has to cut
 each plate along its own beams. Per-plate keeps every fuse tiny and robust — a
@@ -57,13 +57,19 @@ def imprint_advanced_faces(
     sub-faces and the edges each beam became. ``None`` if no backend can imprint (caller keeps
     the un-imprinted behaviour).
 
-    The OCC General-Fuse implementation lives in ``ada.occ.imprint_faces_occ`` and is reached
-    through the CAD backend (``CadBackend.imprint_advanced_faces``) — this module imports no OCC.
-    The imprint is an OCC operation, so we try the active backend first and, if it can't imprint
-    (the adacpp backend has no native imprint binding yet), fall back to the OCC backend whenever
-    pythonocc is installed — preserving the curved-plate imprint regardless of the default backend.
+    Reached through the CAD backend (``CadBackend.imprint_advanced_faces``) — this module imports no
+    kernel.
+    The active backend is tried first; if it refuses (``NotImplementedError``: the adacpp backend on
+    an ada-cpp older than 0.62) the OCC backend is used whenever pythonocc is installed, preserving
+    the curved-plate imprint regardless of the default backend. Both share ``ada.cad.curved_imprint``.
+
+    A ``TypeError`` is not caught: it is what a binding raises for arguments of the wrong type,
+    which fails on every face of every model alike and is a bug here, not a face the kernel
+    could not cut. Other kernel errors leave the plates un-imprinted with a warning.
     """
     from ada.cad import active_backend, select_backend
+
+    refusals: list[str] = []
 
     def _try(be) -> "tuple[list, list] | None":
         fn = getattr(be, "imprint_advanced_faces", None)
@@ -71,9 +77,12 @@ def imprint_advanced_faces(
             return None
         try:
             return fn(advanced_faces, imprint_curves, tolerance)
-        except NotImplementedError:
+        except NotImplementedError as e:
+            refusals.append(f"{getattr(be, 'name', type(be).__name__)}: {e}")
             return None
-        except Exception as e:  # noqa: BLE001 - a backend imprint failure must not fail the export
+        except TypeError:
+            raise
+        except Exception as e:  # noqa: BLE001 - a kernel failure on a face must not fail the export
             logger.warning(f"imprint_advanced_faces: backend imprint raised ({e}); plates left un-imprinted")
             return None
 
@@ -88,7 +97,8 @@ def imprint_advanced_faces(
         if occ_be is not None:
             result = _try(occ_be)
     if result is None:
-        logger.warning("imprint_advanced_faces: no backend could imprint; plates left un-imprinted")
+        why = f" ({'; '.join(refusals)})" if refusals else ""
+        logger.warning(f"imprint_advanced_faces: no backend could imprint{why}; plates left un-imprinted")
         return None
     sub_faces, beam_edges = result
     return FaceImprint(sub_faces=sub_faces, beam_edges=beam_edges)
