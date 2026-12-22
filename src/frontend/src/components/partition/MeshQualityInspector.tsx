@@ -15,7 +15,7 @@ import { COLOUR_BINS, DEFAULT_THRESHOLD, METRIC_LABELS, parseMeshInterfaces, typ
 import { partitionIdMap } from "@/utils/partition/meshPane";
 import type { ElementRow, QualityQuery, QualitySummary } from "@/utils/partition/meshQualitySession";
 
-import { createMeshQualityBackend, policyBlocks, qualityView, runFile, type MeshQualityBackend } from "./meshQualityClient";
+import { createMeshQualityBackend, policyBlocks, qualityView, runFile, useMeshRunId, type MeshQualityBackend } from "./meshQualityClient";
 import { registerMeshQualityInspector, type MeshQualityInspectorProps } from "./qualitySeam";
 
 export const MESH_VOL_FILE = "mesh.vol.bin";
@@ -48,6 +48,7 @@ type State =
 export default function MeshQualityInspector({ owner, onPickCell }: MeshQualityInspectorProps) {
   const index = usePartitionStore((s) => s.index);
   const feed = usePartitionStore((s) => s.feed);
+  const runId = useMeshRunId();
   const [state, setState] = useState<State>({ kind: "idle", note: "" });
   const [metric, setMetric] = useState<Metric>("sj");
   const [threshold, setThreshold] = useState<number>(DEFAULT_THRESHOLD.sj);
@@ -61,8 +62,8 @@ export default function MeshQualityInspector({ owner, onPickCell }: MeshQualityI
 
   // Load the run's volume mesh (once per run and topology).
   useEffect(() => {
-    if (!feed) {
-      setState({ kind: "idle", note: "Mesh quality reads a run's volume mesh: open a run from the run feed." });
+    if (!runId) {
+      setState({ kind: "idle", note: "Mesh quality reads a run's volume mesh: open a selection with Open in FEA Studio and create its mesh." });
       return;
     }
     const blocked = policyBlocks();
@@ -75,7 +76,7 @@ export default function MeshQualityInspector({ owner, onPickCell }: MeshQualityI
     setPicked(null);
     void (async () => {
       try {
-        const bytes = await runFile(feed.runId, MESH_VOL_FILE);
+        const bytes = await runFile(runId, MESH_VOL_FILE);
         if (!live) return;
         if (!bytes) {
           setState({ kind: "idle", note: `No ${MESH_VOL_FILE} in this run: the volume mesh the quality check needs.` });
@@ -97,7 +98,7 @@ export default function MeshQualityInspector({ owner, onPickCell }: MeshQualityI
     return () => {
       live = false;
     };
-  }, [feed?.runId, index]);
+  }, [runId, index]);
 
   useEffect(
     () => () => {
