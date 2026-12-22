@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 4580a7dd18479886ee804b5ed891fd1f5c3a4729055e5b6e9b9a9d2f76a67a9b
-bundle-sha256 08bd121ce77e292cffad5145d49f0c0eb54f532a4edc1a5e07632e0d19015af5
+inputs-sha256 05287534ae66aa2ef0e7c1b6837d7c98e52713c967061d42721acc49e4ea23f9
+bundle-sha256 3623df21dceb5b62466bffd05c3d5f98bfa2fa848105801e2a56ffb183eac534
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.61.0
 pin:ADACPP_RENDER_REF 03138da43239c5176d8bfee4492d4f98dc3cc4ed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -532,7 +532,7 @@ src/frontend/src/components/viewer/BoxRequestSection.tsx 87546de217ac1ee2617a142
 src/frontend/src/components/viewer/CanvasWrapper.tsx fc18e56db11239300015404e59d4cb0add5f9964
 src/frontend/src/components/viewer/CellBuilderContextMenu.tsx 2f59b80586f073af59fdda8de563f1e25157f699
 src/frontend/src/components/viewer/CellBuilderController.tsx 5ae49c175812a442d5fdbd9880cd35fa47e24fb5
-src/frontend/src/components/viewer/CellBuilderGizmoHud.tsx 992af8e59f890edff95bca9ab0f9fccc08c5db8d
+src/frontend/src/components/viewer/CellBuilderGizmoHud.tsx 7adb101c2628c40cc0456be5ce573f5068bf1dd2
 src/frontend/src/components/viewer/CellBuilderInsertMenu.tsx d2f78d9f04ddfca872bdbfd1d5139301efa14e57
 src/frontend/src/components/viewer/CellBuilderMirrorPanel.tsx f59e5b4f3ed47f7fb1d45f2dbed509574da8fc5e
 src/frontend/src/components/viewer/CellBuilderPanel.tsx 1ce753f855b601dd7508042fca5cb8ce54d72a90
@@ -569,7 +569,7 @@ src/frontend/src/components/viewer/cellbuilder/keyboard.ts 7fc762fb2c044bb2f043e
 src/frontend/src/components/viewer/cellbuilder/meshRebuild.ts a74ea21a522b4a1b54a402232bc7b55a01f89972
 src/frontend/src/components/viewer/cellbuilder/mirrorPreview.ts 23159b74d20e1be1fc28bafac6419a438f49a7df
 src/frontend/src/components/viewer/cellbuilder/mirrorPreviewOverlay.ts 1753cd1c5e5c8febbfb7900b6fe7c5264140123f
-src/frontend/src/components/viewer/cellbuilder/multiMove.ts cfadbd8ed383151d257dc104a5a4ecfea39db380
+src/frontend/src/components/viewer/cellbuilder/multiMove.ts 015930d135058443b1ea7cbc0eec311dc96d8092
 src/frontend/src/components/viewer/cellbuilder/nativeViewHost.ts 9ff9d678574a47178ff2b92608f19367982e12bd
 src/frontend/src/components/viewer/cellbuilder/numericEntry.ts 225bedc707b920fa166d48422f42fe4c9cfd1ffd
 src/frontend/src/components/viewer/cellbuilder/overlays.ts db018165dce2d3d5e50f931ade92698c966cfcef
