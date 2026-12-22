@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import pathlib
 
+import pytest
+
 import ada.topology
 
 
+@pytest.mark.source_check
 def test_topology_source_has_no_direct_kernel_imports():
     pkg_dir = pathlib.Path(ada.topology.__file__).parent
     offenders = []

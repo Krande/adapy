@@ -18,6 +18,8 @@ export type Box6 = readonly [number, number, number, number, number, number];
 export interface ExtentsResult {
     /** The body's box with a margin; null when there is no object with a box. */
     box: Box6 | null;
+    /** The body's own box, without the margin. */
+    body: Box6 | null;
     /** Indices (into the objects given) of the objects that do not touch `box`. */
     stray: number[];
     /** Objects with a box: kept + stray. */
@@ -83,7 +85,7 @@ export function detectExtents(boxes: ArrayLike<number>): ExtentsResult {
     const objects: number[] = [];
     for (let i = 0; i < n; i++) if (usable(boxes, i * 6)) objects.push(i);
     const total = objects.length;
-    if (total === 0) return {box: null, stray: [], total: 0, kept: 0, strayCount: 0, cell: 0};
+    if (total === 0) return {box: null, body: null, stray: [], total: 0, kept: 0, strayCount: 0, cell: 0};
 
     // The whole extent and the spread of the centres, robust against a far cluster.
     const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
@@ -182,7 +184,8 @@ export function detectExtents(boxes: ArrayLike<number>): ExtentsResult {
 
     const stray: number[] = [];
     for (let k = 0; k < total; k++) if (!boxesTouch(boxes, objects[k] * 6, box, 0)) stray.push(objects[k]);
-    return {box, stray, total, kept: total - stray.length, strayCount: stray.length, cell};
+    const body6: Box6 = [min[0], min[1], min[2], max[0], max[1], max[2]];
+    return {box, body: body6, stray, total, kept: total - stray.length, strayCount: stray.length, cell};
 }
 
 /** What to hide and show so that the objects outside `extents` (null: none) are the ones this helper hid.

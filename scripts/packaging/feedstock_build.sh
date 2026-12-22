@@ -4,7 +4,7 @@
 # WHY THE SAME PATH AND NOT JUST THE SAME RECIPE. Running rattler-build on a bare runner with the
 # feedstock's recipe checks what is packaged, but not where the packaged tests run -- and that
 # difference hid a real failure. conda-forge builds inside quay.io/condaforge/linux-anvil-* with the
-# feedstock mounted at /home/conda/feedstock_root, so the packaged tests run INSIDE the feedstock's
+# feedstock mounted in the container, so the packaged tests run INSIDE the feedstock's
 # git checkout. The bare-runner job put them outside any repo, so two gates that shelled out to
 # `git grep` saw "not a git repository", skipped, and went green; on conda-forge the same `git grep`
 # searched the feedstock repo, found nothing, and failed (conda-forge/ada-py-feedstock#221). Only
@@ -14,6 +14,7 @@
 # Usage: scripts/packaging/feedstock_build.sh [WORKDIR]      (needs docker, git, rsync and python3 on the host)
 #   FEEDSTOCK_CONFIG   .ci_support variant to build (default: linux_64_)
 #   FEEDSTOCK_REF      feedstock branch, tag or commit to test against (default: main)
+#   FEEDSTOCK_TEST_WORKERS  packaged tests run at a time, without coverage (default: 4; 0 runs them as the recipe says)
 set -euo pipefail
 
 REPO="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
@@ -38,8 +39,17 @@ mkdir -p "$SRC"
 (cd "$REPO" && git ls-files -z --cached --others --exclude-standard |
     rsync -a --from0 --ignore-missing-args --files-from=- ./ "$SRC/")
 
+# Where the container sees the feedstock is the feedstock's own choice, and a re-render can move it, so
+# it is read from the script that mounts it.
+MOUNT="$(sed -nE 's/.*-v "\$\{?FEEDSTOCK_ROOT\}?":(\/[^:]+):.*/\1/p' "$FEEDSTOCK/.scripts/run_docker_build.sh" | head -n 1)"
+if [ -z "$MOUNT" ]; then
+    echo "No mount of FEEDSTOCK_ROOT found in the feedstock's .scripts/run_docker_build.sh" >&2
+    exit 1
+fi
+
 python3 "$REPO/scripts/packaging/localise_feedstock_recipe.py" "$FEEDSTOCK/recipe/recipe.yaml" \
-    --checkout /home/conda/feedstock_root/adapy-src --pyproject "$REPO/pyproject.toml"
+    --checkout "$MOUNT/adapy-src" --pyproject "$REPO/pyproject.toml" \
+    --test-workers "${FEEDSTOCK_TEST_WORKERS:-4}"
 sed -n '1,25p' "$FEEDSTOCK/recipe/recipe.yaml"
 
 cd "$FEEDSTOCK"

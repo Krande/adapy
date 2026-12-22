@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 from collections import defaultdict
 from typing import TYPE_CHECKING, Iterable
@@ -882,6 +883,50 @@ def calc_2darc_start_end_from_lines_radius(p1, p2, p3, radius, tol=1e-1) -> ArcS
     midp = linear_2dtransform_rotate(center, start, np.rad2deg(gamma))
 
     return ArcSegment(start, end, midp, radius, center, p2, v1, v2)
+
+
+def arc_circle(seg: ArcSegment) -> tuple[float, float, float, float] | None:
+    """``(x, y, r, sweep)`` of a 2D arc segment, from its two ends and midpoint: its circle, and the angle it
+    turns through, positive counter-clockwise. None for an arc whose three points are in line."""
+    (ax, ay), (mx, my), (bx, by) = ((float(p[0]), float(p[1])) for p in (seg.p1, seg.midpoint, seg.p2))
+    # relative to the first end, so an arc far from the origin keeps its digits
+    ux, uy, vx, vy = mx - ax, my - ay, bx - ax, by - ay
+    d = 2.0 * (ux * vy - uy * vx)
+    u2, v2 = ux * ux + uy * uy, vx * vx + vy * vy
+    if abs(d) <= 1e-14 * max(u2, v2):
+        return None
+    cx, cy = (vy * u2 - uy * v2) / d, (ux * v2 - vx * u2) / d
+    start, end = math.atan2(-cy, -cx), math.atan2(vy - cy, vx - cx)
+    way = 1.0 if d > 0 else -1.0
+    sweep = way * ((way * (end - start)) % (2 * math.pi))
+    return ax + cx, ay + cy, math.hypot(cx, cy), sweep
+
+
+def area_and_centroid_of_segments(segments) -> tuple[float, tuple[float, float] | None]:
+    """The area a closed loop of 2D line and arc segments encloses, and its centroid (None without an area)."""
+    x0, y0 = float(segments[0].p1[0]), float(segments[0].p1[1])
+    area = mx = my = 0.0
+    for seg in segments:
+        ax, ay, bx, by = (float(seg.p1[0]) - x0, float(seg.p1[1]) - y0, float(seg.p2[0]) - x0, float(seg.p2[1]) - y0)
+        part = 0.5 * (ax * by - bx * ay)  # the triangle the chord makes with the first point
+        area, mx, my = area + part, mx + part * (ax + bx) / 3, my + part * (ay + by) / 3
+        circle = arc_circle(seg) if getattr(seg, "midpoint", None) is not None else None
+        if circle is None:
+            continue
+        cx, cy, r, sweep = circle
+        half = 0.5 * abs(sweep)
+        between = 0.5 * r * r * (2 * half - math.sin(2 * half))  # what lies between the arc and its chord
+        if between <= 0.0:
+            continue
+        reach = (2.0 / 3.0) * r**3 * math.sin(half) ** 3 / between
+        mid = math.atan2(ay + y0 - cy, ax + x0 - cx) + 0.5 * sweep
+        part = math.copysign(between, sweep)
+        area += part
+        mx += part * (cx - x0 + reach * math.cos(mid))
+        my += part * (cy - y0 + reach * math.sin(mid))
+    if area == 0.0:
+        return 0.0, None
+    return abs(area), (x0 + mx / area, y0 + my / area)
 
 
 def build_polycurve(
