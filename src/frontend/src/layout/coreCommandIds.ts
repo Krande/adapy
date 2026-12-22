@@ -11,6 +11,10 @@ export const CORE_COMMAND_IDS = {
   uploadFile: "core:upload-file",
   /** Pick GLB / glTF files from disk and open them in the scene, no upload (other formats go through storage on a converting server). */
   openFile: "core:open-file",
+  /** The published models of the project (a Sources-tab collection) chosen in the Sources tab, from
+   *  the first of its providers (in the admin's order) with geometry in it (REST viewer;
+   *  `utils/scene/openProject`). */
+  openProject: "core:open-project",
   /** The export dialog on the selection (STEP / IFC, written by the server; REST viewer). */
   exportSelection: "core:export-selection",
   /** The export dialog on a whole loaded model. */
