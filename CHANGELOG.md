@@ -1,6 +1,35 @@
 # CHANGELOG
 
 
+## v0.214.0 (2026-12-22)
+
+### Bug Fixes
+
+- **fem**: Do not mesh the solid body of an equipment with a simplified representation
+  ([#719](https://github.com/Krande/adapy/pull/719),
+  [`2d69f00`](https://github.com/Krande/adapy/commit/2d69f00fa1ae7ce6889d756e68063baff69c619d))
+
+- **hexpipe**: Join the faces and edges booleans leave split, wherever the model lies
+  ([#727](https://github.com/Krande/adapy/pull/727),
+  [`7725305`](https://github.com/Krande/adapy/commit/7725305cb51b767dfd35e6c3dded97ee9252ba6c))
+
+- **sat**: Split curved plates along their beams with ada-cpp too
+  ([#728](https://github.com/Krande/adapy/pull/728),
+  [`2c17cbf`](https://github.com/Krande/adapy/commit/2c17cbf2379d9cbee3bdbeab830c8eaec2d47bfe))
+
+### Chores
+
+- **ci**: Faster pull request checks: conda package, installs, driver, docs image
+  ([#726](https://github.com/Krande/adapy/pull/726),
+  [`eaec98c`](https://github.com/Krande/adapy/commit/eaec98c94ca2b8b0773388f252a3a6cabd2e7486))
+
+### Features
+
+- **assets**: Load a collection's published models in one step, with a provider open order
+  ([#715](https://github.com/Krande/adapy/pull/715),
+  [`adbe43e`](https://github.com/Krande/adapy/commit/adbe43ed806053960b1adb5f0cd353fda493f2c2))
+
+
 ## v0.213.0 (2026-12-22)
 
 ### Features

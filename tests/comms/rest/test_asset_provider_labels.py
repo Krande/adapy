@@ -15,6 +15,7 @@ os.environ.setdefault("ADA_VIEWER_LOCAL_PATH", tempfile.mkdtemp(prefix="ada-test
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+from ada.assets.open_order import OPEN_ORDER_SETTING  # noqa: E402
 from ada.assets.provider_labels import PROVIDER_LABELS_SETTING  # noqa: E402
 from ada.assets.registry import (  # noqa: E402
     clear_asset_providers,
@@ -152,3 +153,18 @@ def test_other_settings_are_not_validated_as_labels(client, stored):
     r = client.post("/api/admin/settings/public.something.else", json={"value": "   "})
     assert r.status_code == 200, r.text
     assert stored["public.something.else"] == "   "
+
+
+def test_the_open_order_write_is_normalised(client, stored):
+    r = client.post(f"/api/admin/settings/{OPEN_ORDER_SETTING}", json={"value": '[" mesher ", "builder", "mesher"]'})
+    assert r.status_code == 200, r.text
+    assert json.loads(stored[OPEN_ORDER_SETTING]) == ["mesher", "builder"]
+    r = client.post(f"/api/admin/settings/{OPEN_ORDER_SETTING}", json={"value": "[]"})
+    assert r.status_code == 200, r.text
+    assert stored[OPEN_ORDER_SETTING] == ""
+
+
+def test_the_open_order_write_refuses_a_non_list(client, stored):
+    r = client.post(f"/api/admin/settings/{OPEN_ORDER_SETTING}", json={"value": '{"mesher": 1}'})
+    assert r.status_code == 400, r.text
+    assert OPEN_ORDER_SETTING not in stored

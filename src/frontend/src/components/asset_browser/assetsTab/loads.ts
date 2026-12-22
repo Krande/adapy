@@ -5,7 +5,17 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import type { AssetView } from "@/assets/assetView";
-import { assetSourceName, LoadCancelled, loadPrepared, NothingToDraw, parseDeliveryClaim, prepareNode, type PreparedNode } from "@/assets/delivery";
+import {
+    assetSourceName,
+    LoadCancelled,
+    loadPrepared,
+    NothingToDraw,
+    parseDeliveryClaim,
+    prepareNode,
+    type LoadedAsset,
+    type NodeRef,
+    type PreparedNode,
+} from "@/assets/delivery";
 import { rowFacts, type RowBadge } from "@/assets/rowFacts";
 import { beginBulkLoad, endBulkLoad } from "@/utils/scene/loadingView";
 import { dropPrefetchedModels, peekPrefetchedModel, prefetchModel } from "@/utils/scene/modelPrefetch";
@@ -18,7 +28,7 @@ import { makePluginContextStandalone } from "@/plugins";
 import { assetsApi } from "@/services/api/assets";
 import { beginOperation, type Operation } from "@/services/operationTracking";
 import { providerName } from "@/state/providerNamesStore";
-import { getSingletonViewerStores, useViewerStores } from "@/state/AdaViewerContext";
+import { getSingletonViewerStores, useViewerStores, type AdaViewerStores } from "@/state/AdaViewerContext";
 import { noteBulkLoadStep } from "@/state/bulkLoadStore";
 import { requestRender } from "@/state/perfStore";
 import {
@@ -105,87 +115,32 @@ export function useAssetLoads(view: AssetView, ids: readonly string[], scope: st
 
     const out: AssetLoadControl[] = [];
     const seen = new Set<string>();
+    const state: AssetLoadState = {
+        stores: { useAssetBrowserStore, useModelState },
+        loaded,
+        loadBusy,
+        loadErrors,
+        loadEmpty,
+        liveSourceNames,
+        treeData,
+    };
     for (const id of ids) for (const badge of rowFacts(view, id)?.claims ?? []) {
         if (badge.weight === "below") continue;
         const ref = refForBadge(view, id, badge);
         if (!ref) continue;
-        const key = loadKey(id, badge.provider);
         const sourceName = assetSourceName(ref);
         if (seen.has(sourceName)) continue;
         seen.add(sourceName);
-        const asset = loaded.find((a) => a.sourceName === sourceName);
-        const loadedHere = !!asset;
-        const root = loadedHere ? loadedTreeRoot(treeData, sourceName) : null;
-        const deps = (op?: Operation) =>
-            realDeliveryDeps((name) => useModelState.getState().loadedSourceNames.has(name), op?.trackJob, op?.signal);
-        const prepare = async (op?: Operation): Promise<PreparedNode> => {
-            // The claim's own provider in the path: the server then reads THAT provider's
-            // manifest for the subject, not whichever provider published it last.
-            const wireClaim = await assetsApi.getAssetDelivery(scope, ref.provider, ref.collection, ref.subject, {
-                revision: ref.revision,
-            });
-            return prepareNode(deps(op), scope, ref, parseDeliveryClaim(wireClaim));
-        };
-        out.push({
-            rowId: id,
-            badge,
-            provider: badge.provider,
-            loaded: loadedHere,
-            root,
-            busy: loadBusy.has(key),
-            error: loadErrors.get(key) ?? null,
-            empty: loadEmpty.get(key) ?? null,
-            notes: asset?.warnings ?? [],
-            // The work lives in the store, not in the caller: a context menu closes
-            // the moment its item is clicked, and the load must outlive it.
-            prepare,
-            load: (prepared, given) => {
-                useAssetBrowserStore.getState().beginLoad(key);
+        out.push(
+            assetLoadControl(scope, id, badge, ref, state, () => {
                 // The row's label names the model in the scene; with two providers' geometry for
                 // one node side by side, the provider tells the two rows apart.
                 const facts = rowFacts(view, id);
                 const label = facts?.node.label ?? id;
                 const several = (facts?.claims ?? []).filter((b) => b.weight !== "below").length > 1;
-                const name = several ? `${label} · ${providerName(badge.provider)}` : label;
-                // A load on its own is an operation of its own: its build and its download are two
-                // jobs, and the toast follows both as one.
-                const op = given ?? beginOperation(`Loading ${name}`);
-                const release = op.hold();
-                return (async () => {
-                    try {
-                        op?.stage(`loading ${name}`);
-                        const asset = await loadPrepared(deps(op), ref, prepared ?? prepare(op), name);
-                        useAssetBrowserStore.getState().endLoad(key, asset);
-                        requestRender();
-                    } catch (e) {
-                        if (e instanceof LoadCancelled) useAssetBrowserStore.getState().cancelLoad(key);
-                        else if (e instanceof NothingToDraw) useAssetBrowserStore.getState().emptyLoad(key, e.message);
-                        else {
-                            const message = e instanceof Error ? e.message : String(e);
-                            useAssetBrowserStore.getState().failLoad(key, message);
-                            op?.fail(`${name}: ${message}`);
-                        }
-                    } finally {
-                        op.stage(null);
-                        release();
-                    }
-                })();
-            },
-            unload: () => {
-                const scene = makePluginContextStandalone(OWNER).scene;
-                scene.unloadModel(sourceName);
-                // The build's override models were loaded with it and go with it.
-                const gone = new Set([sourceName, ...(asset?.overrides ?? [])]);
-                for (const name of gone) if (name !== sourceName) scene.unloadModel(name);
-                requestRender();
-                // Optimistic: the effect above will re-confirm against
-                // `loadedSourceNames` on the next render regardless.
-                useAssetBrowserStore.getState().reconcileLoaded(new Set([...liveSourceNames].filter((n) => !gone.has(n))));
-            },
-            reveal: () => {
-                if (root) void selectTreeNode(root);
-            },
-        });
+                return several ? `${label} · ${providerName(badge.provider)}` : label;
+            }),
+        );
     }
 
     // Start the loads an on-demand request was waiting for, once its publish has given the row a
@@ -229,6 +184,124 @@ export function useAssetLoads(view: AssetView, ids: readonly string[], scope: st
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [rowLoads, ids.join("|"), out.map((c) => loadKey(c.rowId, c.provider)).join("|")]);
     return out;
+}
+
+/** What a load control reads of the asset browser and the scene: the hook passes its subscribed
+ *  values, a caller outside React (`openCollectionModels`) a snapshot. */
+export interface AssetLoadState {
+    /** The viewer whose stores the load records in (the hook's own viewer; the singleton outside one). */
+    stores: Pick<AdaViewerStores, "useAssetBrowserStore" | "useModelState">;
+    loaded: readonly LoadedAsset[];
+    loadBusy: ReadonlySet<string>;
+    loadErrors: ReadonlyMap<string, string>;
+    loadEmpty: ReadonlyMap<string, string>;
+    liveSourceNames: ReadonlySet<string>;
+    treeData: TreeNodeData | null;
+}
+
+/** The asset browser's and the scene's state now, as `assetLoadState` reads it. */
+export function assetLoadStateNow(): AssetLoadState {
+    const stores = getSingletonViewerStores();
+    const { useAssetBrowserStore, useModelState, useTreeViewStore } = stores;
+    const b = useAssetBrowserStore.getState();
+    return {
+        stores,
+        loaded: b.loaded,
+        loadBusy: b.loadBusy,
+        loadErrors: b.loadErrors,
+        loadEmpty: b.loadEmpty,
+        liveSourceNames: useModelState.getState().loadedSourceNames,
+        treeData: useTreeViewStore.getState().treeData,
+    };
+}
+
+/** Load / reveal / unload for ONE row and one provider's claim on it (`ref`: what the claim
+ *  loads), apart from any view: `useAssetLoads` makes one per drawn row, and a caller with rows the
+ *  tree has not opened (a collection's topmost publishes, from its roll-up) makes them directly.
+ *  `name()` is the model's name in the scene, read when the load starts. `describeFailure` words a
+ *  failed load for the operation's error (default: the name and the error's message); the row
+ *  itself keeps the message either way. */
+export function assetLoadControl(
+    scope: string,
+    id: string,
+    badge: RowBadge,
+    ref: NodeRef,
+    state: AssetLoadState,
+    name: () => string,
+    describeFailure?: (label: string, error: unknown) => string,
+): AssetLoadControl {
+    const { loaded, loadBusy, loadErrors, loadEmpty, liveSourceNames, treeData } = state;
+    const { useAssetBrowserStore, useModelState } = state.stores;
+    const key = loadKey(id, badge.provider);
+    const sourceName = assetSourceName(ref);
+    const asset = loaded.find((a) => a.sourceName === sourceName);
+    const loadedHere = !!asset;
+    const root = loadedHere ? loadedTreeRoot(treeData, sourceName) : null;
+    const deps = (op?: Operation) =>
+        realDeliveryDeps((n) => useModelState.getState().loadedSourceNames.has(n), op?.trackJob, op?.signal);
+    const prepare = async (op?: Operation): Promise<PreparedNode> => {
+        // The claim's own provider in the path: the server then reads THAT provider's
+        // manifest for the subject, not whichever provider published it last.
+        const wireClaim = await assetsApi.getAssetDelivery(scope, ref.provider, ref.collection, ref.subject, {
+            revision: ref.revision,
+        });
+        return prepareNode(deps(op), scope, ref, parseDeliveryClaim(wireClaim));
+    };
+    return {
+        rowId: id,
+        badge,
+        provider: badge.provider,
+        loaded: loadedHere,
+        root,
+        busy: loadBusy.has(key),
+        error: loadErrors.get(key) ?? null,
+        empty: loadEmpty.get(key) ?? null,
+        notes: asset?.warnings ?? [],
+        // The work lives in the store, not in the caller: a context menu closes
+        // the moment its item is clicked, and the load must outlive it.
+        prepare,
+        load: (prepared, given) => {
+            useAssetBrowserStore.getState().beginLoad(key);
+            const label = name();
+            // A load on its own is an operation of its own: its build and its download are two
+            // jobs, and the toast follows both as one.
+            const op = given ?? beginOperation(`Loading ${label}`);
+            const release = op.hold();
+            return (async () => {
+                try {
+                    op?.stage(`loading ${label}`);
+                    const done = await loadPrepared(deps(op), ref, prepared ?? prepare(op), label);
+                    useAssetBrowserStore.getState().endLoad(key, done);
+                    requestRender();
+                } catch (e) {
+                    if (e instanceof LoadCancelled) useAssetBrowserStore.getState().cancelLoad(key);
+                    else if (e instanceof NothingToDraw) useAssetBrowserStore.getState().emptyLoad(key, e.message);
+                    else {
+                        const message = e instanceof Error ? e.message : String(e);
+                        useAssetBrowserStore.getState().failLoad(key, message);
+                        op?.fail(describeFailure ? describeFailure(label, e) : `${label}: ${message}`);
+                    }
+                } finally {
+                    op.stage(null);
+                    release();
+                }
+            })();
+        },
+        unload: () => {
+            const scene = makePluginContextStandalone(OWNER).scene;
+            scene.unloadModel(sourceName);
+            // The build's override models were loaded with it and go with it.
+            const gone = new Set([sourceName, ...(asset?.overrides ?? [])]);
+            for (const n of gone) if (n !== sourceName) scene.unloadModel(n);
+            requestRender();
+            // Optimistic: `useAssetLoads`' effect re-confirms against `loadedSourceNames` on the
+            // next render regardless.
+            useAssetBrowserStore.getState().reconcileLoaded(new Set([...liveSourceNames].filter((n) => !gone.has(n))));
+        },
+        reveal: () => {
+            if (root) void selectTreeNode(root);
+        },
+    };
 }
 
 /** Rows whose geometry was asked for from outside the tree, waiting for their load controls. */

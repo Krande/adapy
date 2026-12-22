@@ -35,7 +35,8 @@ from ada.fem.hexpipe.input import (
     reconstruct_input,
     reconstruct_specs,
 )
-from ada.fem.hexpipe.models import PlateSpec
+from ada.fem.hexpipe.models import PlateSpec, SolidSpec
+from ada.geom.booleans import BoolOpEnum
 
 X, Y, Z = (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
 NX, NY, NZ = (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, -1.0)
@@ -494,3 +495,31 @@ def test_reconstruct_input_on_synthetic_gate_cases(kernel, case):
     assert res.checks.get("contacts_lost", []) == []
     assert abs(res.checks["volume_error"]) < 1e-6
     assert res.checks["compound_valid"] is True
+
+
+@pytest.mark.parametrize("at", [(0.0, 0.0, 0.0), (270.0, 90.0, 520.0)])
+def test_reconstruct_joins_the_seams_booleans_left_wherever_the_model_lies(kernel, at):
+    """A body that came as the union of two flush blocks partitions as one block: its seam would put a
+    ring of nodes on it that its neighbours know nothing of. The kernel's own unify loses such seams
+    only near the origin."""
+    bk = kernel.backend
+    if not callable(getattr(bk, "unify_same_domain", None)):
+        pytest.skip("no unify_same_domain in this backend")
+    c, s = math.cos(0.7), math.sin(0.7)
+    turn = np.array([[c, 0.0, -s, at[0]], [0.0, 1.0, 0.0, at[1]], [s, 0.0, c, at[2]], [0.0, 0.0, 0.0, 1.0]])
+
+    def block(x0, x1):
+        m = np.eye(4)
+        m[0, 3] = 0.5 * (x0 + x1)
+        return bk.transform(bk.make_box(x1 - x0, 0.3, 0.04), turn @ m)
+
+    union = bk.solids(bk.boolean(BoolOpEnum.UNION, block(0.0, 0.4), block(0.4, 0.45)))[0]
+    assert len(bk.faces(union)) > 6
+    try:
+        bk.unify_same_domain(union)
+    except NotImplementedError as exc:
+        pytest.skip(str(exc)[:80])
+    res = reconstruct_input([], [SolidSpec(name="BLOCK", brep=bk.serialize(union))], kernel, HexPipeConfig())
+    cells = bk.solids(bk.deserialize_brep(res.cell_breps["BLOCK"]))
+    assert [(len(bk.faces(x)), len(bk.edges(x))) for x in cells] == [(6, 12)]
+    assert bk.volume(cells[0]) == pytest.approx(0.45 * 0.3 * 0.04, rel=1e-6)

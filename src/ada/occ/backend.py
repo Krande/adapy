@@ -1751,6 +1751,20 @@ class OccBackend:
         sol = self.solids(unify.Shape())
         return sol[0] if len(sol) == 1 else None
 
+    def unify_same_domain(self, solid: ShapeHandle, tolerance: float = 1e-7) -> ShapeHandle:
+        # The default angular tolerance (1e-12 rad) is below the rounding of coordinates of
+        # some hundred metres; the linear one decides how far the pieces may lie apart.
+        from OCC.Core.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
+
+        unify = ShapeUpgrade_UnifySameDomain(solid, True, True, False)
+        unify.SetLinearTolerance(float(tolerance))
+        unify.SetAngularTolerance(1e-5)
+        unify.Build()
+        out = self.solids(unify.Shape())
+        if len(out) != 1 or not self.is_valid(out[0]):
+            raise ValueError("unify_same_domain: the solid did not come back as one valid solid")
+        return out[0] if len(self.edges(out[0])) < len(self.edges(solid)) else solid
+
     def serialize_cells(self, shapes: list) -> str:
         from OCC.Core.BRep import BRep_Builder
         from OCC.Core.TopoDS import TopoDS_Compound

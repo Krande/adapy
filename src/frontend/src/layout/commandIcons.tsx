@@ -39,6 +39,10 @@ const cube = (
 );
 
 export const OpenIcon = glyph(<path d="M3 7.5V18a1.5 1.5 0 0 0 1.5 1.5h15A1.5 1.5 0 0 0 21 18v-8a1.5 1.5 0 0 0-1.5-1.5H12L10 6H4.5A1.5 1.5 0 0 0 3 7.5Z" />, "Open");
+export const LoadProjectIcon = glyph(
+  <path d="M3 7.5V18a1.5 1.5 0 0 0 1.5 1.5h15A1.5 1.5 0 0 0 21 18v-8a1.5 1.5 0 0 0-1.5-1.5H12L10 6H4.5A1.5 1.5 0 0 0 3 7.5ZM12 11v6m-2.5-2.5L12 17l2.5-2.5" />,
+  "LoadProject",
+);
 export const UploadIcon = glyph(<path d="M12 16V4m-4.5 4.5L12 4l4.5 4.5M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15" />, "Upload");
 export const ExportIcon = glyph(<path d="M12 4v12m-4.5-4.5L12 16l4.5-4.5M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15" />, "Export");
 export const UndoIcon = glyph(<path d="M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />, "Undo");
@@ -417,6 +421,7 @@ export const SideBySideIcon = glyph(
 /** Core's commands' icons, by command id. */
 export const CORE_COMMAND_ICONS: Readonly<Record<string, React.FC>> = {
   [C.openFile]: OpenIcon,
+  [C.openProject]: LoadProjectIcon,
   [C.uploadFile]: UploadIcon,
   [C.exportSelection]: ExportIcon,
   [C.exportModel]: ExportIcon,

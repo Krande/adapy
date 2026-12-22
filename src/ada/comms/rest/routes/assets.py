@@ -337,7 +337,8 @@ async def api_asset_geometry(
 ) -> Response:
     """The collection's GEOMETRY ROLL-UP: per provider (and for ``any``), the subjects whose latest
     content carries loadable geometry (``here``), every row with such a subject somewhere below it
-    in the merged collection tree (``below``), and the ones no tree places (``unplaced``).
+    in the merged collection tree (``below``), the ones no tree places (``unplaced``), and the placed
+    ones with no such subject above them (``top``).
 
     What lets the browser mark a row it has never expanded: the tree arrives a level at a time, so
     without this every unopened branch reads "unknown" (see ``ada.assets.rollup`` for the rules).
@@ -386,7 +387,8 @@ async def api_asset_geometry(
 _ROLLUP_PREFIX = f"{DERIVED_ASSET_PREFIX}/_geometry"
 #: Bumped when the roll-up's RULES change, so an answer cached under the old ones is not served.
 #: 2: hierarchy patches overlay the tree (their keys are in the listing, so they move the token).
-_ROLLUP_VERSION = "2"
+#: 3: each section lists its topmost subjects (``top``).
+_ROLLUP_VERSION = "3"
 #: Hierarchy documents read at once. Low on purpose: a site spine can be tens of MB parsed.
 _ROLLUP_SPINE_CONCURRENCY = 4
 _ROLLUP_INFLIGHT: "dict[tuple[str, str], asyncio.Future]" = {}

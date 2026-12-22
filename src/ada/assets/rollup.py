@@ -322,7 +322,11 @@ class TreePlacement:
 
 
 def rollup_body(plan: RollupPlan, placement: TreePlacement, *, index_token: str) -> dict:
-    """The route's answer: per provider and for ``any``, ``here`` / ``below`` / ``unplaced``."""
+    """The route's answer: per provider and for ``any``, ``here`` / ``below`` / ``unplaced`` / ``top``.
+
+    ``top`` is the placed subjects of ``here`` with no ancestor in ``here``: the highest rows whose
+    geometry, loaded together, covers the section's whole placed geometry once (what opening a
+    collection's models in one step loads)."""
     cache: dict[str, list[str] | None] = {}
 
     def ancestors(node: str) -> list[str] | None:
@@ -333,9 +337,11 @@ def rollup_body(plan: RollupPlan, placement: TreePlacement, *, index_token: str)
     def section(subjects: Sequence[str] | frozenset[str]) -> dict:
         below: set[str] = set()
         unplaced: list[str] = []
+        top: list[str] = []
         # A subject a hierarchy patch deleted (or that hangs under one) is not in the tree: its
         # geometry counts nowhere, not even as unplaced.
         subjects = sorted(s for s in subjects if not placement.removed(s))
+        held = set(subjects)
         for s in subjects:
             if s == plan.collection:
                 continue  # the collection itself is above every row, not a row
@@ -344,7 +350,11 @@ def rollup_body(plan: RollupPlan, placement: TreePlacement, *, index_token: str)
                 unplaced.append(s)
             else:
                 below.update(chain)
-        return {"here": sorted(subjects), "below": sorted(below), "unplaced": sorted(unplaced)}
+                # Topmost: no row above it carries this section's geometry. Loading every topmost
+                # subject draws all of it, and nothing twice.
+                if not any(a in held for a in chain):
+                    top.append(s)
+        return {"here": sorted(subjects), "below": sorted(below), "unplaced": sorted(unplaced), "top": top}
 
     return {
         "schema": ROLLUP_SCHEMA,

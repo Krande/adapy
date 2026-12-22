@@ -424,6 +424,12 @@ class CadBackend(Protocol):
     def replace_face_planes(
         self, shape: ShapeHandle, planes: "list[tuple]", tolerance: float = 1e-7
     ) -> ShapeHandle: ...
+
+    # the solid with two faces on one plane, and two edges on one line or circle, joined where nothing
+    # else meets them (off by at most ``tolerance``, a distance: it does not depend on how far from the
+    # origin the solid lies); the solid itself when it has none. ValueError where the kernel cannot.
+    def unify_same_domain(self, solid: ShapeHandle, tolerance: float = 1e-7) -> ShapeHandle: ...
+
     def partition_state(
         self, cells: list[ShapeHandle], tolerance: float = 0.0, rtol: float = 5e-5
     ) -> "PartitionState": ...
