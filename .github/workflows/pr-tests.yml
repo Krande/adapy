@@ -219,8 +219,13 @@ jobs:
         - name: Solver versions
           run: pixi list -e fem | grep -iE "^(code-aster|calculix|libmed|hdf5|python) "
 
+        # `-n 4`: the runner's four processors (`auto` counts its two cores), one test to each. The
+        # solvers must not start threads of their own on top of that.
         - name: Run FEM tests
-          run: pixi run -e fem test-fem
+          env:
+            OMP_NUM_THREADS: 1
+            OPENBLAS_NUM_THREADS: 1
+          run: pixi run -e fem test-fem -n 4 --dist worksteal
 
     # Every other env carries one CAD kernel, so the parity suites' `both_backends` cases skip
     # everywhere else and a divergence between ada-cpp and pythonocc can land unseen. This env
@@ -305,7 +310,8 @@ jobs:
         - name: Run Tests
           env:
             ADA_TEST_POSTGRES_URL: postgresql://postgres:test@localhost:5432/adapytest
-          run: pixi run -e viewer-api-tests test-rest
+          # Each worker makes a database of its own (tests/comms/rest/conftest.py).
+          run: pixi run -e viewer-api-tests test-rest -n 4
 
         # Streaming-path coverage against the native ada-cpp backend (tessellate_stream / NGEOM
         # libtess2), which the adacpp-less leg above can only reach via the OCC object-path
@@ -670,13 +676,9 @@ jobs:
             tags: adapy-viewer:pr
             build-args: |
               IMAGE_TAG=pr-${{ github.event.pull_request.number }}
-            # Read the release cache when it's reachable, but write a PR-scoped one: a PR can only
-            # restore caches from its base branch or its own, so tag-built layers usually aren't
-            # visible here. First run on a PR is cold; later pushes to it hit this.
-            cache-from: |
-              type=gha,scope=viewer-pr
-              type=gha,scope=viewer
-            cache-to: type=gha,mode=max,scope=viewer-pr
+            # No layer cache: a PR can't restore the tag builds' layers, and writing its own took longer
+            # than the build (4 of 6 minutes), while the repository's caches together are over GitHub's
+            # 10 GB, so they push each other out, pixi's environments included.
 
         - name: Smoke-test the viewer image
           if: steps.scope.outputs.build == 'true'
@@ -718,6 +720,7 @@ jobs:
           if: steps.scope.outputs.build == 'true'
 
         # Never pushed: a build that completes is the check (the builder stage runs `pixi run docs`).
+        # It is the PR's only docs build: ci-pages.yml publishes, after the merge.
         - name: Build docs image
           if: steps.scope.outputs.build == 'true'
           uses: docker/build-push-action@v7
@@ -728,7 +731,4 @@ jobs:
             tags: adapy-docs:pr
             build-args: |
               IMAGE_TAG=pr-${{ github.event.pull_request.number }}
-            cache-from: |
-              type=gha,scope=docs-pr
-              type=gha,scope=docs
-            cache-to: type=gha,mode=max,scope=docs-pr
+            # No layer cache, as for the viewer image: writing it took 11 of 18 minutes.
