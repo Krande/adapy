@@ -20,7 +20,7 @@ import type {CellBuilderScene} from "./sceneContext";
 import {endModalMove} from "./cellGizmo";
 import {resizable} from "./resizeHandles";
 import {pickedStructure} from "./structureFrames";
-import {multiMoveActive} from "./multiMove";
+import {isNotMovedHint, multiMoveActive} from "./multiMove";
 import {GIZMO_DELTA_FIELD_ATTR} from "./sceneConstants";
 import {commitNumEntry, commitPlaceEntry, endNumEntry, endPlaceEntry, loftMemberByName, parseTyped, refreshNumEntry, refreshPlaceEntry} from "./numericEntry";
 import {commitOpenEntry, cycleEquipHost, endEquipEntry, endOpenEntry, refreshEquipEntry, refreshOpenEntry, setLoftActive, startCellExtrude, startEquipInsert, startLoftExtend, startLoftResize, startOpeningOnFace} from "./insertTools";
@@ -31,10 +31,11 @@ import {commitOpenEntry, cycleEquipHost, endEquipEntry, endOpenEntry, refreshEqu
 export const ROTATE_SCALE_HINT = "Rotate/scale one item at a time";
 
 /** N-A6: whether a selection or gizmo-mode change should drop `toolHint` -- only when it is still
- *  showing exactly the rotate/scale hint, so an unrelated one (an extrude/loft numeric entry, "N
- *  items not moved") is left alone; those already clear themselves at the end of their own flow. */
-export function clearsRotateScaleHint(toolHint: string | null, selectionChanged: boolean, gizmoModeChanged: boolean): boolean {
-    return (selectionChanged || gizmoModeChanged) && toolHint === ROTATE_SCALE_HINT;
+ *  showing a hint that nothing else clears at that point (rotate/scale, or a typed move's "N items
+ *  not moved"), so an unrelated one (an extrude/loft numeric entry) is left alone; those clear
+ *  themselves at the end of their own flow. */
+export function clearsStaleToolHint(toolHint: string | null, selectionChanged: boolean, gizmoModeChanged: boolean): boolean {
+    return (selectionChanged || gizmoModeChanged) && (toolHint === ROTATE_SCALE_HINT || isNotMovedHint(toolHint));
 }
 
 export const onKeyDown = (ctx: CellBuilderScene, ev: KeyboardEvent) => {

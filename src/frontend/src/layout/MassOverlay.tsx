@@ -6,11 +6,11 @@
 // all change what `massTakeoffNow()` returns. Re-render is driven by subscribing to the stores that
 // change (their own selectors below), not by this component doing any of the maths itself.
 
-import React from "react";
+import React, {useMemo} from "react";
 
 import {useFemConceptsStore} from "@/state/femConceptsStore";
 import {useLineageStore} from "@/state/lineageStore";
-import {massIncluded, useMassOverlayStore, massTakeoffNow} from "@/state/massStore";
+import {massIncluded, needsMassRecompile, useMassOverlayStore, massTakeoffNow} from "@/state/massStore";
 import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
 import {MASS_CATEGORY_DEFS, type MassCategoryKey, type Vec3} from "@/utils/scene/massTakeoff";
 
@@ -37,6 +37,10 @@ export function MassOverlay() {
     const enabled = useMassOverlayStore((s) => s.enabled);
     const setIncluded = useMassOverlayStore((s) => s.setIncluded);
     useMassOverlayVersion();
+    // Why beam/plate mass is missing when it is: the GLB was compiled without it. Scans every
+    // object's metadata, so only when the loaded models change.
+    const entries = useLineageStore((s) => s.entries);
+    const hasCadWithoutMass = useMemo(() => enabled && needsMassRecompile(entries), [enabled, entries]);
     // Unconditionally registered (like ColorByLegend): draws nothing while the toolbar toggle and
     // every "Centre of gravity..." menu item are off, exactly as ColorByLegend does for an inactive
     // colour source.
@@ -57,7 +61,11 @@ export function MassOverlay() {
                 <span>{fmtTonne(takeoff.totalMass)} t</span>
             </div>
             {emptySelection ? (
-                <p className="italic opacity-70">Selection has no mass data.</p>
+                <p className="italic opacity-70">
+                    {hasCadWithoutMass
+                        ? "Selection has no mass data — recompile the model to populate beam/plate mass metadata."
+                        : "Selection has no mass data."}
+                </p>
             ) : (
                 <>
                     <div className="mb-2 grid grid-cols-3 gap-1 text-[10px] opacity-80">
@@ -98,6 +106,11 @@ export function MassOverlay() {
                             })}
                         </tbody>
                     </table>
+                    {hasCadWithoutMass && (
+                        <p className="mt-1.5 text-[10px] italic opacity-70">
+                            Model GLB has no beam/plate mass metadata — recompile to update.
+                        </p>
+                    )}
                 </>
             )}
         </div>

@@ -144,6 +144,10 @@ sequenceDiagram
 `embed_concept_points=False` skips the embedding: a mass then gets a node of its own unless a
 mesh vertex is already at its position.
 
+Below an equipment whose `eq_repr` is not `AS_IS`, the solid shapes without a mass are not
+meshed, and each such equipment is reported as omitted. Its beams, plates and point masses are
+meshed. Meshing the equipment itself meshes its solid shapes too.
+
 ## The array-backed mesh store (`ada.api.mesh`)
 
 With `Config().meshing_array_backed` on (the default; opt out with

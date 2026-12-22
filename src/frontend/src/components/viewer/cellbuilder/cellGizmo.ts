@@ -24,7 +24,7 @@ import {structureOrigin} from "@/utils/cellbuilder/groups";
 import {builderCamera} from "./viewHost";
 import {boxFrameMatrix} from "@/utils/cellbuilder/cellResize";
 import {syncMoveMeasure} from "./cellDimensions";
-import {movableSet, movableWorldCentre, multiMoveActive} from "./multiMove";
+import {movableSet, movableWorldCentre, multiMoveActive, writeOrderRank} from "./multiMove";
 
 // --- Move measure ----------------------------------------------------------
 // While a cell (or a plugin's ref) is moved (a gizmo drag or the axis-locked modal
@@ -310,18 +310,9 @@ export function installCellGizmo(ctx: CellBuilderScene): void {
             // multiMove.ts for why.
             if (multiSet && multiMoveActive(st)) {
                 const p = ctx.gizmoProxy.position;
-                // Write spaces first, then equipment, then openings, then refs -- never
-                // plain selection order. A global opening re-homes against its space on every
-                // `updateCell` (cellsSlice.ts); writing the space AFTER its opening in the same
-                // tick would re-home the opening against the space's PREVIOUS-tick position.
-                const openingKindRank = (item: {kind: "cell" | "ref"; id: string}): number => {
-                    if (item.kind === "ref") return 3;
-                    const k = st.cells[item.id]?.kind;
-                    return k === "cell" ? 0 : k === "opening" ? 2 : 1; // equipment (or anything else): 1
-                };
                 const entries: {kind: "cell" | "ref"; id: string; start: Vec3}[] = [];
                 for (const item of [...multiSet.entries, ...multiSet.riderIds.map((id) => ({kind: "cell" as const, id}))].sort(
-                    (a, b) => openingKindRank(a) - openingKindRank(b),
+                    (a, b) => writeOrderRank(st, a) - writeOrderRank(st, b),
                 )) {
                     const start = item.kind === "cell" ? st.cells[item.id]?.origin : st.refs[item.id]?.origin;
                     if (start) entries.push({kind: item.kind, id: item.id, start: [...start] as Vec3});

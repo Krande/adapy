@@ -57,7 +57,7 @@ const refIncludeStates = (s: BuilderState): string =>
         .join("\n");
 import {endPlaceEntry} from "./numericEntry";
 import {endEquipEntry, endOpenEntry} from "./insertTools";
-import {clearsRotateScaleHint, onKeyDown} from "./keyboard";
+import {clearsStaleToolHint, onKeyDown} from "./keyboard";
 import {openedModelFramer} from "./frameOpened";
 import {shownInScene} from "./cellBoxSelect";
 import {setBuilderVisibilityHost} from "@/state/cellbuilder/builderVisibility";
@@ -304,10 +304,11 @@ export function initCellBuilderScene(host: BuilderViewHost): () => void {
             syncPortGizmo(ctx);
         }
         if (s.active !== prev.active || s.gridStep !== prev.gridStep) syncBuilderGrid(ctx);
-        // N-A6: the "Rotate/scale one item at a time" hint (keyboard.ts) is a plain set-and-forget
-        // -- nothing else ever clears it. Drop it on the next selection or gizmo-mode change, so it
-        // does not linger once the user has moved on (e.g. deselected, or re-armed the gizmo).
-        if (clearsRotateScaleHint(s.toolHint, s.selection !== prev.selection, s.gizmoMode !== prev.gizmoMode)) {
+        // N-A6: the "Rotate/scale one item at a time" hint (keyboard.ts) and a typed move's "N items
+        // not moved" (multiMove.ts) are set with no end of their own. Drop either on the next
+        // selection or gizmo-mode change, so it does not linger once the user has moved on (e.g.
+        // deselected, or re-armed the gizmo).
+        if (clearsStaleToolHint(s.toolHint, s.selection !== prev.selection, s.gizmoMode !== prev.gizmoMode)) {
             useCellBuilderStore.getState().setToolHint(null);
         }
         // The info label follows the pick, its edits and moves (its structure's too), and goes with

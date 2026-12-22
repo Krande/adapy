@@ -927,7 +927,11 @@
 //          `applyTopologyTransparentView`, `reapplyTopologyTransparentView(forceInScope?)`,
 //          `useTopologyViewStore` and `TopologyViewMode` -- per-mode Default/Transparent defaults
 //          and picks; a directly loaded model now also gets the current view.
-export const VIEWER_CORE_API_VERSION = "1.50.0";
+//   1.51.0 No new exports. On `@/viewer-core/scene`, the default of
+//          `SceneAnnotationLine.labelPixelHeight` is now 20 px, was 12: a plugin that does not set
+//          it has its labels drawn larger. A plugin that sets it sees no change; set 12 to keep
+//          the old size.
+export const VIEWER_CORE_API_VERSION = "1.51.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —
