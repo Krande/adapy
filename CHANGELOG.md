@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.213.0 (2026-12-22)
+
+### Features
+
+- **partition**: A selection's plates partition as plates with their true arcs; plate areas count
+  fillets ([#725](https://github.com/Krande/adapy/pull/725),
+  [`6abee1b`](https://github.com/Krande/adapy/commit/6abee1bccefd1ba33c6355989e534c86e0bee6c0))
+
+
 ## v0.212.2 (2026-12-22)
 
 ### Bug Fixes
