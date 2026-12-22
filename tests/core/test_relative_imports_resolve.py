@@ -14,6 +14,8 @@ from __future__ import annotations
 import ast
 import pathlib
 
+import pytest
+
 import ada
 
 ADA_ROOT = pathlib.Path(ada.__file__).parent
@@ -91,6 +93,7 @@ def _resolves(package: list[str], node: ast.ImportFrom) -> bool:
     return bool(names) and all(_module_exists(target + [n]) for n in names)
 
 
+@pytest.mark.source_check
 def test_every_relative_import_resolves():
     unresolved: list[str] = []
     for path in sorted(ADA_ROOT.rglob("*.py")):

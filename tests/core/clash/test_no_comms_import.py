@@ -37,6 +37,7 @@ def _imports(tree: ast.AST) -> list[tuple[int, str]]:
     return out
 
 
+@pytest.mark.source_check
 @pytest.mark.parametrize(
     "path",
     [*sorted((SRC / "clash").rglob("*.py")), *SHARED, LOADER],
@@ -48,6 +49,7 @@ def test_no_import_of_ada_comms(path):
     assert not offenders, f"{path.relative_to(SRC)} imports ada.comms:\n" + "\n".join(offenders)
 
 
+@pytest.mark.source_check
 @pytest.mark.parametrize("path", SHARED, ids=lambda p: p.name)
 def test_shared_modules_are_stdlib_only_at_module_level(path):
     tree = ast.parse(path.read_text(encoding="utf-8"))
