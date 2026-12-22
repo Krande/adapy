@@ -22,6 +22,7 @@ from ada.cad import (
     available_backends,
     select_backend,
 )
+from ada.geom.booleans import BoolOpEnum
 
 #: Verbs each backend has no implementation for, with the reason.
 STATIC_GAPS: dict[str, dict[str, str]] = {
@@ -56,6 +57,7 @@ USES: dict[str, tuple[str, ...]] = {
     "state_conform": ("partition_state", "fragment"),
     "rebuild_planar": ("rebuild_planar_solid", "check_shape", "face_infos"),
     "replace_face_plane": ("replace_face_plane", "replace_face_planes", "check_shape", "face_infos"),
+    "unify_same_domain": ("unify_same_domain", "face_from_loops", "extrude", "check_shape"),
 }
 
 
@@ -536,3 +538,65 @@ def test_replace_face_plane_tilts_offsets_and_keeps_a_hole(bk):
 def test_backend_names_cover_the_gap_table():
     known = {"occ", "adacpp", "solidcore"}
     assert {b.value for b in CadBackendName} <= known
+
+
+def _turned_block(bk, x0, x1, at, z=0.0, arc=False):
+    """A 0.3 x 0.04 block from x0 to x1 along a direction 0.7 rad off the x axis, moved by ``at``;
+    ``arc``: bulging out over its whole length by a half circle."""
+    c, s = math.cos(0.7), math.sin(0.7)
+
+    def pt(x, y):
+        return (at[0] + c * x - s * z, at[1] + y, at[2] + s * x + c * z)
+
+    p = [pt(x0, 0), pt(x1, 0), pt(x1, 0.3), pt(x0, 0.3)]
+    outline = [(p[0], p[1]), (p[1], p[2]), (p[2], p[3]), (p[3], p[0])]
+    if arc:
+        half = 0.5 * (x1 - x0)
+        outline[2] = (p[2], pt(x0 + half, 0.3 + half), p[3])
+    return bk.solids(bk.extrude(bk.face_from_loops([outline]), (-0.04 * s, 0.0, 0.04 * c)))[0]
+
+
+@pytest.mark.parametrize("at", [(0.0, 0.0, 0.0), (270.0, 90.0, 520.0), (5000.0, 5000.0, 100.0)])
+def test_unify_same_domain_joins_faces_and_edges_at_any_distance_from_the_origin(bk, at):
+    def _go():
+        # flush blocks: the union has a seam on four faces, and with it a vertex on four edges
+        a, b = _turned_block(bk, 0.0, 0.4, at), _turned_block(bk, 0.4, 0.401, at)
+        seamed = bk.solids(bk.boolean(BoolOpEnum.UNION, a, b))[0]
+        out = bk.unify_same_domain(seamed)
+        chk = bk.check_shape(out)
+        assert chk.ok and chk.closed and chk.faces == 6 and len(bk.edges(out)) == 12
+        assert chk.max_tolerance <= 1e-6
+        assert bk.volume(out) == pytest.approx(bk.volume(seamed), rel=1e-6)
+        assert bk.unify_same_domain(out) is out  # nothing to join: the solid itself
+
+    run(bk, "unify_same_domain", _go)
+
+
+def test_unify_same_domain_joins_an_arc_beside_a_cylinder(bk):
+    def _go():
+        # a half round end over a block that touches it in the middle only, taken off again: the arc and
+        # the straight edges of the end keep the vertices where the block was
+        at = (270.0, 90.0, 520.0)
+        end = _turned_block(bk, 0.0, 0.4, at, arc=True)
+        n_faces, n_edges = len(bk.faces(end)), len(bk.edges(end))
+        tool = _turned_block(bk, 0.1, 0.2, at, z=0.04)
+        seamed = bk.fragment([end, tool]).images(0)
+        joined = bk.unify_same_domain(bk.solids(bk.copy_shapes(seamed)[0])[0])
+        chk = bk.check_shape(joined)
+        assert chk.ok and chk.closed and chk.faces == n_faces and len(bk.edges(joined)) == n_edges
+        assert bk.volume(joined) == pytest.approx(bk.volume(end), rel=1e-7)
+
+    run(bk, "unify_same_domain", _go)
+
+
+def test_unify_same_domain_keeps_what_is_not_one_plane(bk):
+    def _go():
+        # the second block is 5 um proud: a real step, small as it is
+        a, b = _turned_block(bk, 0.0, 0.4, (0, 0, 0)), _turned_block(bk, 0.4, 0.8, (0, 0, 0), z=5e-6)
+        stepped = bk.solids(bk.boolean(BoolOpEnum.UNION, a, b))[0]
+        out = bk.unify_same_domain(stepped)
+        # the two sides are joined; the top and bottom keep their halves and the 5 um between them
+        assert len(bk.faces(out)) == 10
+        assert bk.volume(out) == pytest.approx(bk.volume(stepped), rel=1e-9)
+
+    run(bk, "unify_same_domain", _go)

@@ -2189,6 +2189,7 @@ class AdacppBackend:
         "deserialize_cells": ("shapes_from_brep",),
         "replace_face_plane": ("replace_face_planes",),
         "replace_face_planes": ("replace_face_planes",),
+        "unify_same_domain": ("decompose_face", "sew_solid"),
     }
     #: Partition verbs adacpp has no kernel binding for yet.
     PARTITION_UNSUPPORTED: dict[str, str] = {
@@ -2434,6 +2435,13 @@ class AdacppBackend:
         except RuntimeError as exc:
             raise ValueError(f"replace_face_planes: {exc}") from exc
         return solid
+
+    def unify_same_domain(self, solid: ShapeHandle, tolerance: float = 1e-7) -> ShapeHandle:
+        from ada.cad.unify import unify_same_domain
+
+        for feature in self.PARTITION_NATIVE["unify_same_domain"]:
+            self._native("unify_same_domain", feature)
+        return unify_same_domain(self._cad, solid, float(tolerance))
 
     def deserialize_cells(self, text: str) -> list[ShapeHandle]:
         return list(self._native("deserialize_cells", "shapes_from_brep")(text))
