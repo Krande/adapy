@@ -808,7 +808,11 @@ def snap_coplanar(
     cache: dict[tuple, dict] = {}
     d0: dict[tuple[str, str], float] = {}
     bbox = {n: np.asarray(be.bbox(s), float) for n, s in shapes.items()}
-    retargeted: dict[int, tuple[str, int]] = {}
+    retargeted: dict[int, tuple[str, int]] = {}  # the plane a cluster was last re-targeted onto
+    # The offsets a cluster was nudged to. A nudge plans every member again, so one tried twice would
+    # alternate for ever with the plane that follows its refusal. Between two nudges faces are only
+    # refused, so the re-targets end, and a cluster whose nudges all fail ends on its anchor's plane.
+    nudged: dict[int, set[int]] = {}
     # Every pass refuses one body or face and checks all the contacts again, most of them between
     # shapes no pass has changed: each exact measurement is made once per pair of shapes. The shapes
     # are kept with the answer, so an id is never another shape's.
@@ -890,7 +894,12 @@ def snap_coplanar(
         for name, moves in sorted(moves_of.items()):
             if name in plans:  # the kernel moves the faces
                 plan = plans[name]
-                key = (name, "native", tuple(sorted((fi, planned[(name, fi)]) for fi in plan)))
+                # (the planes, not the cluster ids: a cluster's plane changes when it is re-targeted)
+                key = (
+                    name,
+                    "native",
+                    tuple((fi, tuple(map(float, n)), float(d)) for fi, (n, d) in sorted(plan.items())),
+                )
                 if key not in cache:
                     cache[key] = _native_trial(be, info[name], plan, acfg)
                 t = cache[key]
@@ -1059,7 +1068,7 @@ def snap_coplanar(
                         if abs(d_try - d_cl) > max(3e-5, acfg.coplanar_exact) or abs(d_try - d_cl) <= 1e-8:
                             continue
                         nudge_key = ("__nudge__", int(round(d_try * 1e7)))
-                        if retargeted.get(cl.id) == nudge_key:
+                        if nudge_key[1] in nudged.get(cl.id, ()):
                             continue
                         if max(_dev(faces[m].points, n_cl, d_try) for m in members) > acfg.coplanar_max_move:
                             continue
@@ -1077,6 +1086,7 @@ def snap_coplanar(
                         if ok_all:
                             cl.d = float(d_try)
                             retargeted[cl.id] = nudge_key
+                            nudged.setdefault(cl.id, set()).add(nudge_key[1])
                             for m in members:
                                 fk = (faces[m].body, faces[m].index)
                                 if fk in withdrawn:
@@ -1085,8 +1095,6 @@ def snap_coplanar(
                                 retarget_bodies.add(faces[m].body)
                             break
             if retarget_bodies:
-                for ck in [ck for ck in cache if ck[0] in retarget_bodies]:
-                    cache.pop(ck, None)
                 continue
             break
         name, why = victim[0], victim[1]

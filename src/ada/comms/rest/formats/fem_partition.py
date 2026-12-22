@@ -26,13 +26,20 @@ user's own computer needs neither a worker pool nor the browser's runtimes for t
     scaled Jacobian, aspect ratio and inverted flag, in the mesh-vol element order the browser's
     inspector numbers them in (``ada.hexpipe/mesh-quality@1``), computed by adacpp's native module
     -- the same code as the browser's ``adacpp_meshq`` -- with a numpy fallback.
+
+A partition can run for many minutes, so both partition jobs compute in a killable child
+(``clash_isolation.run_clash_work``): a cancel stops the computation and frees the worker. The child
+writes the run's files to its work dir; the parent uploads them after a clean exit, ``DONE`` last, so
+a cancelled run publishes nothing.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import pathlib
 import posixpath
+import shutil
 import traceback as tb_module
 from typing import Any, Callable, Mapping
 
@@ -40,7 +47,7 @@ from ada.config import logger
 
 from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, Job
 from ..worker.audit import _audit_done
-from ..worker.source_nodes import _SyncStorageFacade
+from .clash_isolation import run_clash_work
 from .registry import JobContext, SyntheticFormatHandler
 
 FEM_PARTITION_KIND = "fem_partition"
@@ -174,6 +181,81 @@ async def _fail(ctx: JobContext, job: Job, stage: str, msg: str, trace: str | No
     await _audit_done(ctx.db_pool, job.job_id, "error", msg, ctx.started_at, traceback=trace)
 
 
+class PartitionJobError(RuntimeError):
+    """A partition run that failed, worded for the user (the exception's type and message)."""
+
+
+class _DirPut:
+    """The run's files written to a job's work dir, for the parent to upload in the same order."""
+
+    INDEX = "outputs.json"
+
+    def __init__(self, out_dir: pathlib.Path) -> None:
+        self._dir = out_dir
+        self._keys: list[str] = []
+
+    def put(self, key: str, data: bytes) -> None:
+        (self._dir / f"out-{len(self._keys)}").write_bytes(data)
+        self._keys.append(key)
+
+    def finish(self, result: Mapping[str, Any]) -> None:
+        doc = {"keys": self._keys, "result": dict(result)}
+        (self._dir / self.INDEX).write_text(json.dumps(doc), encoding="utf-8")
+
+
+async def _run_partition_job(
+    job: Job,
+    ctx: JobContext,
+    compute: Callable[[Any, Callable[[str, bytes], None], Callable[[str, float], None]], Mapping[str, Any]],
+    *,
+    storage: Any = None,
+    attributes: Any = None,
+    own_errors: tuple[type[Exception], ...] = (),
+) -> None:
+    """Run ``compute(storage, put, progress)`` in the killable child, then publish what it put and
+    finish the job with the result it returned. ``own_errors`` are worded for the user already."""
+
+    def _work(out_dir: pathlib.Path, child_storage: Any, progress: Callable[[str, float], None]) -> None:
+        files = _DirPut(out_dir)
+        try:
+            result = compute(child_storage, files.put, progress)
+        except own_errors:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- the engine's message is what the user needs
+            raise PartitionJobError(f"{type(exc).__name__}: {exc}") from exc
+        files.finish(result)
+
+    out_dir = await run_clash_work(
+        _work,
+        job=job,
+        queue=ctx.queue,
+        db_pool=ctx.db_pool,
+        started_at=ctx.started_at,
+        stage="read",
+        storage=storage,
+        scope=ctx.scope if storage is not None else None,
+        label="partition",
+        attributes=attributes,
+    )
+    if out_dir is None:
+        return  # cancelled / failed -- already reported
+    try:
+        doc = json.loads((out_dir / _DirPut.INDEX).read_text(encoding="utf-8"))
+        await ctx.queue.update(job.job_id, stage="upload", progress=0.95)
+        for i, key in enumerate(doc["keys"]):
+            await ctx.storage.put_bytes(ctx.scope, key, (out_dir / f"out-{i}").read_bytes())
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("worker: partition upload failed for job %s", job.job_id)
+        await _fail(ctx, job, "upload", f"{type(exc).__name__}: {exc}", tb_module.format_exc())
+        return
+    finally:
+        shutil.rmtree(out_dir, ignore_errors=True)
+    await ctx.queue.update(
+        job.job_id, status=JOB_STATUS_DONE, stage="ready", progress=1.0, error=None, result=doc["result"]
+    )
+    await _audit_done(ctx.db_pool, job.job_id, "done", None, ctx.started_at)
+
+
 async def _run_fem_partition(job: Job, ctx: JobContext) -> None:
     opts = dict(job.conversion_options or {})
     if not job.source_key.lower().endswith(".json"):
@@ -191,36 +273,13 @@ async def _run_fem_partition(job: Job, ctx: JobContext) -> None:
         await _fail(ctx, job, "read", "the specs document must be a JSON object with plates and solids")
         return
 
-    loop = asyncio.get_running_loop()
-    sync_storage = _SyncStorageFacade(ctx.storage, ctx.scope, loop)
-
-    def _progress(stage: str, frac: float) -> None:
-        try:
-            asyncio.run_coroutine_threadsafe(ctx.queue.update(job.job_id, stage=stage, progress=frac), loop)
-        except Exception:  # noqa: BLE001 -- progress must never sink the run
-            pass
-
-    run_prefix = posixpath.dirname(job.derived_key)
-    try:
-        published = await loop.run_in_executor(
-            None,
-            lambda: run_partition(
-                specs, opts, put=lambda k, b: sync_storage.put_bytes(k, b), run_prefix=run_prefix, on_progress=_progress
-            ),
+    def _compute(_storage: Any, put: Callable[[str, bytes], None], progress: Callable[[str, float], None]) -> dict:
+        published = run_partition(
+            specs, opts, put=put, run_prefix=posixpath.dirname(job.derived_key), on_progress=progress
         )
-    except Exception as exc:  # noqa: BLE001 -- the engine's message is what the user needs
-        logger.exception("worker: fem_partition failed for job %s", job.job_id)
-        await _fail(ctx, job, "build", f"{type(exc).__name__}: {exc}", tb_module.format_exc())
-        return
-    await ctx.queue.update(
-        job.job_id,
-        status=JOB_STATUS_DONE,
-        stage="ready",
-        progress=1.0,
-        error=None,
-        result={"run_id": published.get("run_id"), "files": list(published.get("files") or ())},
-    )
-    await _audit_done(ctx.db_pool, job.job_id, "done", None, ctx.started_at)
+        return {"run_id": published.get("run_id"), "files": list(published.get("files") or ())}
+
+    await _run_partition_job(job, ctx, _compute)
 
 
 def partition_selection(
@@ -273,55 +332,36 @@ async def _run_fem_partition_selection(job: Job, ctx: JobContext) -> None:
         await _fail(ctx, job, "build", "a partition run's derived key is its report.json")
         return
 
-    loop = asyncio.get_running_loop()
-    # A group's provider-published members are read through the scope's grants.
-    sync_storage = _SyncStorageFacade(ctx.storage, ctx.scope, loop, ctx.db_pool)
-    attributes = _attribute_lookup(ctx)
-
-    def _progress(stage: str, frac: float) -> None:
-        try:
-            asyncio.run_coroutine_threadsafe(ctx.queue.update(job.job_id, stage=stage, progress=frac), loop)
-        except Exception:  # noqa: BLE001 -- progress must never sink the run
-            pass
-
-    try:
-        published = await loop.run_in_executor(
-            None,
-            lambda: partition_selection(
-                group,
-                opts,
-                storage=sync_storage,
-                put=lambda k, b: sync_storage.put_bytes(k, b),
-                run_prefix=posixpath.dirname(job.derived_key),
-                specs_key=specs_key,
-                geometry_provider=opts.get("geometry_provider") or None,
-                attributes=attributes,
-                on_progress=_progress,
-            ),
+    def _compute(storage: Any, put: Callable[[str, bytes], None], progress: Callable[[str, float], None]) -> dict:
+        published = partition_selection(
+            group,
+            opts,
+            storage=storage,
+            put=put,
+            run_prefix=posixpath.dirname(job.derived_key),
+            specs_key=specs_key,
+            geometry_provider=opts.get("geometry_provider") or None,
+            attributes=getattr(storage, "attributes", None),
+            on_progress=progress,
         )
-    except SelectionExportError as exc:
-        # The selection's own problem (not found, no solid body): worded for the user.
-        await _fail(ctx, job, "read", str(exc))
-        return
-    except Exception as exc:  # noqa: BLE001 -- the engine's message is what the user needs
-        logger.exception("worker: %s failed for job %s", FEM_PARTITION_SELECTION_KIND, job.job_id)
-        await _fail(ctx, job, "build", f"{type(exc).__name__}: {exc}", tb_module.format_exc())
-        return
-    await ctx.queue.update(
-        job.job_id,
-        status=JOB_STATUS_DONE,
-        stage="ready",
-        progress=1.0,
-        error=None,
-        result={
+        return {
             "run_id": published.get("run_id"),
             "files": list(published.get("files") or ()),
             "specs_key": specs_key,
             "bodies": published.get("bodies") or [],
             "warnings": published.get("warnings") or [],
-        },
+        }
+
+    # A group's provider-published members are read through the scope's grants. The selection's own
+    # problems (not found, no solid body) are worded for the user.
+    await _run_partition_job(
+        job,
+        ctx,
+        _compute,
+        storage=ctx.storage,
+        attributes=_attribute_lookup(ctx),
+        own_errors=(SelectionExportError,),
     )
-    await _audit_done(ctx.db_pool, job.job_id, "done", None, ctx.started_at)
 
 
 async def _run_fem_quality(job: Job, ctx: JobContext) -> None:
