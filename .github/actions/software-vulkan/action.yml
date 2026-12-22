@@ -1,0 +1,20 @@
+name: Software Vulkan
+description: >-
+  Gives a Linux runner a graphics adapter: lavapipe, Mesa's software Vulkan driver, for what draws with
+  wgpu. Needs pixi and a checkout.
+runs:
+  using: composite
+  steps:
+    # From conda-forge, locked in pixi.lock, not from the runner's Ubuntu mirror: that one has failed to
+    # resolve for hours at a time and has served the 23 MB driver over several minutes.
+    - name: Install lavapipe
+      shell: bash
+      run: |
+        pixi install -e software-vulkan --locked
+        driver="$PWD/.pixi/envs/software-vulkan/share/vulkan/icd.d/lvp_icd.x86_64.json"
+        test -f "$driver"
+        # The Vulkan loader itself is part of the runner image.
+        ldconfig -p | grep -F libvulkan.so.1
+        # VK_ICD_FILENAMES is the older name of the same setting, for loaders that only know that one.
+        echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
+        echo "VK_ICD_FILENAMES=$driver" >> "$GITHUB_ENV"
