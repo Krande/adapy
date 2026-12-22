@@ -809,6 +809,26 @@ def snap_coplanar(
     d0: dict[tuple[str, str], float] = {}
     bbox = {n: np.asarray(be.bbox(s), float) for n, s in shapes.items()}
     retargeted: dict[int, tuple[str, int]] = {}
+    # Every pass refuses one body or face and checks all the contacts again, most of them between
+    # shapes no pass has changed: each exact measurement is made once per pair of shapes. The shapes
+    # are kept with the answer, so an id is never another shape's.
+    measured: dict[tuple[int, int], tuple] = {}
+    entered: dict[tuple[int, int], tuple] = {}
+
+    def trial_distance(sa, sb) -> float:
+        hit = measured.get((id(sa), id(sb)))
+        if hit is None:
+            hit = measured[(id(sa), id(sb))] = (float(be.distance(sa, sb)), sa, sb)
+        return hit[0]
+
+    def vertex_enters(t: dict, y: str, sy) -> bool:
+        """A vertex trial ``t`` moves ends inside body ``y`` (now ``sy``) and was not inside before."""
+        hit = entered.get((id(t), id(sy)))
+        if hit is None:
+            before = k.classify(shapes[y], np.array([p for p, _ in t["pairs"]]))
+            after = k.classify(sy, np.array([q for _, q in t["pairs"]]))
+            hit = entered[(id(t), id(sy))] = (bool(np.any((after == POINT_IN) & (before != POINT_IN))), t, sy)
+        return hit[0]
 
     while True:
         # a. consistent moves, face by face
@@ -935,16 +955,12 @@ def snap_coplanar(
                         d0[(a, b)] = math.inf
                 sa = trial[a]["shape"] if a in trial else shapes[a]
                 sb = trial[b]["shape"] if b in trial else shapes[b]
-                if d0[(a, b)] <= contact and float(be.distance(sa, sb)) > contact:
+                if d0[(a, b)] <= contact and trial_distance(sa, sb) > contact:
                     victim = (a if a in trial else b, "contact_lost")
                     break
                 for x, y, sy in ((a, b, sb), (b, a, sa)):
-                    if x in trial and victim is None:
-                        pairs = trial[x]["pairs"]
-                        before = k.classify(shapes[y], np.array([p for p, _ in pairs]))
-                        after = k.classify(sy, np.array([q for _, q in pairs]))
-                        if np.any((after == POINT_IN) & (before != POINT_IN)):
-                            victim = (x, "overlap")
+                    if x in trial and victim is None and vertex_enters(trial[x], y, sy):
+                        victim = (x, "overlap")
                 if victim is None:
                     da, db_ = _drift(info[a], info[b], trial.get(a), trial.get(b), face_contacts, contact)
                     if da or db_:
