@@ -51,7 +51,7 @@ class Builder:
     def __init__(self, repo, fail=()):
         self.repo, self.fail, self.calls = repo, set(fail), []
 
-    def __call__(self, task):
+    def __call__(self, task, *args):
         self.calls.append(task)
         report = self.repo / frc.OUTPUTS[0]
         report.mkdir(parents=True, exist_ok=True)
@@ -67,7 +67,8 @@ def _produce(repo, tmp_path, paradoc_dir, run, zip_path=None, keep=3):
 def test_unchanged_inputs_reuse_the_report(repo, tmp_path, paradoc_dir):
     first = Builder(repo)
     assert _produce(repo, tmp_path, paradoc_dir, first) == "built"
-    assert first.calls == ["fea-doc-build", "fea-doc-docx", "fea-doc-odt", "fea-doc-pdf"]
+    assert first.calls[0] == "fea-doc-build"  # the exports use what it leaves; they run side by side
+    assert sorted(first.calls[1:]) == ["fea-doc-docx", "fea-doc-odt", "fea-doc-pdf"]
     frc.shutil.rmtree(repo / "docs")
     second = Builder(repo)
     assert _produce(repo, tmp_path, paradoc_dir, second) == "hit"
@@ -103,6 +104,20 @@ def test_non_inputs_do_not_rebuild(repo, paradoc_dir, rel):
 def test_a_failed_export_is_not_kept(repo, tmp_path, paradoc_dir):
     _produce(repo, tmp_path, paradoc_dir, Builder(repo, fail={"fea-doc-pdf"}))
     assert _produce(repo, tmp_path, paradoc_dir, Builder(repo)) == "built"
+
+
+def test_each_export_has_a_report_folder_of_its_own(repo):
+    (repo / "verification/report").mkdir()
+    (repo / "verification/report/00-main.md").write_text("text")
+    (repo / "verification/report/data.db").write_text("the report's own")
+    views = [repo / frc.export_source(repo, fmt) for fmt in frc.EXPORTS]
+    for view in views:
+        assert view.name == "verification"
+        assert [p.name for p in (view / "report").iterdir()] == ["00-main.md"]
+        assert not (view / "report").is_symlink()
+        assert not (view / "tasks.py").is_symlink()
+        assert (view / ".cache/case.json").read_text() == "{}"
+    assert len(set(views)) == len(frc.EXPORTS)
 
 
 def test_a_failed_report_stops_the_build(repo, tmp_path, paradoc_dir):

@@ -56,6 +56,7 @@ def _grep(needle: str, root: Path) -> list[str]:
     ]
 
 
+@pytest.mark.source_check
 @pytest.mark.parametrize("token", FORBIDDEN)
 def test_core_never_names_the_fixture_providers_format(token):
     hits = [h for pkg in CORE_PACKAGES for h in _grep(token, _package_dir(pkg))]
@@ -68,12 +69,14 @@ def test_core_never_names_the_fixture_providers_format(token):
     )
 
 
+@pytest.mark.source_check
 def test_the_gate_can_actually_fail():
     """A gate that cannot fail proves nothing -- check the tokens ARE findable where they live."""
     hits = _grep("fixture-lines", TESTS_DIR)
     assert hits, "the fixture provider should name its own format in tests/"
 
 
+@pytest.mark.source_check
 def test_core_asset_package_imports_no_test_code():
     """src/ada must never reach into tests/ -- an easy accident once a fixture is this useful."""
     root = _package_dir("ada.assets")

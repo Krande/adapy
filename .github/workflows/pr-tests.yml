@@ -23,6 +23,7 @@ jobs:
             with:
               pixi-version: v0.84.2
               cache: true
+              cache-write: false # main saves them: env-caches.yml
               environments: lint
 
           # NOT `pixi run lint`: that is black + `ruff check --fix` + isort, which all MUTATE the
@@ -49,6 +50,7 @@ jobs:
             pixi-version: v0.84.2
             environments: tests
             cache: true
+            cache-write: false # main saves them: env-caches.yml
 
         # `test-quick` not `test`: this leg is the fast per-PR gate on three
         # OSes, and `test` now means the WHOLE suite. The FEM half needs the
@@ -69,22 +71,11 @@ jobs:
             restore-keys: dexpi-corpus-
 
         # The offscreen render tests draw with adacpp's WebGPU renderer (wgpu-native). A Linux
-        # runner has no graphics adapter: mesa-vulkan-drivers is lavapipe, a software Vulkan
-        # adapter, and libvulkan1 the loader (as in ci-pages.yml and deploy/Dockerfile.docs).
+        # runner has no graphics adapter, so it gets lavapipe, a software Vulkan driver.
         # The Windows and macOS runners have an adapter already (D3D12 / Metal).
-        - name: Install offscreen render deps (wgpu software Vulkan)
+        - name: Software Vulkan driver
           if: runner.os == 'Linux'
-          run: |
-            # The runners' own Ubuntu mirror has failed to resolve for hours at a time, taking the job down
-            # before any test ran. After a failed attempt apt is pointed at another mirror of the same
-            # archive (packages are verified against Ubuntu's keys whichever mirror serves them).
-            for i in 1 2 3; do
-              sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 && break
-              echo "apt failed (attempt $i): switching to another mirror"
-              printf 'https://mirrors.kernel.org/ubuntu/\tpriority:1\n' | sudo tee /etc/apt/apt-mirrors.txt
-              sleep 10
-            done
-            dpkg -s mesa-vulkan-drivers > /dev/null
+          uses: ./.github/actions/software-vulkan
 
         # The browser tests have their own job (`browser` below), so they run once, in parallel.
         # `-n auto`: pytest-xdist, one worker per runner core. Only here, not in the pixi task:
@@ -124,17 +115,11 @@ jobs:
               tests
               viewer-api-tests
             cache: true
+            cache-write: false # main saves them: env-caches.yml
 
         # Software Vulkan, so the adacpp WebGPU viewport has an adapter: see the `test` job.
-        - name: Install offscreen render deps (wgpu software Vulkan)
-          run: |
-            for i in 1 2 3; do
-              sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 && break
-              echo "apt failed (attempt $i): switching to another mirror"
-              printf 'https://mirrors.kernel.org/ubuntu/\tpriority:1\n' | sudo tee /etc/apt/apt-mirrors.txt
-              sleep 10
-            done
-            dpkg -s mesa-vulkan-drivers > /dev/null
+        - name: Software Vulkan driver
+          uses: ./.github/actions/software-vulkan
 
         - name: Run browser tests (shard ${{ matrix.shard }}/4)
           env:
@@ -181,6 +166,7 @@ jobs:
               tests
               frontend
             cache: true
+            cache-write: false # main saves them: env-caches.yml
 
         - name: Build the viewer
           run: pixi run wbuild
@@ -215,6 +201,7 @@ jobs:
             pixi-version: v0.84.2
             environments: fem
             cache: true
+            cache-write: false # main saves them: env-caches.yml
 
         - name: Solver versions
           run: pixi list -e fem | grep -iE "^(code-aster|calculix|libmed|hdf5|python) "
@@ -244,6 +231,7 @@ jobs:
             pixi-version: v0.84.2
             environments: tests-xkernel
             cache: true
+            cache-write: false # main saves them: env-caches.yml
 
         - name: Run parity suites with both kernels
           run: pixi run -e tests-xkernel test-xkernel
@@ -306,6 +294,7 @@ jobs:
               viewer-api-tests
               viewer-api-tests-adacpp
             cache: true
+            cache-write: false # main saves them: env-caches.yml
 
         - name: Run Tests
           env:
@@ -491,6 +480,7 @@ jobs:
               tests
               test-pyodide
             cache: true
+            cache-write: false # main saves them: env-caches.yml
 
         - name: Log in to GitHub Container Registry
           if: steps.scope.outputs.run == 'true'

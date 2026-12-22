@@ -221,6 +221,10 @@ _MARKERS = (
     # the same probe's runtime guard. What FAILS in that case is
     # tests/core/cadit/ifc/test_ifcopenshell_geometry_health.py.
     "ifcgeom: test calling ifcopenshell's geometry kernel (skipped when the session probe finds it crashing)",
+    # Reads adapy's own source files (imports, vocabulary, conventions, generated files kept current)
+    # instead of running them. The checkout's own runs cover these. A run of the packaged tests has no
+    # checkout around it and is about the package, so there they are deselected.
+    "source_check: checks the source code itself (needs a repository checkout)",
 )
 
 
@@ -276,6 +280,8 @@ def pytest_collection_modifyitems(config, items):
     # software and took most of the run (~60 of 73 minutes on Windows) for no coverage Linux lacks.
     if sys.platform != "linux":
         absent.add("browser")
+    if not (ROOT_DIR / "pyproject.toml").is_file():
+        absent.add("source_check")
     # An escape hatch, for asking "would these actually run here?" -- which is the only way to
     # catch a test marked for a capability it does not really need. Without it the deselection is
     # invisible to inspection: `-m adacpp` selects nothing, because the deselection already ran.
