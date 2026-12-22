@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.212.1 (2026-12-22)
+
+### Bug Fixes
+
+- **gxml**: Curved-plate imprint errors surface, header stamped with the write time, straight split
+  support curves read, browser wheel versioned ([#714](https://github.com/Krande/adapy/pull/714),
+  [`4200e03`](https://github.com/Krande/adapy/commit/4200e03798b9cf41ebf5f9e60debc26853c1ca0a))
+
+
 ## v0.212.0 (2026-12-21)
 
 ### Bug Fixes
