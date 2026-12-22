@@ -37,6 +37,8 @@ import pathlib
 import re
 import shutil
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import nbformat
 from nbconvert import MarkdownExporter
@@ -76,8 +78,11 @@ def share_viewer_assets(doc: str, viewer_dir: pathlib.Path) -> str:
         digest = hashlib.sha256(body.encode("utf-8")).hexdigest()[:12]
         target = SHARED / f"viewer-{digest}{suffix}"
         if not target.exists():
+            # Several notebooks at once write the same bundle: each its own file, moved into place whole.
             SHARED.mkdir(parents=True, exist_ok=True)
-            target.write_text(body, encoding="utf-8")
+            partial = target.with_name(f".{target.name}.{threading.get_ident()}")
+            partial.write_text(body, encoding="utf-8")
+            partial.replace(target)
         return os.path.relpath(target, viewer_dir).replace(os.sep, "/")
 
     def _script(m: re.Match) -> str:
@@ -233,6 +238,7 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--no-execute", dest="mode", action="store_const", const="never")
     parser.add_argument("--clean", action="store_true", help="remove the generated pages and exit")
     parser.add_argument("--timeout", type=int, default=600, help="per-cell execution timeout in seconds")
+    parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1), help="notebooks converted at a time")
     parser.add_argument("paths", nargs="*", help="notebooks or folders (default: docs/)")
     args = parser.parse_args(argv)
 
@@ -246,8 +252,10 @@ def main(argv: list[str] | None = None) -> int:
         shutil.rmtree(FIGURES_DIR, ignore_errors=True)
         for name, spec in FIGURES.items():
             render_figure(name, spec)
-    for nb_path in notebooks:
-        convert(nb_path, args.mode or "auto", args.timeout)
+    # Threads: a notebook runs in its own kernel process, so the work is outside this one.
+    with ThreadPoolExecutor(max(1, args.jobs)) as pool:
+        for done in [pool.submit(convert, nb_path, args.mode or "auto", args.timeout) for nb_path in notebooks]:
+            done.result()
     return 0
 
 
