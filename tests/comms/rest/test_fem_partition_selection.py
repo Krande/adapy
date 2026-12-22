@@ -3,14 +3,15 @@ partitioned in FEM > Partition, driven by the LOCAL (queue-less) job transport.
 
 Under test: the selection is named the way the export route names it (a published node, a file,
 or a group mixing both), refused before anything is queued when there is no exact geometry behind
-it (a node delivered as a mesh, a GLB), turned into one SolidSpec per solid body named after the
-object, and partitioned by the existing run -- whose files land under ``run_prefix``. A repeat of a
+it (a node delivered as a mesh, a GLB), turned into one spec per solid body named after the object
+(a PlateSpec for a flat plate, else a SolidSpec), and partitioned by the existing run -- whose files land under ``run_prefix``. A repeat of a
 finished run is answered from the store.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 import time
@@ -214,7 +215,7 @@ def _specs(scope_dir: Path, out: dict) -> dict:
 
 def test_every_solid_body_becomes_a_spec_named_after_its_object():
     import ada
-    from ada.comms.rest.selection_partition import solid_specs_from_model
+    from ada.comms.rest.formats.selection_specs import specs_from_model
     from ada.fem.hexpipe.cli import _coerce_solid
     from ada.fem.hexpipe.geom.facade import Kernel
 
@@ -222,7 +223,7 @@ def test_every_solid_body_becomes_a_spec_named_after_its_object():
         ada.Part("p1") / [ada.PrimBox("box", (0, 0, 0), (1, 1, 1)), ada.Beam("bm", (0, 0, 2), (2, 0, 2), "IPE200")],
         ada.Part("p2", placement=ada.Placement((10, 0, 0))) / ada.PrimBox("box", (0, 0, 0), (1, 1, 1)),
     ]
-    specs, warnings = solid_specs_from_model(asm)
+    specs, warnings = specs_from_model(asm)
     assert warnings == []
     names = [s["name"] for s in specs["solids"]]
     assert sorted(names) == ["bm", "box", "box#2"]
@@ -234,13 +235,124 @@ def test_every_solid_body_becomes_a_spec_named_after_its_object():
     assert max(b[0] for n, b in bboxes.items() if n.startswith("box")) == pytest.approx(10.0, abs=1e-6)
 
 
+def _built(plate_doc: dict):
+    """A PlateSpec document built as the partition builds it: ``(kernel, shape)``."""
+    from ada.fem.hexpipe.cli import _coerce_plate
+    from ada.fem.hexpipe.geom.facade import Kernel
+    from ada.fem.hexpipe.input.build import build_bodies
+    from ada.fem.hexpipe.pipeline import DefeatureOptions, OutlineOptions
+
+    kernel = Kernel()
+    built = build_bodies(
+        kernel, [_coerce_plate(plate_doc)], [], DefeatureOptions(outline=OutlineOptions(negative_radius="center"))
+    )
+    return kernel, kernel.backend.deserialize_brep(built.bodies[0].shape_brep)
+
+
+def test_a_flat_plate_is_given_as_a_plate_with_its_fillets_and_cutters():
+    import ada
+    from ada.comms.rest.formats.selection_specs import specs_from_model
+
+    plate = ada.Plate("pl", [(0, 0), (2, 0), (2, 1, 0.2), (0, 1)], 0.02, origin=(0, 0, 1))
+    plate.add_boolean(ada.PrimBox("cut", (0.5, 0.4, 0.5), (0.7, 0.6, 1.5)))
+    part = ada.Part("p", placement=ada.Placement((10, 5, 0), xdir=(0, 1, 0), zdir=(0, 0, 1))) / plate
+    specs, warnings = specs_from_model(ada.Assembly("a") / part)
+    assert warnings == [] and specs["solids"] == []
+    (spec,) = json.loads(json.dumps(specs["plates"]))
+    assert (spec["name"], spec["thickness"], len(spec["cutters"])) == ("pl", 0.02, 1)
+    assert [c[2] for c in spec["corners"] if len(c) > 2] == [pytest.approx(0.2, abs=1e-12)]
+
+    # In the world, the same body the object has.
+    kernel, shape = _built(spec)
+    assert kernel.backend.volume(shape) == pytest.approx(0.02 * (2.0 - (1 - 0.7853981634) * 0.04 - 0.04), rel=1e-6)
+    lo = kernel.backend.bbox(shape)
+    assert lo[0] == pytest.approx(9.0, abs=1e-5) and lo[1] == pytest.approx(5.0, abs=1e-5)
+
+
+def test_a_plate_that_its_outline_does_not_describe_is_given_as_its_solid(monkeypatch):
+    import ada
+    from ada.comms.rest.formats import selection_specs
+
+    monkeypatch.setattr(selection_specs, "outline_corners", lambda *_: [(0, 0), (4, 0), (4, 1), (0, 1)])
+    model = ada.Assembly("a") / (ada.Part("p") / ada.Plate("pl", [(0, 0), (2, 0), (2, 1), (0, 1)], 0.02))
+    specs, warnings = selection_specs.specs_from_model(model)
+    assert [s["name"] for s in specs["solids"]] == ["pl"]
+    assert specs["plates"] == [] and warnings == []
+
+
+def _arc_plate(points):
+    import ada
+
+    return ada.Plate("pl", points, 0.02, origin=(0, 0, 1), xdir=(1, 0, 0), normal=(0, 0, 1))
+
+
+def test_an_arc_that_is_no_fillet_is_given_by_its_centre():
+    """A round end drawn as two quarter turns is one circle, and so is an arc a plate made of segments has."""
+    from ada import ArcSegment, LineSegment, Plate
+    from ada.comms.rest.formats.selection_specs import outline_corners
+
+    round_end = _arc_plate([(0, 0), (1, 0), (1.3, 0, 0.3), (1.3, 0.3), (1.3, 0.6, 0.3), (1, 0.6), (0, 0.6)])
+    corners = outline_corners(round_end.poly.segments)
+    centres = [c for c in corners if len(c) > 2]
+    assert len(centres) == 2  # half a turn is two arcs: a centre stands for the shorter way round
+    assert all(c == pytest.approx((1.0, 0.3, -0.3), abs=1e-9) for c in centres)
+    assert len(corners) == 4 + 1 + 2
+
+    # a shallow arc between two edges it is not tangent to
+    pts = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+    segments = [LineSegment(pts[0], pts[1]), LineSegment(pts[1], pts[2]), LineSegment(pts[3], pts[0])]
+    segments.insert(2, ArcSegment(pts[2], pts[3], midpoint=(0.5, 1.2, 0)))
+    corners = outline_corners(Plate.from_segments("arc", segments, 0.02).poly.segments)
+    (centre,) = [c for c in corners if len(c) > 2]
+    assert len(corners) == 5 and centre[2] == pytest.approx(-0.725, abs=1e-9)
+
+
+def test_a_fillet_longer_than_half_its_edge_is_given_by_its_centre():
+    """The partition shares an edge between its two fillets half and half, and would shrink the longer one."""
+    from ada.comms.rest.formats.selection_specs import outline_corners, specs_from_model
+
+    plate = _arc_plate([(0, 0), (1, 0, 0.7), (1, 1, 0.2), (0, 1)])
+    radii = [c[2] for c in outline_corners(plate.poly.segments) if len(c) > 2]
+    assert sorted(radii) == pytest.approx([-0.7, 0.2])
+    import ada
+
+    specs, _ = specs_from_model(ada.Assembly("a") / (ada.Part("p") / plate))
+    kernel, shape = _built(specs["plates"][0])
+    rounded = (1 - math.pi / 4) * (0.7**2 + 0.2**2)
+    assert kernel.backend.volume(shape) == pytest.approx(0.02 * (1 - rounded), rel=1e-6)
+
+
+def test_an_arc_between_two_corners_beside_a_short_edge_keeps_the_plates_shape():
+    """The partition merges a 19 mm edge of a loop of corners and fillets, which would move a corner of this one."""
+    import ada
+    from ada.comms.rest.formats.selection_specs import specs_from_model
+
+    # the arc uses up both edges of its corner, so both its ends are corners of the outline
+    plate = _arc_plate(
+        [(0, 0), (0.5, 0), (0.519, 0), (0.6, 0.4), (0.4, 0.4), (0.3, 0.3, 0.2 / math.sqrt(2)), (0.2, 0.4), (0, 0.4)]
+    )
+    volume = plate.poly.get_area() * 0.02
+    specs, _ = specs_from_model(ada.Assembly("a") / (ada.Part("p") / plate))
+    (spec,) = specs["plates"]
+    kernel, shape = _built(spec)
+    assert kernel.backend.volume(shape) == pytest.approx(volume, rel=2e-3)
+
+
+def test_an_outline_drawn_as_chords_stays_as_drawn():
+    from ada.comms.rest.formats.selection_specs import outline_corners
+
+    chords = [(0.2 * math.cos(math.pi * k / 40), 0.2 * math.sin(math.pi * k / 40)) for k in range(80)]
+    corners = outline_corners(_arc_plate(chords).poly.segments)
+    assert len(corners) == 80 and all(len(c) == 2 for c in corners)
+
+
 def test_a_selection_without_a_solid_body_is_refused_with_the_reason():
     import ada
+    from ada.comms.rest.formats.selection_specs import specs_from_model
     from ada.comms.rest.selection_export import SelectionExportError
-    from ada.comms.rest.selection_partition import solid_specs_from_model
 
     with pytest.raises(SelectionExportError, match="has a solid body"):
-        solid_specs_from_model(ada.Assembly("empty") / ada.Part("p"))
+        specs_from_model(ada.Assembly("empty") / ada.Part("p"))
 
 
 # â”€â”€ a published node (the main path) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -320,9 +432,9 @@ def test_an_imported_step_alone_is_partitioned(client_and_scope, step_source_key
 
 
 @pytest.mark.parametrize("ext", [".ifc", ".step", ".xml"])
-def test_beams_and_plates_of_an_imported_file_become_solids(client_and_scope, tmp_path, ext):
+def test_beams_and_plates_of_an_imported_file_become_bodies(client_and_scope, tmp_path, ext):
     """STEP, IFC and Genie XML: whatever a file core reads into objects -- here a beam and a plate,
-    the concepts a Genie XML holds -- gives one solid per object, selected by its tree path, and the run finishes."""
+    the concepts a Genie XML holds -- gives one body per object, selected by its tree path, and the run finishes."""
     client, scope_dir = client_and_scope
     src = tmp_path / f"deck{ext}"
     _write(_deck_model(), src)
@@ -336,7 +448,10 @@ def test_beams_and_plates_of_an_imported_file_become_solids(client_and_scope, tm
     status = _wait_done(client, out["job_id"])
     assert status["status"] == "done", status
     assert (scope_dir / out["specs_key"]).is_file(), status
-    assert sorted(s["name"] for s in _specs(scope_dir, out)["solids"]) == ["bm1", "pl1"]
+    specs = _specs(scope_dir, out)
+    assert sorted(s["name"] for s in (*specs["plates"], *specs["solids"])) == ["bm1", "pl1"]
+    # STEP carries no plate, only its body.
+    assert [s["name"] for s in specs["plates"]] == ([] if ext == ".step" else ["pl1"])
 
 
 # â”€â”€ refused before anything is queued â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
