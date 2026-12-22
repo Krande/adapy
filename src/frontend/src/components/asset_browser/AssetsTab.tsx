@@ -58,6 +58,8 @@ import { RequestPicker } from "./assetsTab/RequestControls";
 import { useNodeRequests, useProviderRequestSpecs } from "./assetsTab/useNodeRequests";
 import { useSavedTreeView } from "./assetsTab/useSavedTreeView";
 import { useIsAdmin } from "@/state/role";
+import { CommandButton } from "@/layout/CommandButton";
+import { CORE_COMMAND_IDS } from "@/layout/coreCommandIds";
 
 export { realDeliveryDeps } from "./assetsTab/delivery";
 export { requestRowLoad } from "./assetsTab/loads";
@@ -484,6 +486,8 @@ const AssetsTab: React.FC = () => {
                         ))}
                     </select>
                     <ModePicker mode={mode} revisions={revisions} onChange={setMode} />
+                    {/* This project's published models, from the first provider in the admin's order with geometry in it. */}
+                    <CommandButton id={CORE_COMMAND_IDS.openProject} className="h-7 w-7 shrink-0" />
                     <IconButton label="Refresh — re-read the index and rebuild the tree from nothing" onClick={() => void loader.refresh(scope)}>
                         <path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5V5h-2.5" />
                     </IconButton>

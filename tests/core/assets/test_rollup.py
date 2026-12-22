@@ -76,7 +76,7 @@ def test_body_lists_unplaced_and_skips_the_collection_itself():
     ).subjects(C)
     plan = plan_rollup(C, subjects, {(C, "20260101T000000Z"): ("p", "mesh"), ("s", "20260101T000000Z"): ("p", "build")})
     body = rollup_body(plan, TreePlacement(C), index_token="t")
-    assert body["providers"]["p"] == {"here": [C, "s"], "below": [], "unplaced": ["s"]}
+    assert body["providers"]["p"] == {"here": [C, "s"], "below": [], "unplaced": ["s"], "top": []}
     assert body["any"]["unplaced"] == ["s"]
 
 
@@ -106,3 +106,37 @@ def test_an_empty_build_is_the_providers_newest_word_not_a_step_aside():
         ("s1", "20260102T000000Z"): ("reader", EMPTY_DELIVERY),
     }
     assert plan_rollup(C, subjects, manifests).here == {}
+
+
+def test_top_is_the_highest_placed_subjects_per_section():
+    subjects = fold_listing(
+        _keys(
+            (C, "20260101T000000Z", ["asset.json", "hierarchy.json"]),
+            ("a", "20260101T000000Z", ["asset.json"]),
+            ("a1", "20260101T000000Z", ["asset.json"]),
+            ("b1", "20260101T000000Z", ["asset.json"]),
+            ("b2", "20260101T000000Z", ["asset.json"]),
+            ("lost", "20260101T000000Z", ["asset.json"]),
+        )
+    ).subjects(C)
+    manifests = {
+        (C, "20260101T000000Z"): ("tree", "none"),
+        ("a", "20260101T000000Z"): ("p", "build"),
+        ("a1", "20260101T000000Z"): ("p", "mesh"),
+        ("b1", "20260101T000000Z"): ("q", "mesh"),
+        ("b2", "20260101T000000Z"): ("p", "mesh"),
+        ("lost", "20260101T000000Z"): ("p", "mesh"),
+    }
+    plan = plan_rollup(C, subjects, manifests)
+    placement = TreePlacement(C)
+    placement.add(
+        TreeDocument(C, "20260101T000000Z"),
+        [("a", None), ("a1", "a"), ("b", None), ("b1", "b"), ("b2", "b1")],
+    )
+    body = rollup_body(plan, placement, index_token="t")
+    # p: a1 sits under a, which p covers; b2 sits under b1, which only q covers.
+    assert body["providers"]["p"]["top"] == ["a", "b2"]
+    assert body["providers"]["q"]["top"] == ["b1"]
+    # any: b1 covers b2 for some provider. An unplaced subject is never a top.
+    assert body["any"]["top"] == ["a", "b1"]
+    assert "lost" in body["any"]["unplaced"]
