@@ -1,9 +1,16 @@
 from OCC.Core.BRep import BRep_Tool
-from OCC.Core.Geom import Geom_BSplineCurve, Geom_Circle, Geom_Line, Geom_Surface
+from OCC.Core.BRepTools import breptools
+from OCC.Core.Geom import (
+    Geom_BSplineCurve,
+    Geom_Circle,
+    Geom_Ellipse,
+    Geom_Line,
+    Geom_Surface,
+)
 from OCC.Core.Geom2d import Geom2d_TrimmedCurve
 from OCC.Core.Geom2dConvert import geom2dconvert
 from OCC.Core.gp import gp_Dir, gp_Pnt
-from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FORWARD, TopAbs_WIRE
+from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FORWARD, TopAbs_INTERNAL, TopAbs_WIRE
 from OCC.Core.TopExp import TopExp_Explorer, topexp
 from OCC.Core.TopoDS import TopoDS_Edge, TopoDS_Face, TopoDS_Wire, topods
 
@@ -96,7 +103,7 @@ def get_wires_from_face(face: TopoDS_Face, surface: Geom_Surface) -> list[geo_cu
     orientation) means downstream consumers can wrap each loop in a
     :class:`FaceBound` and round-trip cleanly through
     :func:`ada.occ.geom.surfaces.make_face_from_geom` — the BSpline
-    builder path expects exactly this chain.
+    builder path expects exactly this chain. The outer loop comes first.
 
     Each edge's 2D UV pcurve on the parent face is also extracted (when
     available); the OCC face builder needs it to keep the wire
@@ -104,13 +111,15 @@ def get_wires_from_face(face: TopoDS_Face, surface: Geom_Surface) -> list[geo_cu
     correct interior.
     """
     wire_explorer = TopExp_Explorer(face, TopAbs_WIRE)
+    outer = breptools.OuterWire(face)
     edge_loops: list[geo_cu.EdgeLoop] = []
     while wire_explorer.More():
         wire: TopoDS_Wire = topods.Wire(wire_explorer.Current())
         edge_loop = process_wire(wire, face, surface)
-        if edge_loop is None or not edge_loop.edge_list:
-            raise NotImplementedError("Failed to retrieve boundary curves from wire.")
-        edge_loops.append(edge_loop)
+        if not edge_loop.edge_list:  # only edges lying inside the face; they bound nothing
+            wire_explorer.Next()
+            continue
+        edge_loops.insert(0 if wire.IsSame(outer) else len(edge_loops), edge_loop)
         wire_explorer.Next()
 
     return edge_loops
@@ -155,6 +164,9 @@ def process_wire(
     edge_explorer = TopExp_Explorer(wire, TopAbs_EDGE)
     while edge_explorer.More():
         edge = topods.Edge(edge_explorer.Current())
+        if edge.Orientation() == TopAbs_INTERNAL:
+            edge_explorer.Next()
+            continue
 
         # Analyze the edge geometry (e.g., BSpline curve, lines, etc.)
         edge_curve = BRep_Tool.Curve(edge)
@@ -226,6 +238,16 @@ def process_wire(
                     ref_direction=Direction(x_dir.X(), x_dir.Y(), x_dir.Z()),
                 )
                 curve = geo_cu.Circle(position=placement, radius=circle.Radius())
+            elif curve_handle.DynamicType().Name() == "Geom_Ellipse":
+                ellipse = Geom_Ellipse.DownCast(curve_handle)
+                pos = ellipse.Position()
+                o, axis_dir, x_dir = pos.Location(), pos.Direction(), pos.XDirection()
+                placement = Axis2Placement3D(
+                    location=Point(o.X(), o.Y(), o.Z()),
+                    axis=Direction(axis_dir.X(), axis_dir.Y(), axis_dir.Z()),
+                    ref_direction=Direction(x_dir.X(), x_dir.Y(), x_dir.Z()),
+                )
+                curve = geo_cu.Ellipse(placement, ellipse.MajorRadius(), ellipse.MinorRadius())
             elif curve_handle.DynamicType().Name() == "Geom_BezierCurve":
                 # Bezier curves don't have a direct IFC representation,
                 # but ``geomconvert.CurveToBSplineCurve`` produces an

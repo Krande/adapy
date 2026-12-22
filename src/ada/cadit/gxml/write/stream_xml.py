@@ -50,7 +50,7 @@ from .write_sat_embedded import (
 )
 from .write_sections import add_sections
 from .write_sets import add_sets
-from .write_xml import _XML_TEMPLATE
+from .write_xml import parse_xml_template
 
 # A childless placeholder we serialise, then split the scaffold string on, so the
 # streamed beam/plate structures land exactly where the DOM writer would emit
@@ -164,7 +164,7 @@ def write_xml_stream(
     else:
         sw = part_to_sat_writer(part) if embed_sat else None
 
-    tree = ET.parse(_XML_TEMPLATE)
+    tree = parse_xml_template()
     root = tree.getroot()
     structure_domain = root.find("./model/structure_domain")
     structures_elem = ET.SubElement(structure_domain, "structures")

@@ -2136,17 +2136,39 @@ class AdacppBackend:
         imprint_curves: "list[list[tuple[float, float, float]]]",
         tolerance: float = 1e-6,
     ) -> "tuple[list, list]":
-        # Curved-plate imprint (General Fuse of an AdvancedFace against beam-axis edges, returning
-        # ada.geom sub-faces). adacpp exposes imprint_planar_faces but not yet a curved-face imprint
-        # binding, so refuse rather than borrow pythonocc — the SAT writer's caller degrades to the
-        # OCC backend when pythonocc is installed, else authors plates monolithically.
-        fn = getattr(self._cad, "imprint_advanced_faces", None)
-        if fn is None:
+        # adacpp.cad.imprint_advanced_faces splits a face handle (BOPAlgo_Builder, as OccBackend) and
+        # adacpp.cad.decompose_face reads each piece back; the rest is ada.cad.curved_imprint's, the
+        # same for both kernels. An older ada-cpp raises rather than borrowing pythonocc (see the
+        # no-fallback note on `build`); the SAT writer then falls back to OccBackend by itself.
+        if not all(hasattr(self._cad, fn) for fn in ("imprint_advanced_faces", "decompose_face")):
             raise NotImplementedError(
-                "adacpp.cad has no curved-face imprint binding yet — use ADAPY_CAD_BACKEND=occ (or "
-                "keep pythonocc installed) for the imprinted Genie SAT curved-plate export."
+                "the curved-face imprint needs adacpp.cad.decompose_face, in ada-cpp >= 0.62.0; "
+                "this build has no such function"
             )
-        return fn(advanced_faces, imprint_curves, tolerance)
+        from ada.cad.curved_imprint import UnmappedFace, check_built, imprint_faces
+        from ada.cad.decomposed_face import advanced_face_from_decomposed
+        from ada.geom import Geometry
+        from ada.geom.points import Point
+
+        # A beam lies within some micrometres of the fitted surface it stiffens. OccBackend's faces carry
+        # 1 mm (make_face_from_geom), which its fuse adds to the tolerance; a face built here carries
+        # 1e-5, the least at which the two were measured to split the same plates.
+        fuse_tolerance = max(tolerance, 1e-5)
+
+        def split(face, polylines):
+            try:
+                handle = self.build(Geometry(None, face))
+            except Exception as e:  # noqa: BLE001 - one face the kernel cannot build stays whole
+                raise UnmappedFace(f"the face did not build: {e}") from e
+            check_built(face, self.vertex_points(handle))
+            curves = [[self._xyz(p) for p in c] for c in polylines]
+            raw = self._cad.imprint_advanced_faces([handle], curves, fuse_tolerance)
+            if raw.n_errored or raw.n_invalid:
+                raise UnmappedFace("the face is invalid" if raw.n_invalid else "the fuse failed")
+            pieces = [advanced_face_from_decomposed(self._cad.decompose_face(h)) for h in raw.sub_faces[0]]
+            return pieces, [[(Point(*e[:3]), Point(*e[3:])) for e in edges] for edges in raw.curve_edges]
+
+        return imprint_faces(advanced_faces, imprint_curves, tolerance, split)
 
     # --- partition / hex-mesh verbs (hexpipe stage 1; see ada.cad.partition) ----------------
 

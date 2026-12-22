@@ -755,6 +755,7 @@ async def run_isolated(
             except (BlockingIOError, OSError):
                 break
             if not chunk:
+                loop.remove_reader(req_r)  # the child is gone: the pipe stays readable, with nothing in it
                 break
             pending_requests += chunk
         while b"\n" in pending_requests:
@@ -766,6 +767,12 @@ async def run_isolated(
             task = asyncio.ensure_future(_serve_one(req))
             serving.add(task)
             task.add_done_callback(serving.discard)
+
+    # Answered as they arrive, not once per tick of the loop below: a job may ask for hundreds of
+    # small blobs, one after the other, and would spend its time waiting for ticks.
+    loop = asyncio.get_running_loop()
+    if serve is not None:
+        loop.add_reader(req_r, _drain_requests)
 
     last_sample_time = 0.0
     final_status = 0
@@ -873,11 +880,11 @@ async def run_isolated(
                     except Exception:
                         logger.exception("on_progress callback raised; continuing")
 
-            _drain_requests()
-
             await asyncio.sleep(0.1)
     finally:
         _LIVE_CHILDREN.discard(pid)
+        if serve is not None:
+            loop.remove_reader(req_r)
         # A request still in flight belongs to a child that no longer exists.
         for task in list(serving):
             task.cancel()

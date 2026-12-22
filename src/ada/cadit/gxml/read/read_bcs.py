@@ -39,9 +39,15 @@ below):
   GeniE's importer also takes ``rotation_dependent="true"`` (adapy's writer) and exports it back
   as ``slave_r*="dependent"``. ``include_all_edges="false"`` is GeniE's
   ``IncludeOnlyNodesOfSupports``; it is carried as written.
+* **Straight curves.** A support curve is one straight segment, its guide's ``end="1"`` and
+  ``end="2"`` positions. Every SAT edge in its ``<sat_reference>`` must lie on that segment: a
+  ``straight-curve``, or an ``intcurve`` whose B-spline control points are all on it (the curve
+  lies in their hull) -- within 1e-6 of the segment's length. Several such edges are one straight
+  support split where other members meet it, and a guide through intermediate positions on the
+  segment, in order, is the same segment.
 
 Refused by name: a rigid link in a frame that does not map onto global axes; a guide-oriented curve whose stored frame is not the guide frame; a curve that is
-not one straight segment; a rigid link with some but not all slave
+not one straight segment (a polyline guide, or an edge that curves or leaves the guide); a rigid link with some but not all slave
 rotations dependent, or a rotated footprint box; anything this reader has no field for.
 """
 
@@ -75,6 +81,10 @@ _DOFS = ("dx", "dy", "dz", "rx", "ry", "rz")
 #: How far a written direction cosine may be from the value it stands for. GeniE writes them with
 #: ten significant digits (0.7071067812), so a projector built from them is off by ~1e-10.
 _COSINE_TOL = 1e-6
+
+#: How far, per unit of its length (and at least this far), an edge or a guide position may lie off
+#: a support curve's straight segment and still be read as on it. See ``_straight_tol``.
+_STRAIGHT_TOL = 1e-6
 
 
 def report():
@@ -250,35 +260,102 @@ def _curve_ends(geometry: ET.Element, edge_curve_resolver):
     kinds = sorted(c.tag for c in wire)
     if kinds == ["line"]:
         holder = wire.find("line")  # adapy's writer
+        if len(holder) != 2:
+            raise _Refused("support_curve", "a support curve that is not one straight segment", positions=len(holder))
     elif kinds in (["guide"], ["guide", "sat_reference"]):
         holder = wire.find("guide")  # GeniE's export
-        _check_straight_edges(wire.find("sat_reference"), edge_curve_resolver)
     else:
         raise _Refused("support_curve", "a support curve that is not one straight segment", wire=kinds)
-    ends = {p.get("end"): p for p in holder.findall("position")}
-    if len(holder) != 2 or sorted(ends) != ["1", "2"]:
+    positions = holder.findall("position")
+    ends = {p.get("end"): p for p in positions if p.get("end") is not None}
+    if (
+        len(positions) != len(holder)
+        or sorted(ends) != ["1", "2"]
+        or positions[0] is not ends["1"]
+        or positions[-1] is not ends["2"]
+    ):
         raise _Refused("support_curve", "a support curve that is not one straight segment", positions=len(holder))
     start, end = _xyz(ends["1"]), _xyz(ends["2"])
     if start == end:
         raise _Refused("support_curve", "a support curve of zero length", position=start)
+    _check_collinear_guide([_xyz(p) for p in positions], start, end)
+    if holder.tag == "guide":
+        _check_straight_edges(wire.find("sat_reference"), edge_curve_resolver, start, end)
     return start, end
 
 
-def _check_straight_edges(sat_reference: ET.Element | None, edge_curve_resolver) -> None:
+def _straight_tol(start, end) -> float:
+    """How far off the segment start-end a point may lie and still be on it: 1e-6 of its length,
+    at least 1e-6 (model units). GeniE writes guide coordinates with ten significant digits."""
+    return _STRAIGHT_TOL * max(1.0, float(np.linalg.norm(np.subtract(end, start, dtype=float))))
+
+
+def _off_line(points, start, end) -> float:
+    """The largest distance of ``points`` from the infinite line through start and end."""
+    a = np.asarray(start, dtype=float)
+    d = np.subtract(end, start, dtype=float)
+    d /= np.linalg.norm(d)
+    rel = np.asarray(points, dtype=float).reshape(-1, 3) - a
+    return float(np.max(np.linalg.norm(rel - np.outer(rel @ d, d), axis=1))) if len(rel) else 0.0
+
+
+def _check_collinear_guide(points, start, end) -> None:
+    """A guide through intermediate positions is still one segment when every position lies on the
+    line start-end, in order: a straight support split where its edges are."""
+    if len(points) == 2:
+        return
+    tol = _straight_tol(start, end)
+    d = np.subtract(end, start, dtype=float)
+    along = (np.asarray(points, dtype=float) - np.asarray(start, dtype=float)) @ (d / np.linalg.norm(d))
+    if _off_line(points, start, end) > tol or np.any(np.diff(along) < -tol):
+        raise _Refused(
+            "support_curve",
+            "a support curve over a polyline (guide positions not on one straight line); a curve constraint is one "
+            "straight segment",
+            positions=len(points),
+        )
+
+
+def _check_straight_edges(sat_reference: ET.Element | None, edge_curve_resolver, start, end) -> None:
+    """Every SAT edge the support lies on must lie on its segment: a ``Line`` along it, or a B-spline
+    whose control points all lie on it (the curve lies in their hull, so it is that line). One
+    straight support may be stored as several collinear edges, split where other members meet it."""
     if sat_reference is None or edge_curve_resolver is None:
         return
-    from ada.geom.curves import Line
+    from ada.geom.curves import (
+        BSplineCurveWithKnots,
+        Line,
+        RationalBSplineCurveWithKnots,
+    )
 
+    tol = _straight_tol(start, end)
     for edge in sat_reference:
         ref = edge.get("edge_ref")
         curve = edge_curve_resolver(ref) if edge.tag == "edge" and ref else None
-        if not isinstance(curve, Line):
+        if isinstance(curve, Line):
+            pnt = np.asarray(curve.pnt, dtype=float)
+            on = [pnt, pnt + np.asarray(curve.dir, dtype=float) / np.linalg.norm(np.asarray(curve.dir, dtype=float))]
+        elif isinstance(curve, BSplineCurveWithKnots) and not (
+            isinstance(curve, RationalBSplineCurveWithKnots) and min(curve.weights_data) <= 0
+        ):
+            on = [np.asarray(cp, dtype=float)[:3] for cp in curve.control_points_list]
+        else:
             raise _Refused(
                 "support_curve",
                 "a support curve over an edge that is not a straight line (or is not in the SAT); read as its "
                 "two guide points it would be its chord",
                 edge_ref=ref,
                 curve=type(curve).__name__,
+            )
+        off = _off_line(on, start, end)
+        if off > tol:
+            raise _Refused(
+                "support_curve",
+                "a support curve over an edge off its straight guide (curved, or not along it); read as its two "
+                "guide points it would be its chord",
+                edge_ref=ref,
+                curve=type(curve).__name__,
+                off_line=off,
             )
 
 

@@ -38,7 +38,9 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -47,7 +49,33 @@ SRC_ADA = REPO / "src" / "ada"
 
 DIST_NAME = "ada-py"
 WHEEL_NAME = "ada_py"  # PEP 427 normalized (ada-py -> ada_py)
-VERSION = "0.22.0"  # keep in sync with pyproject.toml [project].version
+
+
+def project_version(pyproject: Path = REPO / "pyproject.toml") -> str:
+    """The version the wheel is stamped with, resolved as ``ada._version`` resolves it.
+
+    ``ADAPY_VERSION`` wins (CI stamps the version it is building); otherwise
+    ``[project].version`` of the checkout's pyproject.toml. The browser build's
+    ``ada.__version__`` -- and everything that writes it, such as the .gnx journal
+    header -- is read from this wheel's METADATA, so it must not be a constant here.
+    """
+    env = (os.environ.get("ADAPY_VERSION") or "").strip()
+    if env:
+        return env
+    with open(pyproject, "rb") as f:
+        return tomllib.load(f)["project"]["version"]
+
+
+def source_hash(entries) -> str:
+    """Short SHA-256 over the shipped ``(arcname, bytes)`` pairs, in order: tells two builds of
+    one version apart in the manifest."""
+    h = hashlib.sha256()
+    for arc, data in entries:
+        h.update(arc.encode())
+        h.update(b"\0")
+        h.update(hashlib.sha256(data).digest())
+    return h.hexdigest()[:12]
+
 
 # Exclude compiled artefacts, caches, and committed test-run scratch
 # (ada/fem/temp/ holds multi-MB eigen .frd/.rmed fixtures that must not
@@ -96,11 +124,13 @@ def build(outdir: Path) -> Path:
     if not SRC_ADA.is_dir():
         raise SystemExit(f"adapy package not found at {SRC_ADA}")
 
+    version = project_version()
     outdir.mkdir(parents=True, exist_ok=True)
-    distinfo = f"{WHEEL_NAME}-{VERSION}.dist-info"
-    wheel_path = outdir / f"{WHEEL_NAME}-{VERSION}-py3-none-any.whl"
+    distinfo = f"{WHEEL_NAME}-{version}.dist-info"
+    wheel_path = outdir / f"{WHEEL_NAME}-{version}-py3-none-any.whl"
 
     records: list[str] = []
+    shipped: list[tuple[str, bytes]] = []
     with zipfile.ZipFile(wheel_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for p in _iter_files():
             arc = "ada/" + str(p.relative_to(SRC_ADA)).replace("\\", "/")
@@ -108,11 +138,12 @@ def build(outdir: Path) -> Path:
             data = p.read_bytes()
             zf.writestr(arc, data)
             records.append(_record_line(arc, data))
+            shipped.append((arc, data))
 
         metadata = (
             "Metadata-Version: 2.1\n"
             f"Name: {DIST_NAME}\n"
-            f"Version: {VERSION}\n"
+            f"Version: {version}\n"
             "Summary: adapy (pyodide/WASM pure-python build)\n"
             "Requires-Python: >=3.11\n"
         ).encode()
@@ -140,7 +171,8 @@ def build(outdir: Path) -> Path:
     # kept separate so the two builds don't have to merge one file).
     import json
 
-    (outdir / "adapy-manifest.json").write_text(json.dumps({"adapy": wheel_path.name}) + "\n")
+    manifest = {"adapy": wheel_path.name, "version": version, "source_hash": source_hash(shipped)}
+    (outdir / "adapy-manifest.json").write_text(json.dumps(manifest) + "\n")
     return wheel_path
 
 
