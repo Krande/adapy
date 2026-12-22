@@ -1,6 +1,25 @@
 # CHANGELOG
 
 
+## v0.212.2 (2026-12-22)
+
+### Bug Fixes
+
+- **viewer**: Open in FEA Studio opens Partition at once and reads mesh-only models through another
+  provider; the ground grid lies under the main model
+  ([#722](https://github.com/Krande/adapy/pull/722),
+  [`0dc09c3`](https://github.com/Krande/adapy/commit/0dc09c36706bcf9ae954c27a87a6c44862cf83cc))
+
+### Chores
+
+- **ci**: Run the solver and REST tests four at a time, and build the docs once per pull request
+  ([#723](https://github.com/Krande/adapy/pull/723),
+  [`6da3af3`](https://github.com/Krande/adapy/commit/6da3af3362e16c46cd00360744f31e2a3af65bae))
+
+- **deps**: Pin Playwright to 1.66.1 ([#720](https://github.com/Krande/adapy/pull/720),
+  [`cc0d0f9`](https://github.com/Krande/adapy/commit/cc0d0f9af37c3efa70a4a735fb351ffd85d94a18))
+
+
 ## v0.212.1 (2026-12-22)
 
 ### Bug Fixes
