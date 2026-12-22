@@ -18,7 +18,7 @@ import React from "react";
 import {useFemConceptsStore} from "@/state/femConceptsStore";
 import {useLineageStore} from "@/state/lineageStore";
 import {massTakeoffNow, useMassOverlayStore} from "@/state/massStore";
-import {useSceneFrameStore} from "@/state/sceneFrameStore";
+import {modelToScene, useSceneFrameStore} from "@/state/sceneFrameStore";
 import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
 import {register, type OverlayHandle} from "@/viewport/api/overlayManager";
 import {type ViewportApi} from "@/viewport/api/viewportApi";
@@ -32,7 +32,9 @@ const AXIS_COLORS: readonly [[number, number, number], [number, number, number],
     [0.33, 0.6, 1],
 ];
 
-function initCogMarker(viewport: ViewportApi, h: OverlayHandle): (() => void) | void {
+/** Exported for its own test: builds and rebuilds the COG marker on whatever `OverlayHandle` it is
+ *  given, without the rest of the controller's React lifecycle. */
+export function initCogMarker(viewport: ViewportApi, h: OverlayHandle): (() => void) | void {
     const layer = h.lines("__mass_cog__");
     if (!layer) return;
 
@@ -41,8 +43,8 @@ function initCogMarker(viewport: ViewportApi, h: OverlayHandle): (() => void) | 
         if (!useMassOverlayStore.getState().enabled) return;
         const cog = massTakeoffNow().totalCog;
         if (!cog) return;
-        const offset = useSceneFrameStore.getState().offset ?? [0, 0, 0];
-        const p: [number, number, number] = [cog[0] - offset[0], cog[1] - offset[1], cog[2] - offset[2]];
+        const offset = useSceneFrameStore.getState().offset;
+        const p = modelToScene(cog, offset);
         const box = viewport.modelBounds();
         const diag = box ? Math.hypot(box[3] - box[0], box[4] - box[1], box[5] - box[2]) : 1;
         const axisLen = Math.max(0.05, Math.min(1, diag * 0.01));

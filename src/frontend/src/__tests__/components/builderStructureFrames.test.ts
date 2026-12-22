@@ -189,7 +189,7 @@ test("fit selection / fit all frame the cells where they are drawn", () => {
 
 // --- G on a structure picked on its own -----------------------------------------------------------
 
-const { onKeyDown, ROTATE_SCALE_HINT, clearsRotateScaleHint } = await import("@/components/viewer/cellbuilder/keyboard");
+const { onKeyDown, ROTATE_SCALE_HINT, clearsStaleToolHint } = await import("@/components/viewer/cellbuilder/keyboard");
 const { installCellGizmo } = await import("@/components/viewer/cellbuilder/cellGizmo");
 const { syncGizmo } = await import("@/components/viewer/cellbuilder/resizeHandles");
 const { movedStructureOrigin, pickedStructure, structureGizmoCentre } = await import("@/components/viewer/cellbuilder/structureFrames");
@@ -516,14 +516,14 @@ test("R/S on a multi-selection do nothing (single-item only); the HUD gets a hin
 });
 
 // The hint above is never cleared by keyboard.ts itself -- initScene.ts's store subscription
-// does it, on the next selection or gizmo-mode change. clearsRotateScaleHint is the pure decision
+// does it, on the next selection or gizmo-mode change. clearsStaleToolHint is the pure decision
 // that subscription makes; it is exercised directly since mounting the whole scene is not.
-test("clearsRotateScaleHint fires only for the rotate/scale hint, and only on a selection or gizmo-mode change", () => {
-  assert.equal(clearsRotateScaleHint(ROTATE_SCALE_HINT, true, false), true, "selection changed");
-  assert.equal(clearsRotateScaleHint(ROTATE_SCALE_HINT, false, true), true, "gizmo mode changed");
-  assert.equal(clearsRotateScaleHint(ROTATE_SCALE_HINT, false, false), false, "neither changed: still showing, left alone");
-  assert.equal(clearsRotateScaleHint("Extrude 1.2 m — type depth, ↵ commit, Esc cancel", true, false), false, "a different hint is untouched");
-  assert.equal(clearsRotateScaleHint(null, true, true), false);
+test("clearsStaleToolHint leaves an unrelated hint alone, and fires only on a selection or gizmo-mode change", () => {
+  assert.equal(clearsStaleToolHint(ROTATE_SCALE_HINT, true, false), true, "selection changed");
+  assert.equal(clearsStaleToolHint(ROTATE_SCALE_HINT, false, true), true, "gizmo mode changed");
+  assert.equal(clearsStaleToolHint(ROTATE_SCALE_HINT, false, false), false, "neither changed: still showing, left alone");
+  assert.equal(clearsStaleToolHint("Extrude 1.2 m — type depth, ↵ commit, Esc cancel", true, false), false, "a different hint is untouched");
+  assert.equal(clearsStaleToolHint(null, true, true), false);
 });
 
 test("G arms the multi gizmo for a selected space plus its own (also selected) equipment, not the single-item path", () => {

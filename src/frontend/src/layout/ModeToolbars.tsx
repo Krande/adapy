@@ -224,7 +224,8 @@ export function ColorByToolbar({className = BAR}: {className?: string}) {
   React.useSyncExternalStore(subscribeColorBySources, colorBySourcesVersion, colorBySourcesVersion);
   const active = useColorByStore((s) => s.activeId);
   // Re-read the sources when a result loads or models come and go.
-  useFeaAnimationStore((s) => `${s.sessionActive}${s.manifest ? s.manifest.fields.length : 0}`);
+  useFeaAnimationStore((s) => s.sessionActive);
+  useFeaAnimationStore((s) => s.manifest);
   // ...and when a design (CAD/procedural) model's own metadata lands or a model loads/unloads --
   // `designPropertyFields()`/`colorBySources()` (colorBy.ts) read `useLineageStore`'s `entries`
   // (a NEW Map identity each register/unregister -- see lineageStore.ts's own `set`) and
