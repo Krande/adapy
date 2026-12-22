@@ -82,11 +82,13 @@ export interface WireAssetIndex {
 }
 
 /** One section of the geometry roll-up: subjects with loadable geometry, every row with one of
- *  them strictly below it, and the subjects no published tree places. */
+ *  them strictly below it, the subjects no published tree places, and the placed ones with no
+ *  such subject above them (`top`: absent from an older server). */
 export interface WireGeometrySection {
   readonly here: readonly string[];
   readonly below: readonly string[];
   readonly unplaced?: readonly string[];
+  readonly top?: readonly string[];
 }
 
 /** `GET /assets/geometry/{collection}` (`ada.assets/geometry@1`), under the `latest` resolution. */

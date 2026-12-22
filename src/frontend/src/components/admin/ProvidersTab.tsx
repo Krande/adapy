@@ -30,6 +30,7 @@ import AdminSection from "./AdminSection";
 import ClashSpecProvidersSection from "./ClashSpecProvidersSection";
 import ConnectionScopesSection from "./ConnectionScopesSection";
 import ProviderAccessSection from "./ProviderAccessSection";
+import ProviderOpenOrderSection from "./ProviderOpenOrderSection";
 import ProviderSchedulesSection from "./ProviderSchedulesSection";
 import ProviderSplitsSection from "./ProviderSplitsSection";
 import ReferenceDataSection from "./ReferenceDataSection";
@@ -411,6 +412,11 @@ const ProvidersTab: React.FC = () => {
 
             {/* Which scopes read the provider store, and what of it (attributes, geometry). */}
             <ProviderAccessSection projects={projects} />
+
+            {/* Which provider's geometry "Load project models" loads first, next to the grants. */}
+            <ProviderOpenOrderSection
+                providers={sections.map(({providerId, live: declared}) => ({id: providerId, label: declared?.label ?? null}))}
+            />
 
             {/* A collection found in several places, offered as one collection per copy. */}
             <ProviderSplitsSection />
