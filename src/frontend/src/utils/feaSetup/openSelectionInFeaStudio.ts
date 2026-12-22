@@ -7,6 +7,8 @@ import type { TreeNodeData } from "@/components/tree_view/CustomNode";
 import { Mode } from "@/layout/modes";
 import { setShellMode } from "@/layout/shellModes";
 import { runtime } from "@/runtime/config";
+import { confirmDialog } from "@/plugins/dialogs";
+import { clashCheckApi, type WireGeometryProvider } from "@/services/api/clashCheck";
 import { conversionApi } from "@/services/api/conversion";
 import { femPartitionApi } from "@/services/api/femPartition";
 import { filesApi } from "@/services/api/files";
@@ -15,6 +17,7 @@ import { useAssetBrowserStore } from "@/state/assetBrowserStore";
 import { useConversionStore, type ConvertStatus } from "@/state/conversionStore";
 import { useObjectInfoStore } from "@/state/objectInfoStore";
 import { usePartitionStore } from "@/state/partition/partitionStore";
+import { providerName } from "@/state/providerNamesStore";
 import { scopeUrlPart, useScopeStore } from "@/state/scopeStore";
 import { useTreeViewStore } from "@/state/treeViewStore";
 import { planSelectionExport, resolveSelectedRow, type SelectionExportPlan } from "@/utils/export/selectionExport";
@@ -23,6 +26,7 @@ import { buildTreeIndices } from "@/utils/tree_view/treeGraph";
 import { activeViewport } from "@/viewport/api/viewportApi";
 
 import {
+  confirmGeometryCoverage,
   describePartitionError,
   partitionRunOpenInput,
   planPartitionSelection,
@@ -32,8 +36,20 @@ import {
 
 export const OPEN_IN_FEA_STUDIO_LABEL = "Open in FEA Studio";
 
-/** The plan for `rows` (the Scene menu's rows), or -- without -- for the viewport's selection. */
-export function planOpenInFeaStudio(rows?: readonly TreeNodeData[]): PartitionSelectionPlan {
+type PartitionSelectionArgs = Parameters<typeof planPartitionSelection>[0];
+
+/** The providers the server can read into objects; null when it cannot say (an older server). */
+export async function readableProviders(): Promise<readonly WireGeometryProvider[] | null> {
+  if (!runtime.isRestMode()) return null;
+  try {
+    return await clashCheckApi.listGeometryProviders(scopeUrlPart(useScopeStore.getState().current));
+  } catch {
+    return null;
+  }
+}
+
+/** `rows` (the Scene menu's rows), or -- without -- the viewport's selection, as it is now. */
+function readSelection(rows?: readonly TreeNodeData[]): PartitionSelectionArgs {
   const treeData = useTreeViewStore.getState().treeData;
   const indices = treeData ? buildTreeIndices(treeData) : null;
   const loadedAssets = useAssetBrowserStore.getState().loaded;
@@ -51,19 +67,23 @@ export function planOpenInFeaStudio(rows?: readonly TreeNodeData[]): PartitionSe
     captured = captureSelection();
   }
   const single: SelectionExportPlan | null = row ? planSelectionExport({ restMode, row, indices, loadedAssets }) : null;
-  return planPartitionSelection({
+  return {
     restMode,
     single,
     members: captured.members,
     captureReason: captured.reason,
     loadedAssets,
     label: rows && rows.length === 1 ? rows[0].name : undefined,
-  });
+  };
 }
 
-/** Why "Open in FEA Studio" is unavailable for `rows` (or the selection), or null. */
-export function openInFeaStudioBlocker(rows?: readonly TreeNodeData[]): string | null {
-  const plan = planOpenInFeaStudio(rows);
+/** Why "Open in FEA Studio" is unavailable for `rows`, or null. `providers`: `readableProviders`,
+ *  null until it has answered. */
+export function openInFeaStudioBlocker(
+  rows: readonly TreeNodeData[],
+  providers: readonly WireGeometryProvider[] | null,
+): string | null {
+  const plan: PartitionSelectionPlan = planPartitionSelection({ ...readSelection(rows), providers });
   return plan.ok ? null : plan.reason;
 }
 
@@ -85,20 +105,37 @@ const inFlight = new Map<string, Promise<void>>();
 
 /** Partition the selection's solid bodies on the server and open the run in FEM > Partition. */
 export async function openSelectionInFeaStudio(rows?: readonly TreeNodeData[]): Promise<void> {
-  const plan = planOpenInFeaStudio(rows);
-  if (!plan.ok) {
-    reportFailure("selection", plan.reason);
-    return;
-  }
+  // Read before anything is waited for: the selection may change meanwhile.
+  const selection = readSelection(rows);
   const scope = scopeUrlPart(useScopeStore.getState().current);
-  const body = { ...plan.body, tag: "selection" };
-  const dedupe = `${scope}:${JSON.stringify(body)}`;
+  const dedupe = `${scope}:${JSON.stringify([selection.members, selection.single, selection.label])}`;
   const running = inFlight.get(dedupe);
   if (running) return running;
   const run = (async () => {
     // Once a job is tracked its own toast row says how it failed; before that, this does.
     let tracked = false;
+    let label = selection.label || "selection";
     try {
+      const plan = planPartitionSelection({ ...selection, providers: await readableProviders() });
+      if (!plan.ok) {
+        reportFailure(label, plan.reason);
+        return;
+      }
+      label = plan.label;
+      if (plan.geometryProvider) {
+        const go = await confirmGeometryCoverage(
+          {
+            geometryPlan: (members, geometryProvider) =>
+              clashCheckApi.geometryPlan(scope, { target: { kind: "group", name: plan.label, members }, geometryProvider }),
+            confirm: ({ title, body }) => confirmDialog({ title, body, confirmLabel: "Open without them" }),
+            providerName,
+          },
+          selection.members,
+          plan.geometryProvider,
+        );
+        if (!go) return;
+        label = `${plan.label} · from ${providerName(plan.geometryProvider)}`;
+      }
       const out = await runPartitionSelection(
         {
           api: {
@@ -114,8 +151,8 @@ export async function openSelectionInFeaStudio(rows?: readonly TreeNodeData[]): 
           },
         },
         scope,
-        body,
-        plan.label,
+        { ...plan.body, tag: "selection" },
+        label,
       );
       tracked = false; // the job is done: a failure to open its files is this flow's to say
       const input = await partitionRunOpenInput(out.runPrefix, (key) => filesApi.getBlob(scope, key));
@@ -123,7 +160,7 @@ export async function openSelectionInFeaStudio(rows?: readonly TreeNodeData[]): 
       setShellMode(Mode.FemPartition);
     } catch (e) {
       console.error(`${OPEN_IN_FEA_STUDIO_LABEL} failed:`, e);
-      if (!tracked) reportFailure(plan.label, describePartitionError(e));
+      if (!tracked) reportFailure(label, describePartitionError(e));
     }
   })();
   inFlight.set(dedupe, run);
