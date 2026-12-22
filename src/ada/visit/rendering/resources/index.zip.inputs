@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 21cf532656e9c357ca059101c8ff93a13942d2697cfa240040aaf6e915ad0c4f
-bundle-sha256 3671219ad8a5d53d1997172abc7ef657185c6cb6433b922169c60dc6deffcd82
+inputs-sha256 884e18cc1381d88cc0412a343d07da9e8ad2555cbde63ae62d5b9480db094383
+bundle-sha256 17c471c4db2ecf26bb35c25dbd49db04174638530d48b71531cef9d428811aa6
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.62.0
 pin:ADACPP_RENDER_REF 03138da43239c5176d8bfee4492d4f98dc3cc4ed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -1030,7 +1030,7 @@ src/frontend/src/state/animationStore.ts 79b8eb664bbcd85f59bc8fe362ec21d1f18c2e9
 src/frontend/src/state/appearanceStore.ts 5e7858109d93d8fa68053934fad7c2c483353f60
 src/frontend/src/state/assetBrowserCache.ts 835b601fc6ada24d0f05ea73e2256bd78821dc6a
 src/frontend/src/state/assetBrowserLoader.ts c476848ba7460e69732c5a0b583fb34ffe0fe4a1
-src/frontend/src/state/assetBrowserStore.ts a16f0e051b3894415f83060d828b0d4fcfbfede2
+src/frontend/src/state/assetBrowserStore.ts 921f4157a72cef0935e583036bf2d2f174c1452a
 src/frontend/src/state/attributeSearchStore.ts bbd72b5bb213f9b2ffb1070c42f293ddadd74126
 src/frontend/src/state/auditFilterStore.ts 1520b58553d7e0607fb7e218782428b64c91068d
 src/frontend/src/state/auditToastStore.ts e76a1949541a4deae58d4672618402a208a9e37a
