@@ -2,7 +2,34 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
+
+
+def _own_database() -> None:
+    """Under xdist each worker gets a database of its own: the live tests truncate and migrate shared tables."""
+    url, worker = os.environ.get("ADA_TEST_POSTGRES_URL", "").strip(), os.environ.get("PYTEST_XDIST_WORKER")
+    if not url or not worker:
+        return
+    import asyncio
+
+    import asyncpg
+
+    base, name = url.rsplit("/", 1)
+    own = f"{name}_{worker}"
+
+    async def make():
+        con = await asyncpg.connect(url)
+        await con.execute(f'DROP DATABASE IF EXISTS "{own}"')
+        await con.execute(f'CREATE DATABASE "{own}" TEMPLATE template0')
+        await con.close()
+
+    asyncio.run(make())
+    os.environ["ADA_TEST_POSTGRES_URL"] = f"{base}/{own}"
+
+
+_own_database()
 
 
 @pytest.fixture(autouse=True)
