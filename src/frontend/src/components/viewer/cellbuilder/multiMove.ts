@@ -3,16 +3,20 @@
  * one undo step.
  *
  * Owns: the pure "movable set" rules (what actually moves, what rides along for free, what
- * cannot move at all) and the world-space centre they are dragged from. The actual per-tick
- * writes are cellGizmo.ts's: each item keeps the SAME math a picked structure's own G already
- * uses (structureFrames.ts `movedStructureOrigin`) -- structures only translate, so one world
- * delta applies in every item's own frame unchanged.
+ * cannot move at all), the world-space centre they are dragged from, and the one-shot write
+ * (`translateSelectionAlongAxis`) a typed distance in the gizmo HUD applies. The per-TICK drag
+ * writes stay cellGizmo.ts's own (each item keeps the SAME math a picked structure's own G
+ * already uses, structureFrames.ts `movedStructureOrigin` -- structures only translate, so one
+ * world delta applies in every item's own frame unchanged); the typed path moves by exactly the
+ * given distance in a single write instead, using the same order and item-by-item writes
+ * (`gizmoBox.ts`'s `writeBox`, `updateCell`, `moveLoftMember`) as the drag's own release.
  */
 
 import {useCellBuilderStore, type BuilderCell} from "@/state/cellBuilderStore";
 import type {Vec3} from "@/utils/cellbuilder/snap";
 import {equipmentRiders, openingRiders} from "@/utils/cellbuilder/spaceRiders";
 import {structureOrigin} from "@/utils/cellbuilder/groups";
+import {writeBox} from "./gizmoBox";
 import {boxStructure} from "./structureFrames";
 
 type St = Pick<
@@ -131,4 +135,71 @@ export function movableWorldCentre(st: St, set: MovableSet): Vec3 {
     }
     if (!Number.isFinite(min[0])) return [0, 0, 0];
     return [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
+}
+
+const NOT_MOVED_HINT = /^\d+ items? not moved$/;
+
+/** Whether `toolHint` is the "N items not moved" hint of a typed move. A typed move has no release
+ *  to clear it at, unlike a drag: the next typed move with nothing blocked does, and so does the
+ *  next selection or gizmo-mode change (keyboard.ts `clearsStaleToolHint`). */
+export const isNotMovedHint = (toolHint: string | null): boolean => toolHint !== null && NOT_MOVED_HINT.test(toolHint);
+
+/** Writes before reads within an entry kind: a space first, then its equipment, then its
+ *  openings, then refs -- never plain selection order. A global opening re-homes against its
+ *  space on every `updateCell` (cellsSlice.ts); writing the space AFTER its opening in the same
+ *  transaction would re-home the opening against the space's position from BEFORE this move. The
+ *  typed move and cellGizmo.ts's drag both write in this order. */
+export function writeOrderRank(st: Pick<St, "cells">, item: MovableEntry): number {
+    if (item.kind === "ref") return 3;
+    const kind = st.cells[item.id]?.kind;
+    return kind === "cell" ? 0 : kind === "opening" ? 2 : 1; // equipment (or anything else): 1
+}
+
+/** Move every item the current selection's movable set covers (`movableSet`) by exactly `delta`
+ *  along `axis`, as ONE undo step -- the typed-distance counterpart to a gizmo drag's release,
+ *  for the HUD's own numeric field. Riders move with their space for free, same as a drag; a
+ *  blocked ref is left in place and counted into the tool hint, never silently dropped. Returns
+ *  how many independent items moved (`movableCount`); 0 (no transaction opened) when there is
+ *  nothing to move or `delta` is not a real, non-zero number. */
+export function translateSelectionAlongAxis(axis: 0 | 1 | 2, delta: number): number {
+    if (!Number.isFinite(delta) || delta === 0) return 0;
+    const st = useCellBuilderStore.getState();
+    const set = movableSet(st);
+    const count = movableCount(set);
+    if (count === 0) return 0;
+
+    const vec: Vec3 = [0, 0, 0];
+    vec[axis] = delta;
+
+    const ordered = [...set.entries, ...set.riderIds.map((id) => ({kind: "cell" as const, id}))].sort(
+        (a, b) => writeOrderRank(st, a) - writeOrderRank(st, b),
+    );
+
+    st.beginTransaction();
+    try {
+        for (const item of ordered) {
+            const cur = useCellBuilderStore.getState();
+            if (item.kind === "ref") {
+                const ref = cur.refs[item.id];
+                if (!ref) continue;
+                const origin: Vec3 = [ref.origin[0] + vec[0], ref.origin[1] + vec[1], ref.origin[2] + vec[2]];
+                writeBox({id: item.id, ref}, {origin, size: ref.size});
+            } else {
+                const cell = cur.cells[item.id];
+                if (!cell) continue;
+                const origin: Vec3 = [cell.origin[0] + vec[0], cell.origin[1] + vec[1], cell.origin[2] + vec[2]];
+                cur.updateCell(item.id, {origin});
+            }
+        }
+        for (const member of set.loftMembers) useCellBuilderStore.getState().moveLoftMember(member, vec);
+        const after = useCellBuilderStore.getState();
+        if (set.blockedRefIds.length) {
+            after.setToolHint(`${set.blockedRefIds.length} item${set.blockedRefIds.length > 1 ? "s" : ""} not moved`);
+        } else if (isNotMovedHint(after.toolHint)) {
+            after.setToolHint(null);
+        }
+    } finally {
+        useCellBuilderStore.getState().endTransaction();
+    }
+    return count;
 }

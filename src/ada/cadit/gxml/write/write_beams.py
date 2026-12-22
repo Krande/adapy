@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import itertools
 import xml.etree.ElementTree as ET
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterable, Iterator
 
 from ada.api.beams.justification import Justification
 from ada.api.spatial.eq_types import EquipRepr
@@ -15,6 +15,33 @@ from .write_utils import add_local_system
 if TYPE_CHECKING:
     from ada import Beam, Part
 
+STAGE = "genie xml writer"
+
+
+def beams_to_write(beams: Iterable[Beam]) -> Iterator[Beam]:
+    """The beams of ``beams`` that are written as structures: all but those directly in an equipment whose
+    ``eq_repr`` is not ``AS_IS``. Those are recorded as omitted, once per equipment, when ``beams`` is used up."""
+    from ada.fem.formats import conversion_report
+
+    left_out: dict[str, tuple[Equipment, int]] = {}
+    for beam in beams:
+        parent = beam.parent
+        if isinstance(parent, Equipment) and parent.eq_repr != EquipRepr.AS_IS:
+            _, n = left_out.get(parent.guid, (parent, 0))
+            left_out[parent.guid] = (parent, n + 1)
+            continue
+        yield beam
+
+    for equipment, n in left_out.values():
+        conversion_report.current().omitted(
+            STAGE,
+            "Equipment",
+            equipment.name,
+            f"beams not written: the equipment is represented as {equipment.eq_repr.name}, and what is written for "
+            "it is a prism shape (mass, cog, dimensions and footprint) and the representation type",
+            beams=n,
+        )
+
 
 def add_beams(root: ET.Element, part: Part, sw: SatWriter = None):
     from ada import Beam, BeamTapered
@@ -26,10 +53,7 @@ def add_beams(root: ET.Element, part: Part, sw: SatWriter = None):
     iter_sweep = part.get_all_physical_objects(by_type=BeamSweep)
     iter_curved = part.get_all_physical_objects(by_type=BeamCurved)
 
-    for beam in itertools.chain(iter_beams, iter_taper, iter_revolve, iter_sweep, iter_curved):
-        parent = beam.parent
-        if isinstance(parent, Equipment) and parent.eq_repr != EquipRepr.AS_IS:
-            continue
+    for beam in beams_to_write(itertools.chain(iter_beams, iter_taper, iter_revolve, iter_sweep, iter_curved)):
         # A curved-axis beam round-trips as a Genie <curved_beam> only when its
         # arc was authored into the embedded SAT (an EDGE it can point at). The
         # arc's curvature lives nowhere else — a <curved_beam> whose guide holds

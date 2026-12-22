@@ -1,14 +1,24 @@
 import React from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import { useCellBuilderStore } from "@/state/cellBuilderStore";
 import { GIZMO_DELTA_FIELD_ATTR } from "./cellbuilder/sceneConstants";
+import {
+  movableCount,
+  movableSet,
+  multiMoveActive,
+  translateSelectionAlongAxis,
+} from "./cellbuilder/multiMove";
 
 // Floating HUD for the active translate / rotate gizmo — the on-screen half of
 // the Blender-style keyboard flow (G/R activate, X/Y/Z lock an axis, type a
 // value, Enter). It offers:
 //   • axis-lock buttons (mirroring the X/Y/Z keys),
 //   • a single numeric "delta" field that, once an axis is locked, nudges the
-//     selection along/about that axis by the typed amount (Enter applies),
+//     selection along/about that axis by the typed amount (Enter applies) --
+//     a MULTI-selection (2+ movable items, the same "G" rule multiMove.ts
+//     gates the drag on) moves every one of them together, as one undo step
+//     (translateSelectionAlongAxis), rotate staying single-item only,
 //   • for rotate, the exact per-axis absolute angles too (ROT_X/Y/Z).
 // Shown at the bottom so it clears the gizmo and stays thumb-reachable on a
 // phone. Rendered only while a translate/rotate gizmo is active.
@@ -36,6 +46,20 @@ const CellBuilderGizmoHud: React.FC = () => {
   const cell = useCellBuilderStore((s) =>
     s.selection?.cellId ? s.cells[s.selection.cellId] : null,
   );
+  // The multi-item move, as primitives only: the HUD renders again when these change, not at
+  // every change of the cells, refs, groups or loft members they are derived from.
+  // `multiMoveActive`, not a plain `movableCount(...) >= 2`: see multiMove.ts for why (a
+  // selection that is 2+ picks but only one truly independent movable item still arms this).
+  const { multiCount, multiKey } = useCellBuilderStore(
+    useShallow((s) =>
+      s.gizmoMode === "translate" && multiMoveActive(s)
+        ? {
+            multiCount: movableCount(movableSet(s)),
+            multiKey: `multi:${s.selectedCellIds.join(",")}|${s.selectedRefIds.join(",")}`,
+          }
+        : { multiCount: 0, multiKey: null },
+    ),
+  );
   const setGizmoMode = useCellBuilderStore((s) => s.setGizmoMode);
   const setGizmoAxisLock = useCellBuilderStore((s) => s.setGizmoAxisLock);
   const setCellRotation = useCellBuilderStore((s) => s.setCellRotation);
@@ -45,11 +69,14 @@ const CellBuilderGizmoHud: React.FC = () => {
 
   const isTranslate = gizmoMode === "translate";
   const isRotate = gizmoMode === "rotate";
+  // Active means at least one item can move.
+  const isMulti = multiCount > 0;
   const active =
-    !!cell && (isTranslate || (isRotate && cell.kind === "equipment"));
+    isMulti ||
+    (!!cell && (isTranslate || (isRotate && cell.kind === "equipment")));
 
-  // Absolute per-axis rotation draft (rotate only), re-seeded from the live
-  // rotation unless mid-edit so the rings and the fields stay in lockstep.
+  // Absolute per-axis rotation draft (rotate only -- never multi, see isMulti above), re-seeded
+  // from the live rotation unless mid-edit so the rings and the fields stay in lockstep.
   const rot = cell?.rotation ?? [0, 0, 0];
   const r0 = rot[0] ?? 0;
   const r1 = rot[1] ?? 0;
@@ -66,7 +93,9 @@ const CellBuilderGizmoHud: React.FC = () => {
     setAbsDraft([String(r0), String(r1), String(r2)]);
   }, [cellId, r0, r1, r2]);
 
-  // The Blender-style locked-axis numeric delta.
+  // The Blender-style locked-axis numeric delta. Keyed on the multi-selection itself (not just
+  // the primary cell) so switching between selections still clears a stale typed value.
+  const targetKey = multiKey ?? cellId;
   const [delta, setDelta] = React.useState("");
   const deltaRef = React.useRef<HTMLInputElement | null>(null);
   // Focus the delta field as soon as an axis is locked (so "X 2 Enter" works
@@ -74,9 +103,9 @@ const CellBuilderGizmoHud: React.FC = () => {
   React.useEffect(() => {
     setDelta("");
     if (axisLock !== null) deltaRef.current?.focus();
-  }, [axisLock, gizmoMode, cellId]);
+  }, [axisLock, gizmoMode, targetKey]);
 
-  if (!active || !cell) return null;
+  if (!active) return null;
 
   const unit = isTranslate ? "m" : "°";
   const applyDelta = () => {
@@ -86,9 +115,11 @@ const CellBuilderGizmoHud: React.FC = () => {
       setDelta("");
       return;
     }
-    if (isTranslate) {
+    if (isMulti) {
+      translateSelectionAlongAxis(axisLock, v);
+    } else if (isTranslate && cell) {
       translateCellAlongAxis(cell.id, axisLock, v);
-    } else {
+    } else if (cell) {
       const next: [number, number, number] = [r0, r1, r2];
       next[axisLock] = (rot[axisLock] ?? 0) + v;
       setCellRotation(cell.id, next);
@@ -99,6 +130,7 @@ const CellBuilderGizmoHud: React.FC = () => {
   };
 
   const applyAbs = () => {
+    if (!cell) return;
     const parsed = absDraft.map((d) => {
       const n = Number(d);
       return Number.isFinite(n) ? n : 0;
@@ -108,6 +140,9 @@ const CellBuilderGizmoHud: React.FC = () => {
   };
 
   const axisLabel = axisLock === null ? "" : AXES[axisLock].label;
+  const targetLabel = isMulti
+    ? `${multiCount} ${multiCount === 1 ? "item" : "items"}`
+    : (cell?.name ?? "");
 
   return (
     <div
@@ -117,7 +152,7 @@ const CellBuilderGizmoHud: React.FC = () => {
       <div className="flex items-center justify-between gap-4">
         <span className="font-medium">
           {isTranslate ? "Move" : "Rotate"}{" "}
-          <span className="text-gray-400">{cell.name}</span>
+          <span className="text-gray-400">{targetLabel}</span>
         </span>
         <button
           className={btnGray}
@@ -177,7 +212,7 @@ const CellBuilderGizmoHud: React.FC = () => {
       </div>
 
       {/* Rotate also exposes the exact absolute per-axis angles. */}
-      {isRotate && (
+      {isRotate && cell && (
         <div className="flex items-end gap-2 border-t border-gray-600/60 pt-2">
           <span className="text-xs text-gray-400">set°</span>
           {AXES.map(({ key, label }) => (

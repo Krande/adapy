@@ -445,24 +445,30 @@ test("the geometry roll-up is read with the index, re-read on refresh, and optio
   assert.ok(s.forest.nodes.has("area-1"));
 });
 
-test("only collections a provider has geometry in are listed; an unreadable roll-up keeps its collection", async () => {
+test("only collections with provider geometry or a published tree are listed; an unreadable roll-up keeps its collection", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
   const { api } = makeApi();
   const section = (here: string[], below: string[] = []) => ({ here, below });
   const rollups: Record<string, unknown> = {
     "plant-a": { providers: { meshes: section(["member-1"], ["area-1"]) }, any: section(["member-1"], ["area-1"]) },
-    robots: { providers: {}, any: section([]) },
+    "tree-only": { providers: {}, any: section([]), stats: { documents: 1, rows: 12 } },
+    robots: { providers: {}, any: section([]), stats: { documents: 0, rows: 0 } },
     c001: { providers: {}, any: section([]) },
   };
   const loader = createAssetBrowserLoader(useAssetBrowserStore, {
     ...api,
-    listCollections: async () => ["plant-a", "robots", "c001", "flaky"],
+    listCollections: async () => ["plant-a", "tree-only", "robots", "c001", "flaky"],
     async getGeometryRollup(_scope, collection) {
       if (collection === "flaky") throw new Error("503");
       return { schema: "ada.assets/geometry@1", collection, index_token: "t", ...(rollups[collection] as object) } as never;
     },
   });
   await loader.loadCollections(SCOPE);
-  assert.deepEqual([...(useAssetBrowserStore.getState().collections ?? [])].sort(), ["flaky", "plant-a"]);
+  assert.deepEqual([...(useAssetBrowserStore.getState().collections ?? [])].sort(), ["flaky", "plant-a", "tree-only"]);
+  assert.deepEqual(
+    warn.mock.calls.map((c) => c.arguments),
+    [["assets: geometry roll-up of flaky could not be read, so it stays listed: 503"]],
+  );
 });
 
 /** An in-memory cache, as the tab's browser-storage one behaves. */

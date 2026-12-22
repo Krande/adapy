@@ -892,7 +892,10 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //   1.50.0 Kept in step with VIEWER_CORE_API_VERSION: the per-mode Topology View exports on
 //          `@/viewer-core/scene` (`setDefaultTopologyViewModes`, `setTopologyViewMode`, ...).
 //          No change to the plugin context itself.
-export const PLUGIN_API_VERSION = "1.50.0";
+//   1.51.0 Kept in step with VIEWER_CORE_API_VERSION: on `@/viewer-core/scene`, the default of
+//          `SceneAnnotationLine.labelPixelHeight` is now 20 px, was 12. A plugin that sets it sees
+//          no change; set 12 to keep the old size.
+export const PLUGIN_API_VERSION = "1.51.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(
