@@ -19,7 +19,7 @@ user's own computer needs neither a worker pool nor the browser's runtimes for t
     carries a normalised ``group`` (``ada.clash.group.normalise_group``), ``geometry_provider``
     and ``specs_key`` beside the run options. The members are assembled as a selection export
     assembles them, each solid body written into the specs document at ``specs_key``
-    (``selection_partition``), then partitioned as above.
+    (``selection_specs``), then partitioned as above.
 
 ``fem_quality``
     The source is a run's ``mesh.vol.bin``. The job writes, at ``job.derived_key``, every element's
@@ -295,11 +295,11 @@ def partition_selection(
     on_progress: Callable[[str, float], None] | None = None,
 ) -> dict[str, Any]:
     """Partition a selection: assemble the NORMALISED ``group``'s members as a selection export
-    does, write each solid body into a specs document at ``specs_key``, then :func:`run_partition`
+    does, write each body into a specs document at ``specs_key``, then :func:`run_partition`
     it under ``run_prefix``. Returns ``run_partition``'s answer plus ``specs_key``, ``bodies`` and
     ``warnings`` (members and objects left out)."""
     from ..selection_export import group_selection_model
-    from ..selection_partition import solid_specs_from_model
+    from .selection_specs import specs_from_model
 
     progress = on_progress or (lambda stage, frac: None)
     progress("read selection", 0.02)
@@ -307,13 +307,13 @@ def partition_selection(
         dict(group), storage=storage, geometry_provider=geometry_provider, attributes=attributes, action="try again"
     )
     progress("solids", 0.06)
-    specs, solid_warnings = solid_specs_from_model(built.model)
+    specs, solid_warnings = specs_from_model(built.model)
     put(specs_key, json.dumps(specs).encode("utf-8"))
     published = run_partition(specs, options, put=put, run_prefix=run_prefix, on_progress=on_progress)
     return {
         **published,
         "specs_key": specs_key,
-        "bodies": [s["name"] for s in specs["solids"]],
+        "bodies": [s["name"] for s in (*specs["plates"], *specs["solids"])],
         "warnings": list(built.warnings) + solid_warnings,
     }
 

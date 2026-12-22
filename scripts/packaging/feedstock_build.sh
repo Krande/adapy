@@ -14,6 +14,7 @@
 # Usage: scripts/packaging/feedstock_build.sh [WORKDIR]      (needs docker, git, rsync and python3 on the host)
 #   FEEDSTOCK_CONFIG   .ci_support variant to build (default: linux_64_)
 #   FEEDSTOCK_REF      feedstock branch, tag or commit to test against (default: main)
+#   FEEDSTOCK_TEST_WORKERS  packaged tests run at a time, without coverage (default: 4; 0 runs them as the recipe says)
 set -euo pipefail
 
 REPO="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
@@ -47,7 +48,8 @@ if [ -z "$MOUNT" ]; then
 fi
 
 python3 "$REPO/scripts/packaging/localise_feedstock_recipe.py" "$FEEDSTOCK/recipe/recipe.yaml" \
-    --checkout "$MOUNT/adapy-src" --pyproject "$REPO/pyproject.toml"
+    --checkout "$MOUNT/adapy-src" --pyproject "$REPO/pyproject.toml" \
+    --test-workers "${FEEDSTOCK_TEST_WORKERS:-4}"
 sed -n '1,25p' "$FEEDSTOCK/recipe/recipe.yaml"
 
 cd "$FEEDSTOCK"

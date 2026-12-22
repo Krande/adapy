@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -111,20 +112,44 @@ def save(repo: Path, entry: Path, keep: int) -> None:
         shutil.rmtree(old, ignore_errors=True)
 
 
-def build_report(run: Callable[[str], bool]) -> bool:
-    """The report and its exports; True when every export succeeded. A failed report stops the build."""
+def export_source(repo: Path, fmt: str) -> str:
+    """`verification` for one export: its own report folder and files, links to the other folders.
+
+    Paradoc keeps a SQLite database in the report folder and writes it throughout a build, so two builds
+    in one folder fail with "database is locked". The files are copies because paradoc takes the source
+    folder from where paradoc.toml really is; the folder keeps its name because the analysis cache goes
+    by it.
+    """
+    source, view = repo / "verification", repo / "temp" / "fea-report-source" / fmt / "verification"
+    shutil.rmtree(view, ignore_errors=True)
+    view.mkdir(parents=True)
+    for item in source.iterdir():
+        if item.name == "report":
+            shutil.copytree(item, view / item.name, ignore=shutil.ignore_patterns("data.db*"))
+        elif item.is_file():
+            shutil.copy2(item, view / item.name)
+        elif item.name not in {"temp", "__pycache__"}:
+            (view / item.name).symlink_to(item, target_is_directory=True)
+    return view.relative_to(repo).as_posix()
+
+
+def build_report(repo: Path, run: Callable[..., bool]) -> bool:
+    """The report, then its exports side by side, on the analysis cache it left; True when every export
+    succeeded. A failed report stops the build."""
     if not run("fea-doc-build"):
         raise SystemExit("fea-doc-build failed")
     ok = True
-    for fmt in EXPORTS:
-        if not run(f"fea-doc-{fmt}"):
+    with ThreadPoolExecutor(len(EXPORTS)) as pool:
+        exported = list(pool.map(lambda fmt: run(f"fea-doc-{fmt}", export_source(repo, fmt)), EXPORTS))
+    for fmt, succeeded in zip(EXPORTS, exported):
+        if not succeeded:
             print(f"WARNING: fea-doc-{fmt} failed: the report's {fmt} download link will be dead", flush=True)
             ok = False
     return ok
 
 
 def produce(
-    repo: Path, cache: Path, paradoc_dir: Path, frontend_zip: Path | None, keep: int, run: Callable[[str], bool]
+    repo: Path, cache: Path, paradoc_dir: Path, frontend_zip: Path | None, keep: int, run: Callable[..., bool]
 ) -> str:
     """Restore the report for these inputs, or build and keep it. Returns "hit" or "built"."""
     cache.mkdir(parents=True, exist_ok=True)
@@ -139,15 +164,15 @@ def produce(
             return "hit"
         print(f"fea report: {key} has no runtime config to carry over; rebuilding", flush=True)
     print(f"fea report: building {key}", flush=True)
-    if build_report(run):
+    if build_report(repo, run):
         save(repo, entry, keep)
     else:
         print(f"fea report: not keeping {key}, an export failed", flush=True)
     return "built"
 
 
-def _pixi_task(task: str) -> bool:
-    return subprocess.run(["pixi", "run", "--environment", "docs", task], check=False).returncode == 0
+def _pixi_task(task: str, *args: str) -> bool:
+    return subprocess.run(["pixi", "run", "--environment", "docs", task, *args], check=False).returncode == 0
 
 
 def main() -> None:

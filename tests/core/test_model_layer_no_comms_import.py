@@ -41,6 +41,7 @@ def _module_level_comms_imports(path: pathlib.Path) -> list[str]:
     return found
 
 
+@pytest.mark.source_check
 @pytest.mark.parametrize("package", MODEL_PACKAGES)
 def test_no_module_level_import_of_ada_comms(package):
     files = sorted((SRC / "ada" / package).rglob("*.py"))
