@@ -81,6 +81,29 @@ async def test_run_isolated_reports_the_childs_exception_in_parts():
 
 @needs_fork
 @pytest.mark.asyncio
+async def test_run_isolated_answers_a_request_when_it_arrives():
+    """Not at the parent's next tick: a selection is read with hundreds of small requests in a row."""
+
+    async def serve(op, args):
+        return args["n"] + 1
+
+    def fn(child):
+        t0 = time.monotonic()
+        answers = [child.call("next", n=n) for n in range(300)]
+        (child.work_dir / "out.json").write_text(json.dumps([answers, time.monotonic() - t0]))
+
+    res = await run_isolated(fn, label="test job", serve=serve)
+    try:
+        assert res.ok, res.error
+        answers, seconds = json.loads((res.work_dir / "out.json").read_text())
+    finally:
+        res.cleanup()
+    assert answers == list(range(1, 301))
+    assert seconds < 10  # 30 at one answer per 0.1 s tick
+
+
+@needs_fork
+@pytest.mark.asyncio
 async def test_run_isolated_cancel_reaps_a_running_child():
     async def cancel_check():
         return True
