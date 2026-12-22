@@ -1,0 +1,39 @@
+name: Re-run macOS tests without a runner
+
+# A macOS job that never got a runner has no steps. Such a run is re-run, once: nothing else of value
+# ran in it, and publishing a release waits for that job. A job that has steps failed for real and is
+# not re-run.
+on:
+  workflow_run:
+    workflows:
+      - macOS tests
+      - Make Release on push of new tag
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    # One re-run only, by design: GitHub does not document that a run re-run with GITHUB_TOKEN starts
+    # workflow_run again, so nothing may depend on this seeing the second attempt.
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    steps:
+      - name: Re-run the run if macOS got no runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          jobs="$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100")"
+          # A called workflow prefixes the job name with the caller's job.
+          unassigned="$(jq '[.jobs[]
+            | select(.name | endswith("test (macos-latest)"))
+            | select((.steps | length) == 0 and .conclusion != "success")] | length' <<< "$jobs")"
+          if [ "$unassigned" = 0 ]; then
+            echo "The macOS job ran, or there is none: not re-running."
+            exit 0
+          fi
+          gh run rerun "$RUN_ID" --repo "$REPO"
