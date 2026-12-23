@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 64a4534b05d8764335185edc9e248b0bf34e3666e9fc79142793191d06ae9104
-bundle-sha256 3a851af232e960c4d5ba8b198e85fcaaec9f6bb438c2c8b0686ef1578ee65c47
+inputs-sha256 0e8897c94c022b9080f52db318f5a309e4d4d0a68d0414851544009d90a25364
+bundle-sha256 38becdfdfaa9f9cca52f6b432e048d04f6ab0b78a9215c6eb91a1576714070cf
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.62.0
 pin:ADACPP_RENDER_REF 03138da43239c5176d8bfee4492d4f98dc3cc4ed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -261,7 +261,7 @@ src/frontend/src/components/feaSetup/FeaSetupStage.tsx 7370f8a744575fb3fff2275c6
 src/frontend/src/components/feaSetup/FeaSetupToolbar.tsx e005e409a650bee641c6318fc85f89ccfcb02118
 src/frontend/src/components/feaSetup/FeaSetupViewport.tsx b016b9503d3cb1af0c713b53206e5fc0d1413541
 src/frontend/src/components/feedback/FeedbackButton.tsx e5d830c94b5f77083f185f2cdfd133b98789c2f7
-src/frontend/src/components/feedback/FeedbackPanel.tsx b4aae94cc60ede2f71f778c696d7aa68898690f2
+src/frontend/src/components/feedback/FeedbackPanel.tsx 1a9392044729a800533dd43459cc94bd51ea4dfc
 src/frontend/src/components/feedback/MarkupEditor.tsx b20d0507174dab32d9f3e17ae678f2b7e2939c80
 src/frontend/src/components/feedback/RecordingIndicator.tsx 1f431b49632bca03b1d0f4f611dfdbe06fed8eca
 src/frontend/src/components/fileDrop/FileDropLayer.tsx e23182130fe5d82a6427cc8c542ef196370e589e
@@ -522,13 +522,14 @@ src/frontend/src/components/ui/AboutDialog.tsx c33a3e781bc24d923579a197ed0a6a516
 src/frontend/src/components/ui/AppDialogs.tsx 9765fbeb46379650a2367511d55f9ecc6563c07f
 src/frontend/src/components/ui/CollapsibleSection.tsx 3dab84baa713624a2cf2929864484ab7fca7f246
 src/frontend/src/components/ui/FloatingWindow.tsx ca52bba2b08f44a8d7019b07211e86ff46e58a55
-src/frontend/src/components/ui/ModalFrame.tsx ad81c293cf3a783c9b2bbe3b167ac44ecf31037f
+src/frontend/src/components/ui/ModalFrame.tsx 43448bef377620370f6f2559981dbac343970fab
 src/frontend/src/components/ui/ObjectColourDialog.tsx c9f7e1fbbfd59870b6bc267bd816e4b934a61a0e
 src/frontend/src/components/ui/OverlayPortal.tsx 99b146d6c3ed003e9f284420359569442cdb819d
 src/frontend/src/components/ui/PanelBodyPalette.tsx 217638697c98d9011e0438d47330de35ca89a24a
 src/frontend/src/components/ui/PanelFrame.tsx 7c7eab4fb66fd605359a728524d77fffaeffcf56
-src/frontend/src/components/ui/ReportIssueDialog.tsx 8534beb4ab5b84c1c6d45ab4d6eb9f82a1eb4af2
+src/frontend/src/components/ui/ReportIssueDialog.tsx 14d3e8f3ff927f0ae0e3cdc43557e2c9bff8185f
 src/frontend/src/components/ui/SheetHandle.tsx 96f22acd2e70e00f4d68aae49d6e46215db5a649
+src/frontend/src/components/ui/fieldStyle.ts 7363cfc04fa152b18c194cc3c8b2746e71267afc
 src/frontend/src/components/ui/panelChrome.ts f952fb48e7b6eb35cd7f36540783dccde7a1ac30
 src/frontend/src/components/upload/UploadContextMenu.tsx f1fc9dd200a42788f0b86458f82dcdd0e0727bb4
 src/frontend/src/components/viewer/BBoxSelectionController.tsx e29ad20530b009d80950d64e5e94f321a44ce31a

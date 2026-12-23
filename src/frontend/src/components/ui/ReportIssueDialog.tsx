@@ -12,6 +12,7 @@ import {
 } from "@/utils/issueReport/collectReport";
 import {missingReportFields, REPORT_FIELD_HINT, SUMMARY_MAX, type ReportField} from "@/utils/issueReport/reportGate";
 
+import {FIELD_CLASS} from "./fieldStyle";
 import {ModalButton, ModalFrame} from "./ModalFrame";
 
 // Help > Report an issue. The user says what happened, what they expected and how to get there; the
@@ -51,7 +52,7 @@ export const ReportIssueForm: React.FC<{
             {rows === 1 ? (
                 <input
                     data-field={id}
-                    className="w-full rounded-sm bg-gray-800 px-2 py-1 text-white"
+                    className={FIELD_CLASS}
                     value={value}
                     maxLength={SUMMARY_MAX}
                     placeholder={placeholder}
@@ -60,7 +61,7 @@ export const ReportIssueForm: React.FC<{
             ) : (
                 <textarea
                     data-field={id}
-                    className="w-full rounded-sm bg-gray-800 px-2 py-1 text-white"
+                    className={FIELD_CLASS}
                     rows={rows}
                     value={value}
                     placeholder={placeholder}

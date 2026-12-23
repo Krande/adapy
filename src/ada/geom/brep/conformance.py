@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 def derive_store_from_part(part) -> BRepStore:
     """The store the current geometry weld produces for ``part`` (SAT round-tripped
     back through the import parser)."""
+    from ada.cadit.sat.bodies import open_sat_text
     from ada.cadit.sat.read.to_brep import sat_store_to_brep
     from ada.cadit.sat.store import SatReaderFactory
     from ada.cadit.sat.write.writer import part_to_sat_writer
@@ -35,7 +36,8 @@ def derive_store_from_part(part) -> BRepStore:
     text = sw.to_str()
     with tempfile.TemporaryDirectory() as td:
         sat_path = Path(td) / "derive.sat"
-        sat_path.write_text(text)
+        with open_sat_text(sat_path, "w") as out:
+            out.write(text)
         f = SatReaderFactory(sat_path)
         f.load_sat_data_from_file()
         return sat_store_to_brep(f.sat_store)
