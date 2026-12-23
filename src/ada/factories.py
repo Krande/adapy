@@ -471,24 +471,27 @@ def from_gnx(
     The mirror of :meth:`ada.Assembly.to_gnx`, and the arguments are
     :func:`from_genie_xml`'s because a workspace *is* a concept XML: the same
     ``DNV_structure_concept_protocol`` document zipped together with its ACIS body as a
-    separate member. It is unpacked into a self-contained XML (the body embedded back
-    in) in a temporary directory and read from there.
+    separate member. The two are unpacked into a temporary directory, the body as the
+    ``.sat`` the reader looks for beside its XML, and read from there.
 
     That temporary directory is the reason this is a function rather than two lines at
-    the call site: the SAT the reader writes beside the unpacked XML — the one
+    the call site: the SAT beside the unpacked XML — the one
     ``build_topology_store`` reads a second time — exists only while the directory does.
     Everything that touches it happens inside the ``with``.
     """
     import tempfile
 
     from ada.cadit.gxml.store import GxmlStore
-    from ada.cadit.gxml.write.write_gnx import genie_xml_from_gnx
+    from ada.cadit.gxml.write.write_gnx import unpack_gnx_for_reader
+    from ada.cadit.gxml.xml_parse import named_as
 
     gnx_path = pathlib.Path(gnx_path)
     with tempfile.TemporaryDirectory() as td:
-        unpacked = genie_xml_from_gnx(gnx_path, pathlib.Path(td) / (gnx_path.stem + ".xml"))
+        unpacked = unpack_gnx_for_reader(gnx_path, td)
+        with named_as(unpacked, f"{gnx_path.name}::modelData.xml"):
+            gxml = GxmlStore(unpacked)
         return _genie_assembly(
-            GxmlStore(unpacked),
+            gxml,
             ifc_schema=ifc_schema,
             name=name,
             extract_joints=extract_joints,
@@ -520,6 +523,8 @@ def _genie_assembly(
         store = sat_factory_to_brep(gxml.sat_factory)
         a._topology_store = store
         p._topology_store = store
+    # The model is made: whatever is done with it next should not have the reader's records beside it.
+    gxml.sat_factory.release()
     return a
 
 

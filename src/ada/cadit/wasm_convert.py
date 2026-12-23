@@ -25,7 +25,9 @@ for the throttling and monotonic rules every report goes through.
 from __future__ import annotations
 
 import io
+import os
 import pathlib
+import tempfile
 
 from ada.cadit.wasm_progress import ConversionProgress, as_progress
 
@@ -213,6 +215,16 @@ def _tessellation_reporter(prog: ConversionProgress):
     return _report
 
 
+def _written_bytes(write, name: str) -> bytes:
+    """What ``write(path)`` puts in a file called ``name``, in a folder of this call's own that
+    is removed again (under Pyodide the file system is memory)."""
+    with tempfile.TemporaryDirectory(prefix="wasm-out-") as tmp:
+        path = os.path.join(tmp, name)
+        write(path)
+        with open(path, "rb") as fh:
+            return fh.read()
+
+
 def _export_assembly(
     asm, target: str, fmt: str | None = None, prog: ConversionProgress | None = None, meshopt: bool = True
 ) -> bytes:
@@ -232,26 +244,18 @@ def _export_assembly(
         out = data.encode() if isinstance(data, str) else bytes(data)
     elif target in ("step", "stp"):
         prog("writing STEP", _READ_END)
-        asm.to_stp("/tmp/_wasm_out.step")
-        with open("/tmp/_wasm_out.step", "rb") as fh:
-            out = fh.read()
+        out = _written_bytes(asm.to_stp, "_wasm_out.step")
     elif target == "xml":
         prog("writing Genie XML", _READ_END)
-        asm.to_genie_xml("/tmp/_wasm_out.xml")
-        with open("/tmp/_wasm_out.xml", "rb") as fh:
-            out = fh.read()
+        out = _written_bytes(asm.to_genie_xml, "_wasm_out.xml")
     elif target == "gnx":
         # The Genie workspace: the same concept XML zipped with its SAT body,
         # pure python on top of the xml writer, so the browser can make it too.
         prog("writing Genie workspace", _READ_END)
-        asm.to_gnx("/tmp/_wasm_out.gnx")
-        with open("/tmp/_wasm_out.gnx", "rb") as fh:
-            out = fh.read()
+        out = _written_bytes(asm.to_gnx, "_wasm_out.gnx")
     elif target == "ifc":
         prog("writing IFC", _READ_END)
-        asm.to_ifc("/tmp/_wasm_out.ifc")
-        with open("/tmp/_wasm_out.ifc", "rb") as fh:
-            out = fh.read()
+        out = _written_bytes(asm.to_ifc, "_wasm_out.ifc")
     else:
         raise RuntimeError(f"wasm_convert: unsupported target {target!r}")
     if not out:
@@ -492,7 +496,6 @@ def _convert_mesh(src: str, ext: str, target: str, prog: ConversionProgress | No
 
 def _zip_bake_dir(out_dir: str) -> bytes:
     """Zip a baked artefact directory (must contain fea.manifest.json)."""
-    import os
     import zipfile
 
     names = sorted(n for n in os.listdir(out_dir) if os.path.isfile(os.path.join(out_dir, n)))
@@ -505,15 +508,11 @@ def _zip_bake_dir(out_dir: str) -> bytes:
     return buf.getvalue()
 
 
-def _fresh_bake_dir() -> str:
-    import os
-    import shutil
-
-    out_dir = "/tmp/_wasm_fea_out"
-    if os.path.exists(out_dir):
-        shutil.rmtree(out_dir)
-    os.makedirs(out_dir, exist_ok=True)
-    return out_dir
+def _bake_dir() -> tempfile.TemporaryDirectory:
+    """A bake's own output folder, removed with what is left in it when the bake ends, also on
+    an error. Bakes running at the same time never see each other's files, and under Pyodide,
+    where the file system is memory, nothing stays behind."""
+    return tempfile.TemporaryDirectory(prefix="wasm-fea-")
 
 
 #: Which result cases a browser SIN bake bakes up front (``bake_steps`` of :func:`run` /
@@ -775,28 +774,28 @@ def bake_fea(
     _register_fea_reader(ext)
     prog = as_progress(on_progress)
     prog("reading FEA result", 0.02)
-    out_dir = _fresh_bake_dir()
-    shipper = _Shipper(upload, prog) if upload is not None else None
-    label = "baking + uploading FEA artefacts" if shipper else "baking FEA artefacts"
-    if (ext or "").lower().lstrip(".") == "sin":
-        from ada.fem.formats.sesam.results.read_sin import SinStreamReader
-        from ada.fem.formats.sesam.results.sin_reader import open_sin
+    with _bake_dir() as out_dir:
+        shipper = _Shipper(upload, prog) if upload is not None else None
+        label = "baking + uploading FEA artefacts" if shipper else "baking FEA artefacts"
+        if (ext or "").lower().lstrip(".") == "sin":
+            from ada.fem.formats.sesam.results.read_sin import SinStreamReader
+            from ada.fem.formats.sesam.results.sin_reader import open_sin
 
-        with SinStreamReader(open_sin(str(src))) as reader:
-            _bake_sin_reader(reader, out_dir, src_key or pathlib.Path(src).stem, prog, label, shipper, bake_steps)
-    else:
-        bake_fea_artefacts_from_source(
-            src,
-            out_dir,
-            src_key=src_key or "",
-            on_progress=prog.labelled(label, 0.1, 0.95),
-            on_artefact=shipper,
-            partial_manifests=shipper is not None,
-        )
-    if shipper is not None:
-        return _bake_summary(shipper)
-    prog("zipping artefacts", 0.96)
-    return _zip_bake_dir(out_dir)
+            with SinStreamReader(open_sin(str(src))) as reader:
+                _bake_sin_reader(reader, out_dir, src_key or pathlib.Path(src).stem, prog, label, shipper, bake_steps)
+        else:
+            bake_fea_artefacts_from_source(
+                src,
+                out_dir,
+                src_key=src_key or "",
+                on_progress=prog.labelled(label, 0.1, 0.95),
+                on_artefact=shipper,
+                partial_manifests=shipper is not None,
+            )
+        if shipper is not None:
+            return _bake_summary(shipper)
+        prog("zipping artefacts", 0.96)
+        return _zip_bake_dir(out_dir)
 
 
 def fea_result_to_glb(src: str, on_progress=None) -> bytes:
@@ -851,10 +850,8 @@ def _fea_result_glb_bytes(result, prog: ConversionProgress | None = None) -> byt
     if not fields:
         raise RuntimeError("FEA result contains no nodal/element fields to render")
 
-    out_path = "/tmp/_wasm_fea_result.glb"
-    result.to_gltf(out_path, step=int(steps[0]), field=next(iter(fields.keys())))
-    with open(out_path, "rb") as fh:
-        out = fh.read()
+    field = next(iter(fields.keys()))
+    out = _written_bytes(lambda path: result.to_gltf(path, step=int(steps[0]), field=field), "_wasm_fea_result.glb")
     if not out:
         raise RuntimeError("FEA result GLB export produced no bytes")
     return out
@@ -1050,23 +1047,23 @@ def _streamed_sin_bake(
     too. Which cases are baked: see :data:`BROWSER_BAKE_STEPS`."""
     prog = as_progress(prog)
     prog("reading FEA result (streamed)", STREAMED_SIN_READ_BAND[0])
-    out_dir = _fresh_bake_dir()
-    with _open_streamed_sin(
-        fetcher, prog, _first_case_prefetch(bake_steps), read_band=STREAMED_SIN_READ_BAND
-    ) as reader:
-        _bake_sin_reader(
-            reader,
-            out_dir,
-            src_key or "remote",
-            prog,
-            "baking FEA artefacts",
-            None,
-            bake_steps,
-            fields_from=STREAMED_SIN_FIELDS_FROM,
-            milestones=STREAMED_SIN_MILESTONES,
-        )
-    prog("zipping artefacts", 0.96)
-    return _zip_bake_dir(out_dir)
+    with _bake_dir() as out_dir:
+        with _open_streamed_sin(
+            fetcher, prog, _first_case_prefetch(bake_steps), read_band=STREAMED_SIN_READ_BAND
+        ) as reader:
+            _bake_sin_reader(
+                reader,
+                out_dir,
+                src_key or "remote",
+                prog,
+                "baking FEA artefacts",
+                None,
+                bake_steps,
+                fields_from=STREAMED_SIN_FIELDS_FROM,
+                milestones=STREAMED_SIN_MILESTONES,
+            )
+        prog("zipping artefacts", 0.96)
+        return _zip_bake_dir(out_dir)
 
 
 def _streamed_sin_bake_to(
@@ -1104,34 +1101,34 @@ def _streamed_sin_bake_to(
     it): the SIN is opened from it instead of walked, and it is the index shipped. One that is
     not this source's is logged and the file walked as without one.
     """
-    out_dir = _fresh_bake_dir()
-    prog = as_progress(prog)
-    shipper = _Shipper(upload, prog)
-    prog("reading FEA result (streamed)", STREAMED_SIN_READ_BAND[0])
-    reader = _open_streamed_sin(
-        fetcher, prog, _first_case_prefetch(bake_steps), index, read_band=STREAMED_SIN_READ_BAND
-    )
-    try:
-        _bake_sin_reader(
-            reader,
-            out_dir,
-            src_key or "remote",
-            prog,
-            "baking + uploading FEA artefacts",
-            shipper,
-            bake_steps,
-            fields_from=STREAMED_SIN_FIELDS_FROM,
-            milestones=STREAMED_SIN_MILESTONES,
+    with _bake_dir() as out_dir:
+        prog = as_progress(prog)
+        shipper = _Shipper(upload, prog)
+        prog("reading FEA result (streamed)", STREAMED_SIN_READ_BAND[0])
+        reader = _open_streamed_sin(
+            fetcher, prog, _first_case_prefetch(bake_steps), index, read_band=STREAMED_SIN_READ_BAND
         )
-    except BaseException:
-        reader.close()
-        raise
-    if session:
-        # Kept open: the cases baked next (on request, or in the background) skip opening it.
-        _keep_session(src_key, fetcher, reader)
-    else:
-        reader.close()
-    return _bake_summary(shipper)
+        try:
+            _bake_sin_reader(
+                reader,
+                out_dir,
+                src_key or "remote",
+                prog,
+                "baking + uploading FEA artefacts",
+                shipper,
+                bake_steps,
+                fields_from=STREAMED_SIN_FIELDS_FROM,
+                milestones=STREAMED_SIN_MILESTONES,
+            )
+        except BaseException:
+            reader.close()
+            raise
+        if session:
+            # Kept open: the cases baked next (on request, or in the background) skip opening it.
+            _keep_session(src_key, fetcher, reader)
+        else:
+            reader.close()
+        return _bake_summary(shipper)
 
 
 #: The reader of the source this (browser) worker baked last, kept open between bakes when
@@ -1184,8 +1181,6 @@ def _bake_case(reader, upload, manifest, case, prog: ConversionProgress) -> str:
     (another viewer, or the server's own job, stored it first -- first writer wins) and the
     host reads that one instead."""
     import json
-    import os
-    import tempfile
 
     from ada.fem.results.artefacts.combine import (
         CASE_OVERLAY_NAME,
@@ -1198,27 +1193,22 @@ def _bake_case(reader, upload, manifest, case, prog: ConversionProgress) -> str:
         manifest = json.loads(manifest)
     entry = find_combination(manifest, int(case))
     case_dir = case_dir_name(entry)
-    out_dir = tempfile.mkdtemp(prefix="wasm-fea-case-")
-    prog(f"baking step {int(entry['n'])}", 0.05)
-    overlay = materialise_case_from_reader(
-        _PhasedReader(reader, prog),
-        manifest,
-        entry,
-        out_dir,
-        on_progress=prog.labelled(f"baking step {int(entry['n'])}", 0.1, 0.9),
-    )
-    shipper = _Shipper(upload, prog, prefix=f"cases/{case_dir}/")
-    names = sorted(n for n in os.listdir(out_dir) if n != CASE_OVERLAY_NAME)
-    prog("uploading the step", 0.92)
-    for name in [*names, CASE_OVERLAY_NAME]:
-        shipper.ship(os.path.join(out_dir, name))
-        if shipper.exists:
-            break
-    for name in os.listdir(out_dir):
-        try:
-            os.remove(os.path.join(out_dir, name))
-        except OSError:
-            pass
+    with _bake_dir() as out_dir:
+        prog(f"baking step {int(entry['n'])}", 0.05)
+        overlay = materialise_case_from_reader(
+            _PhasedReader(reader, prog),
+            manifest,
+            entry,
+            out_dir,
+            on_progress=prog.labelled(f"baking step {int(entry['n'])}", 0.1, 0.9),
+        )
+        shipper = _Shipper(upload, prog, prefix=f"cases/{case_dir}/")
+        names = sorted(n for n in os.listdir(out_dir) if n != CASE_OVERLAY_NAME)
+        prog("uploading the step", 0.92)
+        for name in [*names, CASE_OVERLAY_NAME]:
+            shipper.ship(os.path.join(out_dir, name))
+            if shipper.exists:
+                break
     return json.dumps(
         {
             "overlay": overlay,
