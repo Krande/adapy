@@ -10,6 +10,10 @@ name: Make Release on push of new tag
 # was `enabled = false`, and the config declared no docker or gitops section at
 # all. What is left is that one job, inlined, with no config file to consult.
 #
+# Publishing waits for a passed macOS run of the tagged commit (macos-tests.yml), since pull requests
+# do not all run macOS. If that job got no runner, re-run the workflow ("Re-run all jobs");
+# macos-retry.yml does so once by itself.
+#
 # Requires secrets.PYPI_API_TOKEN.
 #
 # A note on trusted publishing: PyPI's OIDC flow would remove the long-lived
@@ -31,8 +35,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  macos:
+    uses: ./.github/workflows/macos-tests.yml
+    permissions:
+      contents: read
+      issues: write
+
   pypi:
     name: Publish to PyPI
+    needs: macos
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
