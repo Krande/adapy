@@ -5,7 +5,7 @@
 // "no feed", and the run picker stays hidden.
 
 import { runtime } from "@/runtime/config";
-import { authedFetch } from "@/services/api/client";
+import { authedFetch, type ScopeUrl } from "@/services/api/client";
 import { parseExcludes, type ExcludesChange, type ExcludesDoc } from "@/utils/partition/excludes";
 
 export interface FeedRun {
@@ -20,6 +20,23 @@ export interface FeedRun {
   readonly scope?: { readonly kind?: string; readonly n_bodies?: number; readonly n_input_bodies?: number; readonly n_eligible_bodies?: number; readonly excludes_applied?: boolean; readonly n_excluded?: number };
   /** report.json `bodies`, counted: every input body, and the ones the run ignored. */
   readonly bodies?: { readonly total: number; readonly excluded: number };
+  /** The scope whose storage holds the run (a selection opened in FEA Studio), when it is not one
+   *  of the feed's: its export comes from there (`storedRun`). */
+  readonly storedIn?: ScopeUrl;
+}
+
+/** A partition run in a scope's storage, by the key it is opened under
+ *  (`partitionRunOpenInput`): its id, or null for any other partition. */
+export function storedRunId(key: string | null | undefined): string | null {
+  return /^_derived\/fem_partition\/([^/]+)\/partition\.json$/.exec(key ?? "")?.[1] ?? null;
+}
+
+/** The finished run `runId` in `scope`'s storage; null when it is not there. */
+export async function storedRun(scope: ScopeUrl, runId: string): Promise<FeedRun | null> {
+  const r = await authedFetch(runUrl(runId, scope));
+  if (!r.ok) return null;
+  const { files } = (await r.json()) as { files: string[] };
+  return { run_id: runId, finished_at: "", files, storedIn: scope };
 }
 
 /** "Download input as STEP / IFC / ACIS (.sat)": the formats, and the file the export of every
@@ -58,11 +75,11 @@ export function partitionedExportBlocked(run: Pick<FeedRun, "files">): string | 
  *  "partitioned": non-manifold cellular ACIS (.sat) model with all cells intact for CAE. */
 export type InputExportGeometry = "adjusted" | "raw" | "partitioned";
 
-export function inputExportUrl(runId: string, format: InputExportFormat, includeIgnored: boolean, geometry: InputExportGeometry = "adjusted"): string {
+export function inputExportUrl(runId: string, format: InputExportFormat, includeIgnored: boolean, geometry: InputExportGeometry = "adjusted", storedIn?: ScopeUrl): string {
   const effectiveFormat: InputExportFormat = geometry === "partitioned" ? "sat" : format;
   const effectiveIgnored = geometry === "partitioned" ? "exclude" : includeIgnored ? "include" : "exclude";
   const q = new URLSearchParams({ format: effectiveFormat, ignored: effectiveIgnored, geometry });
-  return `${base()}/runs/${encodeURIComponent(runId)}/export?${q}`;
+  return `${runUrl(runId, storedIn)}/export?${q}`;
 }
 
 /** The export's file name, as the server names it. */
@@ -131,9 +148,9 @@ export function inputCheckText(c: InputExportCheck): string {
   return c.source === "report" ? `${text} (the run's own check)` : text;
 }
 
-export async function fetchInputExportCheck(runId: string, includeIgnored: boolean, geometry: InputExportGeometry = "adjusted"): Promise<InputExportCheck> {
+export async function fetchInputExportCheck(runId: string, includeIgnored: boolean, geometry: InputExportGeometry = "adjusted", storedIn?: ScopeUrl): Promise<InputExportCheck> {
   const q = new URLSearchParams({ ignored: includeIgnored ? "include" : "exclude", geometry });
-  const r = await authedFetch(`${base()}/runs/${encodeURIComponent(runId)}/export/check?${q}`);
+  const r = await authedFetch(`${runUrl(runId, storedIn)}/export/check?${q}`);
   if (!r.ok) {
     let detail = `${r.status}`;
     try {
@@ -147,8 +164,8 @@ export async function fetchInputExportCheck(runId: string, includeIgnored: boole
 }
 
 /** Fetch the export and hand it to the browser as a download; returns the file name. */
-export async function downloadInputExport(runId: string, format: InputExportFormat, includeIgnored: boolean, geometry: InputExportGeometry = "adjusted"): Promise<string> {
-  const r = await authedFetch(inputExportUrl(runId, format, includeIgnored, geometry));
+export async function downloadInputExport(runId: string, format: InputExportFormat, includeIgnored: boolean, geometry: InputExportGeometry = "adjusted", storedIn?: ScopeUrl): Promise<string> {
+  const r = await authedFetch(inputExportUrl(runId, format, includeIgnored, geometry, storedIn));
   if (!r.ok) {
     let detail = `${r.status}`;
     try {
@@ -212,6 +229,12 @@ export const feedKey = (runId: string) => `feed:${runId}`;
 export const feedRunOf = (key: string | null | undefined): string | null => (key && key.startsWith("feed:") ? key.slice(5) : null);
 
 const base = () => `${runtime.apiBase()}/dev/partition-feed`;
+
+/** Where a run is served: the feed, or the scope whose storage holds it. */
+const runUrl = (runId: string, storedIn?: ScopeUrl) =>
+  storedIn === undefined
+    ? `${base()}/runs/${encodeURIComponent(runId)}`
+    : `${runtime.apiBase()}/scopes/${encodeURIComponent(storedIn)}/fem/partition-runs/${encodeURIComponent(runId)}`;
 
 /** The runs, newest first; null when there is no feed (the routes are not mounted). */
 export async function listFeedRuns(): Promise<FeedRun[] | null> {

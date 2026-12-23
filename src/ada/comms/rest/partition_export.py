@@ -36,12 +36,13 @@ IFC goes through adapy's own reader and writer: the named STEP is read kernel-fr
 
 from __future__ import annotations
 
+import contextlib
 import pathlib
 import re
 import tempfile
-from typing import Literal
+from typing import Iterable, Iterator, Literal, Mapping
 
-from .partition_feed import FeedError, _read_json, _run_dir
+from .partition_feed import DONE, FeedError, _read_json, _run_dir
 from .partition_trace import algorithm_of_kind
 
 ExportFormat = Literal["step", "ifc", "sat"]
@@ -731,6 +732,30 @@ def export_input(
     ifc = _to_ifc(step, run_id).decode("utf-8", errors="surrogateescape")
     ifc = re.sub(r"FILE_NAME\s*\(\s*'(?:[^']|'')*'", lambda m: f"FILE_NAME({_step_string(name)}", ifc, count=1)
     return ifc.encode("utf-8", errors="surrogateescape"), name, MEDIA[fmt]
+
+
+def stored_run_files(names: Iterable[str], geometry: str) -> list[str]:
+    """Which of a run's files (``names``) its export in ``geometry`` reads."""
+    if geometry == "partitioned":
+        # The published ACIS is served as it is; the STEP is only its source when there is none.
+        wanted = (PARTITION_SAT,) if PARTITION_SAT in names else (PARTITION_STEP,)
+    else:
+        wanted = (REGULARISED, INPUT, INPUT_ALL, NAMES_FILE[REGULARISED], NAMES_FILE[INPUT_ALL], "report.json")
+    return [n for n in wanted if n in names]
+
+
+@contextlib.contextmanager
+def stored_run(run_id: str, files: Mapping[str, bytes]) -> Iterator[pathlib.Path]:
+    """A finished run that is not in a feed folder, laid out as one for as long as it is read: the
+    root to give :func:`export_input` / :func:`export_check`."""
+    with tempfile.TemporaryDirectory(prefix="ada-run-export-") as tmp:
+        root = pathlib.Path(tmp)
+        folder = root / "runs" / run_id
+        folder.mkdir(parents=True)
+        for name, data in files.items():
+            (folder / name).write_bytes(data)
+        (folder / DONE).touch()
+        yield root
 
 
 def _to_ifc(step: bytes, run_id: str) -> bytes:

@@ -5,6 +5,7 @@
 // marks from each element's drawn bounds (`overlayModel`), and keeps one group of lines and cones
 // in the scene. Re-read when the tree changes while an overlay is on; redrawn when a toggle flips.
 
+import { modelRoots } from "@/utils/groups/groupModel";
 import * as THREE from "three";
 
 import type { TreeNodeData } from "@/components/tree_view/CustomNode";
@@ -33,7 +34,7 @@ function assetModels(root: TreeNodeData | null): { collection: string; rows: Map
   if (!root) return [];
   const loaded = useAssetBrowserStore.getState().loaded;
   const out = [];
-  for (const model of root.children ?? []) {
+  for (const model of modelRoots(root)) {
     const source = model.source_name;
     if (!source || !source.startsWith("assets:")) continue;
     const ref = refOfSourceName(source, loaded);

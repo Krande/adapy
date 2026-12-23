@@ -3,6 +3,7 @@ import {modelStore} from "./modelStore";
 import {useOptionsStore} from "@/state/optionsStore";
 import {clearFaceHighlight} from "@/utils/mesh_select/faceHighlight";
 import {useObjectInfoStore} from "@/state/objectInfoStore";
+import {markGroupParts, readGroupParts} from "@/utils/groups/groupModel";
 import {addModelTree} from "./addModelTree";
 
 export {maxNodeId} from "./addModelTree";
@@ -72,5 +73,11 @@ export async function cacheAndBuildTree(
 
     // 3) build hierarchy off the main thread, 4) populate the store: after every model whose tree
     //    was asked for before this one, so neither drops the other's root.
-    await addModelTree(key, (startId) => modelStore.buildHierarchy(key, hierarchy, startId), sourceName, displayName);
+    const parts = readGroupParts(rawUserData, sourceName);
+    const build = async (startId: number) => {
+        const root = await modelStore.buildHierarchy(key, hierarchy, startId);
+        if (root && parts && sourceName) markGroupParts(root, sourceName, parts);
+        return root;
+    };
+    await addModelTree(key, build, sourceName, displayName);
 }

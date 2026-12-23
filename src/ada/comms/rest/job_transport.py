@@ -796,6 +796,7 @@ class LocalJobTransport(_BaseTransport):
                 scope=req.scope,
                 exclude_nodes=opts.get("exclude_nodes") or (),
                 provider_version=opts.get("provider_version"),
+                parts=opts.get("parts") or (),
             )
         except LookupError as exc:
             # No builder HERE for that capability: 501 (this process cannot), not 503 (this

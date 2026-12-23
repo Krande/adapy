@@ -7,6 +7,8 @@
 // with everything else hidden -- the selection box's way (`boxSiteLoad`), through the provider the
 // collection is already loaded from when it publishes the member.
 
+import { groupSubjectRef, modelRoots } from "@/utils/groups/groupModel";
+import { modelRootOf } from "@/utils/export/selectionExport";
 import type { TreeNodeData } from "@/components/tree_view/CustomNode";
 import { nodeRelationsApi, type NodeRelation, type SystemMember } from "@/services/api/nodeRelations";
 import { useAssetBrowserStore } from "@/state/assetBrowserStore";
@@ -36,7 +38,7 @@ export function loadedCollections(): Map<string, Set<string>> {
   const out = new Map<string, Set<string>>();
   const root = useTreeViewStore.getState().treeData;
   const loaded = useAssetBrowserStore.getState().loaded;
-  for (const model of root?.children ?? []) {
+  for (const model of modelRoots(root)) {
     const source = model.source_name;
     if (!source || !source.startsWith("assets:")) continue;
     const ref = refOfSourceName(source, loaded);
@@ -52,12 +54,9 @@ export function collectionOfRow(row: TreeNodeData): string | null {
   const root = useTreeViewStore.getState().treeData;
   if (!root) return null;
   const idx = buildTreeIndices(root);
-  let top: TreeNodeData | undefined = idx.byId.get(row.id);
-  if (!top || top === idx.root) return null;
-  for (let p = idx.parent.get(top.id); p && p !== idx.root; p = idx.parent.get(top.id)) top = p;
-  const source = top.source_name;
+  const source = modelRootOf(row, idx)?.source_name;
   if (!source || !source.startsWith("assets:")) return null;
-  return refOfSourceName(source, useAssetBrowserStore.getState().loaded)?.collection.toLowerCase() ?? null;
+  return (refOfSourceName(source, useAssetBrowserStore.getState().loaded) ?? groupSubjectRef(source))?.collection.toLowerCase() ?? null;
 }
 
 export interface Related {
