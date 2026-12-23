@@ -45,6 +45,10 @@ def inline_includes(top_inp: pathlib.Path, max_depth: int = 4) -> str:
                 continue
             out.append(f"** --- inlined: {inc_rel} ---\n")
             chunk = _walk(inc_path, depth + 1)
+            if not chunk.strip():
+                # An empty section adds no line: after a data line Abaqus reads an empty line as one more,
+                # empty, data line.
+                continue
             out.append(chunk)
             if not chunk.endswith("\n"):
                 out.append("\n")
