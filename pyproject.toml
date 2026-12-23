@@ -190,5 +190,8 @@ pythonpath = ["src"]
 # This is meant to stop and catch any unintended hangs
 timeout = 600
 timeout_method = "thread"
+# The stacks of a test that hangs, on the real stderr before the limit above ends the process
+# (pytest-timeout's own dump is lost with an xdist worker's stdout). It dumps only, fails nothing.
+faulthandler_timeout = 540
 addopts = "--basetemp=temp"
 asyncio_mode = "auto"

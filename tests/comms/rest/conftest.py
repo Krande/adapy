@@ -6,6 +6,12 @@ import os
 
 import pytest
 
+# A stuck forked child must not hang the run: see fork_guard.
+from .fork_guard import install as _install_fork_guard
+from .fork_guard import pytest_runtest_protocol  # noqa: F401 -- a hook
+
+_install_fork_guard()
+
 
 def _own_database() -> None:
     """Under xdist each worker gets a database of its own: the live tests truncate and migrate shared tables."""
