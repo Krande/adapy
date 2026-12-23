@@ -5,11 +5,11 @@ name: Environment caches
 # so these jobs, whose environments main never installed, spent two to three minutes on it each time;
 # restoring takes under one. On Linux a cache saves some ten seconds, and test.yml leaves most of them anyway.
 #
-# pr-tests.yml only reads caches: with a set per pull request they outgrew the 10 GB a repository gets and
-# pushed each other out.
+# pr-tests.yml and macos-tests.yml only read caches: with a set per pull request they outgrew the 10 GB a
+# repository gets and pushed each other out.
 #
 # A cache is found by the lock file, the pixi version and the environments: the entries below must match
-# pr-tests.yml (tests/test_workflow_env_caches.py).
+# pr-tests.yml and macos-tests.yml (tests/test_workflow_env_caches.py).
 on:
   push:
     branches: [main]

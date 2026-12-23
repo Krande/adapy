@@ -29,6 +29,7 @@ import { setSpaceMouseTarget } from "@/utils/spacemouse/spaceMouseTarget";
 import { dragSplitter, loadPaneLayout, normaliseSizes, savePaneLayout, type PaneLayoutPrefs } from "@/utils/partition/paneSizes";
 
 import { paneViewport, setPaneTargets, showAllInPanes, type PaneTarget, type StudioPane } from "./studioBinding";
+import CreateMesh from "./CreateMesh";
 import MeshPaneHeader from "./MeshPaneHeader";
 import VerifyPaneHeader from "./VerifyPaneHeader";
 
@@ -225,7 +226,7 @@ export default function PartitionPanes() {
         <div className="pointer-events-auto rounded bg-gray-900/80 px-2 py-1 text-[11px] text-gray-300">
           {state === "failed" ? `WebGPU could not start here (${error}): ` : "WebGL: "}
           the panes are shown side by side in the Studio view.
-          {hasMesh ? null : <span className="ml-2 text-amber-300" data-testid="mesh-source">No mesh in this run.</span>}
+          {hasMesh ? null : <span className="ml-2 text-amber-300" data-testid="mesh-source">No mesh in this run. <CreateMesh /></span>}
         </div>
       </div>
     );

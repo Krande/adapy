@@ -10,7 +10,7 @@ concurrency:
   group: pr-tests-${{ github.ref_name }}
   cancel-in-progress: true
 
-# installs mamba-org/setup-micromamba@v2 on all 3 platforms using matrix and runs pytest:
+# Runs pytest on Linux and Windows, and on macOS when the change can behave differently there.
 jobs:
     lint:
         runs-on: ubuntu-latest
@@ -39,7 +39,7 @@ jobs:
         strategy:
           fail-fast: false
           matrix:
-            os: [ubuntu-latest, windows-latest, macos-latest]
+            os: [ubuntu-latest, windows-latest]
         steps:
         - uses: actions/checkout@v7
           with:
@@ -52,15 +52,15 @@ jobs:
             cache: true
             cache-write: false # main saves them: env-caches.yml
 
-        # `test-quick` not `test`: this leg is the fast per-PR gate on three
-        # OSes, and `test` now means the WHOLE suite. The FEM half needs the
+        # `test-quick` not `test`: this leg is the fast per-PR gate on each
+        # OS, and `test` now means the WHOLE suite. The FEM half needs the
         # fem environment and has its own job below (test-fem, Linux + Windows;
         # no macOS build of code-aster exists). -e is what picks the
         # backend; `test`'s default environment is deliberately not relied on
         # in CI, where the environment is always stated.
         # The DEXPI corpus is ~220 third-party XML files fetched from a public repo. Cached so
-        # the download happens about once per corpus change instead of once per job on three
-        # OSes; `fetch-dexpi` (a dependency of the test task) no-ops when the cache restored it.
+        # the download happens about once per corpus change instead of once per job on each
+        # OS; `fetch-dexpi` (a dependency of the test task) no-ops when the cache restored it.
         # A cache miss just means the task fetches, so a stale or absent cache costs time, never
         # correctness.
         - name: Cache the DEXPI corpus
@@ -80,6 +80,80 @@ jobs:
         # The browser tests have their own job (`browser` below), so they run once, in parallel.
         # `-n auto`: pytest-xdist, one worker per runner core. Only here, not in the pixi task:
         # a local `pixi run test-quick` stays serial unless asked.
+        - name: Runs Tests
+          run: pixi run -e tests test-quick -m "not browser" -n auto
+
+    # macOS arm64 runners are short of capacity and jobs wait long or get none, so a pull request runs
+    # macOS only when it touches the environment, CI or packaging, or platform-dependent code.
+    # macos-tests.yml runs it nightly and before a release is published.
+    macos-scope:
+        name: Does this PR need macOS?
+        runs-on: ubuntu-latest
+        outputs:
+          run: ${{ steps.scope.outputs.run }}
+        steps:
+        - uses: actions/checkout@v7
+          with:
+            ref: ${{ github.event.pull_request.head.sha || github.ref }}
+            fetch-depth: 0
+
+        - name: Could this PR behave differently on macOS?
+          id: scope
+          env:
+            BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          run: |
+            decide() {
+              echo "run=$1" >> "$GITHUB_OUTPUT"
+              echo "$2"
+              exit 0
+            }
+            tmp="$(mktemp -d)"
+            # No `|| true`: a diff that fails must not read as "nothing changed".
+            if ! git diff --name-only --no-renames "$BASE_SHA"...HEAD > "$tmp/files" ||
+              ! git diff -U0 --no-renames "$BASE_SHA"...HEAD -- \
+                'src/*.py' 'src/*.sh' 'tests/*.py' 'tests/*.sh' 'scripts/*.py' 'scripts/*.sh' > "$tmp/diff"; then
+              decide true "git diff failed: running macOS."
+            fi
+            if grep -qE '^(pixi\.toml$|pixi\.lock$|pyproject\.toml$|\.github/|scripts/packaging/)' "$tmp/files"; then
+              decide true "The environment, CI or packaging changed: running macOS."
+            fi
+            # Added and removed lines only, without the file headers (they hold paths).
+            awk '/^diff /{body=0} /^@@/{body=1; next} body && /^[+-]/' "$tmp/diff" > "$tmp/lines"
+            if grep -qiE 'darwin|macos|osx|sys\.platform|platform\.system' "$tmp/lines"; then
+              decide true "A changed line names the platform: running macOS."
+            fi
+            decide false "Nothing platform-dependent changed: macOS is left to macos-tests.yml."
+
+    # The name is the one branch protection requires. When not needed the job is skipped, which
+    # satisfies the check; a failed scope job runs it. The steps must match macos-tests.yml
+    # (tests/test_workflow_macos.py).
+    test-macos:
+        name: test (macos-latest)
+        needs: macos-scope
+        if: ${{ !cancelled() && needs.macos-scope.outputs.run != 'false' }}
+        runs-on: macos-latest
+        defaults:
+          run:
+            shell: bash -l {0}
+        steps:
+        - uses: actions/checkout@v7
+          with:
+            ref: ${{ github.event.pull_request.head.sha || github.ref }}
+
+        - uses: prefix-dev/setup-pixi@v0.11.3
+          with:
+            pixi-version: v0.84.2
+            environments: tests
+            cache: true
+            cache-write: false # main saves them: env-caches.yml
+
+        - name: Cache the DEXPI corpus
+          uses: actions/cache@v6
+          with:
+            path: files/dexpi_files/_external
+            key: dexpi-corpus-${{ hashFiles('scripts/codegen/fetch_dexpi_testcases.py') }}
+            restore-keys: dexpi-corpus-
+
         - name: Runs Tests
           run: pixi run -e tests test-quick -m "not browser" -n auto
 
@@ -129,12 +203,12 @@ jobs:
 
     # The one check for the browser tests, under the name the single job had: the shards above are
     # an implementation detail, and a check that is required (or later made so) should not have to
-    # know how many there are. `if: always()` so a failed or cancelled shard fails this too instead
-    # of leaving it skipped.
+    # know how many there are. `!cancelled()` so a failed shard fails this too instead of leaving
+    # it skipped, while a cancelled run is not held open by this job (always() would be).
     browser:
         name: Browser tests (Playwright)
         needs: browser-shard
-        if: always()
+        if: ${{ !cancelled() }}
         runs-on: ubuntu-latest
         steps:
         - name: Every shard passed
@@ -253,7 +327,7 @@ jobs:
     # A `pull_request`-triggered job fixes both: it runs against the PR head for forks and same-repo
     # alike, so it is safe to mark as a REQUIRED status check.
     #
-    # Deliberately Linux-only, unlike the 3-platform matrix above. The suite now runs clean on
+    # Deliberately Linux-only, unlike the `test` jobs above. The suite now runs clean on
     # Windows (it did not before this change), but two things make ubuntu the honest home for the
     # gate: GitHub `services:` containers are Linux-only, so the ~46 Postgres-backed admin/audit
     # tests can only really execute here, and the REST worker is Linux-only by construction

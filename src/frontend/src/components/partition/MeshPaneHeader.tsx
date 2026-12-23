@@ -7,7 +7,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { usePartitionStore } from "@/state/partition/partitionStore";
 import { formatTypeCounts, meshedCells, meshTypeCounts, partitionIdMap } from "@/utils/partition/meshPane";
 import { COLOUR_BINS, METRIC_LABELS, type Metric } from "@/utils/partition/meshQuality";
-import { createMeshQualityBackend, policyBlocks, qualityView, runFile, type MeshQualityBackend } from "./meshQualityClient";
+import CreateMesh from "./CreateMesh";
+import { createMeshQualityBackend, policyBlocks, qualityView, runFile, useMeshRunId, type MeshQualityBackend } from "./meshQualityClient";
 import { internalFaceSoup, MESH_VOL_FILE } from "./MeshQualityInspector";
 
 type Colour = "cells" | Exclude<Metric, "inverted">;
@@ -24,7 +25,12 @@ export default function MeshPaneHeader() {
 
   if (!vol) {
     const why = volError ? `mesh.vol.bin does not read (${volError})` : glb ? "surface only (mesh.glb): no elements" : "no mesh in this run";
-    return <span className="text-amber-300" data-testid="mesh-source" title={volError ?? undefined}>{why}</span>;
+    return (
+      <>
+        <span className="text-amber-300" data-testid="mesh-source" title={volError ?? undefined}>{why}</span>
+        {!volError && !glb ? <CreateMesh /> : null}
+      </>
+    );
   }
   const meshed = meshedCells(vol);
   const unmeshed = index ? index.model.cells.filter((c) => !meshed.has(c.id)).length : 0;
@@ -63,7 +69,7 @@ export default function MeshPaneHeader() {
 
 /** Colour the mesh pane by `colour` while it is not "cells"; the overlay is cleared otherwise. */
 function useQualityColour(colour: Colour): { ready: boolean; note: string | null } {
-  const runId = usePartitionStore((s) => s.feed?.runId ?? null);
+  const runId = useMeshRunId();
   const index = usePartitionStore((s) => s.index);
   const backend = useRef<{ runId: string; b: MeshQualityBackend } | null>(null);
   const [state, setState] = useState<{ ready: boolean; note: string | null }>({ ready: false, note: null });
