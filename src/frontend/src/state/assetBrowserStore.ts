@@ -493,7 +493,7 @@ export const useAssetBrowserStore = create<AssetBrowserState>((set) => ({
     }),
   reconcileLoaded: (liveSourceNames) =>
     set((s) => {
-      const next = s.loaded.filter((a) => liveSourceNames.has(a.sourceName));
+      const next = s.loaded.filter((a) => liveSourceNames.has(a.within?.sourceName ?? a.sourceName));
       return next.length === s.loaded.length ? s : { loaded: next };
     }),
 

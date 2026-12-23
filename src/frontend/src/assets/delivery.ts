@@ -27,6 +27,8 @@
 //      module implements, `notes_core_asset_browser.md` §2c), so "is this
 //      loaded" is a Set lookup, never a network round trip.
 
+import { groupSourceName, nameGroupParts } from "@/utils/groups/groupModel";
+
 import type { BuildUploadRequest } from "./buildUpload";
 import type {
   BuildDelivery,
@@ -85,6 +87,17 @@ export interface LoadedAsset {
   /** Source names of the override models loaded WITH this build (see `planOverrideLoads`): they
    *  belong to it, so unloading it unloads them too. */
   readonly overrides?: readonly string[];
+  /** Loaded as part of a group model: the model the scene holds it in, which its unload takes out. */
+  readonly within?: GroupHolder;
+}
+
+/** A group model as its parts' `LoadedAsset`s name it: enough to unload it and to load it again. */
+export interface GroupHolder {
+  readonly sourceName: string;
+  readonly glbKey: string;
+  readonly label: string;
+  /** Every node asked for, those with nothing to draw included: the set is the model's identity. */
+  readonly nodes: readonly { readonly node: string; readonly label?: string }[];
 }
 
 /** One descendant a build excluded, to load from its own geometry. */
@@ -237,6 +250,8 @@ export interface ParsedBuildSummary {
   readonly error: string | null;
   /** The builder found nothing to draw; `error` says why. */
   readonly empty: boolean;
+  /** A group build's nodes: each one's own GLB, or why it drew nothing. */
+  readonly parts: readonly { readonly node: string; readonly glbKey: string | null; readonly error: string | null }[];
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -292,6 +307,11 @@ export function parseBuildSummary(doc: unknown): ParsedBuildSummary {
     warnings: Array.isArray(doc.warnings) ? doc.warnings.map(String) : [],
     error: doc.error != null ? String(doc.error) : null,
     empty: doc.empty === true,
+    parts: (Array.isArray(doc.parts) ? doc.parts : []).filter(isRecord).map((p) => ({
+      node: String(p.node),
+      glbKey: p.glb_key != null ? String(p.glb_key) : null,
+      error: p.error != null ? String(p.error) : null,
+    })),
   };
 }
 
@@ -360,7 +380,9 @@ export interface DeliveryApi {
     body: {
       provider: string;
       collection: string;
-      node: string;
+      node?: string;
+      /** Instead of `node`: several nodes of `subject`, built as one model (`loadGroupModel`). */
+      nodes?: readonly string[];
       subject?: string;
       revision?: string;
       force?: boolean;
@@ -662,14 +684,25 @@ export async function prepareNode(
     revision: ref.revision,
   };
   const built = await requestBuild(deps, scope, body, claim.capability);
+  return (await finishBuild(deps, scope, ref, built, `${ref.collection}/${node}`)).prepared;
+}
 
+/** From the build route's answer to a model that can be loaded: the job waited for when there is
+ *  one, then the summary read and validated against what was asked. */
+async function finishBuild(
+  deps: LoadNodeDeps,
+  scope: string,
+  ref: NodeRef,
+  built: WireBuildAssetResponse,
+  label: string,
+): Promise<{ prepared: PreparedNode; summary: ParsedBuildSummary }> {
   if (!built.cached && built.execution !== "browser") {
     if (!built.job_id) {
       throw new DeliveryError("asset build reported neither a cached summary nor a job id");
     }
     deps.trackJob?.({
       jobId: built.job_id,
-      label: `${ref.collection}/${node}`,
+      label,
       derivedKey: built.derived_key,
     });
     await pollToTerminal(deps, built.job_id, built.capability);
@@ -690,7 +723,7 @@ export async function prepareNode(
     derivedPrefix,
   });
 
-  return {
+  const prepared: PreparedNode = {
     url: deps.blobUrl(scope, summary.glbKey),
     viaBlobRoute: true,
     revision: built.revision,
@@ -701,4 +734,72 @@ export async function prepareNode(
     warnings: summary.warnings.length ? summary.warnings : undefined,
     ...(built.overrides?.length ? { scope, overrides: built.overrides } : {}),
   };
+  return { prepared, summary };
+}
+
+// --- several nodes as one model ------------------------------------------------------------------
+
+/** Load `nodes` of `ref`'s subject as ONE model named `label`: one build, one download. Resolves
+ *  what each node is loaded as (its own ref and GLB, `within` the one model), and the nodes that
+ *  hold nothing to draw. `ref` is the subject at a settled revision, `capability` its claim's.
+ *
+ *  Rejects where that cannot be done -- a server without the route, a build this viewer's policy
+ *  gives to the browser, parts that do not merge -- with nothing put in the scene: the caller then
+ *  loads them one by one. */
+export async function loadGroupModel(
+  deps: LoadNodeDeps,
+  scope: string,
+  ref: NodeRef,
+  capability: string,
+  nodes: readonly { readonly node: string; readonly label?: string }[],
+  label: string,
+): Promise<{ sourceName: string; assets: LoadedAsset[]; empty: { node: string; reason: string }[] }> {
+  throwIfCancelled(deps);
+  const ids = nodes.map((n) => n.node);
+  const sourceName = groupSourceName(ref, ids);
+  if (deps.isLoaded(sourceName)) return { sourceName, assets: [], empty: [] };
+  const route = deps.browserBuild ? await deps.browserBuild.route(capability) : null;
+  const chosen = !!route?.browserPath;
+  if (chosen && route?.engines.find((e) => e === "pyodide" || e === "worker") !== "worker") {
+    throw new DeliveryError(`${capability} is built in the browser here, one node at a time`);
+  }
+  const { provider, collection, subject, revision } = ref;
+  const body = { provider, collection, subject, revision, nodes: ids };
+  const built = await deps.api.buildAssetNode(scope, body, chosen ? { runOnWorker: true } : undefined);
+  if (!built.nodes) throw new DeliveryError("this server does not build several nodes as one model");
+  const { prepared, summary } = await finishBuild(deps, scope, ref, built, label);
+  throwIfCancelled(deps);
+  const labels = new Map(nodes.flatMap((n) => (n.label ? [[n.node, n.label] as const] : [])));
+  nameGroupParts(sourceName, labels);
+  const headers = deps.blobHeaders?.();
+  await deps.loadModelFromUrl(OWNER, prepared.url, {
+    sourceName,
+    displayName: label,
+    ...(headers && Object.keys(headers).length ? { headers } : {}),
+  });
+  const overrides = await loadOverrides(deps, ref, prepared);
+  const within: GroupHolder = { sourceName, glbKey: summary.glbKey, label, nodes };
+  const assets: LoadedAsset[] = [];
+  const empty: { node: string; reason: string }[] = [];
+  for (const part of summary.parts) {
+    if (!part.glbKey) {
+      empty.push({ node: part.node, reason: part.error ?? "the build found nothing to draw" });
+      continue;
+    }
+    const partRef: NodeRef = { provider, collection, subject, revision, ...(part.node !== subject ? { node: part.node } : {}) };
+    const name = labels.get(part.node);
+    assets.push({
+      sourceName: assetSourceName(partRef),
+      ref: partRef,
+      revision,
+      provider,
+      glbKey: part.glbKey,
+      within,
+      ...(name ? { label: name } : {}),
+      // The model's own, told once: on its first part.
+      ...(!assets.length && overrides.length ? { overrides } : {}),
+      ...(!assets.length && prepared.warnings ? { warnings: prepared.warnings } : {}),
+    });
+  }
+  return { sourceName, assets, empty };
 }

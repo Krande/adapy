@@ -286,6 +286,8 @@ export interface WireBuildAssetResponse {
   readonly subject: string;
   readonly revision: string;
   readonly node: string;
+  /** The nodes a request with `nodes` was understood to ask for; absent from an older core. */
+  readonly nodes?: readonly string[];
   readonly fingerprint: string;
   readonly job_id: string | null;
   readonly cached: boolean;

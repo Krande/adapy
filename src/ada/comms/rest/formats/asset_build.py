@@ -35,6 +35,7 @@ from ada.assets.builders import (
     finish_build_summary,
     invoke_builder,
 )
+from ada.assets.parts import PartsBuilder
 from ada.config import logger
 
 from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, Job, JobQueue
@@ -80,6 +81,9 @@ async def _run_asset_build(
 
     try:
         builder = asset_builder(capability)
+        if opts.get("parts"):
+            # Several nodes as one model: this builder once per node, then the merge.
+            builder = PartsBuilder(builder, opts["parts"])
     except AssetBuilderError as exc:
         # Routing put this job on a pool that cannot serve it. That is a deployment fact, not a
         # provider bug, and the message says which capability went unserved.

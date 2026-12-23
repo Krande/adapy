@@ -8,7 +8,7 @@
 // tab's Load does for a row -- and a source that can only be delivered whole (a mesh, a file) is
 // loaded once with everything but its members hidden. This file assembles the live environment.
 
-import { LoadCancelled, loadPrepared, NothingToDraw, parseDeliveryClaim, prepareNode, type LoadNodeDeps, type NodeRef, type PreparedNode } from "@/assets/delivery";
+import { loadGroupModel, LoadCancelled, loadPrepared, NothingToDraw, parseDeliveryClaim, prepareNode, type LoadNodeDeps, type NodeRef, type PreparedNode } from "@/assets/delivery";
 import type { WireDeliveryClaim } from "@/assets/types";
 import { assetsApi } from "@/services/api/assets";
 import { attributeSearchApi } from "@/services/api/attributeSearch";
@@ -53,6 +53,8 @@ export async function loadSavedGroup(
     deliversPerNode: async (t) => (await claimOf(t)).kind === "build",
     resolveRows: (members) => resolveMemberRows(scope, members),
     startMember: (load) => startAssetNodeLoad(scope, deps, load.target, load.label, claimOf(load.target)),
+    loadTogether: ({ target, loads }, label) =>
+      loadNodesTogether(scope, deps, target, loads.map((l) => ({ node: l.target.node as string, label: l.label })), label, claimOf(target)),
     loadWhole: async (t) => {
       if (t.kind === "file") {
         const { overlay_file_in_scene } = await import("@/utils/scene/handlers/overlay_file_in_scene");
@@ -211,6 +213,27 @@ export function startAssetNodeLoad(
     }
   };
   return { ready, finish };
+}
+
+/** Put several nodes of one published subject in the scene as ONE model, `label` (`loadGroupModel`),
+ *  each registered with the asset browser as the node it is. Resolves the model's source name;
+ *  rejects, with nothing loaded, where they cannot come together. */
+export async function loadNodesTogether(
+  scope: string,
+  deps: LoadNodeDeps,
+  target: NodeTarget,
+  nodes: readonly { readonly node: string; readonly label?: string }[],
+  label: string,
+  wire?: Promise<WireDeliveryClaim>,
+): Promise<string> {
+  const claim = parseDeliveryClaim(await (wire ?? deliveryOf(scope, target)));
+  if (claim.kind !== "build") throw new Error("its geometry is one published document");
+  const { provider, collection, subject } = target;
+  const done = await loadGroupModel(deps, scope, { provider, collection, subject, revision: claim.revision }, claim.capability, nodes, label);
+  const store = getSingletonViewerStores().useAssetBrowserStore.getState();
+  for (const asset of done.assets) store.endLoad(`${asset.ref.node ?? subject}\u0000${provider}`, asset);
+  for (const { node, reason } of done.empty) store.emptyLoad(`${node}\u0000${provider}`, reason);
+  return done.sourceName;
 }
 
 /** A load failure in words a person can act on: nothing published is the common case. */

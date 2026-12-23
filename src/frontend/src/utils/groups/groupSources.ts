@@ -92,6 +92,30 @@ export function planGroupLoads(
   return { alone: [...alone.values()], whole };
 }
 
+/** Members loaded alone that can come as ONE model: nodes of the same published subject at the same
+ *  revision, two or more of them. */
+export interface TogetherLoad {
+  readonly target: NodeTarget;
+  readonly loads: readonly MemberLoad[];
+}
+
+/** Which of a plan's `alone` loads can come together (`TogetherLoad`), and the rest. */
+export function planTogether(alone: readonly MemberLoad[]): { together: TogetherLoad[]; single: MemberLoad[] } {
+  const bySubject = new Map<string, MemberLoad[]>();
+  for (const load of alone) {
+    const t = load.target;
+    const key = JSON.stringify([t.provider, t.collection, t.subject, t.revision]);
+    const list = bySubject.get(key);
+    if (list) list.push(load);
+    else bySubject.set(key, [load]);
+  }
+  const lists = [...bySubject.values()];
+  return {
+    together: lists.filter((l) => l.length > 1).map((loads) => ({ target: { ...loads[0].target, node: null }, loads })),
+    single: lists.filter((l) => l.length === 1).flat(),
+  };
+}
+
 /** A node of a collection as its attribute index lists it (`POST .../search/nodes`, narrowed). */
 export interface IndexedName {
   readonly node_id: string;

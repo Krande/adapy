@@ -12,6 +12,7 @@ import { modelRootOf } from "@/utils/export/selectionExport";
 import { buildTreeIndices, type TreeIndices } from "@/utils/tree_view/treeGraph";
 import { activeViewport, type ObjectRef } from "@/viewport/api/viewportApi";
 
+import { modelRoots, ownElementId } from "./groupModel";
 import {
   collapseSelectedRows,
   geometryRowsUnder,
@@ -146,16 +147,16 @@ export function selectModelElements(refs: readonly { readonly source: GroupMembe
   const idx = indices();
   if (!idx) return 0;
   const loaded = useAssetBrowserStore.getState().loaded;
-  const roots = idx.root.children ?? [];
+  const roots = modelRoots(idx.root);
   const byRoot = new Map<string, Map<string, TreeNodeData[]>>();
   const rowsOf = (root: TreeNodeData) => {
     let m = byRoot.get(root.id);
     if (!m) {
       m = new Map();
       for (const row of geometryRowsUnder([root])) {
-        const list = m.get(String(row.rangeId));
+        const list = m.get(ownElementId(row));
         if (list) list.push(row);
-        else m.set(String(row.rangeId), [row]);
+        else m.set(ownElementId(row), [row]);
       }
       byRoot.set(root.id, m);
     }
@@ -190,11 +191,11 @@ export function selectSourceElements(refs: readonly { readonly sourceName: strin
     set.add(element);
   }
   const found: ObjectRef[] = [];
-  for (const root of idx.root.children ?? []) {
+  for (const root of modelRoots(idx.root)) {
     const elements = root.source_name ? wanted.get(root.source_name) : undefined;
     if (!elements) continue;
     for (const row of geometryRowsUnder([root])) {
-      if (row.rangeId == null || !row.node_name || !row.model_key || !elements.has(String(row.rangeId))) continue;
+      if (row.rangeId == null || !row.node_name || !row.model_key || !elements.has(ownElementId(row))) continue;
       found.push(refOf(row));
     }
   }
@@ -243,7 +244,7 @@ export function namedRowsInModel(
 ): { readonly root: TreeNodeData; readonly rows: TreeNodeData[] } | null {
   const idx = indices();
   if (!idx) return null;
-  const root = (idx.root.children ?? []).find((r) => rootMatchesTarget(r, target, useAssetBrowserStore.getState().loaded));
+  const root = modelRoots(idx.root).find((r) => rootMatchesTarget(r, target, useAssetBrowserStore.getState().loaded));
   if (!root) return null;
   const rows: TreeNodeData[] = [];
   const stack: TreeNodeData[] = [root];

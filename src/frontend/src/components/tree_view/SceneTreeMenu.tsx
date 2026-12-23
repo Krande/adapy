@@ -20,7 +20,7 @@ import {providerIdTitle} from "@/assets/providerNames";
 import {getSingletonViewerStores} from "@/state/AdaViewerContext";
 import {providerName} from "@/state/providerNamesStore";
 import {requestRender} from "@/state/perfStore";
-import {elementPath, modelRootOf, parseAssetSourceName} from "@/utils/export/selectionExport";
+import {elementPath, modelRootOf, sceneModelOf, parseAssetSourceName} from "@/utils/export/selectionExport";
 import {loadAssetNode} from "@/utils/groups/groupLoad";
 import {buildTreeIndices} from "@/utils/tree_view/treeGraph";
 import {
@@ -287,7 +287,7 @@ const SceneTreeMenu: React.FC<SceneMenuState & {onClose: () => void}> = ({row, r
         if (!treeData) return out;
         const idx = buildTreeIndices(treeData);
         for (const r of rows) {
-            const top = modelRootOf(r, idx);
+            const top = sceneModelOf(r, idx);
             if (top?.source_name) out.set(top.source_name, top.name);
         }
         return out;

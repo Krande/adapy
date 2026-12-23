@@ -13,7 +13,7 @@ import {KebabMenuItem, PositionedMenu} from "@/components/common/PositionedMenu"
 import {useSceneActions} from "@/layout/sceneActions";
 import {useRelatedActions} from "@/hooks/useRelatedActions";
 import {useTreeViewStore} from "@/state/treeViewStore";
-import {modelRootOf} from "@/utils/export/selectionExport";
+import {sceneModelOf} from "@/utils/export/selectionExport";
 import {buildTreeIndices} from "@/utils/tree_view/treeGraph";
 import {useSceneMirrorStore} from "@/state/sceneMirrorStore";
 import {useSceneMenuStore, type SceneMenuState} from "@/state/sceneMenuStore";
@@ -120,7 +120,7 @@ const MirroredSceneMenu: React.FC<SceneMenuState & {onClose: () => void}> = ({ro
     if (treeData) {
         const idx = buildTreeIndices(treeData);
         for (const r of rows) {
-            const top = modelRootOf(r, idx);
+            const top = sceneModelOf(r, idx);
             if (top?.source_name) models.set(top.source_name, top.name);
         }
     }
