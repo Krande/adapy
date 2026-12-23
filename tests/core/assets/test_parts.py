@@ -233,6 +233,9 @@ def test_built_parts_are_reused_and_missing_ones_stored_as_their_own_builds():
     # The document survives the store, parts and all.
     assert parse_build_summary(json.dumps(first.to_dict())).parts == first.parts
     assert [p["glb_key"] for p in first.parts] == ["d/a/model.glb", "d/b/model.glb"]
+    # Each part says what its own row is called, so a caller can tell it got the node it meant.
+    rows = _chunks(storage["d/g/model.glb"])[0]["scenes"][0]["extras"]["id_hierarchy"]
+    assert [p["name"] for p in first.parts] == [rows[p["row"]][0] for p in first.parts]
 
     run(builder, [part("a", A), part("b", B), part("panel", LEVEL)], storage)
     assert builder.built == ["a", "b", "panel"], "only the new one"

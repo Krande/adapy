@@ -20,7 +20,7 @@ import { activeViewport } from "@/viewport/api/viewportApi";
 
 import { memberKey, type GroupMember, type SavedGroup } from "./savedGroups";
 import { runGroupLoad, type GroupLoadOutcome, type StartedLoad } from "./groupLoadRun";
-import { rowsFromIndex } from "./groupSources";
+import { candidatesFromIndex, rowsFromIndex, type IndexedName } from "./groupSources";
 import { selectSavedGroup, showOnlyMembers, whenSourcesInTree } from "./groupScene";
 
 export type { GroupLoadOutcome } from "./groupLoadRun";
@@ -52,9 +52,12 @@ export async function loadSavedGroup(
     select: selectSavedGroup,
     deliversPerNode: async (t) => (await claimOf(t)).kind === "build",
     resolveRows: (members) => resolveMemberRows(scope, members),
+    candidateRows: (members) => rowsByIndex(scope, members, candidatesFromIndex),
     startMember: (load) => startAssetNodeLoad(scope, deps, load.target, load.label, claimOf(load.target)),
-    loadTogether: ({ target, loads }, label) =>
-      loadNodesTogether(scope, deps, target, loads.map((l) => ({ node: l.target.node as string, label: l.label })), label, claimOf(target)),
+    loadTogether: ({ target, loads, check }, label) => {
+      const nodes = loads.map((l) => ({ node: l.target.node as string, label: l.label, ...(check ? { called: l.label } : {}) }));
+      return loadNodesTogether(scope, deps, target, nodes, label, claimOf(target));
+    },
     loadWhole: async (t) => {
       if (t.kind === "file") {
         const { overlay_file_in_scene } = await import("@/utils/scene/handlers/overlay_file_in_scene");
@@ -90,6 +93,21 @@ export async function loadSavedGroup(
  *  else by walking the Sources tree down the member's path (`resolveElementRows`, which may switch
  *  that tab to the member's collection). Members neither places are absent. */
 export async function resolveMemberRows(scope: string, members: readonly GroupMember[]): Promise<Map<string, string>> {
+  const out = await rowsByIndex(scope, members, rowsFromIndex);
+  const unplaced = members.filter((m) => m.target.kind === "node" && m.element !== null && !out.has(memberKey(m)));
+  if (unplaced.length) {
+    const { resolveElementRows } = await import("./groupAssetRows");
+    for (const [key, row] of await resolveElementRows(scope, unplaced)) out.set(key, row);
+  }
+  return out;
+}
+
+/** The element members' rows as `place` reads them from their collections' attribute indexes. */
+async function rowsByIndex(
+  scope: string,
+  members: readonly GroupMember[],
+  place: (members: readonly GroupMember[], nodes: readonly IndexedName[]) => Map<string, string>,
+): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   const byCollection = new Map<string, GroupMember[]>();
   for (const m of members) {
@@ -102,17 +120,12 @@ export async function resolveMemberRows(scope: string, members: readonly GroupMe
         const names = [...new Set(list.map((m) => m.element as string))];
         const answer = await attributeSearchApi.collectionNodes(scope as ScopeUrl, collection, { fullNames: names });
         if (!answer.indexed) return;
-        for (const [key, row] of rowsFromIndex(list, answer.nodes)) out.set(key, row);
+        for (const [key, row] of place(list, answer.nodes)) out.set(key, row);
       } catch {
-        // No index to ask: the tree walk below places what it can.
+        // No index to ask: the published tree places what it can.
       }
     }),
   );
-  const unplaced = members.filter((m) => m.target.kind === "node" && m.element !== null && !out.has(memberKey(m)));
-  if (unplaced.length) {
-    const { resolveElementRows } = await import("./groupAssetRows");
-    for (const [key, row] of await resolveElementRows(scope, unplaced)) out.set(key, row);
-  }
   return out;
 }
 
@@ -222,7 +235,7 @@ export async function loadNodesTogether(
   scope: string,
   deps: LoadNodeDeps,
   target: NodeTarget,
-  nodes: readonly { readonly node: string; readonly label?: string }[],
+  nodes: readonly { readonly node: string; readonly label?: string; readonly called?: string }[],
   label: string,
   wire?: Promise<WireDeliveryClaim>,
 ): Promise<string> {

@@ -21,7 +21,7 @@ import {
   sourcesInScene,
 } from "../../utils/groups/groupModel";
 import { runGroupLoad, type GroupLoadEnv } from "../../utils/groups/groupLoadRun";
-import { planTogether, type MemberLoad } from "../../utils/groups/groupSources";
+import { candidatesFromIndex, planTogether, rowsFromIndex, type MemberLoad } from "../../utils/groups/groupSources";
 import { collapseSelectedRows, groupScenePartsOf, memberKey, membersForPickedRows, membersForRows, resolveMembers, type GroupMember } from "../../utils/groups/savedGroups";
 import { parseRecordedModel, recordedGroup, recordedSourceName } from "../../utils/scene/sceneRecord";
 import { buildTreeIndices } from "../../utils/tree_view/treeGraph";
@@ -225,7 +225,7 @@ test("only nodes of one subject at one revision come together", () => {
   assert.deepEqual(plan.single.map((l) => l.label), ["x"]);
 });
 
-function env(together: GroupLoadEnv["loadTogether"]) {
+function env(together: GroupLoadEnv["loadTogether"], over: Partial<GroupLoadEnv> = {}) {
   const calls: string[] = [];
   const members = ["n1", "n2"].flatMap((n) => load(n).members);
   const e: GroupLoadEnv = {
@@ -240,6 +240,7 @@ function env(together: GroupLoadEnv["loadTogether"]) {
     sceneEmpty: () => false,
     holdCamera: async () => () => undefined,
     frameSelection: () => undefined,
+    ...over,
   };
   return { calls, run: () => runGroupLoad({ id: "g", name: "con", created_at: "", members }, e) };
 }
@@ -257,4 +258,48 @@ test("a group's members come as one model, or one by one when that fails", async
   const cancelled = env(async () => { throw new LoadCancelled(); });
   assert.equal((await cancelled.run()).loaded, 0);
   assert.deepEqual(cancelled.calls, ["con:2"]);
+});
+
+// --- which rows the members are ------------------------------------------------------------------
+
+test("another provider's index gives candidates only, and never overrides the member's own", () => {
+  const members = ["n1", "n2", "n3"].flatMap((n) => load(n).members);
+  const nodes = [
+    { node_id: "1", full_name: "n1", provider: "other", providers: ["other"] },
+    { node_id: "2", full_name: "n2", provider: "p", providers: ["p"] },
+    { node_id: "2x", full_name: "n2", provider: "other", providers: ["other"] },
+    { node_id: "3", full_name: "n3", provider: "other", providers: ["other"] },
+    { node_id: "3x", full_name: "n3", provider: "third", providers: ["third"] },
+  ];
+  assert.deepEqual([...rowsFromIndex(members, nodes).values()], ["2"]);
+  assert.deepEqual([...candidatesFromIndex(members, nodes).values()], ["1", "2"]);
+});
+
+test("a candidate is loaded only when its model is called what the member is", async () => {
+  const parts = (name: string) => ({ summary: { schema: "ada.assets/build@1", ok: true, glb_key: "d/g/model.glb", provenance: { ...REF, node: "group-1", fingerprint: "f" }, parts: [{ node: "n1", name, glb_key: "d", row: "1", ids: {} }] } });
+  const one = [{ node: "n1", label: "A", called: "A" }];
+  const right = deps({}, parts("A"));
+  const done = await loadGroupModel(right.d, "s", REF, "cap", one, "g");
+  assert.deepEqual(done.assets[0].within?.nodes, [{ node: "n1", label: "A" }], "what was only a check is not kept");
+  const wrong = deps({}, parts("B"));
+  await assert.rejects(loadGroupModel(wrong.d, "s", REF, "cap", one, "g"), /does not publish A as n1/);
+  assert.deepEqual(wrong.loads, []);
+});
+
+test("the index's candidates come first; refused, the published tree places the members", async () => {
+  const members = ["n1", "n2"].flatMap((n) => load(n).members);
+  const candidateRows = async () => new Map(members.map((m) => [memberKey(m), m.element as string]));
+  const good = env(async () => "G", { candidateRows, resolveRows: async () => assert.fail("nothing left to place") });
+  assert.equal((await good.run()).loaded, 1);
+  assert.deepEqual(good.calls, ["con:2", "settle:G"]);
+
+  const checks: unknown[] = [];
+  const refused = env(async (l) => { checks.push(l.check); if (l.check) throw new Error("other names"); return "G"; }, { candidateRows });
+  assert.equal((await refused.run()).loaded, 1);
+  assert.deepEqual(checks, [true, undefined]);
+
+  // One member the index does not place: its source is not split over two ways of loading.
+  const some = env(async (l) => (checks.push(l.check), "G"), { candidateRows: async () => new Map([[memberKey(members[0]), "n1"]]) });
+  await some.run();
+  assert.deepEqual(checks, [true, undefined, undefined]);
 });

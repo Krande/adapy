@@ -251,7 +251,7 @@ export interface ParsedBuildSummary {
   /** The builder found nothing to draw; `error` says why. */
   readonly empty: boolean;
   /** A group build's nodes: each one's own GLB, or why it drew nothing. */
-  readonly parts: readonly { readonly node: string; readonly glbKey: string | null; readonly error: string | null }[];
+  readonly parts: readonly { readonly node: string; readonly name: string | null; readonly glbKey: string | null; readonly error: string | null }[];
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -309,6 +309,7 @@ export function parseBuildSummary(doc: unknown): ParsedBuildSummary {
     empty: doc.empty === true,
     parts: (Array.isArray(doc.parts) ? doc.parts : []).filter(isRecord).map((p) => ({
       node: String(p.node),
+      name: p.name != null ? String(p.name) : null,
       glbKey: p.glb_key != null ? String(p.glb_key) : null,
       error: p.error != null ? String(p.error) : null,
     })),
@@ -745,13 +746,14 @@ async function finishBuild(
  *
  *  Rejects where that cannot be done -- a server without the route, a build this viewer's policy
  *  gives to the browser, parts that do not merge -- with nothing put in the scene: the caller then
- *  loads them one by one. */
+ *  loads them one by one. Also where a node with a `called` is not called that in its model: the
+ *  caller had only another provider's word for which node it is. */
 export async function loadGroupModel(
   deps: LoadNodeDeps,
   scope: string,
   ref: NodeRef,
   capability: string,
-  nodes: readonly { readonly node: string; readonly label?: string }[],
+  nodes: readonly { readonly node: string; readonly label?: string; readonly called?: string }[],
   label: string,
 ): Promise<{ sourceName: string; assets: LoadedAsset[]; empty: { node: string; reason: string }[] }> {
   throwIfCancelled(deps);
@@ -769,6 +771,9 @@ export async function loadGroupModel(
   if (!built.nodes) throw new DeliveryError("this server does not build several nodes as one model");
   const { prepared, summary } = await finishBuild(deps, scope, ref, built, label);
   throwIfCancelled(deps);
+  const names = new Map(summary.parts.map((p) => [p.node, p.name]));
+  const other = nodes.find((n) => n.called !== undefined && names.get(n.node) !== n.called);
+  if (other) throw new DeliveryError(`${provider} does not publish ${other.called} as ${other.node}`);
   const labels = new Map(nodes.flatMap((n) => (n.label ? [[n.node, n.label] as const] : [])));
   nameGroupParts(sourceName, labels);
   const headers = deps.blobHeaders?.();
@@ -778,7 +783,12 @@ export async function loadGroupModel(
     ...(headers && Object.keys(headers).length ? { headers } : {}),
   });
   const overrides = await loadOverrides(deps, ref, prepared);
-  const within: GroupHolder = { sourceName, glbKey: summary.glbKey, label, nodes };
+  const within: GroupHolder = {
+    sourceName,
+    glbKey: summary.glbKey,
+    label,
+    nodes: nodes.map((n) => ({ node: n.node, ...(n.label ? { label: n.label } : {}) })),
+  };
   const assets: LoadedAsset[] = [];
   const empty: { node: string; reason: string }[] = [];
   for (const part of summary.parts) {

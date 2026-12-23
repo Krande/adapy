@@ -49,7 +49,7 @@ __all__ = ["MAX_PARTS", "PartsBuilder", "merge_part_glbs", "parts_fingerprint", 
 MAX_PARTS = 5000
 
 #: In every merged build's fingerprint: raise it when the merged document changes shape.
-_MERGE_VERSION = 1
+_MERGE_VERSION = 2
 
 #: What a part may hold at its top level. Anything else (textures, skins, a document extension)
 #: indexes or describes things this merge does not carry over, and is refused rather than dropped.
@@ -308,7 +308,7 @@ def merge_part_glbs(
         dropped = set(doc.get("extensions") or {})
         used |= set(doc.get("extensionsUsed") or []) - dropped
         required |= set(doc.get("extensionsRequired") or []) - dropped
-        placed.append({"node": node, "row": top, "ids": {row_of(rid): rid for rid in dict.fromkeys(drawn)}})
+        placed.append({"node": node, "name": hierarchy[top][0], "row": top, "ids": {row_of(rid): rid for rid in dict.fromkeys(drawn)}})
 
     for name, values in (("extensionsUsed", used), ("extensionsRequired", required)):
         values.discard("EXT_meshopt_compression")

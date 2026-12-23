@@ -97,6 +97,9 @@ export function planGroupLoads(
 export interface TogetherLoad {
   readonly target: NodeTarget;
   readonly loads: readonly MemberLoad[];
+  /** The rows are only candidates (`candidatesFromIndex`): each must turn out to be called what its
+   *  member is, or none is loaded. */
+  readonly check?: boolean;
 }
 
 /** Which of a plan's `alone` loads can come together (`TogetherLoad`), and the rest. */
@@ -128,6 +131,18 @@ export interface IndexedName {
  *  exactly once: an element is looked up by its full name, and a name that two nodes carry (or
  *  that only another provider's node carries) places nothing, rather than a guess. */
 export function rowsFromIndex(members: readonly GroupMember[], nodes: readonly IndexedName[]): Map<string, string> {
+  return namedOnce(members, nodes, false);
+}
+
+/** `rowsFromIndex`, with the one node ANY provider's index carries under the name where the member's
+ *  own provider indexes none (it may publish geometry and no attributes). Providers of one source
+ *  system name a node alike, but nothing says these do: a candidate is loaded only once its own
+ *  model turns out to be called what the member is (`TogetherLoad.check`). */
+export function candidatesFromIndex(members: readonly GroupMember[], nodes: readonly IndexedName[]): Map<string, string> {
+  return new Map([...namedOnce(members, nodes, true), ...rowsFromIndex(members, nodes)]);
+}
+
+function namedOnce(members: readonly GroupMember[], nodes: readonly IndexedName[], anyProvider: boolean): Map<string, string> {
   const byName = new Map<string, IndexedName[]>();
   for (const n of nodes) {
     if (!n.full_name) continue;
@@ -141,7 +156,7 @@ export function rowsFromIndex(members: readonly GroupMember[], nodes: readonly I
     if (t.kind !== "node" || m.element === null) continue;
     const named = (byName.get(m.element) ?? []).filter((n) => {
       const providers = n.providers ?? (n.provider ? [n.provider] : null);
-      return !providers || providers.includes(t.provider);
+      return anyProvider || !providers || providers.includes(t.provider);
     });
     const ids = new Set(named.map((n) => n.node_id));
     if (ids.size === 1) out.set(memberKey(m), [...ids][0]);
