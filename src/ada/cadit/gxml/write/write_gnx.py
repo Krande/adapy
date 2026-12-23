@@ -38,6 +38,7 @@ import zipfile
 from typing import TYPE_CHECKING, Callable
 from xml.parsers import expat
 
+from ada.cadit.sat.bodies import open_sat_text
 from ada.cadit.sat.exceptions import ACISBinaryBodyError
 from ada.cadit.sat.sab import (
     GNX_BINARY_BODY,
@@ -395,8 +396,7 @@ def _write_reader_sat(
     """Write the SAT text of the ``embedded`` bodies and then of the workspace's own to ``sat_path``, as
     ``write_xml_sat_text_to_file`` does from one XML holding them all: no carriage returns, and a body starts on a
     line of its own. A workspace body without faces is left out."""
-    # the default encoding, as the reader opens it (and as write_xml_sat_text_to_file writes it)
-    with open(sat_path, "w") as out:
+    with open_sat_text(sat_path, "w") as out:
         last = "\n"
         for text in join_sat_bodies(xml_elem_to_sat_text(el) for el in embedded):
             out.write(text)

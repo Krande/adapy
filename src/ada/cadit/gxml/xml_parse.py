@@ -139,16 +139,12 @@ def _parse_skipping(chunks: Iterable[bytes], section_paths: Sequence[str]) -> ET
     return root
 
 
-def _read_chunks(path: pathlib.Path) -> Iterator[bytes]:
-    with open(path, "rb") as f:
-        while chunk := f.read(_CHUNK):
-            yield chunk
-
-
 def _parse_file(path: pathlib.Path, skip_sections: Sequence[str]) -> ET.Element:
     if skip_sections:
         try:
-            return _parse_skipping(_read_chunks(path), skip_sections)
+            # Closed here, not by a generator: a parse error holds on to that, and Windows deletes no open file.
+            with open(path, "rb") as f:
+                return _parse_skipping(iter(lambda: f.read(_CHUNK), b""), skip_sections)
         except _CannotSkip:
             pass
     return ET.parse(str(path)).getroot()

@@ -4,10 +4,12 @@ import zipfile
 from io import BytesIO
 
 from ada.cadit.gxml.xml_parse import read_genie_xml_root
+from ada.cadit.sat.bodies import open_sat_text
 from ada.cadit.sat.sab import is_sab, sat_text_of_body
 
 
 def xml_elem_to_sat_text(sat_el: ET.Element) -> str:
+    """The SAT text of a geometry element, without carriage returns."""
     if sat_el.tag == "sat_embedded":
         text = sat_el.text
         data = base64.b64decode(text)
@@ -26,7 +28,7 @@ def xml_elem_to_sat_text(sat_el: ET.Element) -> str:
     try:
         zipdata = zipfile.ZipFile(byio)
     except zipfile.BadZipFile:
-        return str(data, encoding="utf-8")
+        return str(data, encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
     res = {name: zipdata.read(name) for name in zipdata.namelist()}
     if len(res.keys()) != 1:
@@ -66,7 +68,7 @@ def write_xml_sat_text_to_file(xml_file, out_file):
 
 def write_sat_text_of_root(xml_root, out_file):
     """:func:`write_xml_sat_text_to_file` for an XML that is parsed already."""
-    with open(out_file, "w") as f:
+    with open_sat_text(out_file, "w") as f:
         for text in _iter_sat_bodies_text(xml_root):
             f.write(text)
 

@@ -5,7 +5,7 @@ import traceback
 from typing import Iterable
 
 import ada.geom.surfaces as geo_su
-from ada.cadit.sat.bodies import iter_sat_bodies
+from ada.cadit.sat.bodies import iter_sat_bodies, open_sat_text
 from ada.cadit.sat.exceptions import ACISReferenceDataError, ACISUnsupportedCurveType
 from ada.cadit.sat.read.advanced_face import (
     create_advanced_face_from_sat,
@@ -26,7 +26,7 @@ class SatReader:
         self.sat_file = sat_file
 
     def __iter__(self) -> Iterable[tuple[str, list[str]]]:
-        with open(self.sat_file, "r") as f:
+        with open_sat_text(self.sat_file) as f:
             yield from iter_sat_bodies(f)
 
 

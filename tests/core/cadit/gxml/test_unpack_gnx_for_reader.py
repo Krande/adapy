@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import base64
 import logging
+import xml.etree.ElementTree as ET
 import zipfile
 
 import pytest
 
 import ada
+from ada.cadit.gxml import xml_parse
 from ada.cadit.gxml.sat_helpers import get_sat_text_from_xml
 from ada.cadit.gxml.store import GxmlStore
 from ada.cadit.gxml.write import write_gnx
@@ -134,8 +136,9 @@ def test_the_reader_gets_what_the_embedded_xml_gives_it(workspaces, tmp_path, ki
 
     store = GxmlStore(unpacked)
     assert store.sat_file == unpacked.with_suffix(".sat")
-    with open(store.sat_file) as f:
-        assert f.read() == get_sat_text_from_xml(embedded)
+    written = store.sat_file.read_bytes()
+    assert b"\r" not in written
+    assert written.decode("utf-8") == get_sat_text_from_xml(embedded)
 
     with conversion_report.collect() as old_report:
         old = ada.from_genie_xml(embedded, build_topology_store=True)
@@ -207,3 +210,44 @@ def test_a_mis_declared_encoding_is_reported_for_the_workspace(workspaces, tmp_p
     assert a.name == "caf\xe9"
     (message,) = [m for m in messages if "declared encoding" in m]
     assert message.startswith("latin.gnx::modelData.xml does not parse")
+
+
+def test_no_file_is_open_when_the_parse_fails(workspaces, tmp_path, monkeypatch):
+    """Windows does not delete an open file: cleaning up the temporary directory would fail in place of the parse."""
+    xml = _member(workspaces["text"], "modelData.xml").replace(b"<model ", b"<model <", 1)
+    monkeypatch.setattr(xml_parse, "_CHUNK", 64)  # so that there is more to read when the error is found
+    gnx = _change(workspaces["text"], tmp_path / "broken.gnx", **{"modelData.xml": xml})
+    opened = []
+    real_open = open
+
+    def watched(*args, **kwargs):
+        opened.append(real_open(*args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr("builtins.open", watched)
+    with pytest.raises(ET.ParseError) as error:
+        ada.from_gnx(gnx)
+    assert opened and all(f.closed for f in opened), error
+
+
+@pytest.mark.parametrize("ends_with_line_feed", [False, True])
+@pytest.mark.parametrize("size", [1, 64, 1 << 20])
+def test_a_body_without_faces_is_cut_off_at_the_right_byte(
+    workspaces, tmp_path, monkeypatch, size, ends_with_line_feed
+):
+    """It is written before it is known to have no faces, and then the file is cut back to where it began: a place in
+    bytes, after text with characters of several bytes and with line ends that were two."""
+    monkeypatch.setattr(write_gnx, "_COPY_CHARS", size)
+    wide = "\u0416\u20ac\ufffd".encode()
+    surface = _member(workspaces["text"], GNX_TEXT_BODY).rstrip().replace(b"SESAM", wide * 50)
+    surface += b"\r\n" if ends_with_line_feed else b""
+    empty = _member(workspaces["empty body"], GNX_TEXT_BODY).replace(b"SESAM", wide * 500)
+    assert b"\r\n" in surface and b"\r\n" in empty
+    data = base64.b64encode(surface)
+    xml = _member(workspaces["empty body"], "modelData.xml").replace(
+        b"</structure_domain>", b"<surface><sat_embedded>" + data + b"</sat_embedded></surface></structure_domain>"
+    )
+    gnx = _change(workspaces["empty body"], tmp_path / "cut.gnx", **{"modelData.xml": xml, GNX_TEXT_BODY: empty})
+    (tmp_path / "out").mkdir()
+    sat = unpack_gnx_for_reader(gnx, tmp_path / "out").with_suffix(".sat")
+    assert sat.read_bytes() == surface.replace(b"\r\n", b"\n")
