@@ -28,9 +28,30 @@ THICKNESSES_PATH = "./model/structure_domain/properties/thicknesses/thickness"
 #: ``<boundary>`` names the edge around them).
 HOLE_INTERIOR_FACES_PATH = "./model/structure_domain/structures/structure/hole/interior//face"
 
+#: GeniE's record of which nodes and elements its last mesh put on each concept, one per meshed analysis.
+MESH_MAP_PATH = "./model/analysis_domain/analyses/analysis/activities/create_mesh/mesh_map"
+
+#: GeniE's guide points: drawing aids, not part of the structure.
+GUIDE_POINTS_PATH = "./model/utilities/guide_geometry/guide_points"
+
+#: Sections no reader looks at, emptied right after the parse. A large model's tree is held in memory while
+#: the model is built beside it, and these two can be most of its elements. A reader that comes to need one
+#: of them has to take it off this list.
+UNUSED_SECTION_PATHS = (MESH_MAP_PATH, GUIDE_POINTS_PATH)
+
 
 class GxmlStore:
-    def __init__(self, xml_path: pathlib.Path):
+    """Reads a GeniE concept XML: the parsed tree (``xml_root``) and, through :meth:`to_part`, the model in it.
+
+    To save memory, the sections in :data:`UNUSED_SECTION_PATHS`, which no reader looks at, are emptied right
+    after the parse. Pass ``keep_unused_sections=True`` to inspect them:
+    ``GxmlStore(path, keep_unused_sections=True).xml_root.findall(MESH_MAP_PATH)`` (or ``GUIDE_POINTS_PATH``).
+    For a ``.gnx`` workspace, unpack it first: ``path = genie_xml_from_gnx("model.gnx", "unpacked.xml")``
+    (from ``ada.cadit.gxml.write.write_gnx``). That replaces an existing ``unpacked.xml``, and reading it
+    writes ``unpacked.sat`` beside it, replacing one of that name too.
+    """
+
+    def __init__(self, xml_path: pathlib.Path, keep_unused_sections: bool = False):
         if isinstance(xml_path, str):
             xml_path = pathlib.Path(xml_path).resolve().absolute()
 
@@ -44,6 +65,9 @@ class GxmlStore:
             write_xml_sat_text_to_file(xml_file=xml_path, out_file=self.sat_file)
 
         self.xml_root = read_genie_xml_root(xml_path)
+        for path in () if keep_unused_sections else UNUSED_SECTION_PATHS:
+            for section in self.xml_root.findall(path):
+                del section[:]
         self.sat_factory = SatReaderFactory(self.sat_file)
 
         model = self.xml_root.find(".//model")
