@@ -19,6 +19,9 @@ TOPOLOGY_SCHEMA = "ada.hexpipe/cell-topology@1"
 PROBE_REL = 1e-4  # the inside probes of a face sit this x the cell's diagonal off its centroid
 NORMAL_SAMPLES = 16  # triangle normals kept per curved face
 
+#: A body whose split faces were merged may have this tolerance (m), or twice the one it had before.
+UNIFIED_TOL = 5e-6
+
 
 class Kernel:
     """A CadBackend with the pipeline's batched queries. ``backend``: a backend, a backend name, or
@@ -172,6 +175,19 @@ class Kernel:
 
     def from_brep(self, texts: list[str]) -> list:
         return [self.backend.deserialize_brep(t) for t in texts]
+
+    def unified_faces(self, shape):
+        """``shape`` with its split coplanar faces merged, made from a copy: the kernel's own
+        ``unify_coplanar_faces`` can change the shape it is given, so a caller that refuses the result and
+        keeps the shape (or measures the result against it) would go on with a damaged body. ValueError when
+        the merged shape's tolerance has grown: the kernel can close a face it merged wrongly with a
+        tolerance of the body's own size, which passes as valid and spoils every body it is fused with."""
+        bk = self.backend
+        merged = bk.unify_coplanar_faces(bk.deserialize_brep(bk.serialize(shape)))
+        before, after = float(bk.max_tolerance(shape)), float(bk.max_tolerance(merged))
+        if after > max(UNIFIED_TOL, 2.0 * before):
+            raise ValueError(f"merging the coplanar faces raised the tolerance from {before:.1e} to {after:.1e} m")
+        return merged
 
     def cells_to_brep(self, shapes: list) -> str:
         """A body's cells as one BREP text: a face two cells share stays one face."""
