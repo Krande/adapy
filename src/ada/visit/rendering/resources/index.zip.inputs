@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 10a3671c6f0cf4cdb264ddb2cd610d05d74e37276feba617320c6b18dfe63908
-bundle-sha256 b87298abb2827bd33870e36af95db969b909cfcb429a0068090c57cde3f42b1c
+inputs-sha256 e18695778f1f98ae461dc034ab88100c6a32ce6f9c983fdfef996be3e3cebb71
+bundle-sha256 998fbfeedd8de0e112f95798e7f1821072e2075c8c2f24f43ad36b826decaa32
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.62.0
 pin:ADACPP_RENDER_REF 03138da43239c5176d8bfee4492d4f98dc3cc4ed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -90,7 +90,7 @@ src/frontend/src/components/admin/FileTreeView.tsx 689e90726a7cca1153b6737043e53
 src/frontend/src/components/admin/FrontendLoadsTab.tsx 8e1cf5e460276a15c088790592518f4749f02ae9
 src/frontend/src/components/admin/GeometryCompareGallery.tsx 97b6fa5a181b114b126720d0ec5536eafab3e443
 src/frontend/src/components/admin/IssueReportsTab.tsx 9d764127dc8d0998c9cbabcbc4431823974fbf97
-src/frontend/src/components/admin/IssueTargetTab.tsx fd0d6127830de7efa4a619bcf1db81a7a51127c9
+src/frontend/src/components/admin/IssueTargetTab.tsx c00636d5d923c5a86124766bcd107a87593a29f7
 src/frontend/src/components/admin/PerformanceTab.tsx c1eabffedb806f09303295fc7df7dc2576c0ac04
 src/frontend/src/components/admin/PluginAccessTab.tsx 8bd46e7d4c3a9347e2f4100b2a801717be6b806e
 src/frontend/src/components/admin/PluginOptionsForm.tsx 7360c8c4104c2d5594a2aa0f33dceaf31aeaed20
@@ -108,6 +108,7 @@ src/frontend/src/components/admin/ProvidersTab.tsx b8237a40b5672088db953829e3687
 src/frontend/src/components/admin/ReferenceDataSection.tsx 4d6bb4eb3d9bb2181ea0020350ade23723535a62
 src/frontend/src/components/admin/RobotBundlesTab.tsx e40610e63c8dd62f762e908db4da16e5a4c70e2a
 src/frontend/src/components/admin/SchedulesTab.tsx 08f5f2aa3b551a6c9bd147d58041fed63106fed2
+src/frontend/src/components/admin/ServerFailuresSection.tsx 004216e51d29f9d74fa01ccca8663855f30af7ec
 src/frontend/src/components/admin/SweepDefaults.tsx 616e055d6accd3c38ec5076101b83ff8e67e08c5
 src/frontend/src/components/admin/SystemAdminPanel.tsx c3d9070a1e5ab3238c4a23dba9997786c9df2f46
 src/frontend/src/components/admin/WorkerInfoModal.tsx d730451c5f70af4f900594b73d5bd0cf4e558f87
@@ -868,6 +869,7 @@ src/frontend/src/runtime/embedBuild.ts 758922ca736eb6fd788427d63975a7b8c985458b
 src/frontend/src/services/api/adminAudit.ts d21dcb6522a57d4fca6274210be4361c6d38a25c
 src/frontend/src/services/api/adminCorpus.ts e7cc208203c431713f308f9c7b51b9d7db2cef0a
 src/frontend/src/services/api/adminDb.ts a3f17a907ab8db6647fac717741869982748b9dd
+src/frontend/src/services/api/adminFailures.ts 6ed93c5b9fa0e3773347a2295a0f6e067f5ae8cc
 src/frontend/src/services/api/adminProjects.ts 9b17e65014ad038a75bf4146d78dc1873679dd56
 src/frontend/src/services/api/adminStorage.ts 876bfae91e89de6e2bab9d720f589f92b7c120f8
 src/frontend/src/services/api/adminUsers.ts d83f7cea824196aed0f217df739542733266ecbb

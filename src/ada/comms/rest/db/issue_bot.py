@@ -11,6 +11,70 @@ import asyncpg
 from ._common import _loads_jsonb
 from .audit_runs import _audit_run_row
 
+# ── Claims that end, and tries that end ────────────────────────────
+
+#: How long a claimed row is the claimer's (migration 068). A running sync renews it
+#: (:func:`renew_issue_bot_claim`), so it runs out only when its server died.
+ISSUE_CLAIM_S = 15 * 60
+#: The waits before a row whose sync could not reach the tracker is tried again; then it stays
+#: failed.
+ISSUE_RETRY_S = (60.0, 300.0, 1800.0, 7200.0, 43200.0)
+ISSUE_ATTEMPTS_MAX = len(ISSUE_RETRY_S) + 1
+#: The tables whose rows the bot claims, and their keys.
+_BOT_TABLES = {"audit_log": "id", "audit_runs": "id", "failures": "fp"}
+
+#: SET list of a claim.
+_CLAIM_SQL = f"""issue_bot_status = 'syncing', issue_bot_attempts = issue_bot_attempts + 1,
+            issue_bot_next_at = NOW() + INTERVAL '{ISSUE_CLAIM_S} seconds'"""
+#: A row whose claim ran out, or whose next try is due.
+_DUE_AGAIN_SQL = f"""issue_bot_status IN ('syncing', 'failed') AND issue_bot_next_at <= NOW()
+              AND issue_bot_attempts < {ISSUE_ATTEMPTS_MAX}"""
+#: The next try of a row that failed: ``{n}`` is the parameter with the waits (empty: none).
+_NEXT_TRY_SQL = "issue_bot_next_at = NOW() + make_interval(secs => (${n}::float8[])[issue_bot_attempts])"
+
+
+async def renew_issue_bot_claim(pool: asyncpg.Pool, table: str, row_id) -> None:
+    """Keep a claimed row the claimer's for another :data:`ISSUE_CLAIM_S`."""
+    key = _BOT_TABLES[table]
+    await pool.execute(
+        f"UPDATE {table} SET issue_bot_next_at = NOW() + make_interval(secs => $2)"
+        f" WHERE {key} = $1 AND issue_bot_status = 'syncing'",
+        row_id,
+        float(ISSUE_CLAIM_S),
+    )
+
+
+async def settle_issue_bot_claims(pool: asyncpg.Pool) -> None:
+    """Give a claim without an end one (made by a server from before migration 068), and give up
+    on a row whose every claim ran out: whatever it does to the server, it ends."""
+    for table in _BOT_TABLES:
+        await pool.execute(
+            f"UPDATE {table} SET issue_bot_next_at = NOW() + make_interval(secs => $1)"
+            " WHERE issue_bot_status = 'syncing' AND issue_bot_next_at IS NULL",
+            float(ISSUE_CLAIM_S),
+        )
+        await pool.execute(
+            f"UPDATE {table} SET issue_bot_status = 'failed', issue_bot_next_at = NULL,"
+            " issue_bot_last_error = 'given up: the server stopped during every sync', issue_bot_synced_at = NOW()"
+            " WHERE issue_bot_status = 'syncing' AND issue_bot_next_at <= NOW() AND issue_bot_attempts >= $1",
+            ISSUE_ATTEMPTS_MAX,
+        )
+
+
+async def count_unposted_audit_failures(pool: asyncpg.Pool) -> dict[str, int]:
+    """Audit rows and runs whose sync failed and is not tried again: ``old``, from before there
+    were tries (migration 068), and ``given_up``."""
+    out = {"old": 0, "given_up": 0}
+    for table in ("audit_log", "audit_runs"):
+        r = await pool.fetchrow(
+            f"SELECT COUNT(*) FILTER (WHERE issue_bot_attempts = 0) AS old,"
+            f" COUNT(*) FILTER (WHERE issue_bot_attempts > 0) AS given_up"
+            f" FROM {table} WHERE issue_bot_status = 'failed' AND issue_bot_next_at IS NULL"
+        )
+        out = {k: out[k] + int(r[k]) for k in out}
+    return out
+
+
 # ── Audit issue-bot (M5 admin audit panel) ─────────────────────────
 
 
@@ -18,33 +82,40 @@ async def claim_audit_run_for_issue_bot(
     pool: asyncpg.Pool,
 ):
     """Atomically claim the oldest finished audit_run that hasn't
-    been issue-synced yet. Sets ``issue_bot_status='syncing'`` so
-    other replicas / retries skip it.
+    been issue-synced yet, else one to try again (its claim ran out, or the
+    tracker could not be reached). Sets ``issue_bot_status='syncing'`` so
+    other replicas skip it.
 
     Returns the claimed row (dict shaped like the public audit_run
     projection) or ``None`` if nothing is pending. The caller is
     expected to call :func:`mark_audit_run_issue_bot` with a
     terminal state once the sync completes (or fails).
     """
-    row = await pool.fetchrow(
-        """
-        UPDATE audit_runs
-        SET issue_bot_status = 'syncing'
-        WHERE id = (
-            SELECT id FROM audit_runs
-            WHERE status = 'finished'
-              AND issue_bot_status IS NULL
-            ORDER BY finished_at ASC NULLS LAST
-            LIMIT 1
-            FOR UPDATE SKIP LOCKED
+    for eligible, order in (
+        ("issue_bot_status IS NULL", "finished_at ASC NULLS LAST"),
+        (_DUE_AGAIN_SQL, "issue_bot_next_at"),
+    ):
+        row = await pool.fetchrow(
+            f"""
+            UPDATE audit_runs
+            SET {_CLAIM_SQL}
+            WHERE id = (
+                SELECT id FROM audit_runs
+                WHERE status = 'finished'
+                  AND {eligible}
+                ORDER BY {order}
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+            )
+            RETURNING id, scope, worker_pool, trigger, started_at, finished_at,
+                      status, note, total, ok, failed, skipped, created_by,
+                      force_rebuild, issue_bot_attempts,
+                      issue_bot_status, issue_bot_last_error, issue_bot_synced_at
+            """,
         )
-        RETURNING id, scope, worker_pool, trigger, started_at, finished_at,
-                  status, note, total, ok, failed, skipped, created_by,
-                  force_rebuild,
-                  issue_bot_status, issue_bot_last_error, issue_bot_synced_at
-        """,
-    )
-    return _audit_run_row(row) if row else None
+        if row:
+            return {**_audit_run_row(row), "issue_bot_attempts": row["issue_bot_attempts"]}
+    return None
 
 
 async def claim_audit_run_for_auto_validate(pool: asyncpg.Pool):
@@ -244,23 +315,27 @@ async def mark_audit_run_issue_bot(
     *,
     status: str,
     error: str | None = None,
+    retry: bool = False,
 ) -> None:
     """Stamp a terminal issue-bot status on the run. ``status`` is
     'done' (issues synced), 'skipped' (no failures to sync / bot
     disabled), or 'failed' (raised mid-sync — ``error`` carries the
     summary). All three set ``issue_bot_synced_at`` to NOW() so the
-    UI can show how recently the bot ran."""
+    UI can show how recently the bot ran. ``retry``: a failure worth
+    another try, after the next of :data:`ISSUE_RETRY_S` while there is one."""
     await pool.execute(
-        """
+        f"""
         UPDATE audit_runs
         SET issue_bot_status = $2,
             issue_bot_last_error = $3,
-            issue_bot_synced_at = NOW()
+            issue_bot_synced_at = NOW(),
+            {_NEXT_TRY_SQL.format(n=4)}
         WHERE id = $1
         """,
         run_id,
         status,
         error,
+        list(ISSUE_RETRY_S) if retry else [],
     )
 
 
@@ -277,7 +352,9 @@ async def reset_audit_run_issue_bot(
         UPDATE audit_runs
         SET issue_bot_status = NULL,
             issue_bot_last_error = NULL,
-            issue_bot_synced_at = NULL
+            issue_bot_synced_at = NULL,
+            issue_bot_next_at = NULL,
+            issue_bot_attempts = 0
         WHERE id = $1 AND status = 'finished'
         """,
         run_id,
@@ -292,31 +369,33 @@ async def claim_failed_conversion_for_issue_bot(
     pool: asyncpg.Pool,
 ) -> dict | None:
     """Atomically claim the oldest failed user-driven conversion
-    that hasn't been synced yet.
+    that hasn't been synced yet, else one to try again.
 
     Restricted to ``audit_run_id IS NULL`` rows so audit-sweep
     failures keep going through the parent run's bot pass — that
     path batches all of a run's failures into one sync, which is
     much friendlier on the forge API than firing N times.
     """
-    row = await pool.fetchrow(
-        """
-        UPDATE audit_log
-        SET issue_bot_status = 'syncing'
-        WHERE id = (
-            SELECT id FROM audit_log
-            WHERE status IN ('error', 'failed')
-              AND audit_run_id IS NULL
-              AND issue_bot_status IS NULL
-            ORDER BY id ASC
-            LIMIT 1
-            FOR UPDATE SKIP LOCKED
+    row = None
+    for eligible, order in (("issue_bot_status IS NULL", "id"), (_DUE_AGAIN_SQL, "issue_bot_next_at")):
+        row = row or await pool.fetchrow(
+            f"""
+            UPDATE audit_log
+            SET {_CLAIM_SQL}
+            WHERE id = (
+                SELECT id FROM audit_log
+                WHERE status IN ('error', 'failed')
+                  AND audit_run_id IS NULL
+                  AND {eligible}
+                ORDER BY {order} ASC
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+            )
+            RETURNING id, ts, user_sub, scope_kind, scope_id, action,
+                      key, target_format, status, error, traceback, log_key,
+                      failure_key, worker_image_tag, convert_meta
+            """,
         )
-        RETURNING id, ts, user_sub, scope_kind, scope_id, action,
-                  key, target_format, status, error, traceback, log_key,
-                  failure_key, worker_image_tag, convert_meta
-        """,
-    )
     if row is None:
         return None
     return {
@@ -344,20 +423,23 @@ async def mark_audit_log_issue_bot(
     *,
     status: str,
     error: str | None = None,
+    retry: bool = False,
 ) -> None:
     """Stamp a terminal issue-bot status on one audit_log row. Mirrors
     :func:`mark_audit_run_issue_bot` for the per-row case."""
     await pool.execute(
-        """
+        f"""
         UPDATE audit_log
         SET issue_bot_status = $2,
             issue_bot_last_error = $3,
-            issue_bot_synced_at = NOW()
+            issue_bot_synced_at = NOW(),
+            {_NEXT_TRY_SQL.format(n=4)}
         WHERE id = $1
         """,
         audit_id,
         status,
         error,
+        list(ISSUE_RETRY_S) if retry else [],
     )
 
 
@@ -375,7 +457,9 @@ async def reset_audit_log_issue_bot(
         UPDATE audit_log
         SET issue_bot_status = NULL,
             issue_bot_last_error = NULL,
-            issue_bot_synced_at = NULL
+            issue_bot_synced_at = NULL,
+            issue_bot_next_at = NULL,
+            issue_bot_attempts = 0
         WHERE id = $1 AND status IN ('error', 'failed')
         """,
         audit_id,
