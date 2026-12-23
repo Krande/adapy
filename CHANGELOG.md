@@ -1,6 +1,35 @@
 # CHANGELOG
 
 
+## v0.216.0 (2026-12-23)
+
+### Bug Fixes
+
+- **assets**: Disable Load project models when nothing is published
+  ([#732](https://github.com/Krande/adapy/pull/732),
+  [`7c4262e`](https://github.com/Krande/adapy/commit/7c4262ede0b872eac00b34471ad7a9b335977903))
+
+- **gxml**: Drop the mesh map and guide points after parsing, so large Genie files read with less
+  memory ([#734](https://github.com/Krande/adapy/pull/734),
+  [`7f38883`](https://github.com/Krande/adapy/commit/7f38883405767c00c06f544f7f16481ceec28987))
+
+### Chores
+
+- **ci**: Run macOS on pull requests only when needed, nightly on main and before a release
+  ([#731](https://github.com/Krande/adapy/pull/731),
+  [`1a60487`](https://github.com/Krande/adapy/commit/1a604872919d74da3a7455dd6a68e5a665163ab9))
+
+- **tests**: Wait for the framed, resting view before browser tests compare pictures
+  ([#733](https://github.com/Krande/adapy/pull/733),
+  [`f0b2ee1`](https://github.com/Krande/adapy/commit/f0b2ee1aaeaba915ab4cd0cf8b3838f087183275))
+
+### Features
+
+- **viewer**: Load a saved group as one model, load its source model, download an opened selection
+  ([#735](https://github.com/Krande/adapy/pull/735),
+  [`5e29cb2`](https://github.com/Krande/adapy/commit/5e29cb27838ebf153a91dfe15d037d8ae59272f5))
+
+
 ## v0.215.0 (2026-12-22)
 
 ### Chores
