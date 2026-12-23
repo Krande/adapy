@@ -47,12 +47,7 @@ from .. import auth as auth_module
 from ..auth import User
 from ..browser_jobs import job_fields
 from ..job_transport import JobRequest
-from ..partition_export import (
-    export_check,
-    export_input,
-    stored_run,
-    stored_run_files,
-)
+from ..partition_export import export_check, export_input, stored_run, stored_run_files
 from ..partition_feed import DONE, RUN_FILES, FeedError
 from ..scope import Scope
 from .deps import RestContext, rest_context, scope_from_path
