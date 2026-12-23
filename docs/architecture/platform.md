@@ -88,6 +88,54 @@ flowchart TB
 | Database | `db/pool.py`, `db/migrations.py`, `migrations/*.sql` | PostgreSQL via asyncpg. Numbered SQL migrations are applied under an advisory lock. Tables: users, projects, members, audit (log, runs, schedules, parity, issue rechecks), app settings, profiling stats, corpora, worker packages, procedural models / equipment types / system templates / engines, source nodes, plugin job schedules. **Optional:** without a DB the API runs shared-only and DB-backed routes return 503, with four exceptions that fall back to hidden files in storage: user preferences (`_prefs/<user hash>/<key>.json` in the shared scope, `routes/preferences.py`; never served by the blob routes), a queue-less server's local job limits (`_prefs/_server/local_jobs.json`, `routes/local_jobs.py`; also never served), procedural models (`_procedural/<id>/model.json`, `procedural_store.py`), and the equipment-type and system-template catalogs (`_catalogs/equipment-types/<id>.json`, `_catalogs/system-templates/<id>.json`, `catalog_store.py`; the same records as the postgres rows, seeded with the defaults when a scope first uses them, archived by a flag). The last two only on a queue-less server, which also compiles, exports and imports those models itself and resolves their equipment and systems from those files. The public settings (`/api/settings/public.*`, `routes/public_settings.py`) are not 503 either: with no settings table every key reads as unset (200, `value: null`), so the viewer's reads of them on each load stay quiet. With a queue but no DB, procedural models and the catalogs stay 503. |
 | Storage | `storage.py` | obstore `S3Store` (S3, Garage) or `LocalStore` (`ADA_VIEWER_STORAGE_KIND`), with gzip helpers. Sources and derived artefacts share one key space (`_derived/...`). |
 
+### The object store and the browser (CORS)
+
+With an S3 store, the browser reads and writes large objects at the store itself, by presigned
+links the API hands out after checking the caller's rights (`download-url`, `upload-url`). The
+store is then another origin than the viewer's page, and must allow it with a CORS rule on the
+bucket. It must also be reachable from the browser: `storage.s3.endpointPublic` in the Helm chart
+(`ADA_VIEWER_S3_ENDPOINT_PUBLIC`) is the address the links are signed for.
+
+| For | Origin | Methods | Request headers | Exposed response headers |
+|---|---|---|---|---|
+| Reading: models (Files and Sources), sources converted in the browser | the viewer's, scheme and port included | `GET`, `HEAD` | `Range` | `Content-Length` |
+| Uploads | the same | `PUT` | `Content-Type` | none |
+
+As an S3 CORS configuration:
+
+```json
+{
+  "CORSRules": [
+    {
+      "AllowedOrigins": ["https://viewer.example.com"],
+      "AllowedMethods": ["GET", "HEAD", "PUT"],
+      "AllowedHeaders": ["Range", "Content-Type"],
+      "ExposeHeaders": ["Content-Length"],
+      "MaxAgeSeconds": 3600
+    }
+  ]
+}
+```
+
+* `Range` is sent when a large source is read piece by piece; a model is one plain `GET`.
+* `Content-Length` is the only header the viewer reads from the store, for the progress of a
+  download. The object's size and version (`etag`) come with the link, from the API.
+* `Authorization` is not needed: a link carries its own signature, and the viewer sends the store no
+  token.
+* Optional: `Timing-Allow-Origin` on the store's responses gives the recorded model-load metrics
+  their network split; without it they have the total only.
+
+**Without the rule for reading**, or where the store cannot be reached from the browser, models still
+load, streamed through the API server (`GET /blobs`): every byte of them then costs the server
+bandwidth. The viewer finds out with one short request per session (`directStoreProbe.ts`). A missing
+rule fails that request at once. A store that never answers is waited for at most half a second, by
+the first load only; the check itself ends after 5 s. Loads then go to the server without asking for
+a link, and the store is checked again beside a load after 5 minutes. **Without the rule for
+uploads**, a file too large for the API's own upload cannot be uploaded from the browser.
+
+A link cannot be called back: one handed out stays good until it ends (15 minutes by default),
+also when the right it was given for is withdrawn meanwhile. The next link needs the right again.
+
 ## Jobs
 
 ```mermaid

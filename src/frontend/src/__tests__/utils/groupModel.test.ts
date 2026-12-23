@@ -161,7 +161,7 @@ test("any other GLB is left alone", () => {
 
 function deps(over: Partial<LoadNodeDeps> = {}, answer: Record<string, unknown> = {}) {
   const asked: unknown[] = [];
-  const loads: { url: string; name?: string; as?: string }[] = [];
+  const loads: { url?: string; stored?: string; name?: string; as?: string }[] = [];
   const summary = {
     schema: "ada.assets/build@1",
     ok: true,
@@ -182,6 +182,7 @@ function deps(over: Partial<LoadNodeDeps> = {}, answer: Record<string, unknown> 
       jobStatus: async () => ({ status: "done", error: null }),
     },
     loadModelFromUrl: async (_owner, url, opts) => void loads.push({ url, name: opts?.sourceName, as: opts?.displayName }),
+    loadStoredModel: async (scope, key, opts) => void loads.push({ stored: `${scope}:${key}`, name: opts.sourceName, as: opts.displayName }),
     isLoaded: () => false,
     blobUrl: (_scope, key) => `/blob/${key}`,
     ...over,
@@ -195,7 +196,7 @@ test("several nodes are one request and one model, each reported as the node it 
   const done = await loadGroupModel(d, "s", REF, "cap", TWO, "my group");
   assert.deepEqual(asked, [{ ...REF, nodes: ["n1", "n2"] }]);
   const name = groupSourceName(REF, ["n1", "n2"]);
-  assert.deepEqual(loads, [{ url: "/blob/d/g/model.glb", name, as: "my group" }]);
+  assert.deepEqual(loads, [{ stored: "s:d/g/model.glb", name, as: "my group" }]);
   assert.deepEqual(done.assets.map((a) => [a.sourceName, a.glbKey, a.label, a.within?.sourceName]), [[part("n1"), "d/n1/model.glb", "A", name]]);
   assert.deepEqual(done.empty, [{ node: "n2", reason: "no solids" }]);
   // What a reload needs is the whole set, the empty node included.
