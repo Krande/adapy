@@ -20,16 +20,25 @@ from __future__ import annotations
 
 import gzip
 import json
+import re
+import sys
+import zlib
+from array import array
 from dataclasses import dataclass
 from typing import Any, Iterator, Mapping, Sequence
+
+from ada.assets.compact import CompactRecords, JsonMemberReader
 
 __all__ = [
     "HIERARCHY_SCHEMA",
     "BASE_COLS",
     "OPTIONAL_COLS",
     "HierarchyError",
+    "HierarchyMemory",
+    "HierarchyReader",
     "HierarchySlice",
     "build_hierarchy",
+    "head_has_rows",
     "parse_hierarchy",
 ]
 
@@ -57,6 +66,10 @@ class HierarchyError(ValueError):
     """A hierarchy document that cannot be read."""
 
 
+class HierarchyMemory(Exception):
+    """The document takes more memory (``args[0]`` bytes so far) than its reader was given."""
+
+
 def _as_leaf(value: Any) -> bool:
     """1 | true | "1" | "true" -> True. Producers have emitted all of these."""
     if isinstance(value, bool):
@@ -74,7 +87,7 @@ class HierarchySlice:
     collection: str
     produced_at: str
     cols: tuple[str, ...]
-    rows: tuple[tuple, ...]
+    rows: Sequence[tuple]
     root: str | None = None  # None = the collection index (depth 1 below the declared roots)
     depth: int = 1
     schema: str = HIERARCHY_SCHEMA
@@ -89,6 +102,8 @@ class HierarchySlice:
         missing = [c for c in BASE_COLS if c not in self.cols]
         if missing:
             raise HierarchyError(f"hierarchy is missing required column(s): {', '.join(missing)}")
+        if isinstance(self.rows, CompactRecords):
+            return  # checked as they were read (HierarchyReader)
         width = len(self.cols)
         for i, row in enumerate(self.rows):
             if len(row) != width:
@@ -229,6 +244,13 @@ def parse_hierarchy(doc: bytes | str) -> HierarchySlice:
     if not isinstance(raw, dict):
         raise HierarchyError(f"hierarchy must be a JSON object, got {type(raw).__name__}")
 
+    _check_header(raw)
+    cols = tuple(raw["cols"])
+    rows = tuple(tuple(r) for r in raw["rows"])
+    return _slice(raw, cols, rows)
+
+
+def _check_header(raw: Mapping[str, Any]) -> None:
     schema = raw.get("schema")
     if schema != HIERARCHY_SCHEMA:
         raise HierarchyError(
@@ -239,10 +261,10 @@ def parse_hierarchy(doc: bytes | str) -> HierarchySlice:
         if required not in raw:
             raise HierarchyError(f"hierarchy missing required field {required!r}")
 
-    cols = tuple(raw["cols"])
-    rows = tuple(tuple(r) for r in raw["rows"])
+
+def _slice(raw: Mapping[str, Any], cols: tuple, rows: Sequence[tuple]) -> HierarchySlice:
     return HierarchySlice(
-        schema=schema,
+        schema=raw["schema"],
         provider=str(raw["provider"]),
         collection=str(raw["collection"]),
         produced_at=str(raw["produced_at"]),
@@ -252,3 +274,156 @@ def parse_hierarchy(doc: bytes | str) -> HierarchySlice:
         depth=int(raw.get("depth", 1)),
         view=_clean_view(raw.get("view")),
     )
+
+
+class HierarchyReader:
+    """Reads a stored hierarchy document piece by piece (``feed``, ``finish``), as
+    :func:`parse_hierarchy` reads a whole one, but with its rows kept as text
+    (:class:`~ada.assets.compact.CompactRecords`): the slice takes little more than the document,
+    where parsed rows take 4 to 6 times as much.
+
+    ``ids`` and ``ups`` are the hash of each row's id and parent, ``tops`` the rows with no parent.
+    ``keep=False`` only checks the document and counts its rows, in a fixed amount of memory.
+    ``max_held`` is the most :attr:`held_bytes` may become (:class:`HierarchyMemory`).
+
+    :meth:`close` it after use, also after an error: what it read stays with whoever took it, and is
+    gone at once when nobody did. The traceback of an error would keep the reader itself."""
+
+    #: What :class:`~ada.assets.compact.HashIndex` adds per row, when the rows are indexed.
+    INDEX_BYTES = 12
+
+    def __init__(self, *, keep: bool = True, max_held: int | None = None) -> None:
+        self.rows, self.ids, self.ups, self.tops = CompactRecords(), array("q"), array("q"), array("I")
+        self.count = 0
+        self.slice_: HierarchySlice | None = None  # after `finish`
+        self._keep, self._max_held = keep, max_held
+        self._width: int | None = None
+        self._at: tuple[int, int] | None = None
+        self._reader = JsonMemberReader("rows", self._row, on_raw=self._check)
+
+    @property
+    def held_bytes(self) -> int:
+        arrays = sum(sys.getsizeof(a) for a in (self.ids, self.ups, self.tops))
+        return self.rows.held_bytes + arrays + self.INDEX_BYTES * len(self.rows)
+
+    def _check(self, _raw_bytes: int) -> None:
+        if self._max_held is not None and self.held_bytes > self._max_held:
+            raise HierarchyMemory(self.held_bytes)
+
+    def _row(self, key, row, text: str) -> None:
+        if key is not None or not isinstance(row, list):
+            raise HierarchyError("hierarchy 'rows' must be an array of arrays")
+        if self.count == 0:
+            cols = self._reader.header.get("cols")
+            if isinstance(cols, list) and all(c in cols for c in BASE_COLS):
+                self._width, self._at = len(cols), (cols.index("id"), cols.index("parent"))
+            else:  # 'cols' comes after the rows, or is not usable: `finish` finds out
+                self._width = len(row)
+        if len(row) != self._width:
+            raise HierarchyError(
+                f"row {self.count} has {len(row)} values but there are {self._width} columns -- "
+                f"rows are positional against 'cols', so a short row is unreadable"
+            )
+        if self._keep:
+            self.rows.append(text.encode("utf-8", "surrogatepass"))
+            if self._at is not None:
+                self._index(row)
+        self.count += 1
+
+    def _index(self, row) -> None:
+        node, up = row[self._at[0]], row[self._at[1]]
+        self.ids.append(hash(str(node)))
+        if up is None:
+            self.tops.append(len(self.ups))
+            self.ups.append(0)
+        else:
+            self.ups.append(hash(str(up)))
+
+    def feed(self, stored: bytes) -> None:
+        self._guard(self._reader.feed, stored)
+
+    def finish(self) -> HierarchySlice:
+        raw = self._guard(self._reader.finish)
+        _check_header(raw)
+        cols = tuple(raw["cols"])
+        if self.count and self._width != len(cols):
+            raise HierarchyError(f"rows have {self._width} values but there are {len(cols)} columns")
+        self.slice_ = slice_ = _slice(raw, cols, self.rows)
+        if self._at is None and self._keep:
+            self._at = (slice_.column("id"), slice_.column("parent"))
+            for row in self.rows:
+                self._index(row)
+        self._check(0)
+        return slice_
+
+    def _guard(self, step, *args):
+        try:
+            return step(*args)
+        except (HierarchyError, HierarchyMemory):
+            raise
+        except ValueError as exc:
+            raise HierarchyError(f"hierarchy is not valid JSON: {exc}") from exc
+
+    def close(self) -> None:
+        self._reader.close()
+        self.rows = self.ids = self.ups = self.tops = self.slice_ = None
+
+
+_JSON_WS = re.compile(r"[ \t\r\n]*")
+
+
+def head_has_rows(head: bytes) -> bool | None:
+    """Whether a hierarchy document holds any row, from the first bytes of it (as stored: gzip or
+    plain) -- or None when they do not say, and the whole document has to be read.
+
+    :meth:`HierarchySlice.to_json` writes the header fields first, so a few KB answer for a document
+    of tens of MB. The answer is given only for a header :func:`parse_hierarchy` accepts, and for a
+    first row that fits its columns. What comes after the head is not checked: a document that is
+    damaged further on still reads as one with rows.
+    """
+    if head[:2] == b"\x1f\x8b":
+        try:
+            head = zlib.decompressobj(zlib.MAX_WBITS | 16).decompress(head, 256 * 1024)
+        except zlib.error:
+            return None
+    text = head.decode("utf-8", errors="ignore")
+    decode = json.JSONDecoder().raw_decode
+
+    def skip(at: int) -> int:
+        return _JSON_WS.match(text, at).end()
+
+    seen: dict[str, Any] = {}
+    try:
+        at = skip(0)
+        if text[at] != "{":
+            return None
+        at += 1
+        while True:
+            key, at = decode(text, skip(at))
+            at = skip(at)
+            if text[at] != ":":
+                return None
+            at = skip(at + 1)
+            if key == "rows":
+                break
+            seen[key], at = decode(text, at)
+            at = skip(at)
+            if text[at] != ",":
+                return None
+            at += 1
+        cols = seen.get("cols")
+        if (
+            seen.get("schema") != HIERARCHY_SCHEMA
+            or any(k not in seen for k in ("provider", "collection", "produced_at"))
+            or not isinstance(cols, list)
+            or any(c not in cols for c in BASE_COLS)
+            or text[at] != "["
+        ):
+            return None
+        at = skip(at + 1)
+        if text[at] == "]":
+            return False
+        first, _ = decode(text, at)
+    except (IndexError, ValueError, TypeError):
+        return None  # cut off before the answer, or not JSON
+    return True if isinstance(first, list) and len(first) == len(cols) else None
