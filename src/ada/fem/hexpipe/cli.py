@@ -18,7 +18,7 @@ from typing import Any, Sequence
 from .config import HexPipeConfig
 from .fixtures import GATE_CASES, gate_case
 from .geom.facade import Kernel
-from .models import PlateSpec, SolidSpec
+from .models import PlateSpec, SolidSpec, WeldSpec
 from .pipeline import run
 from .report.publish import publish_run
 from .store import DirFeedStore
@@ -69,6 +69,14 @@ def load_specs(path: str | Path) -> tuple[list[PlateSpec], list[SolidSpec]]:
     raw = pickle.loads(p.read_bytes())
     raw_plates, raw_solids = raw
     return [_coerce_plate(x) for x in raw_plates], [_coerce_solid(x) for x in raw_solids]
+
+
+def load_welds(path: str | Path) -> list[WeldSpec]:
+    """The ``"welds"`` of a JSON specs document (a pickle has none)."""
+    p = Path(path)
+    if p.suffix.lower() != ".json":
+        return []
+    return [WeldSpec.from_dict(x) for x in json.loads(p.read_text(encoding="utf-8")).get("welds", ())]
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -133,8 +141,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.fixture:
         plates = gate_case(args.fixture, kernel=kernel)
         solids: list[SolidSpec] = []
+        welds: list[WeldSpec] = []
     else:
         plates, solids = load_specs(args.specs)
+        welds = load_welds(args.specs)
 
     subset = [s.strip() for s in args.subset.split(",") if s.strip()] if args.subset else None
     store = DirFeedStore(args.feed_dir) if args.feed_dir is not None else None
@@ -154,6 +164,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         mesh=not args.no_mesh,
         inp_path=inp_path,
         procs=args.procs,
+        welds=welds,
     )
 
     if args.out is not None:

@@ -95,6 +95,31 @@ cases (`cell-classify-cases@3`), reads it with `SPEC_V3`. A `SweepRule` lists th
 the two readings differ: how face roles are found (inside probes and normal samples, or one normal
 per face), the line test of the virtual topology, when a closed edge collapses, and the stacked-side
 and open-gap repairs of the mesher.
+
+## Welds
+
+```python
+from ada.fem.hexpipe import run
+from ada.fem.hexpipe.models import WeldSpec
+
+weld = WeldSpec("weld", plate="flange", onto="chord", leg_plate=0.03)   # leg_onto=None: up to the edge
+out = run(plates, solids, welds=[weld])
+```
+
+A weld is named by its two bodies and its legs, never by coordinates. It is built after every
+adjustment and overlap cut, on the faces the two bodies then have, so there is no gap between them.
+It runs the full width of the plate's end and follows the plate's outline there.
+
+The weld body holds the triangle and the strip of the plate under it, up to the toe: a four-sided
+section, swept along the weld. The strip's volume moves from the plate to the weld. Where the
+plate's side edge turns within the weld's width, the weld is cut there over its whole length and
+its parts are named `<name>-1`, `<name>-2`. A turn within 0.5 mm of the section's corner is put on
+the corner; the largest move is in the `weld_built` adjustment. A body the weld runs through (a web
+standing on the plate) gives way to it, recorded as `weld_through`.
+
+A weld that cannot be built this way raises `WeldError`: no common contact plane, a leg past the
+edge of the face, a curved side edge, or a hole or notch under the weld. One whose bodies are not
+both in the run is recorded as skipped. In a JSON specs file, welds go under `"welds"`.
 ## Partition rules
 
 ```python
