@@ -291,3 +291,60 @@ def condition_inputs(
 
         out[s] = (kernel.cells_to_brep(keep) if len(keep) > 1 else bk.serialize(keep[0])) if (changed and keep) else b
     return out, recs
+
+
+def condition_solid(
+    kernel: Kernel,
+    name: str,
+    brep: str,
+    cfg: HexPipeConfig | None = None,
+    *,
+    vetoed=(),
+    refused: bool = False,
+) -> tuple[str, dict | None]:
+    """A solid as the partition takes it: ``(brep, record)``. One whose tolerance is above
+    ``condition_tol_max`` is conditioned (:func:`condition_inputs`) when that gives a valid body of the
+    same volume and a smaller tolerance; the record is None when there was nothing to do. ``refused``: the
+    user vetoed it, which is recorded and nothing done."""
+    cfg = cfg or HexPipeConfig()
+    bk = kernel.backend
+    h0 = bk.deserialize_brep(brep)
+    if float(bk.max_tolerance(h0)) <= cfg.reconstruct.condition_tol_max:
+        return brep, None
+    if refused:
+        return brep, {
+            "kind": "solid_conditioned",
+            "status": "vetoed",
+            "bodies": [name],
+            "max_move": 0.0,
+            "volume_delta": 0.0,
+            "locator": None,
+            "why": "vetoed by the user (not applied): conditioning of the solid",
+        }
+    new = brep
+    try:
+        done, recs = condition_inputs(kernel, {name: brep}, cfg, vetoed=vetoed)
+        new = done[name]
+        h1 = bk.deserialize_brep(new)
+        dv = float(bk.volume(h1)) - float(bk.volume(h0))
+        ok = (
+            bk.is_valid(h1)
+            and abs(dv) <= 5e-3 * float(bk.volume(h0))
+            and float(bk.max_tolerance(h1)) < float(bk.max_tolerance(h0))
+        )
+    except Exception as exc:  # noqa: BLE001
+        ok, dv, recs, h1 = False, 0.0, [{"kind": "error", "why": f"{type(exc).__name__}: {exc}"[:120]}], h0
+    steps = ", ".join(sorted({str(r.get("kind")) + ("/" + str(r["status"]) if r.get("status") else "") for r in recs}))
+    record = {
+        "kind": "solid_conditioned",
+        **({} if ok else {"status": "failed"}),
+        "bodies": [name],
+        "max_move": 0.0,
+        "volume_delta": dv if ok else 0.0,
+        "locator": list(map(float, bk.center_of_mass(h0))),
+        "why": (
+            f"tolerance {bk.max_tolerance(h0):.2e} -> {bk.max_tolerance(h1):.2e}, "
+            f"faces {len(bk.faces(h0))} -> {len(bk.faces(h1))}, dV {dv * 1e6:+.3f} cm3; steps: {steps}"
+        ),
+    }
+    return (new if ok else brep), record

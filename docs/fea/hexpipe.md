@@ -427,4 +427,34 @@ pub = publish_run(out, DirFeedStore("feed"), tag="panel", validate_step=True)
      `origin_table(rows, bad_points)` sums findings and length per origin and counts the bad
      elements within 30 mm of each.
 4. **CLI (`cli.py`):** `python -m ada.fem.hexpipe.cli --fixture stiffened_panel --feed-dir <dir> --publish`
-   (or `--specs <path.json|pkl>`, `--config <cfg.json>`, `--from-env` via `HexPipeConfig.from_env()`).
+   (or `--specs <path.json|pkl>`, `--step <file.step>`, `--config <cfg.json>`, `--from-env` via `HexPipeConfig.from_env()`).
+
+## Members through STEP and an external CAD program
+
+```
+python -m ada.fem.hexpipe.cli --specs model.json --export-step model.step
+# edit model.step in the CAD program, export it as edited.step
+python -m ada.fem.hexpipe.cli --step edited.step --source model.json --out run
+```
+
+`input.step_model.write_model` writes the members **as given**, not as the partition adjusted them: a
+description builds the given body exactly, and the partition makes its own adjustments again on what comes
+back. Each body is one named product (its solid has the same name) with the property set `ada:member`: type,
+id, volume and centre, thickness, normal and the whole `PlateSpec`, or a solid's sweep direction. A solid with a tolerance above
+`reconstruct.condition_tol_max` is written in the form the partition conditions it to.
+
+`input.step_model.read_model` reads a STEP file in any length unit. Each body is, in this order:
+
+1. the member its properties describe;
+2. the member of `--source` with its name or id, or, when it was renamed, with its geometry. Many CAD programs
+   keep product names and drop properties, so keep the source: the specs file or the exported STEP file;
+3. a plate recognised from its faces (`extract.body.plate_of_solid`): two parallel planar faces, an outline and
+   holes of the body's own lines and circles, and cutters for bevels and notches;
+4. the exact solid, with `sweep_dir` when a constant profile runs along a straight line (`sweep_of_solid`).
+
+A description (1, 2 and 3) is used only when the body it builds is the body in the file: volume, centre of
+mass, bounding box, and every edge of each within 0.01 mm of the other's surface (0.02 mm at most, for a body
+whose own tolerance is that large). A solid is the one its properties describe while its volume and centre are
+unchanged. An edited member therefore keeps its name, type and id and comes in with
+its new shape. The report (`run.step_input.json`) has a row per body with how it was read, which were edited,
+why a body stayed a plain solid, and which members of the source are missing.

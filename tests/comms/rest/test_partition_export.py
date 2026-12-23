@@ -102,6 +102,41 @@ def test_raw_and_adjusted_geometry(feed):
     assert e.value.status == 400
 
 
+def test_the_step_says_what_each_member_is(tmp_path):
+    """The member data beside the bodies of a run's STEP survives the rewrite of the export."""
+    from ada.fem.hexpipe.geom.facade import Kernel
+    from ada.fem.hexpipe.input.step_model import read_model, write_model
+    from ada.fem.hexpipe.models import PlateSpec
+
+    kernel = Kernel()
+    if kernel.name != "adacpp":
+        pytest.skip("the descriptions are read with adacpp")
+    corners = ((0.0, 0.0), (1.0, 0.0), (1.0, 0.5), (0.0, 0.5))
+    plates = [
+        PlateSpec(
+            n,
+            (0.0, 0.0, z),
+            (1.0, 0.0, 0.0),
+            (0.0, 0.0, 1.0),
+            0.02,
+            corners=corners,
+            metadata={"type": "Plate", "guid": f"id-{n}"},
+        )
+        for n, z in (("PL_A", 0.0), ("PL_B", 1.0))
+    ]
+    run = tmp_path / "runs" / "said"
+    run.mkdir(parents=True)
+    write_model(kernel, plates, [], run / "input.step")
+    write_model(kernel, plates, [], run / "input_all.step")
+    names = {"bodies": [{"index": i, "name": p.name} for i, p in enumerate(plates)]}
+    (run / "input_all.json").write_text(json.dumps(names))
+    (run / "DONE").write_text("")
+    data, _, _ = export_input(tmp_path, "said", "step", "exclude", "raw")
+    back = read_model(kernel, data)
+    assert [r["how"] for r in back.rows] == ["member data in the file"] * 2
+    assert back.plates == plates
+
+
 def test_the_adjustments_and_a_reconstructed_run_without_raw_geometry(tmp_path):
     """The adjusted check counts the geometric adjustments (not mesh-only, skipped or failed) and
     their largest move; a reconstructed run without input_all.step has no raw geometry."""

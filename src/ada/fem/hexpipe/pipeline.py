@@ -64,6 +64,7 @@ class PipelineOutput:
     refine_history: list[dict[str, Any]] = field(default_factory=list)
     vcrevices: dict[str, Any] | None = None
     geom_ops_done: dict[str, Any] | None = None
+    specs: dict[str, PlateSpec | SolidSpec] = field(default_factory=dict)
 
 
 def _base_name(name: str) -> str:
@@ -798,6 +799,7 @@ def run(
         result=result,
         bodies=bodies_map,
         raw_bodies=raw_breps,
+        specs={s.name: s for s in (*plates, *solids)},
         body_records=body_records,
         partition=best_part,
         mesh=best_mesh,

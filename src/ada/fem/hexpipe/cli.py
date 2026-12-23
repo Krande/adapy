@@ -1,6 +1,6 @@
 """Command-line entry point for the hexpipe partition and meshing pipeline.
 
-Loads specs (from a synthetic gate fixture or a JSON/pickle specs file), builds a frozen
+Loads specs (from a synthetic gate fixture, a JSON/pickle specs file or a STEP file), builds a frozen
 :class:`~ada.fem.hexpipe.config.HexPipeConfig` (optionally overlaying legacy environment switches
 through :meth:`~ada.fem.hexpipe.config.HexPipeConfig.from_env`), runs :func:`.pipeline.run`, and
 optionally publishes the run to a :class:`~ada.fem.hexpipe.store.DirFeedStore`.
@@ -18,6 +18,7 @@ from typing import Any, Sequence
 from .config import HexPipeConfig
 from .fixtures import GATE_CASES, gate_case
 from .geom.facade import Kernel
+from .input.step_model import read_model, write_model
 from .models import PlateSpec, SolidSpec
 from .pipeline import run
 from .report.publish import publish_run
@@ -71,6 +72,14 @@ def load_specs(path: str | Path) -> tuple[list[PlateSpec], list[SolidSpec]]:
     return [_coerce_plate(x) for x in raw_plates], [_coerce_solid(x) for x in raw_solids]
 
 
+def load_source(path: str | Path, kernel: Kernel) -> tuple[list[PlateSpec], list[SolidSpec]]:
+    """The members a STEP file was written from: a specs document, or the STEP file written from it."""
+    if Path(path).suffix.lower() in (".step", ".stp"):
+        model = read_model(kernel, path)
+        return model.plates, model.solids
+    return load_specs(path)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="hexpipe",
@@ -79,6 +88,20 @@ def build_parser() -> argparse.ArgumentParser:
     src = parser.add_mutually_exclusive_group(required=True)
     src.add_argument("--fixture", choices=GATE_CASES, help="Run one of the synthetic gate fixtures.")
     src.add_argument("--specs", type=Path, help="Path to a JSON or pickle specs file.")
+    src.add_argument(
+        "--step", type=Path, help="Path to a STEP file, one body per member (any length unit); see --source."
+    )
+    parser.add_argument(
+        "--source",
+        type=Path,
+        help="With --step: the specs file, or the STEP file, the model was written from before it went through "
+        "another CAD program. A member's description is used where it still builds the body in the file.",
+    )
+    parser.add_argument(
+        "--export-step",
+        type=Path,
+        help="Write the members as given to this STEP file (one named product each, with its member data) and stop.",
+    )
     parser.add_argument("--config", type=Path, help="Optional JSON file overriding HexPipeConfig sections.")
     parser.add_argument(
         "--from-env",
@@ -129,12 +152,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     if updates:
         cfg = cfg.replace(**updates)
 
+    if args.source is not None and args.step is None:
+        parser.error("--source requires --step")
     kernel = Kernel(cfg.kernel.backend)
+    step_input: dict[str, Any] | None = None
     if args.fixture:
         plates = gate_case(args.fixture, kernel=kernel)
         solids: list[SolidSpec] = []
+    elif args.step is not None:
+        source = load_source(args.source, kernel) if args.source is not None else None
+        model = read_model(kernel, args.step, source, cfg)
+        plates, solids = model.plates, model.solids
+        step_input = model.report()
     else:
         plates, solids = load_specs(args.specs)
+
+    if args.export_step is not None:
+        rec = write_model(kernel, plates, solids, args.export_step, cfg=cfg)
+        written = {k: rec.get(k) for k in ("ok", "products", "members", "conditioned", "failed")}
+        print(json.dumps({"step": str(args.export_step), **written}, indent=2))
+        return 0 if rec.get("ok") and not rec.get("failed") else 1
 
     subset = [s.strip() for s in args.subset.split(",") if s.strip()] if args.subset else None
     store = DirFeedStore(args.feed_dir) if args.feed_dir is not None else None
@@ -162,6 +199,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             output.result.to_json(indent=2),
             encoding="utf-8",
         )
+        if step_input is not None:
+            (args.out / f"{args.tag}.step_input.json").write_text(json.dumps(step_input, indent=2), encoding="utf-8")
 
     summary: dict[str, Any] = {
         "tag": args.tag,
@@ -173,6 +212,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "kept_round": output.result.kept_round,
         "timings": output.timings,
     }
+    if step_input is not None:
+        summary["step_input"] = {k: v for k, v in step_input.items() if k != "rows"}
 
     if args.publish:
         if store is None:

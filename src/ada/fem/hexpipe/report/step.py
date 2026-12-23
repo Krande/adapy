@@ -14,6 +14,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from ada.cad.step_members import member_doc, with_members, with_solid_names
 from ada.geom.booleans import BoolOpEnum
 
 from ..geom.facade import Kernel
@@ -311,8 +312,14 @@ def export_bodies_step(
     bases: Mapping[str, str] | None = None,
     solids_only: bool = False,
     schema: str = "AP214",
+    members: Mapping[str, Any] | None = None,
+    full_members: bool = True,
 ) -> dict[str, Any]:
-    """Export ``{body_name: brep_text}`` as a named STEP file via ``kernel`` and return metadata."""
+    """Export ``{body_name: brep_text}`` as a named STEP file via ``kernel`` and return metadata.
+
+    ``members``: ``{body name: PlateSpec | SolidSpec}``, written beside each body as its member data
+    (:mod:`ada.cad.step_members`). ``full_members=False`` writes what the member is but not its description, for
+    bodies that were changed since they were built from it."""
     bk = kernel.backend
     shapes: list = []
     bnames: list[str] = []
@@ -337,6 +344,22 @@ def export_bodies_step(
     pnames, kept_full = name_products(bnames, names_mode, bases)
     vols = [float(bk.volume(s)) if bk.solids(s) else 0.0 for s in shapes]
     rec = write_named_step(kernel, shapes, pnames, out_path, unit=unit, volumes=vols, schema=schema)
+    if members is not None:
+        docs, seen = {}, dict.fromkeys(bnames, 0)
+        for bn, pn, shape, vol in zip(bnames, pnames, shapes, vols):
+            seen[bn] += 1
+            docs[pn] = member_doc(
+                bn,
+                members.get(bn),
+                piece=seen[bn],
+                pieces=bnames.count(bn),
+                full=full_members,
+                size=(vol, bk.center_of_mass(shape)),
+            )
+        path = Path(out_path)
+        text = with_solid_names(path.read_text(encoding="utf-8", errors="surrogateescape"))
+        path.write_text(with_members(text, docs), encoding="utf-8", errors="surrogateescape")
+        rec["members"] = len(docs)
     mp = kernel.mass_props(shapes)
     rec.update(
         ok=True,
@@ -367,6 +390,8 @@ def bodies_step_bytes(
     bases: Mapping[str, str] | None = None,
     solids_only: bool = False,
     schema: str = "AP214",
+    members: Mapping[str, Any] | None = None,
+    full_members: bool = True,
 ) -> tuple[bytes | None, dict[str, Any]]:
     """In-memory helper: export ``bodies`` to a temporary STEP file and return ``(bytes, record)``."""
     with tempfile.TemporaryDirectory(prefix="hexpipe_step_") as tmpdir:
@@ -380,6 +405,8 @@ def bodies_step_bytes(
             bases=bases,
             solids_only=solids_only,
             schema=schema,
+            members=members,
+            full_members=full_members,
         )
         if not rec.get("ok") or not out.exists():
             return None, rec
@@ -432,7 +459,7 @@ def export_fused_manifold_step(
         for s in src_solids[1:]:
             acc = bk.boolean(BoolOpEnum.UNION, acc, s)
         try:
-            u = bk.unify_coplanar_faces(acc)
+            u = kernel.unified_faces(acc)
             if bk.is_valid(u) or not bk.is_valid(acc):
                 acc = u
         except Exception:  # noqa: BLE001
@@ -496,7 +523,7 @@ def export_fused_manifold_step(
             s_t = _tighten(s)
             t0 = float(bk.max_tolerance(s_t))
             try:
-                u = bk.unify_coplanar_faces(s_t)
+                u = kernel.unified_faces(s_t)
                 us = bk.solids(u)
                 if (
                     us

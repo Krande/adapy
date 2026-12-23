@@ -307,7 +307,7 @@ def _read_bodies(c, text: str, metres: bool | None) -> tuple[list, bool]:
 _UNIT_M = {"M": 1.0, "MM": 1e-3, "CM": 1e-2, "KM": 1e3, "UM": 1e-6}
 
 #: Bump when the rewrite or the check changes: the cached exports are keyed on it.
-_CACHE_VERSION = 4
+_CACHE_VERSION = 5
 
 
 class _Part:
@@ -404,7 +404,10 @@ def _load(c, run_dir: pathlib.Path, part: _Part, validity: dict) -> dict:
     shapes, as_metres = _read_bodies(c, text, metres)
     tol = _tolerance(text) * (1.0 if as_metres else _UNIT_M[_verbatim_unit(text)])
     shapes = [d for d in shapes if part.wants(d.name)]
-    return {"used": used, "shapes": shapes, "tol": tol, "entry": entry, "as_metres": as_metres}
+    from ada.cad.step_members import StepText
+
+    members = {str(m.get("name") or m["product"]): m for m in StepText(text).members()}
+    return {"used": used, "shapes": shapes, "tol": tol, "entry": entry, "as_metres": as_metres, "members": members}
 
 
 def _validity_lists(loaded: list[tuple[_Part, dict]]) -> dict[str, list[str]] | None:
@@ -530,6 +533,11 @@ def _cached(root: pathlib.Path, run_id: str, geometry: str, ignored: str) -> tup
             schema="AP214",
         )
         text = out.read_text(encoding="utf-8", errors="surrogateescape")
+    from ada.cad.step_members import with_members, with_solid_names
+
+    # The writer keeps names only: what each member is, is written again beside its body.
+    said = [ld["members"].get(d.name) for _, ld in loaded for d in ld["shapes"]]
+    text = with_members(with_solid_names(text), {n: m for n, m in zip(names, said) if m is not None})
     text = _header(text, export_name(run_id, "step", ignored, geometry), _describe(run_id, geometry, ignored))
     summary = summarise(rows)
     summary.update(
