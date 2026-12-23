@@ -308,7 +308,14 @@ def merge_part_glbs(
         dropped = set(doc.get("extensions") or {})
         used |= set(doc.get("extensionsUsed") or []) - dropped
         required |= set(doc.get("extensionsRequired") or []) - dropped
-        placed.append({"node": node, "name": hierarchy[top][0], "row": top, "ids": {row_of(rid): rid for rid in dict.fromkeys(drawn)}})
+        placed.append(
+            {
+                "node": node,
+                "name": hierarchy[top][0],
+                "row": top,
+                "ids": {row_of(rid): rid for rid in dict.fromkeys(drawn)},
+            }
+        )
 
     for name, values in (("extensionsUsed", used), ("extensionsRequired", required)):
         values.discard("EXT_meshopt_compression")
