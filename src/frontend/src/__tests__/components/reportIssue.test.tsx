@@ -12,6 +12,7 @@ const { renderToStaticMarkup } = await import("react-dom/server");
 const { missingReportFields, REPORT_FIELD_HINT } = await import("@/utils/issueReport/reportGate");
 const { trailFromHistory, consoleForReport } = await import("@/utils/issueReport/collectReport");
 const { ReportIssueForm } = await import("@/components/ui/ReportIssueDialog");
+const { FIELD_CLASS } = await import("@/components/ui/fieldStyle");
 const { parseAdminHash, reportsHash, VALID_TABS } = await import("@/components/admin/adminTabs");
 const { IssueReportDetail } = await import("@/components/admin/IssueReportsTab");
 
@@ -69,6 +70,9 @@ test("the form shows why it is held back only once the user tried to send", () =
   };
   const quiet = renderToStaticMarkup(<ReportIssueForm {...props} touched={false} />);
   assert.ok(!quiet.includes("data-missing"));
+  const fields = quiet.match(/<(input|textarea)[^>]*data-field=[^>]*>/g) ?? [];
+  assert.equal(fields.length, 4);
+  for (const f of fields) assert.ok(f.includes(`class="${FIELD_CLASS}"`), f);
   const loud = renderToStaticMarkup(<ReportIssueForm {...props} touched />);
   assert.ok(loud.includes('data-missing="summary"'));
   assert.ok(loud.includes('data-missing="steps"'));

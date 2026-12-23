@@ -3,12 +3,20 @@ import React, {useEffect, useId, useRef} from "react";
 // A modal card over the page, styled as core's confirm / prompt dialogs (`./AppDialogs`): a title,
 // a body, a row of buttons. Escape or a click outside closes it; focus starts inside and returns
 // where it was.
+//
+// The card is never taller than the window: the title, the optional rows and the buttons keep their
+// height, and the body between them is the one part that scrolls. Content should not add a scroll box
+// of its own for its whole height.
 
-const FOCUSABLE = "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex='-1'])";
+const FOCUSABLE = "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
 
 export interface ModalFrameProps {
     title: string;
     onClose: () => void;
+    /** A row between the title and the body that stays in view (tabs, say). */
+    header?: React.ReactNode;
+    /** A row between the body and the buttons that stays in view (what to know before pressing one). */
+    notice?: React.ReactNode;
     /** The buttons under the body; a Close button when omitted. */
     footer?: React.ReactNode;
     /** Tailwind max-width class of the card. */
@@ -17,7 +25,7 @@ export interface ModalFrameProps {
     testId?: string;
 }
 
-export const ModalFrame: React.FC<ModalFrameProps> = ({title, onClose, footer, width = "max-w-md", children, testId}) => {
+export const ModalFrame: React.FC<ModalFrameProps> = ({title, onClose, header, notice, footer, width = "max-w-md", children, testId}) => {
     const titleId = useId();
     const cardRef = useRef<HTMLDivElement>(null);
 
@@ -64,13 +72,27 @@ export const ModalFrame: React.FC<ModalFrameProps> = ({title, onClose, footer, w
                 aria-labelledby={titleId}
                 data-testid={testId}
                 onKeyDown={onKeyDown}
-                className={`w-full ${width} rounded-sm border border-gray-700 bg-gray-800 text-gray-100 shadow-xl`}
+                // dvh: what a phone's address bar leaves; 2rem: the overlay's padding. The card is dark in
+                // every theme, so the browser's own parts (scrollbars, a select's list) are too.
+                className={`flex max-h-[calc(100dvh-2rem)] w-full flex-col ${width} [color-scheme:dark] rounded-sm border border-gray-700 bg-gray-800 text-gray-100 shadow-xl`}
             >
-                <div id={titleId} className="px-4 py-3 border-b border-gray-700 text-sm font-semibold">
+                <div id={titleId} className="shrink-0 px-4 py-3 border-b border-gray-700 text-sm font-semibold">
                     {title}
                 </div>
-                <div className="px-4 py-3 text-sm max-h-[70vh] overflow-y-auto">{children}</div>
-                <div className="px-4 py-3 border-t border-gray-700 flex items-center justify-end gap-2">
+                {header && (
+                    <div className="shrink-0 px-4 pt-3 text-sm" data-modal-header="">
+                        {header}
+                    </div>
+                )}
+                <div className="scrollbar min-h-0 max-h-[70vh] overflow-y-auto px-4 py-3 text-sm" data-modal-body="">
+                    {children}
+                </div>
+                {notice && (
+                    <div className="shrink-0 border-t border-gray-700 px-4 py-2 text-sm" data-modal-notice="">
+                        {notice}
+                    </div>
+                )}
+                <div className="shrink-0 px-4 py-3 border-t border-gray-700 flex items-center justify-end gap-2">
                     {footer ?? <ModalButton onClick={onClose}>Close</ModalButton>}
                 </div>
             </div>

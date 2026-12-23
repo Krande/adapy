@@ -14,7 +14,7 @@ from ada.cadit.gxml.read.read_masses import get_masses
 from ada.cadit.gxml.read.read_materials import get_materials
 from ada.cadit.gxml.read.read_sections import get_sections
 from ada.cadit.gxml.read.read_sets import get_sets
-from ada.cadit.gxml.sat_helpers import write_xml_sat_text_to_file
+from ada.cadit.gxml.sat_helpers import write_sat_text_of_root
 from ada.cadit.gxml.xml_parse import read_genie_xml_root
 from ada.cadit.sat.store import SatReaderFactory
 from ada.config import Config, logger
@@ -34,7 +34,7 @@ MESH_MAP_PATH = "./model/analysis_domain/analyses/analysis/activities/create_mes
 #: GeniE's guide points: drawing aids, not part of the structure.
 GUIDE_POINTS_PATH = "./model/utilities/guide_geometry/guide_points"
 
-#: Sections no reader looks at, emptied right after the parse. A large model's tree is held in memory while
+#: Sections no reader looks at, left empty by the parse. A large model's tree is held in memory while
 #: the model is built beside it, and these two can be most of its elements. A reader that comes to need one
 #: of them has to take it off this list.
 UNUSED_SECTION_PATHS = (MESH_MAP_PATH, GUIDE_POINTS_PATH)
@@ -43,8 +43,8 @@ UNUSED_SECTION_PATHS = (MESH_MAP_PATH, GUIDE_POINTS_PATH)
 class GxmlStore:
     """Reads a GeniE concept XML: the parsed tree (``xml_root``) and, through :meth:`to_part`, the model in it.
 
-    To save memory, the sections in :data:`UNUSED_SECTION_PATHS`, which no reader looks at, are emptied right
-    after the parse. Pass ``keep_unused_sections=True`` to inspect them:
+    To save memory, the sections in :data:`UNUSED_SECTION_PATHS`, which no reader looks at, are left
+    empty. Pass ``keep_unused_sections=True`` to inspect them:
     ``GxmlStore(path, keep_unused_sections=True).xml_root.findall(MESH_MAP_PATH)`` (or ``GUIDE_POINTS_PATH``).
     For a ``.gnx`` workspace, unpack it first: ``path = genie_xml_from_gnx("model.gnx", "unpacked.xml")``
     (from ``ada.cadit.gxml.write.write_gnx``). That replaces an existing ``unpacked.xml``, and reading it
@@ -57,15 +57,19 @@ class GxmlStore:
 
         self.sat_file = xml_path.with_suffix(".sat")
 
+        write_sat = True
         if not self.sat_file.exists():
             logger.info("SAT file does not exist. Creating SAT file")
-            write_xml_sat_text_to_file(xml_file=xml_path, out_file=self.sat_file)
-        elif self.sat_file.exists() and self.sat_file.lstat().st_ctime < xml_path.lstat().st_ctime:
+        elif self.sat_file.lstat().st_ctime < xml_path.lstat().st_ctime:
             logger.info("XML file is newer than SAT file. Updating SAT file")
-            write_xml_sat_text_to_file(xml_file=xml_path, out_file=self.sat_file)
+        else:
+            write_sat = False
 
-        self.xml_root = read_genie_xml_root(xml_path)
-        for path in () if keep_unused_sections else UNUSED_SECTION_PATHS:
+        unused = () if keep_unused_sections else UNUSED_SECTION_PATHS
+        self.xml_root = read_genie_xml_root(xml_path, skip_sections=unused)
+        if write_sat:  # before the sections are emptied: the parse has kept one that embeds a body
+            write_sat_text_of_root(self.xml_root, self.sat_file)
+        for path in unused:  # those the parse did not skip
             for section in self.xml_root.findall(path):
                 del section[:]
         self.sat_factory = SatReaderFactory(self.sat_file)
@@ -117,14 +121,15 @@ class GxmlStore:
         # sampling them into straight outline points. Keyed by face name, same as ``flat_d``.
         flat_d = {}
         edge_curves_d = {}
-        for name, points, edge_curves in self.sat_factory.iter_flat_plates():
+        if Config().gxml_import_advanced_faces is True:
+            flat_plates, sat_faces = self.sat_factory.read_flat_and_curved()
+        else:
+            flat_plates, sat_faces = self.sat_factory.iter_flat_plates(), {}
+        for name, points, edge_curves in flat_plates:
             flat_d[name] = points
             if edge_curves:
                 edge_curves_d[name] = edge_curves
-        sat_d = dict(flat_d)
-        if Config().gxml_import_advanced_faces is True:
-            sat_faces = {name: geom for name, geom in self.sat_factory.iter_curved_face()}
-            sat_d.update(sat_faces)
+        sat_d = {**flat_d, **sat_faces}
 
         thick_map = dict()
         for thickn in self.xml_root.iterfind(THICKNESSES_PATH):
