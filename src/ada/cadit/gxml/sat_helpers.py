@@ -4,10 +4,12 @@ import zipfile
 from io import BytesIO
 
 from ada.cadit.gxml.xml_parse import read_genie_xml_root
+from ada.cadit.sat.bodies import open_sat_text
 from ada.cadit.sat.sab import is_sab, sat_text_of_body
 
 
 def xml_elem_to_sat_text(sat_el: ET.Element) -> str:
+    """The SAT text of a geometry element, without carriage returns."""
     if sat_el.tag == "sat_embedded":
         text = sat_el.text
         data = base64.b64decode(text)
@@ -26,7 +28,7 @@ def xml_elem_to_sat_text(sat_el: ET.Element) -> str:
     try:
         zipdata = zipfile.ZipFile(byio)
     except zipfile.BadZipFile:
-        return str(data, encoding="utf-8")
+        return str(data, encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
     res = {name: zipdata.read(name) for name in zipdata.namelist()}
     if len(res.keys()) != 1:
@@ -41,12 +43,17 @@ def xml_elem_to_sat_text(sat_el: ET.Element) -> str:
 
 
 def _iter_sat_bodies_text(xml_root):
-    """The SAT text of each geometry element, one after the other. An element's text ends with its body's
-    End-of-ACIS-data marker and often no line break, which put the next body's header on the marker's line: a line
-    break goes between two bodies (the text of one body is left as it is)."""
+    """The SAT text of each geometry element, one after the other (:func:`join_sat_bodies`)."""
+    elements = [*xml_root.iterfind(".//sat_embedded"), *xml_root.iterfind(".//sat_embedded_sequence")]
+    yield from join_sat_bodies(xml_elem_to_sat_text(el) for el in elements)
+
+
+def join_sat_bodies(texts):
+    """The pieces of one SAT text holding each of ``texts``. A body's text ends with its End-of-ACIS-data marker and
+    often no line break, which put the next body's header on the marker's line: a line break goes between two bodies
+    (the text of one body is left as it is)."""
     previous = None
-    for el in [*xml_root.iterfind(".//sat_embedded"), *xml_root.iterfind(".//sat_embedded_sequence")]:
-        text = xml_elem_to_sat_text(el)
+    for text in texts:
         if previous is not None and not previous.endswith("\n"):
             yield "\n"
         yield text
@@ -56,8 +63,12 @@ def _iter_sat_bodies_text(xml_root):
 def write_xml_sat_text_to_file(xml_file, out_file):
     """Write the SAT text of every geometry element of a GeniE XML to ``out_file``, one body after the other (the
     SAT reader reads each body into a store of its own, ``ada.cadit.sat.store.SatReaderFactory``)."""
-    xml_root = read_genie_xml_root(xml_file)
-    with open(out_file, "w") as f:
+    write_sat_text_of_root(read_genie_xml_root(xml_file), out_file)
+
+
+def write_sat_text_of_root(xml_root, out_file):
+    """:func:`write_xml_sat_text_to_file` for an XML that is parsed already."""
+    with open_sat_text(out_file, "w") as f:
         for text in _iter_sat_bodies_text(xml_root):
             f.write(text)
 
