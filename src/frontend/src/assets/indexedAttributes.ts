@@ -12,6 +12,8 @@ import {
   type AttributesRequestPermission,
   type NodeAttributesResponse,
 } from "@/services/api/attributeSearch";
+import { modelRootOf } from "@/utils/export/selectionExport";
+import { groupSubjectRef, isGroupSource } from "@/utils/groups/groupModel";
 import { refOfSourceName, type LoadedRef } from "@/utils/groups/savedGroups";
 import type { TreeIndices } from "@/utils/tree_view/treeGraph";
 
@@ -29,12 +31,12 @@ export function attributeLookupFor(
 ): AttributeLookup | null {
   let root: TreeNodeData | undefined = idx.byId.get(row.id);
   if (!root || root === idx.root) return null;
-  for (let p = idx.parent.get(root.id); p && p !== idx.root; p = idx.parent.get(root.id)) root = p;
+  root = modelRootOf(row, idx) ?? root;
   const sourceName = root.source_name;
   if (!sourceName || !sourceName.startsWith("assets:")) return null;
-  const ref = refOfSourceName(sourceName, loaded);
+  const ref = refOfSourceName(sourceName, loaded) ?? groupSubjectRef(sourceName);
   if (!ref) return null;
-  if (root.id === row.id) return { provider: ref.provider, collection: ref.collection, by: { nodeId: ref.node ?? ref.subject } };
+  if (root.id === row.id && !isGroupSource(sourceName)) return { provider: ref.provider, collection: ref.collection, by: { nodeId: ref.node ?? ref.subject } };
   return row.name ? { provider: ref.provider, collection: ref.collection, by: { name: row.name } } : null;
 }
 

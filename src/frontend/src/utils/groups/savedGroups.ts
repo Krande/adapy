@@ -34,6 +34,8 @@ import type { TreeNodeData } from "@/components/tree_view/CustomNode";
 import { elementPath as pathBelow, modelRootOf, parseAssetSourceName } from "@/utils/export/selectionExport";
 import type { TreeIndices } from "@/utils/tree_view/treeGraph";
 
+import { modelRoots, ownElementId } from "./groupModel";
+
 /** The schema this viewer WRITES. @2 added `source` to a member; @1 is still read
  *  (`GROUPS_SCHEMAS_READ`), and written back as @2 at the next change -- an @1 reader would drop
  *  every `source` it did not know when it wrote, which is why the version moved. */
@@ -368,7 +370,7 @@ export function collapseSelectedRows(selected: ReadonlySet<string>, idx: TreeInd
   // Post-order counts, iteratively: real trees are deep enough to make recursion a risk.
   const total = new Map<string, number>();
   const picked = new Map<string, number>();
-  const roots = idx.root.children ?? [];
+  const roots = modelRoots(idx.root);
   const touched = new Set<string>();
   for (const id of selected) {
     const row = idx.byId.get(id);
@@ -588,7 +590,7 @@ export function resolveMembers(
   idx: TreeIndices,
   loaded: readonly LoadedRef[],
 ): MemberResolution {
-  const roots = idx.root.children ?? [];
+  const roots = modelRoots(idx.root);
   const nameIndex = new Map<string, Map<string, TreeNodeData[]>>();
   const indexFor = (root: TreeNodeData) => {
     let byName = nameIndex.get(root.id);
@@ -681,7 +683,7 @@ export interface GroupScenePart {
   readonly root: TreeNodeData;
   /** The member target of the first member found in it -- what the run records as its source. */
   readonly target: GroupMemberTarget;
-  /** The draw-range element ids of every geometry row the group covers in it, each once. (Their
+  /** The element ids, in the model's own GLB, of every geometry row the group covers in it, each once. (Their
    *  order is not the run's: a run takes its members in the GLB's order.) */
   readonly elements: readonly string[];
 }
@@ -713,7 +715,7 @@ export function groupScenePartsOf(
         part = { root, target, elements: [], seen: new Set() };
         byRoot.set(root.id, part);
       }
-      const element = String(row.rangeId);
+      const element = ownElementId(row);
       if (part.seen.has(element)) continue;
       part.seen.add(element);
       part.elements.push(element);

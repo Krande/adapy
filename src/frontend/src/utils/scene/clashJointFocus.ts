@@ -9,6 +9,7 @@
 import type { ContactRunDoc } from "@/services/clash/contactRuns";
 import { checkedSourceName, contactRunOf, useClashCheckStore } from "@/state/clashCheckStore";
 import { useModelState } from "@/state/modelState";
+import { sourcesInScene } from "@/utils/groups/groupModel";
 import { contactSceneElements } from "@/utils/scene/clashContactPlan";
 import { JOINTS_REVIEW_TAB } from "@/state/connectionBuilderTabStore";
 import { openConnectionsTab } from "@/layout/connectionsTabActions";
@@ -77,7 +78,7 @@ async function selectContactElements(run: ContactRunDoc, jointIds: readonly stri
   ]);
   // The loaded models as the model store lists them, which both viewports keep (the three.js scene's
   // own groups are only the three.js viewport's).
-  const refs = contactSceneElements(run, jointIds, useModelState.getState().loadedSourceNames, useAssetBrowserStore.getState().loaded);
+  const refs = contactSceneElements(run, jointIds, sourcesInScene(useModelState.getState().loadedSourceNames), useAssetBrowserStore.getState().loaded);
   if (refs.length === 0) return 0;
   return selectSourceElements(refs, label ?? `${refs.length} clash member(s)`);
 }

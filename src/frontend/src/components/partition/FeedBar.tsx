@@ -1,6 +1,8 @@
 // The run feed in the partition mode (DEV ONLY; hidden when the viewer has no feed): a picker of
 // the algorithm's finished runs, newest first, with coverage and time; a "new run" notice from
 // polling the list every 15 s; and the diff against the run before (changed / new cells).
+// A run in the scope's storage -- a selection opened in FEA Studio -- has its download here too, with
+// or without a feed.
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 
@@ -8,8 +10,9 @@ import { parsePartitionResult } from "@/assets/partitions";
 import { ListboxSelect, type ListboxOption } from "@/components/common/ListboxSelect";
 import { LocalBridgeIndicator, OpenInCaeButton } from "@/components/localBridge/LocalBridge";
 import { DownloadInputButton } from "./DownloadInput";
-import { FEED_POLL_MS, feedFile, feedJson, feedKey, fmtCoverage, listFeedRuns, newRuns, previousRun, type FeedReport, type FeedRun } from "@/services/partitionFeed";
+import { FEED_POLL_MS, feedFile, feedJson, feedKey, fmtCoverage, listFeedRuns, newRuns, previousRun, storedRun, storedRunId, type FeedReport, type FeedRun } from "@/services/partitionFeed";
 import { usePartitionStore } from "@/state/partition/partitionStore";
+import { scopeUrlPart, useScopeStore } from "@/state/scopeStore";
 import { indexTopo } from "@/topo/model";
 import { ADJUSTED_TOPO_FILE, INPUT_TOPO_FILE } from "@/utils/partition/inputTopo";
 import { loadPartitionTopology } from "@/utils/partition/load";
@@ -139,7 +142,27 @@ export async function diffAgainst(prev: FeedRun): Promise<void> {
   s.setColourBy("diff");
 }
 
+/** The open partition as a run in the scope's storage (a selection opened in FEA Studio, or its
+ *  mesh run), or null when it is a feed run or a file of the user's. */
+function useStoredRun(): FeedRun | null {
+  const runId = storedRunId(usePartitionStore((s) => s.key));
+  const [run, setRun] = useState<FeedRun | null>(null);
+  useEffect(() => {
+    setRun(null);
+    if (!runId) return;
+    let live = true;
+    void storedRun(scopeUrlPart(useScopeStore.getState().current), runId)
+      .then((r) => live && setRun(r))
+      .catch(() => undefined); // no button is the answer
+    return () => {
+      live = false;
+    };
+  }, [runId]);
+  return run;
+}
+
 export default function FeedBar() {
+  const stored = useStoredRun();
   const [runs, setRuns] = useState<FeedRun[] | null>(null);
   const [fresh, setFresh] = useState<FeedRun | null>(null);
   const [busy, setBusy] = useState(false);
@@ -174,7 +197,14 @@ export default function FeedBar() {
     };
   }, []);
 
-  if (runs === null) return null;
+  if (runs === null) {
+    if (!stored) return null;
+    return (
+      <div className="flex items-center gap-2 px-2 py-1 border-b border-gray-700 text-xs bg-gray-800/60" data-testid="stored-run">
+        <DownloadInputButton key={stored.run_id} run={stored} />
+      </div>
+    );
+  }
   const act = (fn: () => Promise<void>) => async () => {
     setBusy(true);
     setNote(null);
@@ -211,7 +241,7 @@ export default function FeedBar() {
       <button className={btn} disabled={busy || !prev} onClick={act(() => diffAgainst(prev!))} title="Colour cells by what changed against the run before">
         Diff vs previous
       </button>
-      <DownloadInputButton run={current} />
+      <DownloadInputButton key={current ? "feed" : stored?.run_id} run={current ?? stored ?? undefined} />
       <OpenInCaeButton runId={feed?.runId ?? null} />
       <LocalBridgeIndicator />
       {counts && feed?.against ? (

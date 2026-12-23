@@ -23,8 +23,10 @@
 // the fade's models are still there to put back.
 // No three.js here.
 
+import { useModelState } from "@/state/modelState";
 import { modelStore } from "@/state/model_worker/modelStore";
 import { useTreeViewStore } from "@/state/treeViewStore";
+import { holderOf } from "@/utils/groups/groupModel";
 import { modelKeyOfSource, type ModelRow } from "@/utils/groups/selectGroup";
 import { register, type OverlayHandle } from "@/viewport/api/overlayManager";
 
@@ -94,6 +96,7 @@ export async function isolateJointMembers(
     return 0;
   }
   const asked = ++serial;
+  file = holderOf(file, useModelState.getState().loadedSourceNames);
   // The model's key, as the model store knows it, from the Scene tree's roots: either viewport lists them.
   const model = modelKeyOfSource(useTreeViewStore.getState().treeData as ModelRow | null, file);
   const pairs = model ? await modelStore.getDrawRangesByMemberNames(model, [...memberNames]) : [];

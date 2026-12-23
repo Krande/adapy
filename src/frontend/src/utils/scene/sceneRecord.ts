@@ -7,8 +7,9 @@
  * a published asset node, by its node ref. Order is load order.
  */
 
-import {assetSourceName, type NodeRef} from "@/assets/delivery";
+import {assetSourceName, type GroupHolder, type NodeRef} from "@/assets/delivery";
 import type {ClashCheckTarget} from "@/services/api/clashCheck";
+import {groupSourceName} from "@/utils/groups/groupModel";
 import type {GroupMember} from "@/utils/groups/savedGroups";
 
 export type RecordedModel =
@@ -22,6 +23,16 @@ export type RecordedModel =
           node?: string;
           /** The name its root row showed, so a restore names it the same. */
           label?: string;
+      }
+    /** Several nodes of one subject loaded as one model (a saved group's members). */
+    | {
+          kind: "assets";
+          provider: string;
+          collection: string;
+          subject: string;
+          revision: string;
+          nodes: {node: string; label?: string}[];
+          label: string;
       };
 
 /** Camera position, orbit target and up, minus the recentring offset (`translation`), as the
@@ -194,6 +205,7 @@ export const sceneRecordKey = (scope: string): string => `${KEY_PREFIX}${scope}`
 
 /** The scene name a recorded model is loaded under. */
 export function recordedSourceName(m: RecordedModel): string {
+    if (m.kind === "assets") return groupSourceName(m, m.nodes.map((n) => n.node));
     return m.kind === "file" ? m.name : assetSourceName(assetRef(m));
 }
 
@@ -218,6 +230,12 @@ export function recordedAsset(ref: NodeRef, label?: string | null): RecordedMode
         ...(ref.node && ref.node !== ref.subject ? {node: ref.node} : {}),
         ...(label ? {label} : {}),
     };
+}
+
+/** The record entry for a group model: `ref` names its subject (any part's does). */
+export function recordedGroup(ref: NodeRef, holder: Pick<GroupHolder, "label" | "nodes">): RecordedModel {
+    const {provider, collection, subject, revision} = ref;
+    return {kind: "assets", provider, collection, subject, revision, nodes: holder.nodes.map((n) => ({...n})), label: holder.label};
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -247,6 +265,15 @@ export function parseRecordedModel(raw: unknown): RecordedModel | null {
             {provider, collection, subject, revision, ...(nonEmpty(node) ? {node} : {})},
             nonEmpty(label) ? label : null,
         );
+    }
+    if (raw.kind === "assets") {
+        const {provider, collection, subject, revision, label} = raw;
+        if (!nonEmpty(provider) || !nonEmpty(collection) || !nonEmpty(subject) || !nonEmpty(revision) || !Array.isArray(raw.nodes)) return null;
+        const nodes = raw.nodes.flatMap((n) =>
+            isRecord(n) && nonEmpty(n.node) ? [{node: n.node, ...(nonEmpty(n.label) ? {label: n.label} : {})}] : [],
+        );
+        if (!nodes.length || nodes.length !== raw.nodes.length) return null;
+        return {kind: "assets", provider, collection, subject, revision, nodes, label: nonEmpty(label) ? label : subject};
     }
     return null;
 }

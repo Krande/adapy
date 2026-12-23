@@ -48,6 +48,7 @@ import {
     missingNote,
     readSceneRecord,
     recordedAsset,
+    recordedGroup,
     recordedSourceName,
     removedNames,
     restorePlan,
@@ -127,7 +128,7 @@ export function describeLoadedModel(name: string): RecordedModel | null {
 /** Load `m` again through the path it was loaded by first, as a normal load (the load queue for
  *  a stored file, the asset browser's load for a node); true when it is in the scene afterwards. */
 export function reloadRecordedModel(m: RecordedModel): Promise<boolean> {
-    return m.kind === "file" ? loadFile(m) : loadAsset(currentScope(), m);
+    return loadRecorded(currentScope(), m);
 }
 
 /** Whether a page restore is loading models now. */
@@ -159,7 +160,14 @@ export function startSceneRecording(): void {
         const before = new Set(prev.loaded.map((a) => a.sourceName));
         const live = useModelState.getState().loadedSourceNames;
         for (const a of s.loaded) {
-            if (!before.has(a.sourceName) && live.has(a.sourceName)) record(recordedAsset(a.ref, a.label));
+            if (!before.has(a.sourceName) && !a.within && live.has(a.sourceName)) record(recordedAsset(a.ref, a.label));
+        }
+        // Nodes loaded together are recorded as the one model they are.
+        const seen = new Set(prev.loaded.map((a) => a.within?.sourceName));
+        for (const {within, ref} of s.loaded) {
+            if (!within || seen.has(within.sourceName)) continue;
+            seen.add(within.sourceName);
+            if (live.has(within.sourceName)) record(recordedGroup(ref, within));
         }
     });
 
@@ -244,6 +252,35 @@ async function loadFile(m: Extract<RecordedModel, {kind: "file"}>): Promise<bool
     });
     if (useLoadQueueStore.getState().errors.some((e) => e.name === m.name)) return false;
     return useModelState.getState().loadedSourceNames.has(m.name);
+}
+
+function loadRecorded(scope: string, m: RecordedModel, op?: Operation): Promise<boolean> {
+    if (m.kind === "file") return loadFile(m);
+    return m.kind === "assets" ? loadGroup(scope, m, op) : loadAsset(scope, m, op);
+}
+
+/** Load nodes that were loaded as one model as one again -- one by one where that is no longer
+ *  possible; true when they are in the scene. */
+async function loadGroup(scope: string, m: Extract<RecordedModel, {kind: "assets"}>, op?: Operation): Promise<boolean> {
+    const [{loadNodesTogether}, {realDeliveryDeps}] = await Promise.all([
+        import("@/utils/groups/groupLoad"),
+        import("@/components/asset_browser/AssetsTab"),
+    ]);
+    const loaded = () => useModelState.getState().loadedSourceNames;
+    const {provider, collection, subject, revision} = m;
+    try {
+        const deps = realDeliveryDeps((name) => loaded().has(name), op?.trackJob, op?.signal);
+        await loadNodesTogether(scope, deps, {kind: "node", provider, collection, subject, revision, node: null}, m.nodes, m.label);
+        return loaded().has(recordedSourceName(m));
+    } catch (e) {
+        if (op?.signal.aborted) throw e;
+        console.info(`scene restore: ${m.label} loads node by node:`, e);
+        let ok = true;
+        for (const n of m.nodes) ok = (await loadAsset(scope, {kind: "asset", provider, collection, subject, revision, ...n}, op)) && ok;
+        // Each node is recorded by itself now; the group beside them would load them all twice.
+        if (ok) updateSceneRecord(scope, (r) => ({...r, models: withoutNames(r.models, [recordedSourceName(m)])}));
+        return ok;
+    }
 }
 
 /** Load one published node the way the Scene tree's "Load from" does; true when it is in the scene.
@@ -383,11 +420,11 @@ export async function restoreScene(skip: ReadonlySet<string> = new Set()): Promi
             for (const m of plan) {
                 if (op.signal.aborted || generation !== restoreGeneration || currentScope() !== scope || !wanted()) break;
                 const name = recordedSourceName(m);
-                op.stage(`${progress.done + 1} of ${progress.total}: ${(m.kind === "asset" && m.label) || name}`);
+                op.stage(`${progress.done + 1} of ${progress.total}: ${(m.kind !== "file" && m.label) || name}`);
                 let ok = useModelState.getState().loadedSourceNames.has(name);
                 if (!ok) {
                     try {
-                        ok = m.kind === "file" ? await loadFile(m) : await loadAsset(scope, m, op);
+                        ok = await loadRecorded(scope, m, op);
                     } catch (e) {
                         console.warn("scene restore: load failed for", name, e);
                     }

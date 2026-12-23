@@ -7,6 +7,10 @@
 // that can only be delivered whole is loaded once and everything but its members is hidden
 // (`./groupSources`, `planGroupLoads`). One member failing never stops the others.
 //
+// ONE MODEL PER SOURCE. Members of the same published subject come together, as one model with a row
+// per member (`loadTogether`): one build and one download, however many there are. Where that cannot
+// be done they load one by one, each its own model.
+//
 // THE CAMERA. The group's loads never move it themselves (`holdCamera`: no per-model fit). Into an
 // EMPTY scene the members are framed once, together, when the load is over; into a scene that
 // already holds something the camera stays where the user has it. A cancelled load, or one that
@@ -15,7 +19,7 @@
 import { LoadCancelled, OVERRIDE_CONCURRENCY } from "@/assets/delivery";
 
 import type { GroupSelectionOutcome } from "./groupScene";
-import { planGroupLoads, sourcesToLoad, type MemberLoad } from "./groupSources";
+import { groupSourceKey, planGroupLoads, planTogether, sourcesToLoad, type MemberLoad, type TogetherLoad } from "./groupSources";
 import type { GroupMember, GroupMemberTarget, SavedGroup } from "./savedGroups";
 
 type NodeTarget = Extract<GroupMemberTarget, { kind: "node" }>;
@@ -37,8 +41,14 @@ export interface GroupLoadEnv {
   deliversPerNode(target: NodeTarget): Promise<boolean>;
   /** `memberKey` -> the element's row id in the published tree, for the members it can place. */
   resolveRows(members: readonly GroupMember[]): Promise<ReadonlyMap<string, string>>;
+  /** `memberKey` -> the row the collection's index says an element MAY be (`candidatesFromIndex`):
+   *  asked first, since it needs no tree, and used only through a checked `loadTogether`. */
+  candidateRows?(members: readonly GroupMember[]): Promise<ReadonlyMap<string, string>>;
   /** Start loading one member alone. */
   startMember(load: MemberLoad): StartedLoad;
+  /** Load several members of one subject as ONE model named `label`; resolves its source name.
+   *  Rejects, with nothing put in the scene, where that cannot be done: they then load alone. */
+  loadTogether?(load: TogetherLoad, label: string): Promise<string | null>;
   /** Load a source as the document it is; resolves its source name (`null`: nothing to draw). */
   loadWhole(target: GroupMemberTarget): Promise<string | null>;
   /** Hide everything in the model loaded under `sourceName` that is not one of `members`.
@@ -59,7 +69,8 @@ export interface GroupLoadEnv {
 }
 
 export interface GroupLoadOutcome {
-  /** Models put in the scene by this call: one per member loaded alone, one per source loaded whole. */
+  /** Models put in the scene by this call: one per subject whose members came together, one per
+   *  member loaded alone, one per source loaded whole. */
   readonly loaded: number;
   /** Sources already in the scene, left as they were. */
   readonly already: number;
@@ -97,19 +108,7 @@ export async function runGroupLoad(group: SavedGroup, env: GroupLoadEnv): Promis
       }
     }),
   );
-  const toPlace = [...sources].flatMap(([key, members]) => (perNode.has(key) ? members : []));
-  let rows: ReadonlyMap<string, string> = new Map();
-  if (toPlace.length) {
-    env.onStage?.(`finding ${toPlace.length} member${toPlace.length === 1 ? "" : "s"} in the published tree`);
-    try {
-      rows = await env.resolveRows(toPlace);
-    } catch {
-      // Nothing placed: those sources load whole and show only their members.
-    }
-  }
-  const plan = planGroupLoads(before.notLoaded, rows, (key) => perNode.has(key));
-  const total = plan.alone.length + plan.whole.length;
-  if (total === 0) return { loaded: 0, already: sourcesToLoad(group.members).size - sources.size, hidden: 0, failed: [], selection: before, framed: false };
+  if (sources.size === 0) return { loaded: 0, already: sourcesToLoad(group.members).size, hidden: 0, failed: [], selection: before, framed: false };
   const wasEmpty = env.sceneEmpty();
   const releaseCamera = await env.holdCamera();
 
@@ -121,19 +120,75 @@ export async function runGroupLoad(group: SavedGroup, env: GroupLoadEnv): Promis
   let n = 0;
   try {
 
+  // First by the index's word for which rows they are, checked against the model it gives: whether
+  // the published tree happens to be open must not decide how a group loads.
+  const here = new Set<GroupMember>();
+  const placeable = [...sources].flatMap(([key, members]) => (perNode.has(key) ? members : []));
+  if (env.loadTogether && env.candidateRows && placeable.length) {
+    const candidates = await env.candidateRows(placeable).catch((): ReadonlyMap<string, string> => new Map());
+    const guess = planGroupLoads(placeable, candidates, () => true);
+    const partly = new Set(guess.whole.map((w) => w.key));
+    const complete = guess.alone.filter((l) => l.members.every((m) => !partly.has(groupSourceKey(m))));
+    for (const item of planTogether(complete).together) {
+      if (cancelled) break;
+      env.onStage?.(`loading ${item.loads.length} members as one model`);
+      try {
+        const name = await env.loadTogether({ ...item, check: true }, group.name);
+        if (name) names.push(name);
+        loaded += 1;
+        for (const l of item.loads) for (const m of l.members) here.add(m);
+      } catch (e) {
+        if (e instanceof LoadCancelled) cancelled = true;
+        else console.info(`group ${group.name}: ${item.loads.length} members are placed in the published tree instead: ${reasonFor(e)}`);
+      }
+    }
+  }
+  const missing = cancelled ? [] : before.notLoaded.filter((m) => !here.has(m));
+  const toPlace = cancelled ? [] : placeable.filter((m) => !here.has(m));
+  let rows: ReadonlyMap<string, string> = new Map();
+  if (toPlace.length) {
+    env.onStage?.(`finding ${toPlace.length} member${toPlace.length === 1 ? "" : "s"} in the published tree`);
+    try {
+      rows = await env.resolveRows(toPlace);
+    } catch {
+      // Nothing placed: those sources load whole and show only their members.
+    }
+  }
+  const plan = planGroupLoads(missing, rows, (key) => perNode.has(key));
+  const total = plan.alone.length + plan.whole.length;
+  const alone: MemberLoad[] = [];
+  const { together, single } = env.loadTogether ? planTogether(plan.alone) : { together: [], single: plan.alone };
+  for (const item of together) {
+    if (cancelled) break;
+    env.onStage?.(`loading ${item.loads.length} members as one model`);
+    try {
+      const name = await env.loadTogether!(item, group.name);
+      if (name) names.push(name);
+      loaded += 1;
+      n += item.loads.length;
+    } catch (e) {
+      if (e instanceof LoadCancelled) cancelled = true;
+      else {
+        console.info(`group ${group.name}: ${item.loads.length} members load one by one: ${reasonFor(e)}`);
+        alone.push(...item.loads);
+      }
+    }
+  }
+  alone.push(...single);
+
   // Members alone: their builds run a few at a time, ahead of the scene; the scene takes one model
   // at a time, in group order.
   const started: StartedLoad[] = [];
   const startNext = () => {
-    if (cancelled || started.length >= plan.alone.length) return;
-    const load = env.startMember(plan.alone[started.length]);
+    if (cancelled || started.length >= alone.length) return;
+    const load = env.startMember(alone[started.length]);
     started.push(load);
     void load.ready.then(startNext);
   };
   for (let i = 0; i < OVERRIDE_CONCURRENCY; i++) startNext();
   let taken = 0;
-  for (let i = 0; i < plan.alone.length && !cancelled; i++) {
-    const item = plan.alone[i];
+  for (let i = 0; i < alone.length && !cancelled; i++) {
+    const item = alone[i];
     taken = i + 1;
     n += 1;
     env.onStage?.(`loading ${n} of ${total}: ${describe(item.members[0])}`);

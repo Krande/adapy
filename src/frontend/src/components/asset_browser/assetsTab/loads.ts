@@ -105,7 +105,7 @@ export function useAssetLoads(view: AssetView, ids: readonly string[], scope: st
         // A build's override models go with it: when the build left the scene by any route (the
         // Files tab, the Scene tree), the ones loaded beside it are taken out too.
         for (const a of store.loaded) {
-            if (liveSourceNames.has(a.sourceName)) continue;
+            if (liveSourceNames.has(a.within?.sourceName ?? a.sourceName)) continue;
             for (const name of a.overrides ?? []) {
                 if (liveSourceNames.has(name)) makePluginContextStandalone(OWNER).scene.unloadModel(name);
             }
@@ -291,8 +291,11 @@ export function assetLoadControl(
             const scene = makePluginContextStandalone(OWNER).scene;
             scene.unloadModel(sourceName);
             // The build's override models were loaded with it and go with it.
-            const gone = new Set([sourceName, ...(asset?.overrides ?? [])]);
-            for (const n of gone) if (n !== sourceName) scene.unloadModel(n);
+            // A member of a group model goes with the whole of it: the scene holds them as one.
+            const group = asset?.within?.sourceName;
+            const mates = group ? useAssetBrowserStore.getState().loaded.filter((a) => a.within?.sourceName === group) : [asset];
+            const gone = new Set([group ?? sourceName, ...mates.flatMap((a) => a?.overrides ?? [])]);
+            for (const n of gone) if (n !== (group ?? sourceName)) scene.unloadModel(n);
             requestRender();
             // Optimistic: `useAssetLoads`' effect re-confirms against `loadedSourceNames` on the
             // next render regardless.

@@ -2,6 +2,7 @@
 // `LoadNodeDeps`, the node reference a row's badge loads, and the Files-tab tree root of a
 // source that is already loaded.
 
+import {modelRoots} from "@/utils/groups/groupModel";
 import type { AssetView } from "@/assets/assetView";
 import type { LoadNodeDeps, NodeRef } from "@/assets/delivery";
 import type { RowBadge } from "@/assets/rowFacts";
@@ -99,6 +100,8 @@ export function refForBadge(view: AssetView, id: string, badge: RowBadge): NodeR
  * source name, then find the key it is stored under in the runtime's model-key map. */
 export function loadedTreeRoot(treeData: TreeNodeData | null, sourceName: string): TreeNodeData | null {
     if (!treeData) return null;
+    const part = modelRoots(treeData).find((r) => r.source_name === sourceName);
+    if (part) return part;
     const group = useModelSessionStore.getState().current()?.groups.get(sourceName);
     if (!group) return null;
     let modelKey: string | null = null;

@@ -234,7 +234,9 @@ export async function contactBetween(a: SceneObjectRef, b: SceneObjectRef, optio
     viewerContact ??= makeContactBetween({
       scope,
       locate(sourceName) {
-        const asset = useAssetBrowserStore.getState().loaded.find((l) => l.sourceName === sourceName);
+        const { loaded } = useAssetBrowserStore.getState();
+        const group = loaded.find((l) => l.within?.sourceName === sourceName)?.within;
+        const asset = group ?? loaded.find((l) => l.sourceName === sourceName);
         if (asset) return asset.glbKey ? { scope: scope(), key: asset.glbKey } : null;
         // A provider's asset that is not a stored build is not a file of the scope either.
         if (sourceName.startsWith("assets:")) return null;
