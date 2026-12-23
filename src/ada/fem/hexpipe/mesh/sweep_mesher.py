@@ -440,12 +440,51 @@ def _q2_fast(xs, ys):
     return min(vals) if csum >= 0.0 else min(-v for v in vals)
 
 
+def _area2(xs, ys):
+    """Twice the signed area of a planar polygon."""
+    return sum(xs[i - 1] * ys[i] - xs[i] * ys[i - 1] for i in range(len(xs)))
+
+
+def _unfold_triangles(elems, X2):
+    """The elements of a cap with each pair of triangles that lie on one side of their common edge replaced by
+    the two triangles of the other diagonal. gmsh leaves such a pair where its recombination gives up a concave
+    quad and cuts it along the diagonal outside it. Returns (elements, number of pairs)."""
+    at = defaultdict(list)
+    for k, el in enumerate(elems):
+        if len(el) == 3:
+            for i in range(3):
+                at[frozenset((el[i - 1], el[i]))].append(k)
+    out, n = list(elems), 0
+    done = set()
+    for edge, ks in at.items():
+        if len(ks) != 2 or done & set(ks):
+            continue
+        a, b = sorted(edge)
+        c, d = (next(x for x in elems[k] if x not in edge) for k in ks)
+
+        def area(*tri):
+            return _area2([X2[i][0] for i in tri], [X2[i][1] for i in tri])
+
+        if c == d or area(a, b, c) * area(a, b, d) <= 0.0:
+            continue
+        t1, t2 = area(a, c, d), area(c, b, d)
+        if t1 * t2 <= 0.0:
+            continue
+        ccw = area(*elems[ks[0]]) > 0.0
+        for k, tri, s in ((ks[0], (a, c, d), t1), (ks[1], (c, b, d), t2)):
+            out[k] = tri if (s > 0.0) == ccw else tri[::-1]
+        done |= set(ks)
+        n += 1
+    return out, n
+
+
 def _cap_repair(elems, X2, fixed, qmin, split: bool = True):
     """Repair the elements of a free cap mesh whose worst corner sine is below ``qmin``. (1) their inner nodes
     (and their neighbours') are moved by a pattern search that only ever raises the worst quality of the
     elements on the node; (2) a quad still below is split along the diagonal that gives the better triangles
     when those are better than the quad (a quad with three nodes on a straight boundary has a zero Jacobian
-    whatever the inner nodes do). ``X2``: {node: 2D position}, updated in place; ``fixed``: boundary nodes.
+    whatever the inner nodes do). A concave quad has one such diagonal, from its reentrant corner: the other
+    folds a triangle over its neighbour, outside the quad. ``X2``: {node: 2D position}, updated in place; ``fixed``: boundary nodes.
     ``split`` False: the nodes are moved only (a polish of a cap that is good enough to keep).
     Returns (elements, moved nodes, number of quads split)."""
     inc = defaultdict(list)
@@ -527,8 +566,11 @@ def _cap_repair(elems, X2, fixed, qmin, split: bool = True):
             q0 = _q2_fast(xs, ys)
             if q0 < qmin:
                 opts = []
+                sgn = _area2(xs, ys)
                 for s in (0, 1):
                     t1, t2 = (s, s + 1, s + 2), (s, s + 2, (s + 3) % 4)
+                    if any(sgn * _area2([xs[i] for i in t], [ys[i] for i in t]) <= 0.0 for t in (t1, t2)):
+                        continue
                     opts.append(
                         (
                             min(
@@ -538,7 +580,7 @@ def _cap_repair(elems, X2, fixed, qmin, split: bool = True):
                             [tuple(el[i] for i in t1), tuple(el[i] for i in t2)],
                         )
                     )
-                qt, tris = max(opts, key=lambda o: o[0])
+                qt, tris = max(opts, key=lambda o: o[0], default=(q0, None))
                 if qt > q0 + 1e-9:
                     out += tris
                     nsplit += 1
@@ -699,6 +741,7 @@ class Mesher:
         self.recombine_fallbacks = 0
         self.ladder_caps = 0
         self.odd_cap_ears = 0
+        self.cap_unfolded = 0
         self.N = _Nodes()
         self.cnode = {}
         self.enodes = {}
@@ -1862,6 +1905,14 @@ class Mesher:
                     if nper:
                         for row in np.asarray(conn, dtype=np.int64).reshape(-1, nper):
                             elems.append(tuple(g2n[int(t)] for t in row))
+        if elems:
+            X2 = {n: ((self.N.x[n] - org) @ e1, (self.N.x[n] - org) @ e2) for el in elems for n in el}
+            elems, unfolded = _unfold_triangles(elems, X2)
+            self.cap_unfolded += unfolded
+            covered = 0.5 * sum(abs(_area2([X2[n][0] for n in el], [X2[n][1] for n in el])) for el in elems)
+            inside = sum((1.0 if depth[i] % 2 == 0 else -1.0) * cls[i][0] for i in range(n_lp))
+            if covered > inside * (1.0 + 1e-6) + 1e-12:
+                raise RuntimeError("free cap mesh: elements overlap")
         if ear is not None and elems:
             elems.append(tuple(ear[1:]))
             self.odd_cap_ears += 1
@@ -1900,7 +1951,8 @@ class Mesher:
                     dtype=np.int32,
                 ).reshape(-1, 3)
                 cr = self._cap_repair_fn(q_in, t_in, xy, fmask, float(self.opts.cap_repair_q))
-                if cr is not None:
+                # (the native repair splits a concave quad along either diagonal: a cap it had to split is done here)
+                if cr is not None and not int(cr["nsplit"]):
                     xy_out = np.asarray(cr["xy"], dtype=np.float64)
                     moved_idx = np.asarray(cr["moved"], dtype=np.int64).tolist()
                     for idx_m in moved_idx:
@@ -1911,7 +1963,6 @@ class Mesher:
                         tuple(all_n[i] for i in row) for row in t_out.tolist()
                     ]
                     self.cap_repairs[0] += len(moved_idx)
-                    self.cap_repairs[1] += int(cr["nsplit"])
                 else:
                     X2 = {n: np.array([(self.N.x[n] - org) @ e1, (self.N.x[n] - org) @ e2]) for el in elems for n in el}
                     elems, moved, nsplit = _cap_repair(elems, X2, bset, self.opts.cap_repair_q)

@@ -130,7 +130,8 @@ class FeaPartitionRef:
 
     Stores references to the full partition document (``partition.json`` with journal, options,
     and cell techniques), partitioned B-rep topology (``topo.glb``), run diagnostics report
-    (``report.json``), and ignored-body exclusions (``excludes.json``) so both Partition mode
+    (``report.json``), ignored-body exclusions (``excludes.json``), and the bodies and welds the run was
+    given (``specs.json``, which a partition run or ``hexpipe --specs`` reads again) so both Partition mode
     and FEA Setup mode reopen with full fidelity independently of any dev feed.
     """
 
@@ -140,6 +141,7 @@ class FeaPartitionRef:
     report_key: str | None = None
     excludes_key: str | None = None
     journal_key: str | None = None
+    specs_key: str | None = None
     build: str | None = None
     coverage: float | None = None
     cell_count: int | None = None
@@ -160,6 +162,7 @@ class FeaPartitionRef:
             report_key=str(raw["report_key"]) if raw.get("report_key") else None,
             excludes_key=str(raw["excludes_key"]) if raw.get("excludes_key") else None,
             journal_key=str(raw["journal_key"]) if raw.get("journal_key") else None,
+            specs_key=str(raw["specs_key"]) if raw.get("specs_key") else None,
             build=str(raw["build"]) if raw.get("build") else None,
             coverage=float(raw["coverage"]) if raw.get("coverage") is not None else None,
             cell_count=int(raw["cell_count"]) if raw.get("cell_count") is not None else None,
@@ -738,6 +741,7 @@ def build_adafea_bundle(
             _add_blob("partition_step", "partition", pt.partition_step_key, "partition.step")
             _add_blob("excludes", "partition", pt.excludes_key, "excludes.json")
             _add_blob("journal", "partition", pt.journal_key, "journal.json")
+            _add_blob("specs", "partition", pt.specs_key, "specs.json")
             _add_blob("report", "partition", pt.report_key, "report.json")
             _add_blob("partition_topo_glb", "partition", pt.topo_key, "topo.glb")
         elif obj.source_cad is not None and obj.source_cad.partition_key:
@@ -864,6 +868,7 @@ def unpack_adafea_bundle(
             pt.partition_step_key = _extract("partition_step")
             pt.excludes_key = _extract("excludes")
             pt.journal_key = _extract("journal")
+            pt.specs_key = _extract("specs")
             pt.report_key = _extract("report")
             pt.topo_key = extracted_part_topo
 

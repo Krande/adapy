@@ -502,6 +502,37 @@ def test_ladder_cap_meshes_a_narrow_strip_without_inner_nodes():
     assert {frozenset((i + k) % len(Q) for i in e) for e in els2} == as_sets
 
 
+def test_a_concave_quad_is_split_from_its_reentrant_corner():
+    """The other diagonal lies outside the quad: its triangles overlap, each of them good on its own."""
+    from ada.fem.hexpipe.mesh.sweep_mesher import _area2, _cap_repair
+
+    # a corner of a cap at a rounded cut-out: the arc's middle node (1) pokes into the quad
+    pts = {0: (10.0, 17.0), 1: (2.93, 19.93), 2: (0.0, 27.0), 3: (0.0, 0.0)}
+    for el in ((0, 1, 2, 3), (1, 2, 3, 0), (3, 2, 1, 0)):
+        out, moved, nsplit = _cap_repair([el], {n: np.array(p) for n, p in pts.items()}, set(pts), 0.1)
+        assert nsplit == 1 and not moved
+        assert all({1, 3} <= set(t) for t in out)
+        areas = [_area2([pts[n][0] for n in t], [pts[n][1] for n in t]) for t in out]
+        whole = _area2([pts[n][0] for n in el], [pts[n][1] for n in el])
+        assert sum(abs(a) for a in areas) == pytest.approx(abs(whole))
+
+
+def test_triangles_folded_over_each_other_are_cut_along_the_other_diagonal():
+    from ada.fem.hexpipe.mesh.sweep_mesher import _area2, _unfold_triangles
+
+    pts = {0: (10.0, 17.0), 1: (2.93, 19.93), 2: (0.0, 27.0), 3: (0.0, 0.0), 4: (-5.0, 10.0)}
+
+    def area(t):
+        return _area2([pts[n][0] for n in t], [pts[n][1] for n in t])
+
+    # (0, 3, 2) covers (2, 1, 0) as well; (3, 4, 2) is their proper neighbour
+    out, n = _unfold_triangles([(3, 0, 2), (0, 1, 2), (3, 2, 4)], pts)
+    assert n == 1 and out[2] == (3, 2, 4)
+    assert {frozenset(t) for t in out[:2]} == {frozenset((0, 1, 3)), frozenset((1, 2, 3))}
+    assert all(area(t) > 0 for t in out)
+    assert _unfold_triangles(out, pts) == (out, 0)
+
+
 def test_cap_polish_moves_inner_nodes_only_and_splits_nothing():
     """A 2 x 2 patch of quads with its middle node pushed into a corner: the polish moves that node back
     (the worst corner sine rises), keeps the boundary nodes and the elements."""
