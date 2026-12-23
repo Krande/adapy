@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 e1bc7afe7c0a4c7c3605ec9ad8df13bdd42b2bbfbfe3ce27ad2b0527f011deb0
-bundle-sha256 7ed8caede81caa815e9f7bfc0dfa578a936ef70fa221b1b25228a7a47bf8b13a
+inputs-sha256 0e8897c94c022b9080f52db318f5a309e4d4d0a68d0414851544009d90a25364
+bundle-sha256 38becdfdfaa9f9cca52f6b432e048d04f6ab0b78a9215c6eb91a1576714070cf
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.62.0
 pin:ADACPP_RENDER_REF 03138da43239c5176d8bfee4492d4f98dc3cc4ed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -66,7 +66,7 @@ src/frontend/src/assets/treeKeys.ts 4b8c26b920df3021bad155a825c170c3f7e34278
 src/frontend/src/assets/treeServerSearch.ts ebe4ded69e2c1783df44fe3b938509b8387a3cce
 src/frontend/src/assets/treeSets.ts 21b4a3d0c1444cf6d4f562a0a85b2675d11be3e8
 src/frontend/src/assets/treeView.ts 58a412483eb148bb7186c703a25cec1f023d5f14
-src/frontend/src/assets/types.ts 03e5b93b944cef21529ef14445b91dfa935e23b7
+src/frontend/src/assets/types.ts d3244d720177e2b121628d3114bf6a940dea7652
 src/frontend/src/assets/valueSuggestions.ts a761651692b2de6a942599405fa4954e2b27e31f
 src/frontend/src/components/OptionsComponent.tsx f6266bc4631a3600fc88d9fd16a427f95c0e5b05
 src/frontend/src/components/ViewerWindow.tsx a9568e397344f73ead0c6606e829783590878ce5
@@ -873,7 +873,7 @@ src/frontend/src/services/api/adminProjects.ts 9b17e65014ad038a75bf4146d78dc1873
 src/frontend/src/services/api/adminStorage.ts 876bfae91e89de6e2bab9d720f589f92b7c120f8
 src/frontend/src/services/api/adminUsers.ts d83f7cea824196aed0f217df739542733266ecbb
 src/frontend/src/services/api/assetSchedules.ts 79efc2de6b704349a7f4a31fb4944da55cd2f4ff
-src/frontend/src/services/api/assets.ts 582ecdf36682e7dbaebe9769fc2b46b65f53b920
+src/frontend/src/services/api/assets.ts da9ff5353bc3446e6a6c6ee63f736b716fc36c61
 src/frontend/src/services/api/attributeSearch.ts 2e8b69481d9cd8ca6fe45a655407537eb04e0227
 src/frontend/src/services/api/auth.ts e284808556c4231159e39c8a99f9ed8e136da12b
 src/frontend/src/services/api/clashCheck.ts 81a4790e0d7e678c09107bf1a5c4f8dc22693257
@@ -1037,7 +1037,7 @@ src/frontend/src/state/animation/timelineStore.ts 85944dfa4c780fdd7a92669fa6e161
 src/frontend/src/state/animationStore.ts 79b8eb664bbcd85f59bc8fe362ec21d1f18c2e90
 src/frontend/src/state/appearanceStore.ts 5e7858109d93d8fa68053934fad7c2c483353f60
 src/frontend/src/state/assetBrowserCache.ts 835b601fc6ada24d0f05ea73e2256bd78821dc6a
-src/frontend/src/state/assetBrowserLoader.ts d200e5788936462c6b24e6a4279974a0e5483fd6
+src/frontend/src/state/assetBrowserLoader.ts 006ca797d04a5ec700e8e0c44b715937ae2de5aa
 src/frontend/src/state/assetBrowserStore.ts 5b8d363a1148e5470e9c93f8341ba4f1fa7aac12
 src/frontend/src/state/attributeSearchStore.ts bbd72b5bb213f9b2ffb1070c42f293ddadd74126
 src/frontend/src/state/auditFilterStore.ts 1520b58553d7e0607fb7e218782428b64c91068d
