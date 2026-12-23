@@ -20,6 +20,7 @@ from .test_render_backends import (
     _pixels,
     _row_of_boxes,
     _until,
+    _until_framed_and_steady,
     _until_ready_for_a_scene,
 )
 
@@ -55,7 +56,7 @@ async def _edit_command(page, label: str) -> None:
 async def _show_row_of_boxes(page, local_viewer) -> None:
     await asyncio.to_thread(lambda: _row_of_boxes().show())
     await _until(page, lambda: _model_on_screen(page), "the model to be drawn")
-    await page.wait_for_timeout(500)
+    await _until_framed_and_steady(page)
 
 
 @pytest.mark.parametrize("backend", ["three", NATIVE])
