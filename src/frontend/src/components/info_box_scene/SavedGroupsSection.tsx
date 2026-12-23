@@ -30,7 +30,9 @@ import { captureSelection, groupSceneParts, selectedRangeCount, selectSavedGroup
 import { memberKinds, memberSources, type KindSummary } from "@/utils/groups/groupSummary";
 import { attributeSearchApi } from "@/services/api/attributeSearch";
 import { useTreeViewStore } from "@/state/treeViewStore";
-import { loadSavedGroup } from "@/utils/groups/groupLoad";
+import { loadGroupSource, loadSavedGroup } from "@/utils/groups/groupLoad";
+import { sourceDocuments } from "@/utils/groups/groupSourceLoad";
+import { SourceModelLine } from "@/components/info_box_scene/SourceModelLine";
 import { groupLoadNote, listMembers } from "@/utils/groups/groupLoadNote";
 import { describeRequestOutcome, planNodeCount, requestGroupGeometry } from "@/utils/groups/groupRequest";
 import { realDeliveryDeps } from "@/components/asset_browser/AssetsTab";
@@ -407,12 +409,13 @@ const GroupDetails: React.FC<{ scope: string; group: SavedGroup; shared: boolean
   };
 
   const [loading, setLoading] = useState<string | null>(null);
-  const loadIntoScene = () => {
+  const documents = useMemo(() => sourceDocuments(group.members), [group]);
+  const loadWith = (load: typeof loadSavedGroup) => {
     if (loading) return;
     setLoading("starting…");
     setNote(null);
     const deps = realDeliveryDeps((name) => getSingletonViewerStores().useModelState.getState().loadedSourceNames.has(name));
-    void loadSavedGroup(group, scope, deps, setLoading)
+    void load(group, scope, deps, setLoading)
       .then((out) => setNote(groupLoadNote(out)))
       .catch((e) => setNote({ tone: "warn", text: e instanceof Error ? e.message : String(e) }))
       .finally(() => setLoading(null));
@@ -466,6 +469,16 @@ const GroupDetails: React.FC<{ scope: string; group: SavedGroup; shared: boolean
           <GroupSummary scope={scope} group={group} shared={shared} />
         </details>
       )}
+      {documents.length > 0 && (
+        <div className="mt-1 flex gap-1 text-[11px]" data-group-source-models>
+          <span className="shrink-0 text-gray-400">Extracted from</span>
+          <div className="min-w-0">
+            {documents.map((d) => (
+              <SourceModelLine key={d.key} scope={scope} target={d.target} count={documents.length > 1 ? d.members.length : undefined} />
+            ))}
+          </div>
+        </div>
+      )}
       <div className="mt-1 flex flex-wrap items-center gap-1">
         <button type="button" className={BTN} onClick={select} title="Select this group's members in the loaded models">
           Select
@@ -480,9 +493,22 @@ const GroupDetails: React.FC<{ scope: string; group: SavedGroup; shared: boolean
                 "Load this group's members -- each alone where its source delivers one node by itself, else its document with everything but the members hidden -- from what is already published or stored, then select the group"
               : "Loading published geometry needs the server, and this viewer is not connected to one"
           }
-          onClick={loadIntoScene}
+          onClick={() => loadWith(loadSavedGroup)}
         >
           {loading ? "Loading…" : "Load into scene"}
+        </button>
+        <button
+          type="button"
+          className={BTN}
+          disabled={!shared || !!loading}
+          title={
+            shared
+              ? "Load the whole model this group is extracted from, with everything but the group's members hidden. It takes the place of the members loaded by themselves; Unhide all shows the rest"
+              : "Loading published geometry needs the server, and this viewer is not connected to one"
+          }
+          onClick={() => loadWith(loadGroupSource)}
+        >
+          Load source model{documents.length > 1 ? "s" : ""}
         </button>
         <button
           type="button"

@@ -1,6 +1,9 @@
 import React, {useMemo} from 'react';
 import {useViewerStores} from '@/state/AdaViewerContext';
 import {buildTreeIndices, describeNode} from '@/utils/tree_view/treeGraph';
+import {extractAt} from '@/utils/groups/groupScene';
+import {SourceModelLine} from '@/components/info_box_scene/SourceModelLine';
+import {scopeUrlPart, useScopeStore} from '@/state/scopeStore';
 
 /**
  * Structural facts about the selected hierarchy node.
@@ -31,6 +34,13 @@ const TreeNodeInfoSection: React.FC = () => {
         if (!indices || !selectedNodeId) return null;
         const node = indices.byId.get(selectedNodeId);
         return node ? describeNode(node, indices) : null;
+    }, [indices, selectedNodeId]);
+
+    // A model loaded at a node below the top of its document is an extract of that document.
+    const scope = scopeUrlPart(useScopeStore((s) => s.current));
+    const extract = useMemo(() => {
+        const node = selectedNodeId ? indices?.byId.get(selectedNodeId) : undefined;
+        return node ? extractAt(node) : null;
     }, [indices, selectedNodeId]);
 
     if (!facts) return null;
@@ -65,6 +75,14 @@ const TreeNodeInfoSection: React.FC = () => {
                             {facts.ancestry.map((a) => (
                                 <div key={a.id}>{a.name}</div>
                             ))}
+                        </div>
+                    </div>
+                )}
+                {extract && (
+                    <div className="table-row">
+                        <div className="table-cell w-32 opacity-70 align-top">Extracted from:</div>
+                        <div className="table-cell">
+                            <SourceModelLine scope={scope} target={extract.target}/>
                         </div>
                     </div>
                 )}

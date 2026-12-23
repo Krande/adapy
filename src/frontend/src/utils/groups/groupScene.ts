@@ -8,11 +8,12 @@ import { useObjectInfoStore } from "@/state/objectInfoStore";
 import { useTreeViewStore } from "@/state/treeViewStore";
 import { requestRender } from "@/state/perfStore";
 
-import { modelRootOf } from "@/utils/export/selectionExport";
+import { elementPath, modelRootOf, sceneModelOf } from "@/utils/export/selectionExport";
 import { buildTreeIndices, type TreeIndices } from "@/utils/tree_view/treeGraph";
 import { activeViewport, type ObjectRef } from "@/viewport/api/viewportApi";
 
-import { modelRoots, ownElementId } from "./groupModel";
+import { isGroupSource, modelRoots, ownElementId } from "./groupModel";
+import { documentOf } from "./groupSourceLoad";
 import {
   collapseSelectedRows,
   geometryRowsUnder,
@@ -22,6 +23,7 @@ import {
   resolveMembers,
   rootMatchesTarget,
   rowsOutside,
+  targetForSource,
   type CapturedMembers,
   type GroupMember,
   type GroupMemberTarget,
@@ -312,9 +314,10 @@ export async function whenSourcesInTree(sourceNames: readonly string[], waitMs =
 /** Hide everything in the model loaded under `sourceName` that is not one of `members` (their
  *  rows, subtrees included): a document that can only be loaded whole then shows only the members,
  *  the tree marks the rest hidden, and it is one "show" away there. One undo step, on whichever
- *  viewport is on screen. Resolves how many objects were hidden; rejects when the model's tree did
- *  not arrive, so nothing could be hidden. */
-export async function showOnlyMembers(sourceName: string, members: readonly GroupMember[]): Promise<number> {
+ *  viewport is on screen. Resolves how many objects were hidden; rejects, with nothing hidden, when
+ *  the model's tree did not arrive or none of the members is in it. `reveal`: the model was in the
+ *  scene already, so the members themselves may be hidden and are shown. */
+export async function showOnlyMembers(sourceName: string, members: readonly GroupMember[], reveal = false): Promise<number> {
   if (!(await whenSourcesInTree([sourceName]))) {
     throw new Error("its scene tree was not built in time, so nothing was hidden");
   }
@@ -323,12 +326,62 @@ export async function showOnlyMembers(sourceName: string, members: readonly Grou
   if (!idx || !root) return 0;
   const { rows } = resolveMembers(members, idx, useAssetBrowserStore.getState().loaded);
   const mine = rows.filter((r) => modelRootOf(r, idx)?.id === root.id);
-  const refs = rowsOutside(root, mine)
-    .filter((r) => r.rangeId != null && !!r.node_name && !!r.model_key)
-    .map(refOf);
+  if (!mine.length) throw new Error("none of the group's members was found in it, so nothing was hidden");
+  const drawn = (list: readonly TreeNodeData[]) => list.filter((r) => r.rangeId != null && !!r.node_name && !!r.model_key).map(refOf);
+  if (reveal) activeViewport()?.show(drawn(geometryRowsUnder(mine)));
+  const refs = drawn(rowsOutside(root, mine));
   if (refs.length) {
     activeViewport()?.hide(refs);
     requestRender();
   }
   return refs.length;
+}
+
+/** The scene name of `target`'s model, when that very model (not a node below it) is loaded. */
+export function loadedModelOf(target: GroupMemberTarget): string | null {
+  const loaded = useAssetBrowserStore.getState().loaded;
+  return (indices()?.root.children ?? []).find((r) => rootMatchesTarget(r, target, loaded))?.source_name ?? null;
+}
+
+/** The loaded models that are EXTRACTS of a document `members` come from -- nodes below its top, by
+ *  themselves or as one group model -- and draw nothing but `members`. */
+export function memberExtracts(members: readonly GroupMember[]): string[] {
+  const idx = indices();
+  if (!idx) return [];
+  const loaded = useAssetBrowserStore.getState().loaded;
+  const mine = new Set(geometryRowsUnder(resolveMembers(members, idx, loaded).rows).map((r) => r.id));
+  return (idx.root.children ?? [])
+    .filter((model) => {
+      if (!model.source_name?.startsWith("assets:")) return false;
+      if (members.some((m) => rootMatchesTarget(model, documentOf(m.target), loaded))) return false;
+      const drawn = geometryRowsUnder([model]);
+      return drawn.length > 0 && drawn.every((r) => mine.has(r.id));
+    })
+    .map((model) => model.source_name as string);
+}
+
+/** The names of a node loaded as part of a group model, from below the top of its document down to
+ *  the node itself: how it is found in the whole document. Null where the scene does not say. */
+export function nodePathInScene(target: GroupMemberTarget): string[] | null {
+  const idx = indices();
+  if (!idx) return null;
+  const loaded = useAssetBrowserStore.getState().loaded;
+  const row = modelRoots(idx.root).find((r) => rootMatchesTarget(r, target, loaded));
+  const model = row ? sceneModelOf(row, idx) : null;
+  if (!row || !model || model.id === row.id) return null;
+  // Not the first name: that row is the document's own top, which no member's path has.
+  const path = elementPath(row, model, idx).slice(1);
+  return path.length ? path : null;
+}
+
+/** What is extracted, for a row of the scene: the published node its model was loaded at, when that
+ *  is below its document's top; null for a whole document, a file, or anything not published. */
+export function extractAt(row: TreeNodeData): { readonly target: Extract<GroupMemberTarget, { kind: "node" }>; readonly model: TreeNodeData } | null {
+  const idx = indices();
+  const model = idx ? sceneModelOf(row, idx) : null;
+  if (!idx || !model) return null;
+  // A level above a group model's parts is of the same document as they are.
+  const root = isGroupSource(model.source_name) ? (modelRoots({ ...idx.root, children: [model] })[0] ?? null) : modelRootOf(row, idx);
+  const target = root?.source_name ? targetForSource(root.source_name, useAssetBrowserStore.getState().loaded) : null;
+  return target?.kind === "node" && target.node ? { target, model } : null;
 }

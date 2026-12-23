@@ -21,7 +21,8 @@ import { activeViewport } from "@/viewport/api/viewportApi";
 import { memberKey, type GroupMember, type SavedGroup } from "./savedGroups";
 import { runGroupLoad, type GroupLoadOutcome, type StartedLoad } from "./groupLoadRun";
 import { candidatesFromIndex, rowsFromIndex, type IndexedName } from "./groupSources";
-import { selectSavedGroup, showOnlyMembers, whenSourcesInTree } from "./groupScene";
+import { loadedModelOf, memberExtracts, nodePathInScene, selectSavedGroup, showOnlyMembers, whenSourcesInTree } from "./groupScene";
+import { memberInDocument, runSourceLoad } from "./groupSourceLoad";
 
 export type { GroupLoadOutcome } from "./groupLoadRun";
 
@@ -58,34 +59,100 @@ export async function loadSavedGroup(
       const nodes = loads.map((l) => ({ node: l.target.node as string, label: l.label, ...(check ? { called: l.label } : {}) }));
       return loadNodesTogether(scope, deps, target, nodes, label, claimOf(target));
     },
-    loadWhole: async (t) => {
-      if (t.kind === "file") {
-        const { overlay_file_in_scene } = await import("@/utils/scene/handlers/overlay_file_in_scene");
-        await overlay_file_in_scene(t.source_key, undefined, { scope });
-        return t.source_key;
-      }
-      return startAssetNodeLoad(scope, deps, t).finish();
-    },
+    loadWhole: (t) => loadDocument(scope, deps, t),
     showOnly: showOnlyMembers,
     settle: async (names) => {
       await whenSourcesInTree(names);
     },
     sceneEmpty: () => getSingletonViewerStores().useModelState.getState().loadedSourceNames.size === 0,
-    // A bulk-load session that holds the camera: the three.js loader then skips its fit after each
-    // model (the viewport without a three.js scene only ever frames the first model of an empty
-    // scene, and the frame at the end comes after it). Imported on use: it pulls three.js in.
-    holdCamera: async () => {
-      const { beginBulkLoad, endBulkLoad } = await import("@/utils/scene/loadingView");
-      const session = beginBulkLoad(scope, "assets:group", { hold: true, save: false });
-      return () => endBulkLoad(session);
-    },
-    frameSelection: () => {
-      activeViewport()?.fitSelection();
-      requestRender();
-    },
+    holdCamera: () => holdCamera(scope),
+    frameSelection,
   });
   requestRender();
   return out;
+}
+
+/** "Load source model": the documents the group's members are extracted from, whole, showing only
+ *  the members (`runSourceLoad`). */
+export async function loadGroupSource(
+  group: SavedGroup,
+  scope: string,
+  deps: LoadNodeDeps,
+  onStage?: (stage: string) => void,
+): Promise<GroupLoadOutcome> {
+  const out = await runSourceLoad(group, {
+    onStage,
+    reasonFor,
+    select: selectSavedGroup,
+    inDocument: async (members) => {
+      const paths = members.map((m) => (m.element === null ? nodePathInScene(m.target) : null));
+      const ask = members.filter((m, i) => !paths[i] && memberInDocument(m) === null);
+      const names = await nodeNames(scope, ask);
+      return members.map((m, i) => {
+        const name = m.target.kind === "node" ? names.get(`${m.target.collection}\u0000${m.target.node}`) : undefined;
+        return memberInDocument(m, paths[i] ?? (name ? [name] : null));
+      });
+    },
+    loadedAs: loadedModelOf,
+    loadWhole: (t) => loadDocument(scope, deps, t),
+    showOnly: (name, members) => showOnlyMembers(name, members, true),
+    extracts: memberExtracts,
+    unload: async (name) => {
+      const { unload_any_source } = await import("@/utils/scene/handlers/unload_any_source");
+      await unload_any_source(name);
+    },
+    sceneEmpty: () => getSingletonViewerStores().useModelState.getState().loadedSourceNames.size === 0,
+    holdCamera: () => holdCamera(scope),
+    frameSelection,
+  });
+  requestRender();
+  return out;
+}
+
+/** What the collections' attribute indexes call whole nodes, by `collection\0node`; a node none
+ *  names is absent. */
+export async function nodeNames(scope: string, members: readonly GroupMember[]): Promise<Map<string, string>> {
+  const byCollection = new Map<string, Set<string>>();
+  for (const { target: t } of members) {
+    if (t.kind !== "node") continue;
+    const ids = byCollection.get(t.collection) ?? new Set<string>();
+    byCollection.set(t.collection, ids.add(t.node ?? t.subject));
+  }
+  const out = new Map<string, string>();
+  await Promise.all(
+    [...byCollection].map(async ([collection, ids]) => {
+      try {
+        const answer = await attributeSearchApi.collectionNodes(scope as ScopeUrl, collection, { nodeIds: [...ids] });
+        for (const n of answer.nodes) if (n.full_name) out.set(`${collection}\u0000${n.node_id}`, n.full_name);
+      } catch {
+        // Not indexed: the nodes stay unnamed.
+      }
+    }),
+  );
+  return out;
+}
+
+async function loadDocument(scope: string, deps: LoadNodeDeps, t: GroupMember["target"]): Promise<string | null> {
+  if (t.kind === "file") {
+    const { overlay_file_in_scene } = await import("@/utils/scene/handlers/overlay_file_in_scene");
+    await overlay_file_in_scene(t.source_key, undefined, { scope });
+    return t.source_key;
+  }
+  return startAssetNodeLoad(scope, deps, t).finish();
+}
+
+/** A bulk-load session that holds the camera: the three.js loader then skips its fit after each
+ *  model (the viewport without a three.js scene only ever frames the first model of an empty scene,
+ *  and the frame at the end comes after it). Imported on use: it pulls three.js in. */
+async function holdCamera(scope: string): Promise<() => void> {
+  const { beginBulkLoad, endBulkLoad } = await import("@/utils/scene/loadingView");
+  const session = beginBulkLoad(scope, "assets:group", { hold: true, save: false });
+  return () => endBulkLoad(session);
+}
+
+function frameSelection(): void {
+  activeViewport()?.fitSelection();
+  requestRender();
 }
 
 /** Each element member's row in the published tree, by `memberKey`: from the collection's attribute
