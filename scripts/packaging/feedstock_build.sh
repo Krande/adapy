@@ -33,10 +33,17 @@ git -C "$FEEDSTOCK" checkout -q FETCH_HEAD
 
 # The source must live INSIDE the feedstock: build-locally.py mounts only the feedstock root into
 # the container. Tracked plus untracked-but-not-ignored files, so a local run builds the working
-# tree you are looking at, not the last commit; deleted-but-tracked files are skipped.
+# tree you are looking at, not the last commit; deleted-but-tracked files are skipped. The viewer
+# bundle is a build product, so it is copied whatever git makes of it: without it the package builds
+# just as well and has no viewer.
+VIEWER=src/ada/visit/rendering/resources/index.zip
+if [ ! -f "$REPO/$VIEWER" ]; then
+    echo "$VIEWER is missing: build it with \`pixi run -e frontend wbuild\`" >&2
+    exit 1
+fi
 SRC="$FEEDSTOCK/adapy-src"
 mkdir -p "$SRC"
-(cd "$REPO" && git ls-files -z --cached --others --exclude-standard |
+(cd "$REPO" && { git ls-files -z --cached --others --exclude-standard; printf '%s\0' "$VIEWER" "$VIEWER.inputs"; } |
     rsync -a --from0 --ignore-missing-args --files-from=- ./ "$SRC/")
 
 # Where the container sees the feedstock is the feedstock's own choice, and a re-render can move it, so

@@ -1,12 +1,12 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 d09e1345bcbd7c6f76143bd39c6f6af4e8e16d886b5d0f06728c773728d5a9b0
-bundle-sha256 4018015d6ed32112ebf1eff3e6e1d825a807a30ecbe46251ccfdfc9ee6e6d0be
+inputs-sha256 61a181dded46908868359c846500159a4ccdbb5538225df351e03b0f8d128755
+bundle-sha256 ab6c40b666855e083094edfd3833b71f5c60eaef23680d363f81596179e23b3b
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.62.0
 pin:ADACPP_RENDER_REF 03138da43239c5176d8bfee4492d4f98dc3cc4ed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
-src/frontend/embed-script.cjs 0805dee6f9cc54645cd936811769cd7ca3802e9c
+src/frontend/embed-script.cjs a09bde7356880726a91aac77d7c33a38a008861e
 src/frontend/package-lock.json 86d99b19c6cd553eeed14164ca507968f18e0ac2
 src/frontend/package.json f8df736a6d5bd5f81bd24bb9fb1d6dfdc09ecc7d
 src/frontend/packages/plugins/demo/package.json 460ae9409c0611500dab6d78f1171ce3ad688e16
@@ -1802,6 +1802,6 @@ src/frontend/src/workers/feaEngine.worker.ts 9152fb16276d280dbf3be0193b37b0970b4
 src/frontend/src/x e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 src/frontend/tailwind.config.js 75043ed08337884ae4b2c724cd93bcb58214e554
 src/frontend/tsconfig.json 2b1185fbcee3b4e13491f8dadbb55786778f764e
-src/frontend/version-plugin.ts b05a85eb44db44bd16937e3ae3e57f9129db2d7e
+src/frontend/version-plugin.ts 1c6f71d76517ad802e2bafca3fb141ba89487d45
 src/frontend/vite.config.ts 6b1e281d2de9ea9dd205bab041d9689db53473a2
 src/frontend/vite.plugin-resolver.mjs 93a99ab72557dce610622222602fa6d0326c90e2
