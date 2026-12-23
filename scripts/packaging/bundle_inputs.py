@@ -8,6 +8,7 @@ inputs changed).
 
     python scripts/packaging/bundle_inputs.py write    # refresh the stamp (``pixi run wbuild`` does)
     python scripts/packaging/bundle_inputs.py check    # exit 1 when the stamp is out of date
+    python scripts/packaging/bundle_inputs.py hash     # print the hash of the inputs as they are now
 
 Stdlib only, needs ``git``, and no build: the hash is over git blob ids of the files as they would be
 committed, so it does not depend on the OS or on line endings.
@@ -241,15 +242,20 @@ def check(root: pathlib.Path = REPO) -> int:
     return 1
 
 
+def print_hash(root: pathlib.Path = REPO) -> int:
+    print(digest(collect(root)))
+    return 0
+
+
 _FIX = f"run `pixi run wbuild` and commit {BUNDLE.rsplit('/', 1)[-1]} and {STAMP.rsplit('/', 1)[-1]}"
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("command", choices=("write", "check"))
+    ap.add_argument("command", choices=("write", "check", "hash"))
     ap.add_argument("--root", type=pathlib.Path, default=REPO, help="the repository (default: this one)")
     args = ap.parse_args(argv)
-    return (write if args.command == "write" else check)(args.root)
+    return {"write": write, "check": check, "hash": print_hash}[args.command](args.root)
 
 
 if __name__ == "__main__":

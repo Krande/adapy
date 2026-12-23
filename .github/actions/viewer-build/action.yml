@@ -1,0 +1,88 @@
+name: Build the viewer bundle
+description: >-
+  Puts the viewer bundle (index.zip and its stamp) of exactly the checked-out sources in place, from the
+  Actions cache or by building it, checks it, and uploads it as the artifact `viewer-bundle` for the
+  other jobs of the run (./.github/actions/viewer-bundle). Needs a Linux runner and a checkout. The
+  release job must not use it: it takes no cached bundle.
+runs:
+  using: composite
+  steps:
+    # The committed copy goes first, so nothing below can pass on it.
+    - name: Hash the inputs
+      id: inputs
+      shell: bash
+      run: |
+        rm -f src/ada/visit/rendering/resources/index.zip src/ada/visit/rendering/resources/index.zip.inputs
+        hash="$(python3 scripts/packaging/bundle_inputs.py hash)"
+        echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
+    # No restore-keys: a near match is a viewer of other sources. A pull request finds main's caches
+    # (saved by test.yml) and its own.
+    - name: Restore the bundle of these inputs
+      id: cache
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          src/ada/visit/rendering/resources/index.zip
+          src/ada/visit/rendering/resources/index.zip.inputs
+        key: viewer-bundle-${{ steps.inputs.outputs.hash }}
+
+    - uses: prefix-dev/setup-pixi@v0.11.3
+      if: steps.cache.outputs.cache-hit != 'true'
+      with:
+        pixi-version: v0.84.2
+        environments: frontend
+        cache: true
+        cache-write: ${{ github.ref == 'refs/heads/main' }}
+
+    # wbuild fetches the adacpp wasm first (docker builds the WebGPU renderer the bundle inlines).
+    # A lock file rewritten by npm would make this the viewer of other inputs than the checkout's.
+    - name: Build the bundle
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        pixi run -e frontend wbuild
+        git diff --exit-code --stat -- src/frontend deploy
+
+    # The provenance check needs the dependencies' sources; a build has installed them already.
+    - uses: actions/setup-node@v7
+      if: steps.cache.outputs.cache-hit == 'true'
+      with:
+        node-version: '24'
+        cache: npm
+        cache-dependency-path: src/frontend/package-lock.json
+
+    - name: Install frontend dependencies
+      if: steps.cache.outputs.cache-hit == 'true'
+      shell: bash
+      working-directory: src/frontend
+      run: npm ci --no-audit --no-fund --ignore-scripts
+
+    # Inputs, the bundle's own hash, the WebGPU renderer and the provenance; a restored bundle too.
+    - name: Check the bundle
+      shell: bash
+      run: |
+        python3 scripts/packaging/bundle_inputs.py check
+        python3 scripts/packaging/check_bundle_provenance.py -v
+
+    - name: Save the bundle
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          src/ada/visit/rendering/resources/index.zip
+          src/ada/visit/rendering/resources/index.zip.inputs
+        key: viewer-bundle-${{ steps.inputs.outputs.hash }}
+
+    # overwrite: "Re-run all jobs" uploads it again in the same run.
+    - name: Upload the bundle
+      uses: actions/upload-artifact@v7
+      with:
+        name: viewer-bundle
+        path: |
+          src/ada/visit/rendering/resources/index.zip
+          src/ada/visit/rendering/resources/index.zip.inputs
+        if-no-files-found: error
+        retention-days: 7
+        compression-level: 0
+        overwrite: true

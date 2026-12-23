@@ -59,7 +59,7 @@ def test_pull_requests_have_the_required_check():
 
 def test_macos_is_skipped_only_when_the_scope_says_so():
     job = PR["test-macos"]
-    assert job["needs"] == "macos-scope"
+    assert job["needs"] == ["macos-scope", "viewer"]
     assert job["if"] == "${{ !cancelled() && needs.macos-scope.outputs.run != 'false' }}"
     assert job["runs-on"] == "macos-latest"
 

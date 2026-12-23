@@ -83,6 +83,10 @@ htmlContent = htmlContent.replace(SCRIPT_TAG_REGEX, () => inlinedRenderer + inli
 fs.writeFileSync(htmlFilePath, htmlContent);
 console.log(`JavaScript (${jsFileName}) and CSS (${cssFileName}) embedded successfully.`);
 
+// The zip entry carries the build id's time (the commit's, version-plugin.ts), so the same page gives the same zip.
+const buildId = htmlContent.match(/window\.UNIQUE_VERSION_ID = (\d+);/);
+const date = buildId ? new Date(Number(buildId[1])) : new Date();
+
 // archiver 8 is ESM-only; a dynamic import() works from this CommonJS script on any Node >= 18.
 import('archiver').then(({ZipArchive}) => {
     const output = fs.createWriteStream(path.join(outputDir, 'index.zip'));
@@ -93,6 +97,6 @@ import('archiver').then(({ZipArchive}) => {
     });
     archive.on('error', (err) => { throw err; });
     archive.pipe(output);
-    archive.append(htmlContent, {name: 'index.html'});
+    archive.append(htmlContent, {name: 'index.html', date});
     archive.finalize();
 }).catch((err) => { console.error(err); process.exit(1); });
