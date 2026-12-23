@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import traceback
 from typing import Iterable
 
@@ -29,10 +30,28 @@ class SatReader:
             yield from iter_sat_bodies(f)
 
 
+_BRACE = re.compile("[{}]")
+
+#: How many records of a store stay split into their tokens. A face and all it refers to is some hundred records, but
+#: neighbours that share its edges come much later: of a body of 958,000 records, 4,096 had 1.70 million splits done,
+#: 16,384 had 1.61 and 65,536 had 1.21, for 40 MiB more than the first.
+MAX_SPLIT_RECORDS = 65536
+
+
 class SatStore:
     def __init__(self):
         self.sat_records: dict[int, AcisRecord] = dict()
         self._ref_store = None
+        self._split: list[AcisRecord] = []  # the records holding their tokens, oldest first
+
+    def keep_split(self, record: AcisRecord) -> None:
+        """Told by a record that it has just been split: past the limit the older half gives its tokens up."""
+        self._split.append(record)
+        if len(self._split) > MAX_SPLIT_RECORDS:
+            half = len(self._split) // 2
+            for old in self._split[:half]:
+                old.drop_chunks()
+            del self._split[:half]
 
     def add(self, sat_object_data: str):
         record = AcisRecord.from_string(sat_object_data)
@@ -102,11 +121,7 @@ class SatStore:
         for record in self.sat_records.values():
             s = record.get_as_string()
             i, n = 0, len(s)
-            while i < n:
-                c = s[i]
-                if c != "{":
-                    i += 1
-                    continue
+            while (i := s.find("{", i)) >= 0:
                 # Inspect what follows the brace: skip whitespace and
                 # check for the ``ref`` keyword (back-reference, not a
                 # new definition).
@@ -123,21 +138,15 @@ class SatStore:
                 # New subtype definition. Find matching ``}`` while
                 # respecting nested braces — those become further
                 # subtype definitions on subsequent loop iterations.
-                depth = 1
-                k = i + 1
-                while k < n and depth > 0:
-                    ck = s[k]
-                    if ck == "{":
-                        depth += 1
-                    elif ck == "}":
-                        depth -= 1
-                        if depth == 0:
-                            break
-                    k += 1
+                depth = 0
+                for brace in _BRACE.finditer(s, i):
+                    depth += 1 if brace.group() == "{" else -1
+                    if depth == 0:
+                        break
                 if depth != 0:
                     # Unbalanced — bail on this record.
                     break
-                inner = s[i + 1 : k].strip()
+                inner = s[i + 1 : brace.start()].strip()
                 # AcisSubType.from_string expects a trailing ``}``;
                 # historic ``get_sub_type_str`` produces ``<content> }``.
                 ref_store[next_idx] = AcisSubType.from_string(inner + " }", record)
@@ -295,6 +304,16 @@ class SatReaderFactory:
         self.header = self.headers[0] if self.headers else None
         self._loaded = True
 
+    def release(self) -> None:
+        """Let go of all that was read; the file is read again if anything more is asked for. The records and their
+        store refer to each other, so without this they stay in memory after the factory is gone, until the garbage
+        collector's next full pass."""
+        for store in self.sat_stores:
+            store.sat_records, store._ref_store, store._split = {}, None, []
+        self.sat_stores, self._plate_factories = [], []
+        self._edge_name_map = self._face_name_map = None
+        self._loaded = False
+
     def iter_faces(self) -> Iterable[AcisRecord]:
         for sat_record in self.iter_records():
             if sat_record.type == "face":
@@ -370,13 +389,18 @@ class SatReaderFactory:
 
     def iter_flat_plates(self) -> Iterable[tuple[str, list[tuple[float, float, float]], list]]:
         for face_record in self.iter_faces():
-            # todo: add support for face_bound (create_planar_face_from_sat)
-            pl = self._plate_factory_of(face_record).get_face_name_and_points(face_record)
-            if pl is None:
-                continue
-            yield pl
+            yield from self._flat_plate(face_record)
 
-    def iter_advanced_faces(self) -> Iterable[tuple[AcisRecord, geo_su.AdvancedFace]]:
+    def _flat_plate(self, face_record: AcisRecord) -> tuple:
+        """The face's flat plate, or nothing."""
+        # todo: add support for face_bound (create_planar_face_from_sat)
+        pl = self._plate_factory_of(face_record).get_face_name_and_points(face_record)
+        return () if pl is None else (pl,)
+
+    def iter_advanced_faces(
+        self, faces: Iterable[AcisRecord] | None = None
+    ) -> Iterable[tuple[AcisRecord, geo_su.AdvancedFace]]:
+        """The faces a flat polygon does not hold, as advanced faces: of ``faces``, or of every body."""
         conf = Config()
         # Aggregate failure stats per call. Counts and a small set of
         # example face names per (exception_type, message_head) are kept
@@ -429,7 +453,7 @@ class SatReaderFactory:
                 return None
 
         try:
-            for face_record in self.iter_faces():
+            for face_record in self.iter_faces() if faces is None else faces:
                 face_surface = face_record.sat_store.get(face_record.chunks[10])
                 if face_surface.type == "plane-surface":
                     # A flat face is not necessarily a polygon. Take it as an
@@ -507,11 +531,25 @@ class SatReaderFactory:
                     top_str,
                 )
 
-    def iter_curved_face(self) -> Iterable[tuple[AcisRecord, Geometry]]:
-        for i, (record, advanced_face) in enumerate(self.iter_advanced_faces()):
+    def read_flat_and_curved(self) -> tuple[list[tuple], dict[str, Geometry]]:
+        """All of :meth:`iter_flat_plates` and, by name, of :meth:`iter_curved_face`. Each face is read both ways
+        before the next: the two walk the same loops, edges and points, which one pass after the other would have
+        split anew."""
+        flat = []
+
+        def read_flat_first():
+            for face_record in self.iter_faces():
+                flat.extend(self._flat_plate(face_record))
+                yield face_record
+
+        curved = dict(self.iter_curved_face(read_flat_first()))
+        return flat, curved
+
+    def iter_curved_face(self, faces: Iterable[AcisRecord] | None = None) -> Iterable[tuple[str, Geometry]]:
+        for i, (record, advanced_face) in enumerate(self.iter_advanced_faces(faces)):
             if advanced_face is None:
                 continue
-            face_name = record.sat_store.get_name(record.chunks[2])
+            face_name = record.get_name()
             yield face_name, Geometry(create_guid(), advanced_face, Color(*color_dict["light-gray"]))
 
     def iter_all_faces(self) -> Iterable[tuple[AcisRecord, geo_su.SURFACE_GEOM_TYPES]]:

@@ -31,15 +31,23 @@ workspace by lifting the body out into its own member.
 from __future__ import annotations
 
 import datetime
+import io
 import pathlib
 import xml.etree.ElementTree as ET
 import zipfile
 from typing import TYPE_CHECKING, Callable
+from xml.parsers import expat
 
 from ada.cadit.sat.exceptions import ACISBinaryBodyError
-from ada.cadit.sat.sab import GNX_BINARY_BODY, GNX_TEXT_BODY, sat_text_of_body
+from ada.cadit.sat.sab import (
+    GNX_BINARY_BODY,
+    GNX_TEXT_BODY,
+    SAB_SIGNATURE,
+    is_sab,
+    sat_text_of_body,
+)
 
-from ..sat_helpers import xml_elem_to_sat_text
+from ..sat_helpers import join_sat_bodies, xml_elem_to_sat_text
 from ..xml_parse import genie_xml_root_from_bytes, read_genie_xml_root
 
 if TYPE_CHECKING:
@@ -293,6 +301,143 @@ def genie_xml_from_gnx(gnx_file: str | pathlib.Path, xml_file: str | pathlib.Pat
     return xml_path
 
 
+#: How much of a member is held at a time while it is copied out of the zip.
+_COPY_CHARS = 1 << 20
+
+#: What an XML with an ACIS body in it has in it, whichever of the two elements holds it.
+_EMBEDDED_SAT_TAG = b"<sat_embedded"
+
+
+def unpack_gnx_for_reader(gnx_file: str | pathlib.Path, directory: str | pathlib.Path) -> pathlib.Path:
+    """Unpack a workspace into ``directory`` as the two files ``GxmlStore`` reads: ``<stem>.xml``, whose path is
+    returned, and the text of its ACIS bodies beside it as ``<stem>.sat``.
+
+    The same model as :func:`genie_xml_from_gnx` followed by the reader, without embedding the body in the XML only
+    to take it out again: both members are copied through in pieces, where the round trip held the parsed XML, its
+    text and the encoded body at once and had the XML parsed three times.
+
+    The bodies come in the order the reader takes them from an XML: first those the XML embeds itself (GeniE keeps
+    the surface of a surface load that way), then the workspace's own, unless that has no faces. An XML with a model
+    body under ``<geometry>`` goes the long way, which decides between that and the member.
+    """
+    gnx_path = pathlib.Path(gnx_file)
+    xml_path = pathlib.Path(directory) / f"{gnx_path.stem}.xml"
+    with zipfile.ZipFile(gnx_path) as z:
+        names = set(z.namelist())
+        if "modelData.xml" not in names:
+            raise ValueError(f"{gnx_path.name}: not a Genie workspace (no modelData.xml member)")
+        embedded = _embedded_surfaces(xml_path) if _copy_xml(z, xml_path) else []
+        if embedded is not None:
+            # After the XML: the reader takes a .sat older than its XML for a stale one and replaces it.
+            _write_reader_sat(z, names, gnx_path.name, embedded, xml_path.with_suffix(".sat"))
+            return xml_path
+    return genie_xml_from_gnx(gnx_path, xml_path)
+
+
+def _copy_xml(z: zipfile.ZipFile, xml_path: pathlib.Path) -> bool:
+    """Copy ``modelData.xml`` to ``xml_path``. Returns whether it may embed an ACIS body: it has the tag's bytes in
+    it, or it is in an encoding they cannot be looked for in."""
+    keep = len(_EMBEDDED_SAT_TAG) - 1
+    tail = b""
+    found = False
+    with z.open("modelData.xml") as src, open(xml_path, "wb") as dst:
+        while chunk := src.read(_COPY_CHARS):
+            dst.write(chunk)
+            if not found:
+                seen = tail + chunk
+                found = _EMBEDDED_SAT_TAG in seen or b"\x00" in chunk
+                tail = seen[-keep:]
+    return found
+
+
+def _embedded_surfaces(xml_path: pathlib.Path) -> list[ET.Element] | None:
+    """The ``<sat_embedded>`` elements of an XML in its own order, read without building its tree. None when it holds
+    a model body (one directly under ``<geometry>``) or a ``<sat_embedded_sequence>``, or does not parse as it is."""
+    found: list[ET.Element] = []
+    path: list[str] = []
+    text: list[str] = []
+    simple = True
+
+    def start(tag, attrib):
+        nonlocal simple
+        parent = path[-1] if path else None
+        path.append(tag)
+        if tag == "sat_embedded_sequence" or parent == "sat_embedded" or (tag, parent) == ("sat_embedded", "geometry"):
+            simple = False
+        elif tag == "sat_embedded":
+            found.append(ET.Element(tag, attrib))
+            parser.CharacterDataHandler = text.append
+
+    def end(tag):
+        path.pop()
+        if tag == "sat_embedded" and simple:
+            parser.CharacterDataHandler = None
+            found[-1].text = "".join(text)
+            text.clear()
+
+    parser = expat.ParserCreate(namespace_separator="}")  # names as ElementTree sees them
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    try:
+        with open(xml_path, "rb") as f:
+            while simple and (chunk := f.read(_COPY_CHARS)):
+                parser.Parse(chunk)
+            if simple:
+                parser.Parse(b"", True)
+    except expat.ExpatError:
+        return None
+    return found if simple else None
+
+
+def _write_reader_sat(
+    z: zipfile.ZipFile, names: set[str], origin: str, embedded: list[ET.Element], sat_path: pathlib.Path
+) -> None:
+    """Write the SAT text of the ``embedded`` bodies and then of the workspace's own to ``sat_path``, as
+    ``write_xml_sat_text_to_file`` does from one XML holding them all: no carriage returns, and a body starts on a
+    line of its own. A workspace body without faces is left out."""
+    # the default encoding, as the reader opens it (and as write_xml_sat_text_to_file writes it)
+    with open(sat_path, "w") as out:
+        last = "\n"
+        for text in join_sat_bodies(xml_elem_to_sat_text(el) for el in embedded):
+            out.write(text)
+            last = text or last
+        before = out.tell()
+        if not last.endswith("\n"):
+            out.write("\n")
+        has_faces = False
+        with _open_body_text(z, names, origin) as body:
+            for line in body:
+                out.write(line.replace("\r", ""))
+                if _is_face_record(line):
+                    has_faces = True
+                    break
+            while chunk := body.read(_COPY_CHARS):
+                out.write(chunk.replace("\r", ""))
+        if not has_faces:
+            out.seek(before)
+            out.truncate()
+
+
+def _open_body_text(z: zipfile.ZipFile, names: set[str], origin: str) -> io.TextIOBase:
+    """:func:`_read_text_body` as a stream, its line ends as they are. Text is decoded as it is read; a binary body
+    is rendered as a whole."""
+    if _body_member_name(names, origin) == GNX_TEXT_BODY:
+        with z.open(GNX_TEXT_BODY) as f:
+            is_text = not is_sab(f.read(len(SAB_SIGNATURE)))
+        if is_text:
+            return io.TextIOWrapper(z.open(GNX_TEXT_BODY), encoding="utf-8", errors="replace", newline="")
+    return io.StringIO(_read_text_body(z, names, origin), newline="")
+
+
+def _body_member_name(names: set[str], origin: str) -> str | None:
+    """The member holding the workspace's ACIS body, or None when it carries none."""
+    members = [m for m in (GNX_TEXT_BODY, GNX_BINARY_BODY) if m in names]
+    if len(members) > 1:
+        # GeniE writes one or the other; which one it would read from both is not measured.
+        raise ACISBinaryBodyError(f"{origin}: carries both {GNX_TEXT_BODY} and {GNX_BINARY_BODY}; GeniE writes one")
+    return members[0] if members else None
+
+
 def _read_text_body(z: zipfile.ZipFile, names: set[str], origin: str) -> str:
     """The workspace's ACIS body as SAT text, or ``""`` when it carries none.
 
@@ -304,18 +449,18 @@ def _read_text_body(z: zipfile.ZipFile, names: set[str], origin: str) -> str:
     measured on V9.3 workspaces, one fed to the SAT reader gave no error but a
     model with every beam and no plates.
     """
-    members = [m for m in (GNX_TEXT_BODY, GNX_BINARY_BODY) if m in names]
-    if not members:
+    member = _body_member_name(names, origin)
+    if member is None:
         return ""
-    if len(members) > 1:
-        # GeniE writes one or the other; which one it would read from both is not measured.
-        raise ACISBinaryBodyError(f"{origin}: carries both {GNX_TEXT_BODY} and {GNX_BINARY_BODY}; GeniE writes one")
-    (member,) = members
     return sat_text_of_body(z.read(member), origin, member)
 
 
 def _sat_has_faces(sat_text: str) -> bool:
-    return any(line.split(" ")[1:2] == ["face"] for line in sat_text.splitlines() if line and line[0] == "-")
+    return any(_is_face_record(line) for line in sat_text.splitlines())
 
 
-__all__ = ["write_gnx", "gnx_from_genie_xml", "genie_xml_from_gnx"]
+def _is_face_record(line: str) -> bool:
+    return line[:1] == "-" and line.split(" ", 2)[1:2] == ["face"]
+
+
+__all__ = ["write_gnx", "gnx_from_genie_xml", "genie_xml_from_gnx", "unpack_gnx_for_reader"]
