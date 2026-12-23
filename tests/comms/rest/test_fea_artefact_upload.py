@@ -237,8 +237,8 @@ def test_the_bake_runs_in_a_child_process_and_its_artefacts_are_relayed(tmp_path
 
 def test_a_sin_still_downloading_is_read_through_the_relay(tmp_path, monkeypatch):
     """A SIN baked while it downloads: the child maps the same file and asks this process for each
-    range it reads. With the background copy held back, every byte the bake reads arrives as an
-    on-demand fetch made here, and the bake completes."""
+    range it reads. The background copy is held back until the bake has asked for a range, so at
+    least that one arrives as an on-demand fetch made here, however late the bake starts."""
     from ada.fem.formats.sesam.results.byte_source import ProgressiveDownload
 
     monkeypatch.setattr(fea, "_audit_done", _noop_audit)
@@ -246,11 +246,22 @@ def test_a_sin_still_downloading_is_read_through_the_relay(tmp_path, monkeypatch
         "files/fem_files/cantilever/sesam/static/shell/STATIC_SHELL_CANTILEVER_SESAMR1.SIN"
     )
     data = deck.read_bytes()
+    asked = threading.Event()
+    hold_timeout = 60
+
+    class _HeldDownload(ProgressiveDownload):
+        """Starts its sequential copy only once a read has asked for a range."""
+
+        hold_expired = False
+
+        def _run(self):
+            # Held here, before the copy claims a chunk: a read WAITS for a chunk the copy has
+            # begun instead of fetching it, so a copy held inside chunk 0, which the bake reads
+            # first, would block the bake.
+            self.hold_expired = not asked.wait(hold_timeout)
+            super()._run()
 
     class _Remote:
-        """A remote whose sequential copy crawls (on-demand reads do not): the bake, decoding
-        ahead of it, has to ask for its ranges."""
-
         def __init__(self):
             self.on_demand = 0
 
@@ -258,17 +269,16 @@ def test_a_sin_still_downloading_is_read_through_the_relay(tmp_path, monkeypatch
             return len(data)
 
         def fetch(self, offset, length):
-            if threading.current_thread().name == "progressive-download":
-                time.sleep(0.2)
-            else:
+            if threading.current_thread().name != "progressive-download":
                 self.on_demand += 1
+                asked.set()
             return data[offset : offset + length]
 
         def close(self):
             pass
 
     remote = _Remote()
-    dl = ProgressiveDownload(remote, tmp_path / "source.sin", chunk_bytes=64 << 10)
+    dl = _HeldDownload(remote, tmp_path / "source.sin", chunk_bytes=64 << 10)
     store_dir = tmp_path / "store"
     store_dir.mkdir()
     storage = Storage(LocalStore(str(store_dir)), prefix="")
@@ -292,9 +302,11 @@ def test_a_sin_still_downloading_is_read_through_the_relay(tmp_path, monkeypatch
             )
         )
     finally:
+        asked.set()  # a bake that never asked leaves the copy held: let close() join it
         dl.close()
+    assert not dl.hold_expired, f"the bake asked for no range within {hold_timeout} s: {queue.updates[-1]}"
+    assert remote.on_demand > 0, f"the bake asked for no range: {queue.updates[-1]}"
     assert queue.updates[-1]["status"] == "done", queue.updates
-    assert remote.on_demand > 0
     keys = {e.key.rsplit("/", 1)[-1] for e in asyncio.run(storage.list(Scope.shared()))}
     assert {"fea.manifest.json", "fea.mesh.glb"} <= keys
 
