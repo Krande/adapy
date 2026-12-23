@@ -39,6 +39,9 @@ import {useObjectInfoStore} from "@/state/objectInfoStore";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useOpenProjectStore} from "@/state/openProjectStore";
 import {useAssetBrowserStore} from "@/state/assetBrowserStore";
+import {useScopeGrantsStore} from "@/state/scopeGrantsStore";
+import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
+import {knownWithoutGeometry, noGeometryShort} from "@/assets/openProject";
 import {useProjectionStore} from "@/state/projectionStore";
 import {useGroundGridStore} from "@/state/groundGridStore";
 import {useTopologyViewStore} from "@/state/topologyViewStore";
@@ -293,6 +296,18 @@ export const CAMERA_VIEW_LABELS: Readonly<Record<CameraView, string>> = {
 const fullscreenAvailable = () => typeof document !== "undefined" && !!document.documentElement?.requestFullscreen;
 const isFullscreen = () => typeof document !== "undefined" && !!document.fullscreenElement;
 
+/** Why "Load project models" cannot run now. A collection known to have a tree and no geometry is
+ *  one reason; one whose geometry is not read (or could not be) is not: running it reads that. */
+function openProjectBlocked(): string | null {
+  if (useOpenProjectStore.getState().running) return "A project's models are loading";
+  const {scope, collection, geometryRollup} = useAssetBrowserStore.getState();
+  if (!collection) return "Choose a project in the Sources tab first";
+  // After a scope switch the Sources tab's state is the old scope's until the tab reads again.
+  if (scope !== scopeUrlPart(useScopeStore.getState().current)) return null;
+  const grants = useScopeGrantsStore.getState().byScope[scope];
+  return knownWithoutGeometry(collection, geometryRollup, grants) ? noGeometryShort(collection) : null;
+}
+
 /** Core's commands, as specs (registered by `registerCoreCommands`). */
 export function coreCommandSpecs(): CommandSpec[] {
   const camera = () => import("@/components/viewer/sceneHelpers/setupCameraControlsHandlers");
@@ -328,21 +343,19 @@ export function coreCommandSpecs(): CommandSpec[] {
       group: "File",
       keywords: ["open", "project", "collection", "published", "sources", "provider"],
       when: () => runtime.isRestMode(),
-      disabledReason: () =>
-        useOpenProjectStore.getState().running
-          ? "A project's models are loading"
-          : useAssetBrowserStore.getState().collection
-            ? null
-            : "Choose a project in the Sources tab first",
+      disabledReason: openProjectBlocked,
       watch: (onChange) => {
-        const a = useOpenProjectStore.subscribe(onChange);
-        const b = useAssetBrowserStore.subscribe((s, prev) => {
-          if (s.collection !== prev.collection) onChange();
-        });
-        return () => {
-          a();
-          b();
-        };
+        const stops = [
+          useOpenProjectStore.subscribe(onChange),
+          useScopeGrantsStore.subscribe(onChange),
+          useScopeStore.subscribe((s, prev) => {
+            if (s.current !== prev.current) onChange();
+          }),
+          useAssetBrowserStore.subscribe((s, prev) => {
+            if (s.collection !== prev.collection || s.geometryRollup !== prev.geometryRollup || s.scope !== prev.scope) onChange();
+          }),
+        ];
+        return () => stops.forEach((stop) => stop());
       },
       run: () => void import("@/utils/scene/openProject").then((m) => m.runOpenProjectCommand()),
     },

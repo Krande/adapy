@@ -5,7 +5,10 @@
 import type { MeshqEngine, Metric } from "@/utils/partition/meshQuality";
 import { MeshQualitySession, type ElementRow, type LoadOptions, type QualityQuery, type QualitySummary, type SkinDraw } from "@/utils/partition/meshQualitySession";
 import { planExecution } from "@/services/compute/executionPolicy";
+import { filesApi } from "@/services/api/files";
 import { feedFile } from "@/services/partitionFeed";
+import { usePartitionStore } from "@/state/partition/partitionStore";
+import { useSelectionRunStore } from "@/state/partition/selectionRunStore";
 
 import type { QualityMesh } from "./studioBinding";
 
@@ -116,7 +119,19 @@ let fetchOverride: ((runId: string, name: string) => Promise<ArrayBuffer | null>
 export function setMeshVolSource(f: ((runId: string, name: string) => Promise<ArrayBuffer | null>) | null): void {
   fetchOverride = f;
 }
-/** A run's file, from the feed (or the test's source). */
+/** The open run, as `runFile` names it: a feed run's id, or the key of a run opened from a selection;
+ *  null for a partition opened any other way. */
+export function useMeshRunId(): string | null {
+  const feed = usePartitionStore((s) => s.feed?.runId ?? null);
+  const key = usePartitionStore((s) => s.key);
+  const fromSelection = useSelectionRunStore((s) => key !== null && !!s.runs[key]);
+  return feed ?? (fromSelection ? key : null);
+}
+/** A run's file (`useMeshRunId`), from the feed, the scope's storage or the test's source; null when
+ *  the run does not have it. */
 export function runFile(runId: string, name: string): Promise<ArrayBuffer | null> {
-  return (fetchOverride ?? feedFile)(runId, name);
+  if (fetchOverride) return fetchOverride(runId, name);
+  const run = useSelectionRunStore.getState().runs[runId];
+  if (run) return filesApi.getBlob(run.scope, `${runId.slice(0, runId.lastIndexOf("/"))}/${name}`).catch(() => null);
+  return feedFile(runId, name);
 }

@@ -22,7 +22,7 @@ from ..geom.facade import Kernel
 from ..models import Body, PlateSpec, SolidSpec
 from .assemble import single_part
 from .build import build_bodies
-from .condition import condition_inputs
+from .condition import condition_inputs, join_split
 from .contacts import contact_check
 from .overlaps import kink_trim
 from .projections import (
@@ -308,6 +308,11 @@ def reconstruct_input(
 
     if state.journal_ops:
         journal_body_ops(state, kernel, bodies_map)
+
+    for nm in list(bodies_map):
+        sh_, joined_ = join_split(kernel, bk.deserialize_brep(bodies_map[nm]))
+        if joined_:
+            bodies_map[nm] = bk.serialize(sh_)
 
     if len(bodies_map) >= 2:
         flush_boundary_plane_trim(kernel, bodies_map, cond)

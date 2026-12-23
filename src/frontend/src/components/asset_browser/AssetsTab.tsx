@@ -58,6 +58,8 @@ import { RequestPicker } from "./assetsTab/RequestControls";
 import { useNodeRequests, useProviderRequestSpecs } from "./assetsTab/useNodeRequests";
 import { useSavedTreeView } from "./assetsTab/useSavedTreeView";
 import { useIsAdmin } from "@/state/role";
+import { readScopeGrants } from "@/state/scopeGrantsStore";
+import { providerGrantsApi } from "@/services/api/providerGrants";
 import { CommandButton } from "@/layout/CommandButton";
 import { CORE_COMMAND_IDS } from "@/layout/coreCommandIds";
 
@@ -103,6 +105,13 @@ const AssetsTab: React.FC = () => {
             void loader.loadCollections(scope);
         }
     }, [scope, loader, useAssetBrowserStore]);
+
+    // The scope's grants, re-read with each geometry roll-up: together they say whether the
+    // collection has anything the scope may load (`core:open-project`'s disabled reason).
+    const geometryRollup = useAssetBrowserStore((s) => s.geometryRollup);
+    useEffect(() => {
+        if (storeScope === scope && geometryRollup) void readScopeGrants(scope, () => providerGrantsApi.scopeProviderGrants(scope));
+    }, [scope, storeScope, geometryRollup]);
 
     // The mode decides which collection indexes form the tops of the tree.
     useEffect(() => {
@@ -201,7 +210,6 @@ const AssetsTab: React.FC = () => {
     // the tree simply has not read. Per collection, cleared when the collection changes.
     const [providerFilter, setProviderFilter] = useState<string>("");
     useEffect(() => setProviderFilter(""), [collection]);
-    const geometryRollup = useAssetBrowserStore((s) => s.geometryRollup);
     const keepForProvider = useMemo(() => {
         if (!view || !providerFilter) return undefined;
         // GEOMETRY from the provider, not any claim: a tree published at the collection root covers

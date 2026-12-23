@@ -14,13 +14,12 @@
 
 import { carriesContent } from "@/assets/assetView";
 import {
-  grantedHere,
+  collectionProviders,
   NO_PROJECT_CHOSEN,
   openProjectPlan,
   OPEN_ORDER_KEY,
   parseOpenOrder,
   plainFailure,
-  type CollectionProvider,
   type OpenProjectNode,
 } from "@/assets/openProject";
 import { resolveCollection } from "@/assets/resolve";
@@ -36,6 +35,7 @@ import { getSingletonViewerStores } from "@/state/AdaViewerContext";
 import { useOpenProjectStore } from "@/state/openProjectStore";
 import { requestRender } from "@/state/perfStore";
 import { providerName, useProviderNamesStore } from "@/state/providerNamesStore";
+import { readScopeGrants } from "@/state/scopeGrantsStore";
 import { scopeUrlPart, useScopeStore } from "@/state/scopeStore";
 import { activeViewport } from "@/viewport/api/viewportApi";
 
@@ -137,17 +137,21 @@ async function run(wanted: string | null): Promise<OpenProjectOutcome> {
     } catch (e) {
       return refusedBy("geometry", label, e);
     }
+    // Kept for the tab and the command's state, as the tab's own read is -- unless another
+    // collection or scope was chosen meanwhile.
+    const now = store().getState();
+    if (now.scope === scope && now.collection === collection && rollup.collection === collection && rollup.any) {
+      now.setGeometryRollup(rollup);
+    }
   }
 
   const [grants, order] = await Promise.all([
     // A server without grants (no database) has none: the collection is the scope's own.
-    providerGrantsApi.scopeProviderGrants(scope).catch(() => []),
+    readScopeGrants(scope, () => providerGrantsApi.scopeProviderGrants(scope)),
     settingsApi.getPublicSetting(OPEN_ORDER_KEY).catch(() => null),
     useProviderNamesStore.getState().load(scope),
   ]);
-  const providers: CollectionProvider[] = Object.entries(rollup.providers ?? {})
-    .filter(([id]) => grantedHere(grants, id, collection))
-    .map(([id, section]) => ({ id, name: providerName(id), top: section.top ?? [] }));
+  const providers = collectionProviders(rollup, grants, providerName);
   const { useModelState } = getSingletonViewerStores();
   const plan = openProjectPlan(collection, providers, parseOpenOrder(order), useModelState.getState().loadedSourceNames);
   if ("reason" in plan) return { kind: "refused", reason: plan.reason };
