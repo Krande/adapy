@@ -62,7 +62,7 @@ runs:
     - name: Check the bundle
       shell: bash
       run: |
-        python3 scripts/packaging/bundle_inputs.py check
+        python3 scripts/packaging/bundle_inputs.py check --built
         python3 scripts/packaging/check_bundle_provenance.py -v
 
     - name: Save the bundle
