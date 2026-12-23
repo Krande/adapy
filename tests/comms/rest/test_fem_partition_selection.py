@@ -504,3 +504,40 @@ def test_a_selection_whose_element_is_not_there_fails_with_the_reason(client_and
     status = _wait_done(client, r.json()["job_id"])
     assert status["status"] == "error"
     assert "nope" in status["error"]
+
+
+# --- the finished run, downloaded ------------------------------------------------------------------
+
+
+def test_a_finished_run_downloads_as_acis_cells_and_as_step(client_and_scope):
+    pytest.importorskip("adacpp")
+    import ada
+
+    client, scope_dir = client_and_scope
+    run = "_derived/fem_partition/selection-abc"
+    boxes = [ada.PrimBox(f"c{i}", (i, 0, 0), (i + 1, 1, 1)) for i in range(2)]
+    step = scope_dir.parent / "cells.step"
+    step.parent.mkdir(parents=True, exist_ok=True)
+    (ada.Assembly("a") / (ada.Part("p") / boxes)).to_stp(step)
+    for name in ("partition.step", "input.step"):
+        _stage(scope_dir, f"{run}/{name}", step.read_bytes())
+    url = f"/api/scopes/{SCOPE}/fem/partition-runs/selection-abc"
+    assert client.get(url).status_code == 404, "not finished yet"
+    _stage(scope_dir, f"{run}/DONE", b"")
+    assert client.get(url).json() == {"run_id": "selection-abc", "files": ["input.step", "partition.step"]}
+
+    cells = {"geometry": "partitioned", "format": "sat"}
+    check = client.get(f"{url}/export/check", params=cells).json()
+    assert (check["cells"], check["shared_internal_faces"]) == (2, 1)
+    r = client.get(f"{url}/export", params=cells)
+    assert r.status_code == 200 and "selection-abc_partitioned_cells.sat" in r.headers["content-disposition"]
+    assert r.text.rstrip().endswith("End-of-ACIS-data")
+    # The ACIS a run published itself is served as it is.
+    _stage(scope_dir, f"{run}/partition.sat", b"published")
+    assert client.get(f"{url}/export", params=cells).content == b"published"
+
+    r = client.get(f"{url}/export", params={"format": "step"})
+    assert r.status_code == 200 and "selection-abc_input_adjusted.step" in r.headers["content-disposition"]
+    # What the run cannot give is refused in words, and another run is not there at all.
+    assert "input_all.step" in client.get(f"{url}/export", params={"ignored": "include"}).json()["detail"]
+    assert client.get(url.replace("abc", "nope") + "/export").status_code == 404

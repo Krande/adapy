@@ -7,7 +7,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { DownloadInputPrompt } from "@/components/partition/DownloadInput";
-import { adjustmentsText, includeIgnoredBlocked, inputCheckText, inputCounts, inputCountsText, inputExportName, inputExportUrl, partitionedExportBlocked, type FeedRun } from "@/services/partitionFeed";
+import { adjustmentsText, includeIgnoredBlocked, inputCheckText, inputCounts, inputCountsText, inputExportName, inputExportUrl, partitionedExportBlocked, storedRunId, type FeedRun } from "@/services/partitionFeed";
 
 const run = (files: string[], extra: Partial<FeedRun> = {}): FeedRun => ({ run_id: "r1", finished_at: "2026-01-01T00:00:00Z", files, ...extra });
 const noop = () => undefined;
@@ -143,4 +143,15 @@ test("partitioned cellular ACIS (.sat) export option for CAE", () => {
   );
   assert.match(input(noPartHtml, "geometry-partitioned"), /disabled=""/);
   assert.match(input(noPartHtml, "sat"), /disabled=""/);
+});
+
+test("a run in a scope's storage downloads from there: a selection opened in FEA Studio", () => {
+  assert.equal(storedRunId("_derived/fem_partition/selection-1a/partition.json"), "selection-1a");
+  assert.equal(storedRunId("feed:r1"), null);
+  assert.equal(storedRunId("mine/a.partition.json"), null);
+  assert.equal(storedRunId(null), null);
+  assert.match(
+    inputExportUrl("selection-1a", "sat", false, "partitioned", "user:me" as never),
+    /\/scopes\/user%3Ame\/fem\/partition-runs\/selection-1a\/export\?format=sat&ignored=exclude&geometry=partitioned$/,
+  );
 });

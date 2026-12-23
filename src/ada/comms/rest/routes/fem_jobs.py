@@ -14,6 +14,14 @@
     solids, writes them as a specs document (``specs_key``) and partitions it. Returns the job,
     ``run_prefix``, ``derived_key`` and ``specs_key``.
 
+``GET /scopes/{scope}/fem/partition-runs/{run_id}``
+    ``{run_id, files}`` of a finished run of either kind (``run_id``: its ``run_prefix``'s last part).
+
+``GET /scopes/{scope}/fem/partition-runs/{run_id}/export?format=step|ifc|sat&ignored=...&geometry=...``
+    The run's bodies as one file, or (``geometry=partitioned&format=sat``) its cells as ACIS for a
+    CAE; ``.../export/check`` is their health. The dev feed's export (:mod:`..partition_export`),
+    over the scope's storage.
+
 ``POST /scopes/{scope}/fem/mesh-quality``
     ``{mesh_key, force?}``: every element's quality in a run's ``mesh.vol.bin`` (``fem_quality``).
     Returns the job and the ``derived_key`` of the quality document.
@@ -29,14 +37,23 @@ import hashlib
 import json
 import pathlib
 import re
+from typing import Any, Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
 
 from .. import auth as auth_module
 from ..auth import User
 from ..browser_jobs import job_fields
 from ..job_transport import JobRequest
+from ..partition_export import (
+    export_check,
+    export_input,
+    stored_run,
+    stored_run_files,
+)
+from ..partition_feed import DONE, RUN_FILES, FeedError
 from ..scope import Scope
 from .deps import RestContext, rest_context, scope_from_path
 
@@ -274,8 +291,6 @@ async def api_fem_partition_from_selection(
     specs_key = specs_key_for(run_id)
     answer = {"derived_key": derived_key, "run_prefix": run_prefix, "specs_key": specs_key}
 
-    from ..partition_feed import DONE
-
     force = bool(body.get("force"))
     if not force and await ctx.storage.exists(scope_obj, f"{run_prefix}/{DONE}"):
         return JSONResponse({"job_id": None, "status": "done", "cached": True, **answer})
@@ -304,6 +319,75 @@ async def api_fem_partition_from_selection(
         ),
     )
     return JSONResponse({**job_fields(job), "cached": False, **answer})
+
+
+_RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+async def _finished_run(ctx: RestContext, scope: Scope, run_id: str) -> list[str]:
+    """The files of the finished run ``run_id`` in the scope's storage; 404 when there is none."""
+    names: list[str] = []
+    if _RUN_ID.match(run_id):
+        entries = await ctx.storage.list_prefix(scope, f"_derived/fem_partition/{run_id}/")
+        names = [e.key.rsplit("/", 1)[-1] for e in entries]
+    if DONE not in names:
+        raise HTTPException(status_code=404, detail=f"no finished partition run {run_id!r}")
+    return sorted(n for n in names if n in RUN_FILES)
+
+
+async def _export_stored(ctx: RestContext, scope: Scope, run_id: str, geometry: str, export: Callable[..., Any]) -> Any:
+    """``export(root)`` over the run's own files, read from the scope's storage."""
+    names = stored_run_files(await _finished_run(ctx, scope, run_id), geometry)
+    files = {n: await ctx.storage.get_bytes(scope, f"_derived/fem_partition/{run_id}/{n}") for n in names}
+
+    def work() -> Any:
+        with stored_run(run_id, files) as root:
+            return export(root)
+
+    try:
+        return await run_in_threadpool(work)
+    except FeedError as e:
+        raise HTTPException(status_code=e.status, detail=str(e)) from None
+
+
+@router.get("/scopes/{scope}/fem/partition-runs/{run_id}")
+async def api_fem_partition_run_files(
+    run_id: str, scope_obj: Scope = Depends(scope_from_path), ctx: RestContext = Depends(rest_context)
+) -> JSONResponse:
+    return JSONResponse({"run_id": run_id, "files": await _finished_run(ctx, scope_obj, run_id)})
+
+
+@router.get("/scopes/{scope}/fem/partition-runs/{run_id}/export")
+async def api_fem_partition_run_export(
+    run_id: str,
+    format: str = "step",
+    ignored: str = "exclude",
+    geometry: str = "adjusted",
+    scope_obj: Scope = Depends(scope_from_path),
+    ctx: RestContext = Depends(rest_context),
+) -> Response:
+    data, name, media = await _export_stored(
+        ctx, scope_obj, run_id, geometry, lambda root: export_input(root, run_id, format, ignored, geometry)
+    )
+    return Response(
+        data,
+        media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"},
+    )
+
+
+@router.get("/scopes/{scope}/fem/partition-runs/{run_id}/export/check")
+async def api_fem_partition_run_export_check(
+    run_id: str,
+    ignored: str = "exclude",
+    geometry: str = "adjusted",
+    scope_obj: Scope = Depends(scope_from_path),
+    ctx: RestContext = Depends(rest_context),
+) -> JSONResponse:
+    summary = await _export_stored(
+        ctx, scope_obj, run_id, geometry, lambda root: export_check(root, run_id, ignored, geometry)
+    )
+    return JSONResponse(summary, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/scopes/{scope}/fem/mesh-quality")
