@@ -15,8 +15,18 @@ permissions:
   contents: read
 
 jobs:
+  viewer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/viewer-build
+
+  # `!cancelled()`: without a viewer it fails; it must not be skipped (pr-tests.yml `viewer`).
   test:
     name: test (macos-latest)
+    needs: viewer
+    if: ${{ !cancelled() }}
     runs-on: macos-latest
     timeout-minutes: 60
     outputs:
@@ -31,6 +41,9 @@ jobs:
 
       # The steps below must match `test-macos` in pr-tests.yml (tests/test_workflow_macos.py).
       - uses: actions/checkout@v7
+
+      - name: The viewer built by this run
+        uses: ./.github/actions/viewer-bundle
 
       - uses: prefix-dev/setup-pixi@v0.11.3
         with:

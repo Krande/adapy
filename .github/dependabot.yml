@@ -1,7 +1,9 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    directories: # "/" is the workflows only
+      - /
+      - /.github/actions/*
     schedule:
       interval: weekly # or daily, weekly
     groups:

@@ -223,6 +223,22 @@ def test_cli_exit_code(repo):
     assert run("check").returncode == 0
 
 
+def test_the_hash_command_prints_the_hash_of_the_current_inputs(bi, repo, capsys):
+    bi.write(repo)
+    stamped, _, _ = bi.parse((repo / bi.STAMP).read_text())
+    # It needs neither the bundle nor its stamp: CI looks for a cached bundle by it.
+    (repo / bi.STAMP).unlink()
+    (repo / bi.BUNDLE).unlink()
+    capsys.readouterr()
+
+    assert bi.main(["hash", "--root", str(repo)]) == 0
+    assert capsys.readouterr().out == f"{stamped}\n"
+
+    _put(repo, "src/frontend/src/App.tsx", "changed\n")
+    bi.main(["hash", "--root", str(repo)])
+    assert capsys.readouterr().out != f"{stamped}\n"
+
+
 def test_this_repos_input_set_excludes_tests_and_includes_the_registry(bi):
     names = bi.collect(_REPO) if (_REPO / ".git").exists() else None
     if names is None:
