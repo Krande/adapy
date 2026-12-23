@@ -1,8 +1,8 @@
-"""main saves the environment caches the Windows and macOS pull request jobs restore.
+"""main saves the environment caches the Windows and macOS test jobs restore.
 
 A cache is found by the pixi version and the environments (among others), so an entry in env-caches.yml
-that differs from the job in pr-tests.yml is never found: nothing fails, every pull request just installs
-from scratch again.
+that differs from the job in pr-tests.yml or macos-tests.yml is never found: nothing fails, every run just
+installs from scratch again.
 """
 
 import pathlib
@@ -14,6 +14,8 @@ if not (REPO / "pyproject.toml").is_file():
     pytest.skip("checks the repository's .github/ workflows", allow_module_level=True)
 
 yaml = pytest.importorskip("yaml")
+
+READERS = ("pr-tests.yml", "macos-tests.yml")
 
 
 def _installs(workflow: str):
@@ -38,10 +40,10 @@ def _key(install):
 
 
 def test_main_saves_what_the_windows_and_macos_jobs_restore():
-    wanted = {_key(i) for i in _installs("pr-tests.yml") if not i[0].startswith("ubuntu")}
+    wanted = {_key(i) for w in READERS for i in _installs(w) if not i[0].startswith("ubuntu")}
     assert wanted
     assert {_key(i) for i in _installs("env-caches.yml")} == wanted
 
 
-def test_pull_requests_only_read_caches():
-    assert all(inputs.get("cache-write") is False for _, _, inputs in _installs("pr-tests.yml"))
+def test_test_workflows_only_read_caches():
+    assert all(inputs.get("cache-write") is False for w in READERS for _, _, inputs in _installs(w))
