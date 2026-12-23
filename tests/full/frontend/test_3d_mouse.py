@@ -14,6 +14,7 @@ from .test_render_backends import (
     _open_viewer,
     _pixels,
     _until,
+    _until_framed_and_steady,
 )
 
 
@@ -45,7 +46,7 @@ async def test_a_3d_mouse_turns_the_view_of_whichever_viewport_is_on_screen(loca
         try:
             await asyncio.to_thread(lambda: _model().show())
             await _until(page, lambda: _model_on_screen(page), "the model to be drawn")
-            await page.wait_for_timeout(800)
+            await _until_framed_and_steady(page)
             still = await _view(page)
             await page.wait_for_timeout(600)
             assert await _view(page) == still, f"{backend}: the view moves with the cap at rest"

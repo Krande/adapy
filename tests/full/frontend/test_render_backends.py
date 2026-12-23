@@ -151,6 +151,29 @@ async def _steady(page: Page, box: tuple[int, int, int, int], seconds: float = 2
     raise AssertionError("the picture never stopped changing")
 
 
+# Framed, `_model()` and `_row_of_boxes()` are over 90,000 model pixels of the page (a selection box tints
+# some of them); drawn from the camera the viewport starts with, under 40,000.
+FRAMED_MODEL_PIXELS = 70000
+# The middle of the viewport, where the model is: clear of the toolbars and status chips.
+MIDDLE = (300, 130, 1100, 700)
+
+
+async def _until_framed_and_steady(page: Page, seconds: float = 20.0) -> None:
+    """Wait until the camera has framed the model and the view has come to rest.
+
+    `_model_on_screen` also accepts the model as first drawn, before the camera has framed it (the three.js
+    viewport frames an animation frame later), so a fixed wait can end on either side of the framing. Two
+    equal pictures alone are not enough: both can show the unframed view. The framing is told by the size
+    of the model on the page, which either viewport shows.
+    """
+
+    async def framed():
+        return _count(await _pixels(page), _is_model) > FRAMED_MODEL_PIXELS
+
+    await _until(page, framed, "the camera to frame the model", seconds)
+    await _steady(page, MIDDLE, seconds)
+
+
 # The look the pixel thresholds here are measured under: the lights at brightness 1 and FEA results
 # drawn flat. Stored as version 2 of the appearance settings, so a viewer bundle of either version
 # starts from it: version 2's own defaults are brightness 0.5 with shaded results, and version 1's

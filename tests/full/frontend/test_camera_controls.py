@@ -16,6 +16,7 @@ from .test_render_backends import (
     _open_viewer,
     _pixels,
     _until,
+    _until_framed_and_steady,
 )
 
 # Left drags do nothing, right drags orbit: the opposite of the default, where left orbits and right pans.
@@ -64,7 +65,7 @@ async def test_a_stored_mapping_decides_what_a_drag_does(local_viewer, backend):
         try:
             await asyncio.to_thread(lambda: _model().show())
             await _until(page, lambda: _model_on_screen(page), "the model to be drawn")
-            await page.wait_for_timeout(500)
+            await _until_framed_and_steady(page)
 
             # The wheel is switched off: the picture stays as it is.
             await page.mouse.move(80, 700)  # over the background, so no hover effect changes the picture
