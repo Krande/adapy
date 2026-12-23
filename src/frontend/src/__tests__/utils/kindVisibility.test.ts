@@ -47,31 +47,31 @@ test("isKindVisible: on by default (no entry at all), on for null (no toggle to 
   assert.equal(isKindVisible({equipment: false}, null), true, "null (no toggle covers this item) is always visible");
 });
 
-test("kindToggles: Spaces/Equipment/Openings only when the builder actually draws that kind, in that fixed order", () => {
-  const cells = {a: box("a", "cell"), b: box("b", "opening")};
-  assert.deepEqual(kindToggles(cells, []), [
-    {key: "cell", label: CELL_KIND_LABELS.cell},
-    {key: "opening", label: CELL_KIND_LABELS.opening},
-  ]);
+const BUILTIN = [
+  {key: "cell", label: "Spaces"},
+  {key: "equipment", label: "Equipment"},
+  {key: "opening", label: "Openings"},
+];
+const ROWS = {key: "rows", label: "Rows"};
+const MARKS = {key: "marks", label: "Marks"};
+
+test("kindToggles: Spaces, Equipment, Openings always, in that order, whatever the model has", () => {
+  assert.deepEqual(kindToggles({}, []), BUILTIN, "an empty model");
+  assert.deepEqual(kindToggles({a: box("a", "loft")}, []), BUILTIN, "a loft has no toggle of its own");
+  assert.deepEqual(kindToggles({a: box("a", "opening"), b: box("b", "cell")}, []), BUILTIN);
 });
 
-test("kindToggles: no toggle at all with nothing of any built-in kind, and none for a loft-only model", () => {
-  const cells = {a: box("a", "loft")};
-  assert.deepEqual(kindToggles(cells, []), []);
-  assert.deepEqual(kindToggles({}, []), []);
+test("kindToggles: a registered kind is listed without any ref of it", () => {
+  assert.deepEqual(kindToggles({}, [], [ROWS, MARKS]), [...BUILTIN, ROWS, MARKS]);
 });
 
-test("kindToggles: a ref provider's own visibilityKind adds one toggle, de-duplicated across many refs of the same kind", () => {
-  const refs = [ref("a", {key: "loads", label: "Loads"}), ref("b", {key: "loads", label: "Loads"}), ref("c")];
-  assert.deepEqual(kindToggles({}, refs), [{key: "loads", label: "Loads"}]);
+test("kindToggles: registered kinds in their order, then any other kind the refs carry, each key once", () => {
+  const other = {key: "other", label: "Other"};
+  const refs = [ref("a", other), ref("b", MARKS), ref("c", other), ref("d")];
+  assert.deepEqual(kindToggles({}, refs, [ROWS, MARKS]), [...BUILTIN, ROWS, MARKS, other]);
+  assert.deepEqual(kindToggles({}, refs), [...BUILTIN, other, MARKS], "the two-argument form");
 });
 
-test("kindToggles: cell kinds first, then ref kinds, in the order their refs were first seen", () => {
-  const cells = {a: box("a", "equipment")};
-  const refs = [ref("x", {key: "supports", label: "Supports"}), ref("y", {key: "loads", label: "Loads"})];
-  assert.deepEqual(kindToggles(cells, refs), [
-    {key: "equipment", label: "Equipment"},
-    {key: "supports", label: "Supports"},
-    {key: "loads", label: "Loads"},
-  ]);
+test("kindToggles: a key shared by two providers, or with a built-in kind, is one toggle under its first label", () => {
+  assert.deepEqual(kindToggles({}, [], [ROWS, {key: "rows", label: "Rows again"}, {key: "cell", label: "Mine"}]), [...BUILTIN, ROWS]);
 });

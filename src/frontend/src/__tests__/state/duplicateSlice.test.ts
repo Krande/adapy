@@ -230,12 +230,29 @@ test("duplicating a loft member's structure copy carries over origin, include an
   });
 });
 
-test("Shift+D wired through the keyboard handler duplicates the selection", () => {
+test("Shift+D copies a space with nothing of its own at once", () => {
+  withModel(() => {
+    st().addCell("cell", [10, 0, 0], [4, 4, 3]);
+    st().selectItems([cellId("Space_02")], "only");
+    const before = Object.keys(st().cells).length;
+    onKeyDown({} as never, key("d"));
+    assert.equal(st().duplicateDraft, null);
+    assert.equal(Object.keys(st().cells).length, before + 1);
+  });
+});
+
+test("Shift+D on a space with equipment opens the panel and copies nothing yet; Escape closes it and keeps the selection", () => {
   withModel(() => {
     const s1 = cellId("Space_01");
     st().selectItems([s1], "only");
-    const before = Object.keys(st().cells).length;
+    const before = st().cells;
+    const past = st().past.length;
     onKeyDown({} as never, key("d"));
-    assert.equal(Object.keys(st().cells).length, before + 1);
+    assert.deepEqual(st().duplicateDraft, {});
+    onKeyDown({} as never, { ...key("d"), key: "Escape", code: "Escape", shiftKey: false } as KeyboardEvent);
+    assert.equal(st().duplicateDraft, null);
+    assert.deepEqual(st().selectedCellIds, [s1]);
+    assert.equal(st().cells, before);
+    assert.equal(st().past.length, past);
   });
 });

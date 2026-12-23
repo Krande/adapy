@@ -617,3 +617,36 @@ export interface BuilderMirrorRider {
    *  for a ticked rider, after the mirrored copies already exist, in the SAME undo step. */
   apply(ctx: BuilderMirrorRiderContext): Readonly<Record<string, unknown>>;
 }
+
+// ── Builder duplicate riders: the same for the Duplicate panel -- a plugin's own rows that should
+// come along when a space is duplicated. Registration is `registerBuilderDuplicateRiders` on
+// `@/viewer-core` directly (plugins/builderDuplicateRiders.ts), with the mirror riders' rules. ──
+
+/** What a duplicate rider's `count`/`apply` is handed: the copied spaces of ONE structure. With
+ *  spaces of several structures selected, each is called once per structure. */
+export interface BuilderDuplicateRiderContext {
+  /** Every space of `structure` being duplicated, by its ORIGINAL name -> its copy's name. */
+  spaceNameMap: ReadonlyMap<string, string>;
+  /** The STRUCTURE_NAME those spaces are in, or `null` for spaces in the open (no structure). */
+  structure: string | null;
+  /** The doc's current top-level extras (the lists the builder itself never parses), as they stand
+   *  right before this call: with what an earlier rider, or this one for an earlier structure, did. */
+  docExtras: Readonly<Record<string, unknown>>;
+}
+
+/** A plugin's own rider kind for the Duplicate panel (`registerBuilderDuplicateRiders`). */
+export interface BuilderDuplicateRider {
+  /** Stable id (the panel's checkbox key); registering the same id again replaces the earlier rider. */
+  id: string;
+  /** The checkbox's own label. */
+  label: string;
+  /** How many of this rider's rows the duplicate would carry for `ctx`. The panel shows the sum over
+   *  the structures, and no checkbox for 0; an error thrown counts as 0. */
+  count(ctx: BuilderDuplicateRiderContext): number;
+  /** The next docExtras (the FULL object, not a partial merge) with a copy of each of this rider's
+   *  rows on the spaces of `ctx.spaceNameMap`, naming the copied space. Returns `ctx.docExtras`
+   *  unchanged when there is nothing to do; never mutates it in place. Run only for a ticked rider,
+   *  after the spaces are copied, in the SAME undo step. A row shown as a builder ref that is copied
+   *  here is not handed to its provider's `duplicate` as well. */
+  apply(ctx: BuilderDuplicateRiderContext): Readonly<Record<string, unknown>>;
+}
