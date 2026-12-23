@@ -1,6 +1,21 @@
 # CHANGELOG
 
 
+## v0.216.1 (2026-12-23)
+
+### Bug Fixes
+
+- **abaqus**: An empty section adds no empty line to the bundled deck
+  ([#741](https://github.com/Krande/adapy/pull/741),
+  [`2187e02`](https://github.com/Krande/adapy/commit/2187e021ad64e568759ef5e7ab52a157402d9c03))
+
+### Chores
+
+- **ci**: Build the viewer bundle once per run and share it
+  ([#736](https://github.com/Krande/adapy/pull/736),
+  [`c253e23`](https://github.com/Krande/adapy/commit/c253e23afe8069cdc99f3b6e83e5f5be55766e93))
+
+
 ## v0.216.0 (2026-12-23)
 
 ### Bug Fixes
