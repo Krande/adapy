@@ -37,6 +37,29 @@ before it builds. It needs no build, so it is fast. When it fails, the bundle is
 After a merge that touched the frontend, a pull request that also rebuilt the bundle conflicts in
 `index.zip` and the stamp: take either side and run `pixi run -e frontend wbuild` again.
 
+### The viewer in CI
+
+CI doesn't use the committed bundle, apart from the jobs that check it. In each workflow that needs the
+viewer (`pr-tests.yml`, `test.yml`, `macos-tests.yml`, `ci-pages.yml`), one `viewer` job puts the bundle
+of the checked-out sources in place with `.github/actions/viewer-build`:
+
+- it restores the bundle from the Actions cache by the hash of its inputs (`bundle_inputs.py hash`), and
+  only by exactly that hash, or builds it with `pixi run wbuild`;
+- in both cases it checks the inputs, the bundle's own hash, that every string in it comes from this
+  repository, and that the WebGPU renderer is inside;
+- it uploads the bundle and its stamp as the artifact `viewer-bundle`.
+
+`test.yml` saves the bundle on main, where pull requests find it; a bundle a pull request saves is
+visible to that pull request alone. So the viewer is built only when its inputs changed.
+
+A job that needs the viewer has `needs: viewer`, `if: ${{ !cancelled() }}` and the step
+`.github/actions/viewer-bundle`, which removes the committed copy, downloads the artifact and checks it
+against the checkout. If the `viewer` job failed there is nothing to download and the job fails; without
+the `if` it would be skipped, which a required check counts as passed.
+
+Two builds of one commit in one checkout give the same `index.zip`: the page's build id and the time in
+the zip are the commit's.
+
 ## Structure
 
 ```mermaid

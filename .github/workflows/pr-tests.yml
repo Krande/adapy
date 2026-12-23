@@ -31,7 +31,22 @@ jobs:
           # unconditionally. lint-check reports instead of rewriting.
           - run: pixi run lint-check
 
+    # The viewer (src/ada/visit/rendering/resources/index.zip) of this commit's sources, once per run. The
+    # jobs that need it get it through ./.github/actions/viewer-bundle, which removes the committed copy.
+    # They run with `!cancelled()`: when this job fails they must fail on the missing viewer. Without it
+    # they would be skipped, which a required check counts as passed (tests/test_workflow_viewer.py).
+    viewer:
+        runs-on: ubuntu-latest
+        steps:
+        - uses: actions/checkout@v7
+          with:
+            ref: ${{ github.event.pull_request.head.sha || github.ref }}
+
+        - uses: ./.github/actions/viewer-build
+
     test:
+        needs: viewer
+        if: ${{ !cancelled() }}
         runs-on: ${{ matrix.os }}
         defaults:
           run:
@@ -44,6 +59,9 @@ jobs:
         - uses: actions/checkout@v7
           with:
             ref: ${{ github.event.pull_request.head.sha || github.ref }}
+
+        - name: The viewer built by this run
+          uses: ./.github/actions/viewer-bundle
 
         - uses: prefix-dev/setup-pixi@v0.11.3
           with:
@@ -129,7 +147,7 @@ jobs:
     # (tests/test_workflow_macos.py).
     test-macos:
         name: test (macos-latest)
-        needs: macos-scope
+        needs: [macos-scope, viewer]
         if: ${{ !cancelled() && needs.macos-scope.outputs.run != 'false' }}
         runs-on: macos-latest
         defaults:
@@ -139,6 +157,9 @@ jobs:
         - uses: actions/checkout@v7
           with:
             ref: ${{ github.event.pull_request.head.sha || github.ref }}
+
+        - name: The viewer built by this run
+          uses: ./.github/actions/viewer-bundle
 
         - uses: prefix-dev/setup-pixi@v0.11.3
           with:
@@ -167,6 +188,8 @@ jobs:
     # its ephemeral ports and its tmp_path, so the shards share nothing.
     browser-shard:
         name: Browser tests (shard ${{ matrix.shard }}/4)
+        needs: viewer
+        if: ${{ !cancelled() }}
         runs-on: ubuntu-latest
         strategy:
           fail-fast: false
@@ -179,6 +202,9 @@ jobs:
         - uses: actions/checkout@v7
           with:
             ref: ${{ github.event.pull_request.head.sha || github.ref }}
+
+        - name: The viewer built by this run
+          uses: ./.github/actions/viewer-bundle
 
         - uses: prefix-dev/setup-pixi@v0.11.3
           with:
@@ -217,37 +243,6 @@ jobs:
           run: |
             echo "browser-shard: $RESULT"
             [ "$RESULT" = "success" ]
-    # tests/full against a freshly built viewer bundle, as the push workflow (test.yml) runs it on
-    # main. `test-quick` above includes tests/full but runs it on the committed bundle; a change to
-    # the frontend sources is only exercised end to end once the bundle is built from them. It is
-    # here, on pull_request, so a PR from a fork runs it too: a push-triggered workflow runs in the
-    # repository that received the push, so for a fork it never reported on the PR.
-    full:
-        name: Full suite on a built viewer
-        runs-on: ubuntu-latest
-        defaults:
-          run:
-            shell: bash -l {0}
-        steps:
-        - uses: actions/checkout@v7
-          with:
-            ref: ${{ github.event.pull_request.head.sha || github.ref }}
-
-        - uses: prefix-dev/setup-pixi@v0.11.3
-          with:
-            pixi-version: v0.84.2
-            environments: >-
-              tests
-              frontend
-            cache: true
-            cache-write: false # main saves them: env-caches.yml
-
-        - name: Build the viewer
-          run: pixi run wbuild
-
-        # The browser tests run once, in the `browser` job. `-n auto`: see the `test` job.
-        - name: Run Tests
-          run: pixi run -e tests test-full -m "not browser" -n auto
 
     # The FEM half: tests/fem writes decks and runs the free solvers on them (Calculix and
     # Code_Aster; Abaqus and Sestra legs skip where they are not installed). Linux AND Windows,
@@ -644,6 +639,8 @@ jobs:
     # than after one.
     conda-package:
         name: Conda package (feedstock recipe)
+        needs: viewer
+        if: ${{ !cancelled() }}
         runs-on: ubuntu-latest
         steps:
         - uses: actions/checkout@v7
@@ -660,12 +657,16 @@ jobs:
             BASE_SHA: ${{ github.event.pull_request.base.sha }}
           run: |
             CHANGED="$(git diff --name-only "$BASE_SHA"...HEAD || true)"
-            if echo "$CHANGED" | grep -qE '^(pyproject\.toml$|src/ada/.*\.(sql|json|xml|zip)$|tests/|files/|scripts/|\.github/workflows/pr-tests\.yml$)'; then
+            if echo "$CHANGED" | grep -qE '^(pyproject\.toml$|src/ada/.*\.(sql|json|xml|zip)$|tests/|files/|scripts/|\.github/(workflows/pr-tests\.yml$|actions/viewer-(build|bundle)/))'; then
               echo "run=true" >> "$GITHUB_OUTPUT"
             else
               echo "run=false" >> "$GITHUB_OUTPUT"
               echo "Nothing here changes what is packaged or what the packaged tests assume."
             fi
+
+        - name: The viewer built by this run
+          if: steps.scope.outputs.run == 'true'
+          uses: ./.github/actions/viewer-bundle
 
         # The feedstock's OWN build-locally.py, not rattler-build on this runner: conda-forge's
         # image (linux-anvil), its mounts, and its layout -- the packaged tests run inside the
@@ -756,6 +757,8 @@ jobs:
     # only check that sees exactly what the image sees: a missing file, a missing system package, a
     # figure that fails to render.
     docs-image:
+        needs: viewer
+        if: ${{ !cancelled() }}
         runs-on: ubuntu-latest
         permissions:
           contents: read
@@ -773,12 +776,16 @@ jobs:
             BASE_SHA: ${{ github.event.pull_request.base.sha }}
           run: |
             CHANGED="$(git diff --name-only "$BASE_SHA"...HEAD || true)"
-            if printf '%s\n' "$CHANGED" | grep -qE '^(src/ada/|docs/|examples/|verification/|scripts/docs/|zensical\.toml$|deploy/Dockerfile\.docs(-fast)?$|pixi\.(toml|lock)$|pyproject\.toml$|\.github/workflows/pr-tests\.yml$)'; then
+            if printf '%s\n' "$CHANGED" | grep -qE '^(src/ada/|docs/|examples/|verification/|scripts/docs/|zensical\.toml$|deploy/Dockerfile\.docs(-fast)?$|pixi\.(toml|lock)$|pyproject\.toml$|\.github/(workflows/pr-tests\.yml$|actions/viewer-(build|bundle)/))'; then
               echo "build=true" >> "$GITHUB_OUTPUT"
             else
               echo "build=false" >> "$GITHUB_OUTPUT"
               echo "No docs-affecting paths in this PR; skipping the image build."
             fi
+
+        - name: The viewer built by this run
+          if: steps.scope.outputs.build == 'true'
+          uses: ./.github/actions/viewer-bundle
 
         - uses: docker/setup-buildx-action@v4
           if: steps.scope.outputs.build == 'true'
