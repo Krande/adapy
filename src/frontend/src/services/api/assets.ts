@@ -16,6 +16,7 @@ import { authedFetch, jsonOrThrow, runOnWorkerHeaders, type ScopeUrl } from "./c
 import { filesApi } from "./files";
 import type {
   WireAssetIndex,
+  WireAssetSources,
   WireBrowserBuildStored,
   WireBuildAssetResponse,
   WireGeometryRollup,
@@ -65,6 +66,14 @@ export const assetsApi = {
   async listCollections(scope: ScopeUrl): Promise<string[]> {
     const r = await authedFetch(`${base(scope)}/collections`);
     return (await jsonOrThrow<{ collections: string[] }>(r, `listCollections(${scope})`)).collections;
+  },
+
+  /** The collection names, and per name whether it has provider geometry or a published tree: one
+   *  request for all of them. `sources` is absent from an older server's answer, which ignores the
+   *  parameter. */
+  async listSources(scope: ScopeUrl): Promise<WireAssetSources> {
+    const r = await authedFetch(`${base(scope)}/collections?sources=true`);
+    return jsonOrThrow<WireAssetSources>(r, `listSources(${scope})`);
   },
 
   /** One hierarchy slice. `root` absent = the collection index at `revision`;

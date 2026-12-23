@@ -6,6 +6,8 @@ on the configured host/port.
 
 from __future__ import annotations
 
+import ctypes
+import os
 import threading
 
 import uvicorn
@@ -25,7 +27,24 @@ LOCAL_SHUTDOWN_GRACE_S = 5.0
 KEEP_ALIVE_S = 330
 
 
+def give_freed_memory_back() -> None:
+    """Has glibc return large freed blocks to the system, before any thread starts.
+
+    By itself it raises its mmap threshold, to 32 MB, once a large block was freed. Smaller buffers
+    then come from the heaps of the worker threads, which keep what is freed below anything still in
+    use: a server that reads large documents grows to twice what it holds. Setting the thresholds
+    switches that off. One set in the environment stays, and without mallopt nothing happens."""
+    try:
+        mallopt = ctypes.CDLL(None).mallopt
+    except (AttributeError, OSError, TypeError):  # musl, macOS; Windows
+        return
+    for parameter, variable in ((-3, "MALLOC_MMAP_THRESHOLD_"), (-1, "MALLOC_TRIM_THRESHOLD_")):
+        if variable not in os.environ:
+            mallopt(parameter, 128 * 1024)
+
+
 def run() -> None:
+    give_freed_memory_back()
     settings = load_settings()
     # Importing as a string lets uvicorn reload-on-change in dev if needed
     # later; here it also keeps create_app from running twice.
