@@ -152,7 +152,9 @@ export const assetsApi = {
     body: {
       provider: string;
       collection: string;
-      node: string;
+      node?: string;
+      /** Instead of `node`: several nodes of `subject`, built as ONE model. */
+      nodes?: readonly string[];
       subject?: string;
       revision?: string;
       force?: boolean;

@@ -1082,6 +1082,7 @@ def start_asset_build(
     scope: Any,
     exclude_nodes: Any = (),
     provider_version: str | None = None,
+    parts: Any = (),
 ) -> LocalJob:
     """Run an ``asset_build`` in a thread -- the queue-less half of Decision 1's ``build`` kind.
 
@@ -1104,6 +1105,10 @@ def start_asset_build(
     )
 
     builder = asset_builder(capability)  # LookupError if this process does not serve it
+    if parts:
+        from ada.assets.parts import PartsBuilder
+
+        builder = PartsBuilder(builder, parts)
     excluded = sorted({str(n) for n in exclude_nodes or ()})
     loop = asyncio.get_running_loop()
 

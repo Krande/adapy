@@ -349,3 +349,46 @@ def test_a_subject_whose_own_spine_holds_nothing_under_the_node_falls_back_to_th
     out, listed = _exclusions_of(monkeypatch, {})
     assert out == ([], [])
     assert listed == [COLLECTION]
+
+
+# --- several nodes as one model (``nodes``) ------------------------------------------------------
+
+
+def _group(client, revision, nodes, **more):
+    body = {"provider": "published", "collection": COLLECTION, "subject": "pump-b", "nodes": nodes, **more}
+    return client.post(_build_url(), json=body)
+
+
+def test_a_group_has_one_key_for_the_same_set_of_nodes(client_and_revision):
+    client, revision, _ = client_and_revision
+    first = _group(client, revision, ["pump-b"])
+    assert first.status_code == 200, first.text
+    body = first.json()
+    assert body["nodes"] == ["pump-b"]
+    assert body["node"].startswith("group-")
+    assert body["revision"] == revision
+    assert body["capability"] == BUILD_CAPABILITY
+    assert body["derived_key"] != _expected_derived_key(revision), "a build of its own"
+    again = _group(client, revision, ["pump-b", "pump-b"]).json()
+    assert again["derived_key"] == body["derived_key"]
+
+
+def test_a_built_group_answers_from_the_store(client_and_revision):
+    client, revision, scope_root = client_and_revision
+    dest = scope_root / _group(client, revision, ["pump-b"]).json()["derived_key"]
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(b'{"schema":"ada.assets/build@1","ok":true}')
+    body = _group(client, revision, ["pump-b"]).json()
+    assert body["cached"] is True and body["job_id"] is None
+    assert body["summary"] == {"schema": "ada.assets/build@1", "ok": True}
+
+
+@pytest.mark.parametrize("nodes", [[], "pump-b", [1], [""]])
+def test_a_group_needs_a_list_of_node_ids(client_and_revision, nodes):
+    client, revision, _ = client_and_revision
+    assert _group(client, revision, nodes).status_code == 400
+
+
+def test_a_group_needs_the_subject_its_nodes_are_of(client_and_revision):
+    client, revision, _ = client_and_revision
+    assert _group(client, revision, ["pump-b"], subject="").status_code == 400

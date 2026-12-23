@@ -174,13 +174,16 @@ export function DownloadInputPrompt({
   );
 }
 
-/** The run-feed bar's "Download input…" button and its prompt. */
+/** The "Download input…" button of the open run (the feed's, or one in a scope's storage) and its prompt. */
 export function DownloadInputButton({ run }: { run: FeedRun | undefined }) {
   const anchorRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
   const [format, setFormat] = useState<InputExportFormat>("step");
-  const [geometry, setGeometry] = useState<InputExportGeometry>("adjusted");
+  // A selection partitioned in FEA Studio is downloaded for its cells; a feed run, for its input.
+  const [chosen, setGeometry] = useState<InputExportGeometry | null>(null);
+  const geometry: InputExportGeometry = chosen ?? (run?.storedIn !== undefined ? "partitioned" : "adjusted");
+  const storedIn = run?.storedIn;
   const [includeIgnored, setIncludeIgnored] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -199,13 +202,13 @@ export function DownloadInputButton({ run }: { run: FeedRun | undefined }) {
     if (!open || !runId || !hasInput) return;
     let live = true;
     setCheck("checking");
-    fetchInputExportCheck(runId, withIgnored, effectiveGeometry)
+    fetchInputExportCheck(runId, withIgnored, effectiveGeometry, storedIn)
       .then((c) => live && setCheck(c))
       .catch((e) => live && setCheck({ error: e instanceof Error ? e.message : String(e) }));
     return () => {
       live = false;
     };
-  }, [open, runId, hasInput, withIgnored, effectiveGeometry]);
+  }, [open, runId, storedIn, hasInput, withIgnored, effectiveGeometry]);
   return (
     <span className="relative">
       <button
@@ -235,7 +238,7 @@ export function DownloadInputButton({ run }: { run: FeedRun | undefined }) {
             onDownload={() => {
               setBusy(true);
               setNote(null);
-              downloadInputExport(run.run_id, effectiveFormat, withIgnored, effectiveGeometry)
+              downloadInputExport(run.run_id, effectiveFormat, withIgnored, effectiveGeometry, storedIn)
                 .then(() => setOpen(false))
                 .catch((e) => setNote(e instanceof Error ? e.message : String(e)))
                 .finally(() => setBusy(false));

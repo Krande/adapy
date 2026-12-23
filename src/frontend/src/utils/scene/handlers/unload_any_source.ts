@@ -11,13 +11,16 @@
 // streaming-FEA models were loaded via replace_model (scene-wide, no
 // per-source group registered), so only the scene's clear (`clearScene`) tears them
 // down properly (FEA session store + animation driver included);
-// regular overlays unload per-source.
+// regular overlays unload per-source -- a part of a group model with the whole of it, since the
+// scene holds the group's members as one model (utils/groups/groupModel).
 
+import {useModelState} from "@/state/modelState";
+import {holderOf} from "@/utils/groups/groupModel";
 import {isStreamingFEAResult} from "@/utils/scene/fileKinds";
 import {clearScene} from "@/utils/scene/handlers/clear_scene";
 import {unload_source_from_scene} from "@/utils/scene/handlers/unload_source_from_scene";
 
 export async function unload_any_source(name: string): Promise<void> {
     if (isStreamingFEAResult(name)) await clearScene({reason: "unload streamed result", keepQueuedLoads: true, keepProcedural: true});
-    else unload_source_from_scene(name);
+    else unload_source_from_scene(holderOf(name, useModelState.getState().loadedSourceNames));
 }

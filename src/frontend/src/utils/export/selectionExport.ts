@@ -27,6 +27,7 @@ import type { NodeRef } from "@/assets/delivery";
 import type { TreeNodeData } from "@/components/tree_view/CustomNode";
 import type { WireGeometryProvider } from "@/services/api/clashCheck";
 import type { GroupMember } from "@/utils/groups/savedGroups";
+import { isGroupSource } from "@/utils/groups/groupModel";
 import type { TreeIndices } from "@/utils/tree_view/treeGraph";
 
 export type SelectionExportFormat = "step" | "ifc";
@@ -89,23 +90,41 @@ export function parseAssetSourceName(sourceName: string): NodeRef | null {
 }
 
 /** The loaded model's ROOT row that `node` sits under: the ancestor whose parent is the synthetic
- *  container (`cacheAndBuildTree`'s `__roots__`). Null when `node` is not in this tree. */
+ *  container (`cacheAndBuildTree`'s `__roots__`). Null when `node` is not in this tree. In a group
+ *  model it is the row of the PART the node is in -- each part is a published node of its own
+ *  (`@/utils/groups/groupModel`) -- and the group's own root for a level above the parts. */
 export function modelRootOf(node: TreeNodeData, idx: TreeIndices): TreeNodeData | null {
   let cur: TreeNodeData | undefined = idx.byId.get(node.id);
   if (!cur || cur === idx.root) return null;
-  for (let parent = idx.parent.get(cur.id); parent && parent !== idx.root; parent = idx.parent.get(cur.id)) {
+  while (!cur.source_name) {
+    const parent: TreeNodeData | undefined = idx.parent.get(cur.id);
+    if (!parent || parent === idx.root) break;
     cur = parent;
   }
-  return cur ?? null;
+  return cur;
+}
+
+/** The root row of the model the SCENE holds `node` in -- what an unload acts on: `modelRootOf`,
+ *  but the whole group model for a row of one. */
+export function sceneModelOf(node: TreeNodeData, idx: TreeIndices): TreeNodeData | null {
+  let cur: TreeNodeData | undefined = idx.byId.get(node.id);
+  if (!cur || cur === idx.root) return null;
+  for (let parent = idx.parent.get(cur.id); parent && parent !== idx.root; parent = idx.parent.get(cur.id)) cur = parent;
+  return cur;
 }
 
 /** Row names from just below `root` down to `node`, inclusive. The root row is left out on
  *  purpose: the viewer relabels it (a site label, a file name, the Names / IDs toggle), so its
- *  name says nothing about the model's own top. */
+ *  name says nothing about the model's own top. A part of a group model is given the path it has
+ *  when it is loaded by itself: from below the top of the document it was cut from. */
 export function elementPath(node: TreeNodeData, root: TreeNodeData, idx: TreeIndices): string[] {
   const names: string[] = [];
-  for (let cur: TreeNodeData | undefined = node; cur && cur.id !== root.id; cur = idx.parent.get(cur.id)) {
-    names.push(cur.name);
+  let cur: TreeNodeData | undefined = node;
+  for (; cur && cur.id !== root.id; cur = idx.parent.get(cur.id)) names.push(cur.name);
+  const group = cur ? sceneModelOf(cur, idx) : null;
+  if (cur && group && group.id !== root.id && names.length) {
+    // The part's row and the levels above it, down to (not including) the document's top row.
+    for (let up = idx.parent.get(cur.id); cur && up && up.id !== group.id; cur = up, up = idx.parent.get(cur.id)) names.push(cur.name);
   }
   return names.reverse();
 }
@@ -170,6 +189,9 @@ export function planSelectionExport(args: {
   const sourceName = root?.source_name ?? null;
   if (!root || !sourceName) {
     return { ok: false, reason: "This model was not loaded from storage, so there is no source to export from." };
+  }
+  if (isGroupSource(sourceName)) {
+    return { ok: false, reason: "This level holds several of the group's members: select the members themselves to download them." };
   }
   const element = row.id === root.id ? null : row.name;
   const path = element === null ? [] : elementPath(row, root, indices);

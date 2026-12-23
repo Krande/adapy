@@ -169,7 +169,7 @@ async function loadedModels(): Promise<{provider: string; collection: string; of
     const fallback = useSceneFrameStore.getState().offset;
     const viewport = activeViewport();
     return getSingletonViewerStores().useAssetBrowserStore.getState().loaded.map((a) => {
-        const at = viewport?.sourceOrigin(a.sourceName) ?? fallback;
+        const at = viewport?.sourceOrigin(a.within?.sourceName ?? a.sourceName) ?? fallback;
         return {provider: a.ref.provider, collection: a.ref.collection.toLowerCase(), offset: at ? [at[0], at[1], at[2]] : null};
     });
 }

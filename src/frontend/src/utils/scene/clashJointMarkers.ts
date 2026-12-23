@@ -35,6 +35,7 @@
 // fading the rest (`clashIsolation`, through the viewport's `setObjectFade`), which was the three.js
 // viewport's own until it too went through the viewport on screen.
 
+import { holderOf, sceneTargets, sourcesInScene } from "@/utils/groups/groupModel";
 import { useModelState } from "@/state/modelState";
 import {
   checkedSourceName,
@@ -254,9 +255,10 @@ export function resultOrigins(
   // The model the CHECK ran against, not whatever was loaded last: overlaying this run's produced
   // joints adds a second source.
   const file = checkedSourceName(state.sourceName, useModelState.getState().loadedSourceName);
-  const fileOrigin = file ? viewport.sourceOrigin(file) : null;
+  const fileOrigin = file ? viewport.sourceOrigin(holderOf(file, useModelState.getState().loadedSourceNames)) : null;
   if (!run) return () => fileOrigin;
-  return contactOrigins(run, loadedNames, useAssetBrowserStore.getState().loaded, (n) => viewport.sourceOrigin(n), fileOrigin);
+  const live = useModelState.getState().loadedSourceNames;
+  return contactOrigins(run, loadedNames, useAssetBrowserStore.getState().loaded, (n) => viewport.sourceOrigin(holderOf(n, live)), fileOrigin);
 }
 
 /** Keep the overlay in step with the store. Idempotent: the first caller starts the subscription
@@ -275,7 +277,8 @@ export function startClashMarkerSync(): void {
   const redraw = (force = false) => {
     const state = useClashCheckStore.getState();
     const run = contactRunOf(state.result);
-    const loadedNames = [...useModelState.getState().loadedSourceNames];
+    const live = useModelState.getState().loadedSourceNames;
+    const loadedNames = sourcesInScene(live);
     const loadedRefs = useAssetBrowserStore.getState().loaded;
     const viewport = activeViewport();
     const originOf = resultOrigins(viewport, state, loadedNames);
@@ -339,7 +342,7 @@ export function startClashMarkerSync(): void {
       const targets = contactIsolationTargets(run, keep, loadedNames, loadedRefs);
       // Names remain the fallback for a one-model run whose model is loaded under another name.
       if (targets.length > 0 || keep === null || run.target.kind === "group") {
-        isolateElementRanges(targets, state.isolate, state.isolateOpacity);
+        isolateElementRanges(sceneTargets(targets, live), state.isolate, state.isolateOpacity);
         return;
       }
     }

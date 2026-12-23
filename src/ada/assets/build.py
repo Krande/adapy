@@ -202,6 +202,9 @@ class BuildSummary:
     #: ``error`` says why. Absent from the document unless set, so older readers see an ordinary
     #: refusal with its reason.
     empty: bool = False
+    #: A merged build's nodes (``ada.assets.parts``), one entry per node asked for: ``{node, glb_key,
+    #: row, ids}``, or ``{node, empty, error}`` for one with nothing to draw. Absent on every other.
+    parts: tuple[Mapping[str, Any], ...] = ()
     schema: str = BUILD_SCHEMA
 
     def to_dict(self) -> dict:
@@ -222,6 +225,8 @@ class BuildSummary:
             out["error"] = self.error
         if self.empty:
             out["empty"] = True
+        if self.parts:
+            out["parts"] = [dict(p) for p in self.parts]
         return out
 
     def to_json(self) -> bytes:
@@ -277,6 +282,7 @@ def parse_build_summary(doc: bytes | str | Mapping[str, Any]) -> BuildSummary:
         warnings=tuple(str(w) for w in (raw.get("warnings") or ())),
         error=raw.get("error"),
         empty=bool(raw.get("empty", False)),
+        parts=tuple(raw.get("parts") or ()),
         schema=schema,
     )
 
@@ -366,10 +372,10 @@ def patch_glb_provenance(data: bytes, provenance: BuildProvenance, *, generator:
     """
     if len(data) < 20 or data[:4] != _GLB_MAGIC:
         raise BuildError("not a GLB: missing the glTF magic")
-    (version, _total_len) = struct.unpack_from("<II", data, 4)
+    version, _total_len = struct.unpack_from("<II", data, 4)
     if version != 2:
         raise BuildError(f"unsupported GLB container version {version}")
-    (json_len, chunk_type) = struct.unpack_from("<I4s", data, 12)
+    json_len, chunk_type = struct.unpack_from("<I4s", data, 12)
     if chunk_type != _JSON_CHUNK:
         raise BuildError("first GLB chunk is not JSON")
     json_start = 20
@@ -402,7 +408,7 @@ def read_glb_provenance(data: bytes) -> dict | None:
     """The provenance block a GLB carries, or None. The parity check's reader."""
     if len(data) < 20 or data[:4] != _GLB_MAGIC:
         return None
-    (json_len, chunk_type) = struct.unpack_from("<I4s", data, 12)
+    json_len, chunk_type = struct.unpack_from("<I4s", data, 12)
     if chunk_type != _JSON_CHUNK:
         return None
     try:
