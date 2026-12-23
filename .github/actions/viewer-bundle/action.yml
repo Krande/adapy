@@ -1,0 +1,25 @@
+name: Viewer bundle of this run
+description: >-
+  Replaces the committed viewer bundle by the one this run's `viewer` job built
+  (./.github/actions/viewer-build), and fails unless it is the viewer of the checked-out sources.
+  Needs a checkout and Python; works on Linux, Windows and macOS.
+runs:
+  using: composite
+  steps:
+    # First, so a job whose download fails has no viewer rather than the committed one.
+    - name: Remove the committed bundle
+      shell: bash
+      run: rm -f src/ada/visit/rendering/resources/index.zip src/ada/visit/rendering/resources/index.zip.inputs
+
+    - name: Download the bundle
+      uses: actions/download-artifact@v8
+      with:
+        name: viewer-bundle
+        path: src/ada/visit/rendering/resources
+
+    # The runner's own Python: `python3` on Linux and macOS, `python` on Windows.
+    - name: Check the bundle against the checkout
+      shell: bash
+      run: |
+        if [ "$RUNNER_OS" = Windows ]; then python=python; else python=python3; fi
+        "$python" scripts/packaging/bundle_inputs.py check

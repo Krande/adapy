@@ -39,9 +39,9 @@ The orphan list is the diagnostic: it names the panels, buttons and tooltips
 that came from outside, which is exactly what a reviewer needs in order to act.
 
 Rejected alternative, recorded so it is not re-proposed: gating on
-``window.FRONTEND_SHA`` ending in ``-dirty``. Both blobs are ``-dirty`` —
-unavoidably, since writing ``index.zip`` dirties the very tree the build is
-measuring — so that gate would fail every legitimate bundle.
+``window.FRONTEND_SHA`` ending in ``-dirty``. Both blobs are ``-dirty``: any
+uncommitted change sets the mark, an unrelated one too, so that gate would fail
+legitimate bundles.
 
 Note this is NOT what a ``.gitignore`` on the overlay directory would catch. In
 the real incident no overlay directory was ever committed; the tracked bundle
@@ -92,8 +92,7 @@ CORPUS_SUFFIXES = {
 STRING_RE = re.compile(r"""["'`]([A-Za-z][A-Za-z0-9 ._:/()\-+%#'&,?!]{3,119})["'`]""")
 HEXISH_RE = re.compile(r"^[0-9a-fA-F]+$")
 # The build's own version stamp: `git rev-parse --short HEAD`, plus "-dirty"
-# whenever the tree is not clean -- and writing index.zip dirties the very tree
-# the build is measuring, so every legitimate local bake carries it (see the
+# whenever the tree is not clean, apart from the bundle and its stamp (see the
 # rejected-alternative note in the docstring above).
 #
 # It cannot occur in the source, because it names the commit being built. Whether

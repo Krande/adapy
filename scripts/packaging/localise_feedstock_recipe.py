@@ -75,6 +75,9 @@ def localise(recipe_text: str, checkout: str, version: str | None = None) -> str
         "  # rather than a published tarball, so packaging faults are visible before\n"
         "  # a release rather than after one.\n"
         f"  path: {checkout}\n"
+        # rattler-build leaves out what git ignores, by default and without a word. What feedstock_build.sh
+        # copied is what must be built, the built viewer included.
+        "  use_gitignore: false\n"
         # The blank line the original block ended with, so the file reads the same
         # way after rewriting as it did before.
         + "\n"
