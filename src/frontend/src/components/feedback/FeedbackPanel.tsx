@@ -23,6 +23,7 @@ import {
 import {startRecording, useRecording} from "@/utils/feedback/recording";
 import {traceSummary} from "@/utils/feedback/traceBuilder";
 
+import {FIELD_CLASS} from "../ui/fieldStyle";
 import {ModalButton, ModalFrame} from "../ui/ModalFrame";
 import {MarkupEditor} from "./MarkupEditor";
 
@@ -84,7 +85,7 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = (p) => {
             <span className="text-gray-300">{label}</span>
             <textarea
                 data-field={id}
-                className="w-full rounded-sm bg-gray-800 px-2 py-1 text-white"
+                className={FIELD_CLASS}
                 rows={rows}
                 value={d[key]}
                 placeholder={placeholder}
@@ -99,7 +100,7 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = (p) => {
                 <span className="text-gray-300">Category</span>
                 <select
                     data-field="category"
-                    className="w-full rounded-sm bg-gray-800 px-2 py-1 text-white"
+                    className={FIELD_CLASS}
                     value={d.category}
                     onChange={(e) => p.onChange({category: e.target.value as FeedbackBody["category"]})}
                 >
@@ -115,7 +116,7 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = (p) => {
                 <span className="text-gray-300">Title</span>
                 <input
                     data-field="summary"
-                    className="w-full rounded-sm bg-gray-800 px-2 py-1 text-white"
+                    className={FIELD_CLASS}
                     value={d.summary}
                     maxLength={SUMMARY_MAX}
                     placeholder={bug ? "One line: what went wrong" : "One line"}
@@ -202,15 +203,20 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = (p) => {
             )}
 
             {p.problem && <p className="text-xs text-red-300">{p.problem}</p>}
-            <p className="rounded-sm bg-amber-950/40 px-2 py-1 text-xs text-amber-200" data-feedback-privacy="">
-                {p.config.notes_to_tracker
-                    ? "Your title and notes go to the issue tracker, where the maintainers see them. Don't write secrets, customer or project names you would not put there. "
-                    : "Your title goes to the issue tracker, where the maintainers see it; your notes stay on this server. Keep secrets and customer or project names out of the title. "}
-                Images, recordings, console lines and the open models stay on this server, visible to you and its administrators.
-            </p>
         </div>
     );
 };
+
+/** What becomes public and what stays on this server, for the server's setting: the frame's notice,
+ *  so it is read before Send wherever the form is scrolled to. */
+export const FeedbackPrivacyNote: React.FC<{notesToTracker?: boolean}> = ({notesToTracker}) => (
+    <p className="rounded-sm bg-amber-950/40 px-2 py-1 text-xs text-amber-200" data-feedback-privacy="">
+        {notesToTracker
+            ? "Your title and notes go to the issue tracker, where the maintainers see them. Don't write secrets, customer or project names you would not put there. "
+            : "Your title goes to the issue tracker, where the maintainers see it; your notes stay on this server. Keep secrets and customer or project names out of the title. "}
+        Images, recordings, console lines and the open models stay on this server, visible to you and its administrators.
+    </p>
+);
 
 // ── The log (pure markup for the tests) ────────────────────────────────────────────────────────
 
@@ -425,7 +431,7 @@ const FeedbackPanel: React.FC<{onClose: () => void; tab?: FeedbackTab; category?
     };
 
     const tabs = (
-        <div className="mb-3 flex gap-1 border-b border-gray-700 text-sm" role="tablist">
+        <div className="flex gap-1 border-b border-gray-700 text-sm" role="tablist">
             {(["send", "log"] as const).map((t) => (
                 <button
                     key={t}
@@ -443,11 +449,8 @@ const FeedbackPanel: React.FC<{onClose: () => void; tab?: FeedbackTab; category?
 
     if (tab === "log") {
         return (
-            <ModalFrame title="Feedback" onClose={onClose} testId="feedback-panel" width="max-w-xl">
-                {tabs}
-                <div className="max-h-[60vh] overflow-auto">
-                    <FeedbackLogTab />
-                </div>
+            <ModalFrame title="Feedback" onClose={onClose} testId="feedback-panel" width="max-w-xl" header={tabs}>
+                <FeedbackLogTab />
             </ModalFrame>
         );
     }
@@ -458,6 +461,7 @@ const FeedbackPanel: React.FC<{onClose: () => void; tab?: FeedbackTab; category?
                 title="Feedback"
                 onClose={onClose}
                 testId="feedback-panel"
+                header={tabs}
                 footer={
                     <>
                         <ModalButton onClick={() => setSent({busy: false, id: null, error: null})}>Send more</ModalButton>
@@ -468,7 +472,6 @@ const FeedbackPanel: React.FC<{onClose: () => void; tab?: FeedbackTab; category?
                     </>
                 }
             >
-                {tabs}
                 <p className="text-sm text-gray-200">
                     Thank you. It was stored as <span className="font-mono">{sent.id.slice(0, 8)}</span>; follow its status under My feedback.
                 </p>
@@ -482,9 +485,12 @@ const FeedbackPanel: React.FC<{onClose: () => void; tab?: FeedbackTab; category?
             onClose={onClose}
             testId="feedback-panel"
             width="max-w-xl"
+            header={tabs}
+            notice={markup ? null : <FeedbackPrivacyNote notesToTracker={config.notes_to_tracker} />}
             footer={
                 <>
-                    {sent.error && <span className="mr-auto text-xs text-red-300">{sent.error}</span>}
+                    {/* Capped, so a long answer from the server never pushes the buttons out of a low window. */}
+                    {sent.error && <span className="mr-auto max-h-[15dvh] min-w-0 overflow-y-auto break-words text-xs text-red-300">{sent.error}</span>}
                     <ModalButton onClick={onClose}>Close</ModalButton>
                     <ModalButton
                         onClick={() => void send()}
@@ -497,42 +503,39 @@ const FeedbackPanel: React.FC<{onClose: () => void; tab?: FeedbackTab; category?
                 </>
             }
         >
-            {tabs}
-            <div className="max-h-[65vh] overflow-auto pr-1">
-                {markup ? (
-                    <MarkupEditor
-                        src={markup}
-                        onCancel={() => setMarkup(null)}
-                        onAttach={(dataUrl) => {
-                            addImage({dataUrl, name: "view.png", bytes: base64Bytes(dataUrl)});
-                            setMarkup(null);
-                        }}
-                    />
-                ) : (
-                    <FeedbackForm
-                        config={config}
-                        draft={draft}
-                        images={draft.images}
-                        traceLine={traceLine}
-                        hasVideo={!!draft.video}
-                        recordingNote={draft.recordingNote}
-                        trailSteps={trailSteps}
-                        missing={missing}
-                        touched={touched}
-                        problem={problem}
-                        withScreen={withScreen}
-                        onChange={(patch) => useFeedbackDraft.getState().set(patch)}
-                        onAddFiles={onAddFiles}
-                        onCapture={() =>
-                            void captureScreenshot().then((url) => (url ? setMarkup(url) : setProblem("There is no 3D view to capture.")))
-                        }
-                        onRemoveImage={(i) => useFeedbackDraft.getState().set({images: draft.images.filter((_, j) => j !== i)})}
-                        onRecord={onRecord}
-                        onDropRecording={() => useFeedbackDraft.getState().set({trace: null, video: null, recordingNote: null})}
-                        onWithScreen={setWithScreen}
-                    />
-                )}
-            </div>
+            {markup ? (
+                <MarkupEditor
+                    src={markup}
+                    onCancel={() => setMarkup(null)}
+                    onAttach={(dataUrl) => {
+                        addImage({dataUrl, name: "view.png", bytes: base64Bytes(dataUrl)});
+                        setMarkup(null);
+                    }}
+                />
+            ) : (
+                <FeedbackForm
+                    config={config}
+                    draft={draft}
+                    images={draft.images}
+                    traceLine={traceLine}
+                    hasVideo={!!draft.video}
+                    recordingNote={draft.recordingNote}
+                    trailSteps={trailSteps}
+                    missing={missing}
+                    touched={touched}
+                    problem={problem}
+                    withScreen={withScreen}
+                    onChange={(patch) => useFeedbackDraft.getState().set(patch)}
+                    onAddFiles={onAddFiles}
+                    onCapture={() =>
+                        void captureScreenshot().then((url) => (url ? setMarkup(url) : setProblem("There is no 3D view to capture.")))
+                    }
+                    onRemoveImage={(i) => useFeedbackDraft.getState().set({images: draft.images.filter((_, j) => j !== i)})}
+                    onRecord={onRecord}
+                    onDropRecording={() => useFeedbackDraft.getState().set({trace: null, video: null, recordingNote: null})}
+                    onWithScreen={setWithScreen}
+                />
+            )}
         </ModalFrame>
     );
 };
