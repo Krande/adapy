@@ -41,10 +41,13 @@ def _alive(pid: int) -> bool:
     except PermissionError:
         return True
     # a zombie (killed, not yet reaped by its parent) counts as gone
-    try:
-        return pathlib.Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z"
-    except OSError:
-        pass
+    if os.path.exists("/proc/self/stat"):
+        try:
+            stat = pathlib.Path(f"/proc/{pid}/stat").read_bytes()
+        except OSError:
+            return False  # it ended after the signal reached it
+        # "pid (command) state ...": the command can hold spaces and brackets
+        return stat.rpartition(b")")[2].split()[0] != b"Z"
     # no /proc (macOS): ask ps for the process state
     state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
     return bool(state) and not state.startswith("Z")
@@ -66,6 +69,15 @@ def _gone(pids, seconds: float = 10.0) -> bool:
             return True
         time.sleep(0.1)
     return False
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/stat"), reason="there is no /proc to read the state from")
+def test_a_process_that_ends_while_it_is_looked_at_counts_as_gone(tmp_path, monkeypatch):
+    process = subprocess.Popen([sys.executable, "-c", "pass"])
+    process.wait()  # ended and reaped: it has no /proc entry any more
+    monkeypatch.setattr(os, "kill", lambda pid, sig: None)  # as if it had still been there for the signal
+    monkeypatch.setenv("PATH", str(tmp_path))  # and no ps, as in a minimal container
+    assert not _alive(process.pid)
 
 
 @pytest.fixture
