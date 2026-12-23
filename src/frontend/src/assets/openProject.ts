@@ -26,6 +26,7 @@
 // and runs the plan through the Sources tab's bulk load; this is unit-tested under `node --test`.
 
 import type { ProviderGrant } from "./providerGrants";
+import type { WireGeometryRollup } from "./types";
 import { compareProjects } from "@/utils/sortProjects";
 
 /** The public setting holding the provider order: a JSON array of provider ids. */
@@ -123,9 +124,41 @@ export function providerOrder(providers: readonly Pick<CollectionProvider, "id" 
 /** The refusal when no project is chosen. */
 export const NO_PROJECT_CHOSEN = "No project is chosen. Choose one in the Sources tab's project list, then try again.";
 
-/** The refusal when no provider of `collection` has geometry in it. */
+/** Why a collection with a tree but no geometry cannot be loaded, short: the disabled command's reason. */
+export function noGeometryShort(collection: string): string {
+  return `${collection.toUpperCase()} has no published geometry to load`;
+}
+
+/** The same as the refusal's sentence: only the geometry is missing, the tree is there. */
 export function noGeometryYet(collection: string): string {
-  return `${collection.toUpperCase()} has no published geometry to load yet. Its providers may still be publishing it: refresh the Sources tab later and try again.`;
+  return `${noGeometryShort(collection)}. Its tree can still be browsed in the Sources tab.`;
+}
+
+/** The providers of the roll-up's collection the scope may load from, with their topmost subjects. */
+export function collectionProviders(
+  rollup: Pick<WireGeometryRollup, "collection" | "providers">,
+  grants: readonly OpenProjectGrant[],
+  nameOf: (id: string) => string = (id) => id,
+): CollectionProvider[] {
+  return Object.entries(rollup.providers ?? {})
+    .filter(([id]) => grantedHere(grants, id, rollup.collection))
+    .map(([id, section]) => ({ id, name: nameOf(id), top: section.top ?? [] }));
+}
+
+/** Whether any of `providers` has something to load: what the plan refuses on, and the command is disabled on. */
+export function anyGeometry(providers: readonly Pick<CollectionProvider, "top">[]): boolean {
+  return providers.some((p) => p.top.length > 0);
+}
+
+/** Whether `collection` is KNOWN to have nothing to load. False while its roll-up is not held (not
+ *  read, failed, or another collection's). Grants not read are taken as none, which filters
+ *  nothing out: then only a roll-up empty for every provider counts. */
+export function knownWithoutGeometry(
+  collection: string,
+  rollup: Pick<WireGeometryRollup, "collection" | "providers"> | null,
+  grants: readonly OpenProjectGrant[] | undefined,
+): boolean {
+  return rollup?.collection === collection && !anyGeometry(collectionProviders(rollup, grants ?? []));
 }
 
 /** Which models opening project `collection` loads, and from which provider; or why nothing can be. */
@@ -136,6 +169,7 @@ export function openProjectPlan(
   loaded: Iterable<string> = [],
 ): OpenProjectPlan {
   if (!collection) return { reason: NO_PROJECT_CHOSEN };
+  if (!anyGeometry(providers)) return { reason: noGeometryYet(collection) };
   const inScene = loadedNodeKeys(loaded);
   const byId = new Map(providers.map((p) => [p.id, p]));
   const passedOver: string[] = [];

@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 1f72065b58729b8d1557db99f8d15d2d19f5514677fe6d15dfcf046d32764960
-bundle-sha256 7746e79734924989b0cab18bd4722c1e54526f8e58515acd1d4370c17a04d7b3
+inputs-sha256 d09e1345bcbd7c6f76143bd39c6f6af4e8e16d886b5d0f06728c773728d5a9b0
+bundle-sha256 4018015d6ed32112ebf1eff3e6e1d825a807a30ecbe46251ccfdfc9ee6e6d0be
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.62.0
 pin:ADACPP_RENDER_REF 03138da43239c5176d8bfee4492d4f98dc3cc4ed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -43,7 +43,7 @@ src/frontend/src/assets/indexedAttributes.ts b2e0ceaade46ff53a3dae8d65bcde0c6e7e
 src/frontend/src/assets/keys.ts 4457d4d51f0d1a5d67bae956394861ce76528b6f
 src/frontend/src/assets/kindTile.ts 3b4bfc6ef57b9b3f14ad76310f31df851d957241
 src/frontend/src/assets/merge.ts 20226c87edd89bef44eba3c8389ff53d30b1a852
-src/frontend/src/assets/openProject.ts 8b490198202b5203af95988e51f488c55223a61d
+src/frontend/src/assets/openProject.ts f11561f990cec8d7992c94dfb28f9ff4be22b96f
 src/frontend/src/assets/orphans.ts 99808712b5feec290b1fe95c25d546524643d97d
 src/frontend/src/assets/otherProviders.ts 58efb99dbf75fc4c22b436aa590c8d1c04243608
 src/frontend/src/assets/partitions.ts a30767f291b8168a8c2ad5e5ede9e8138f3ca9ff
@@ -181,7 +181,7 @@ src/frontend/src/components/admin/workerPackages.ts 2d66e0296c6dd7dd37e9a87b308e
 src/frontend/src/components/asset_browser/AssetBrowser.tsx 9cbb5e101653b6d35666abd995ba106ae48d770b
 src/frontend/src/components/asset_browser/AssetFiles.tsx 02b903872e2974b362ea9f513ee079323259c66c
 src/frontend/src/components/asset_browser/AssetTree.tsx e423de79ed45e0ea2794ef46648455cee72efd93
-src/frontend/src/components/asset_browser/AssetsTab.tsx 0c486be4613d434615097f6f4dddb663a68614ea
+src/frontend/src/components/asset_browser/AssetsTab.tsx 14707712d42433344a32876c09c1783084ea2578
 src/frontend/src/components/asset_browser/AttributeSearchPanel.tsx 1c2779c99f96048499a642bf8fb608af40bbdc5e
 src/frontend/src/components/asset_browser/AttributeSearchWindow.tsx 664bb0d9d1312a24429c2c5b8aae01c804046222
 src/frontend/src/components/asset_browser/ChangeRunsPanel.tsx ccfe82da7e8fe950a573df77fe2a81e073c041b6
@@ -746,7 +746,7 @@ src/frontend/src/layout/connectionsTabActions.ts 275800809774b2f370d8bfc7d1f0498
 src/frontend/src/layout/controller.ts 2cc17aac57a2408dfc3cf7d8398bead42f4a6951
 src/frontend/src/layout/coreCommandIds.ts 6fa5629fbcc9f16a79bbda408520996a68abfc71
 src/frontend/src/layout/coreCommandModes.ts 0eb37fc5139c40b67da102545543bec67999be36
-src/frontend/src/layout/coreCommands.ts a6b8e1f72b635b942159f97ddf27d7b676c4d760
+src/frontend/src/layout/coreCommands.ts 785c54e07a065c75853e106595a77495416572a0
 src/frontend/src/layout/coreDialogs.ts c307df03188b83ed8dc244b70d391b569cc4a7c3
 src/frontend/src/layout/corePanelIds.ts cafe67e1a0e75f81115768fdc7ad90cf83d266ac
 src/frontend/src/layout/corePanels.ts 831efc8eab8775350e780bce9771c9664e36780f
@@ -1190,6 +1190,7 @@ src/frontend/src/state/sceneMenuStore.ts b938d3688f161aa048421724ce0f3397fd1adad
 src/frontend/src/state/sceneMirrorStore.ts 987e73c00e4ddd62f20c59a82d6e888ccb225f83
 src/frontend/src/state/sceneReplace.ts b80d945257ce45eb7257c7d09715217a57456447
 src/frontend/src/state/sceneRestoreStore.ts 10aee90039975bc65ca7d1834044fe6e24aab83b
+src/frontend/src/state/scopeGrantsStore.ts e005d1f95bb3971dfb5ce65b56b03dc05196dbb0
 src/frontend/src/state/scopeStore.ts a1fd02921dffe6c6a2b36925ed95a9b46bfb9bd2
 src/frontend/src/state/searchWindowStore.ts e308f1dc3819c402526e3efab310ffd9aead714a
 src/frontend/src/state/sectionStore.ts 3e234b64127a9b09b382d87fefda4cd8c370faed
@@ -1639,7 +1640,7 @@ src/frontend/src/utils/scene/modelHistory.ts 305630c1ae4ee72e06fa52e28172c4282e9
 src/frontend/src/utils/scene/modelPrefetch.ts 3d5cf3f3b3d74281a5c3012dde42ce60b464b479
 src/frontend/src/utils/scene/modelViews.ts a679b8678850661bedfa25f82a3b76d953efc22d
 src/frontend/src/utils/scene/objectColorActions.ts 3793ebb685d8563ee562f44d09b07d99ee87d7c4
-src/frontend/src/utils/scene/openProject.ts fadc897ab1f4fffe70312130928886611cc32caa
+src/frontend/src/utils/scene/openProject.ts f5cac94d39fe8b8440de53d41631460ce29d46df
 src/frontend/src/utils/scene/orthographicProjection.ts 53c0803ac5fcbc03f86492c04c02880c7d3d71cd
 src/frontend/src/utils/scene/overlaySources.ts 9f88a523847572c5ce947979cdb77a1894f39348
 src/frontend/src/utils/scene/ownedSceneObjects.ts e1383d2ef8a8dd07b4310f6b519fba815205d40e
