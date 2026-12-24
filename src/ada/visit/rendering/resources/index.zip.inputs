@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # `pixi run wbuild` rebuilds the bundle and rewrites this. Only main's release workflow commits the two.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 fa219fe53ae9d930c4023c232791284fd7c8f43649aca61465dde009de69efc1
-bundle-sha256 31ca151a33dbda5aa7944b37b0905f999a985c253946b15158fb7cc98f72a584
+inputs-sha256 da0ec678727f89aa0f725b1be186d94006531fcf999fe48ae0a75ffe5ae71550
+bundle-sha256 4d47dfceb2e072e6488e301edbfbf7888b0af6440123662f4e4a3c03ee476019
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.62.0
 pin:ADACPP_RENDER_REF 03138da43239c5176d8bfee4492d4f98dc3cc4ed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -262,10 +262,15 @@ src/frontend/src/components/feaSetup/FeaSetupPanel.tsx cca54b254cf5f5bcb81e6df0f
 src/frontend/src/components/feaSetup/FeaSetupStage.tsx 7370f8a744575fb3fff2275c68c2a4dc2b61be4d
 src/frontend/src/components/feaSetup/FeaSetupToolbar.tsx e005e409a650bee641c6318fc85f89ccfcb02118
 src/frontend/src/components/feaSetup/FeaSetupViewport.tsx b016b9503d3cb1af0c713b53206e5fc0d1413541
+src/frontend/src/components/feedback/FeedbackAttachments.tsx 733e0a49b97cf51e580e8b3fff08a2a2fd1fed55
 src/frontend/src/components/feedback/FeedbackButton.tsx e5d830c94b5f77083f185f2cdfd133b98789c2f7
-src/frontend/src/components/feedback/FeedbackPanel.tsx 1a9392044729a800533dd43459cc94bd51ea4dfc
-src/frontend/src/components/feedback/MarkupEditor.tsx b20d0507174dab32d9f3e17ae678f2b7e2939c80
+src/frontend/src/components/feedback/FeedbackForm.tsx f7ee85567f21d4c8ba1d4f1d66974518eb3febd8
+src/frontend/src/components/feedback/FeedbackLog.tsx f566034bc76715a3af8669dc168176b02e674a73
+src/frontend/src/components/feedback/FeedbackPanel.tsx 0db748e46f0650fb522376165201649a6bf89b1b
+src/frontend/src/components/feedback/MarkupEditor.tsx ca4f4d40759cf2f54be9728ab6ae483957f42c75
 src/frontend/src/components/feedback/RecordingIndicator.tsx 1f431b49632bca03b1d0f4f611dfdbe06fed8eca
+src/frontend/src/components/feedback/Tip.tsx 92d7bc59c273551e52f2223c8304fe53fd95154b
+src/frontend/src/components/feedback/feedbackStyles.ts 83ed9ab39726d4aab88faa2156c5248be7c16126
 src/frontend/src/components/fileDrop/FileDropLayer.tsx e23182130fe5d82a6427cc8c542ef196370e589e
 src/frontend/src/components/fileDrop/StoreDroppedFilesDialog.tsx b1d031988a6cd5a676c9d790941e467869b50de9
 src/frontend/src/components/fileDrop/storeDropped.ts 680e54e416d41e7c5e22d71804ebc24cc34afd5e
@@ -524,7 +529,7 @@ src/frontend/src/components/ui/AboutDialog.tsx c33a3e781bc24d923579a197ed0a6a516
 src/frontend/src/components/ui/AppDialogs.tsx 9765fbeb46379650a2367511d55f9ecc6563c07f
 src/frontend/src/components/ui/CollapsibleSection.tsx 3dab84baa713624a2cf2929864484ab7fca7f246
 src/frontend/src/components/ui/FloatingWindow.tsx ca52bba2b08f44a8d7019b07211e86ff46e58a55
-src/frontend/src/components/ui/ModalFrame.tsx 43448bef377620370f6f2559981dbac343970fab
+src/frontend/src/components/ui/ModalFrame.tsx 8e3a19083163d837e63479cb7f469ea320e6838a
 src/frontend/src/components/ui/ObjectColourDialog.tsx c9f7e1fbbfd59870b6bc267bd816e4b934a61a0e
 src/frontend/src/components/ui/OverlayPortal.tsx 99b146d6c3ed003e9f284420359569442cdb819d
 src/frontend/src/components/ui/PanelBodyPalette.tsx 217638697c98d9011e0438d47330de35ca89a24a
@@ -891,7 +896,7 @@ src/frontend/src/services/api/devConnections.ts a3b6f477f85cd6e8bf8a26b2ced17aa1
 src/frontend/src/services/api/elementLinks.ts 169e91397557f618ecfd3edbedd9f3b23ad85980
 src/frontend/src/services/api/equipmentTypes.ts fae2a1072c784acdc6e62bfdc946b6373d24f844
 src/frontend/src/services/api/fea.ts aaebbf81dbfb3bdad82d1726ecfe0710f7d51eac
-src/frontend/src/services/api/feedback.ts 5bc8708e4beee5056c97cb84d32c97e28206ebb5
+src/frontend/src/services/api/feedback.ts 94cd4337214278f9e033c4d72eae1f1bbb7639bf
 src/frontend/src/services/api/femPartition.ts 26a71d0b95cc58119a9a96652ab31f7863e440e6
 src/frontend/src/services/api/files.ts f05956ae99d410fb65d0a03f61c0930e31145734
 src/frontend/src/services/api/geometryCompare.ts 130336a08b2439cafc55e46b70e1c7e4fba24f84
@@ -1326,11 +1331,16 @@ src/frontend/src/utils/feaSetup/partitionMode.ts de76e4e2a4e9262e619ab9707176ad9
 src/frontend/src/utils/feaSetup/partitionSelection.ts 8fe3c6e7637e80c230ed2d5dfe33b9dec6978372
 src/frontend/src/utils/feaSetup/resolveTargets.ts 4bc332ea666fff8d93dad9f1f0fabc5994a352fa
 src/frontend/src/utils/feaSetup/types.ts 69942d7fc90f487c70c3e3c0314a69d54c55ecd9
-src/frontend/src/utils/feedback/draftStore.ts 582edceebdf5602b32ba1603337e00f1dcc01ebe
-src/frontend/src/utils/feedback/feedbackModel.ts 88307a038654ee8a6bfca292a2d6b1106292a67d
+src/frontend/src/utils/feedback/addImages.ts 758ea731631356dab814c03615e7097e723f1338
+src/frontend/src/utils/feedback/draftDb.ts 873eedde77d4f82e151d70395593e215251c093b
+src/frontend/src/utils/feedback/draftKeeper.ts d60f51e38cdfbc516f8449aff039a2765767e61e
+src/frontend/src/utils/feedback/draftStore.ts 9e9cba517174b6e95ffe8be8e725ac8aca6e6d11
+src/frontend/src/utils/feedback/feedbackModel.ts 26af541e25a8a2939ad04df0a4a34c7dbbff8092
 src/frontend/src/utils/feedback/recording.ts 9a6a2ea0619790a922ae49d3a3b0c2f06f1848e1
 src/frontend/src/utils/feedback/recordingState.ts 9705a8a393daba2ddf88fef6c3607a45886ae82e
 src/frontend/src/utils/feedback/screenRecorder.ts 5050ecaa56d82fdf2e293f1d6c3037067b1fbfa1
+src/frontend/src/utils/feedback/sendFailure.ts d442b1812ccf99422465d6bed064d3b42854f591
+src/frontend/src/utils/feedback/sendFeedback.ts 902a9e9e0e12f479c0f1a20c723b7a219fe2b2ab
 src/frontend/src/utils/feedback/traceBuilder.ts 6bd7f42d1702966e703a39315ef80e85647fa78f
 src/frontend/src/utils/fem/conceptGlyphs.ts 4bfcb753556d989f42773e8b8182f9620755d783
 src/frontend/src/utils/fem/conceptPicking.ts 3db8ca41cb324c09c3cf4b53669a993465254fb2
