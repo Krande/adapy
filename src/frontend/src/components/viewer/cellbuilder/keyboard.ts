@@ -471,11 +471,11 @@ export const onKeyDown = (ctx: CellBuilderScene, ev: KeyboardEvent) => {
         }
         // Shift+D duplicates the current selection in place -- cells, loft members (whole, however
         // many bays are selected) and a plugin's refs together -- selects the copies and arms the
-        // move gizmo on them, so a drag places them. Bare D keeps its own meaning
+        // move gizmo on them, so a drag places them. A space with something of its own that is not
+        // selected opens the Duplicate panel first. Bare D keeps its own meaning
         // (previous face/edge, F's partner): this is a NEW chord, not a move of that one.
         if (ev.shiftKey && k === "d" && builderPresence() !== "compare") {
-            const ids = st.duplicateSelection();
-            if (ids) {
+            if (st.startDuplicate()) {
                 ev.preventDefault();
                 ev.stopPropagation();
             }
@@ -844,6 +844,13 @@ export const onKeyDown = (ctx: CellBuilderScene, ev: KeyboardEvent) => {
     // Escape while typing in a field (the HUD's numeric inputs) blurs the
     // field — don't also unwind the selection/gizmo underneath.
     if (inField && !moveField) return;
+    // The Duplicate panel is the top layer: Escape closes it and leaves the selection it asks about.
+    if (st.duplicateDraft && !ctx.modalMove) {
+        st.cancelDuplicate();
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+    }
     // The insert popover owns its own Escape (it closes itself); don't also
     // unwind the selection underneath it.
     if (st.insertMenu) return;

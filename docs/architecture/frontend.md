@@ -22,24 +22,44 @@ match, with its own message ("changed without its stamp"). The stamp also lists 
 with its git blob id, so a failing check can name what changed. The package `version` is not an input:
 the release bumps it and nothing bundles it.
 
-The CI job "Viewer bundle is up to date" runs `python scripts/packaging/bundle_inputs.py check` (also
-`pixi run -e frontend check-bundle-inputs`) on every pull request, and the release workflow runs it
-before it builds. It needs no build, so it is fast. When it fails, the bundle is stale:
+Only main changes the two files. When pull requests committed their own builds, each merge made the others
+conflict in them.
 
-- On a pull request from a branch of this repository, the "Rebuild the viewer bundle" workflow builds
-  the bundle and pushes `chore: rebuild the viewer bundle` to the branch, so there is nothing to do
-  but pull it before you push again.
-- Otherwise (a fork, or a bot that could not push), run `pixi run -e frontend wbuild` and commit
-  `index.zip` and `index.zip.inputs`. Use that task, not `npm run build`: it writes the stamp after
-  the build. Rebuild from a clean checkout with no plugin overlay (`ADA_PLUGINS_EXTRA` unset), or the
-  provenance job rejects the result.
+- After a merge, `tag-on-pr-merge.yaml` checks the stamp against main's sources. When they differ it builds
+  the bundle from main, without a cached one, checks it, and pushes `chore: rebuild the viewer bundle` to
+  main before it tags a release, so the tag holds the viewer of its sources. That takes 4 to 5 minutes, else
+  seconds. If the build or a check fails, or main's frontend changed while it ran, there is no commit, no tag
+  and no release: the run is red, and "Re-run all jobs" does it again.
+- `release-on-new-tag.yaml` checks the stamp of the tag once more before it publishes.
 
-After a merge that touched the frontend, a pull request that also rebuilt the bundle conflicts in
-`index.zip` and the stamp: take either side and run `pixi run -e frontend wbuild` again.
+So a pull request, Dependabot's and the adacpp bump's too, needs no rebuild. Its checkout has main's viewer,
+which is older than its own `src/frontend`, until you run `pixi run -e frontend wbuild`. Don't commit the
+result: the CI job "Viewer bundle is up to date" fails when a pull request changes either file against its
+merge base. Use that task, not `npm run build`: it writes the stamp after the build.
+
+A pull request that already changed the two files drops them once. The failing job prints the command; it is
+
+```sh
+git checkout "$(git merge-base origin/main HEAD)" -- \
+    src/ada/visit/rendering/resources/index.zip src/ada/visit/rendering/resources/index.zip.inputs
+git commit -m "chore: leave the viewer bundle to main"
+```
+
+If merging main already conflicts in them, take main's side during the merge: `git checkout origin/main --`
+and the two files.
+
+The check is `python scripts/packaging/bundle_inputs.py check` (also `pixi run -e frontend
+check-bundle-inputs`). On a branch, a HEAD with commits that `origin/main` doesn't have, it is the rule for
+pull requests. On main, on a release tag, and where git doesn't know `origin/main`, it compares the stamp
+with the sources and fails when the bundle is stale. `check --built` always does the latter.
+
+To try a change of the release workflow, start "Create Tag on PR Merge" by hand: by default it builds, checks
+and commits in its own checkout, prints the next version, and pushes and tags nothing. A pull request that
+changes the workflow or its scripts runs that trial too.
 
 ### The viewer in CI
 
-CI doesn't use the committed bundle, apart from the jobs that check it. In each workflow that needs the
+CI doesn't use the committed bundle, apart from the checks above. In each workflow that needs the
 viewer (`pr-tests.yml`, `test.yml`, `macos-tests.yml`, `ci-pages.yml`), one `viewer` job puts the bundle
 of the checked-out sources in place with `.github/actions/viewer-build`:
 
@@ -146,6 +166,13 @@ sequenceDiagram
     L->>C: cache hierarchy · draw ranges · face ranges
     L->>V: batched meshes + picking ranges
 ```
+
+A stored model, from the Files tab or from Sources, is read by a presigned link first and through the
+API server when that does not work: no link, a store this browser cannot reach, a link that ends or
+breaks off (`utils/scene/storedBlob.ts`; the bulk load downloads ahead by the same function). What the
+store must allow for it is in [the platform page](platform.md#the-object-store-and-the-browser-cors). A
+model a live provider hands out by an absolute URL is fetched from that URL as given, with the
+provider's own headers.
 
 `ADA_EXT_data` provides the object hierarchy and per-object draw ranges, so one merged mesh
 can still be picked, hidden and coloured object by object (`utils/mesh_select`).

@@ -16,12 +16,21 @@ import {mirrorBox, mirrorPlanePosition, mirrorRotation, mirrorSpaceSide, unionBo
 import {mirrorMember} from "@/utils/cellbuilder/loft";
 import {equipmentRiders, openingRiders} from "@/utils/cellbuilder/spaceRiders";
 import {nextFreeName} from "@/utils/cellbuilder/names";
-import {groupToStructureName} from "@/utils/cellbuilder/groups";
-import {engineLoftProfile} from "./loftProfile";
 import {builderMirrorRiders, type BuilderMirrorRiderContext} from "@/plugins/builderMirrorRiders";
 import type {BuilderCell} from "./types";
 import type {CellBuilderSlice} from "./state";
-import {regenLoftMemberCells} from "./loftCells";
+import {
+  applyRider,
+  copyLoftMember,
+  nameStem,
+  ownsLoftStructure,
+  retargetSpaceName,
+  riderCount,
+  spaceStructure,
+  toggleRider,
+  type CopyRiderKind,
+  type LoftState,
+} from "./copyRiders";
 import {nextId} from "./shared";
 
 export interface MirrorDraft {
@@ -37,22 +46,9 @@ export interface MirrorDraft {
   disabledRiders?: string[];
 }
 
-/** One rider kind the Mirror panel can show a checkbox for: present means it has at least one
- * row among the spaces the open draft would mirror. `mirrorRiderKinds()`'s own return shape. */
-export interface MirrorRiderKind {
-  /** "equipments" | "openings" | a registered plugin rider's own id. */
-  id: string;
-  label: string;
-  count: number;
-  enabled: boolean;
-}
-
-/** `name` without a trailing `_NN` -- `nextFreeName` numbers the copy again (duplicateSlice.ts's
- * own rule, repeated here: a 3-line regex is cheaper than a shared import for it). */
-function nameStem(name: string): string {
-  const m = /^(.*)_\d+$/.exec(name);
-  return m ? m[1] : name;
-}
+/** One rider kind the Mirror panel shows a checkbox for: it has at least one row among the spaces the
+ * open draft would mirror. */
+export type MirrorRiderKind = CopyRiderKind;
 
 export interface MirrorSlice {
   /** Non-null while the Mirror panel is open: the draft it edits. Never part of the undo
@@ -142,8 +138,7 @@ function predictedSpaceNameMap(selected: readonly BuilderCell[], cells: Readonly
 /** The STRUCTURE_NAME of the first SPACE in `selected`, or null for one in the open (no
  * structure) -- `BuilderMirrorRiderContext.structure`. */
 function selectionStructure(selected: readonly BuilderCell[]): string | null {
-  const group = selected.find((c) => c.kind === "cell")?.group;
-  return groupToStructureName(group) ?? null;
+  return spaceStructure(selected.find((c) => c.kind === "cell"));
 }
 
 /** `ctx` for every registered mirror rider's `count`/`apply`: the plane geometry plus a
@@ -170,19 +165,17 @@ export const createMirrorSlice: CellBuilderSlice<MirrorSlice> = (set, get) => {
     openMirror: () => {
       const s0 = get();
       if (!explicitSelection(s0).length && !selectedLoftMemberNames(s0).length) return false;
-      set({mirrorDraft: {axis: 0, planeMode: "centre", offset: 0}});
+      // One copy panel at a time.
+      set({mirrorDraft: {axis: 0, planeMode: "centre", offset: 0}, duplicateDraft: null});
       return true;
     },
     setMirrorDraft: (patch) => set((s) => (s.mirrorDraft ? {mirrorDraft: {...s.mirrorDraft, ...patch}} : {})),
     setMirrorRiderEnabled: (id, enabled) =>
       set((s) => {
         if (!s.mirrorDraft) return {};
-        const disabled = new Set(s.mirrorDraft.disabledRiders ?? []);
-        if (enabled) disabled.delete(id);
-        else disabled.add(id);
         const {axis, planeMode, offset} = s.mirrorDraft;
-        const next: MirrorDraft = {axis, planeMode, offset};
-        if (disabled.size) next.disabledRiders = [...disabled];
+        const disabledRiders = toggleRider(s.mirrorDraft.disabledRiders, id, enabled);
+        const next: MirrorDraft = {axis, planeMode, offset, ...(disabledRiders ? {disabledRiders} : {})};
         return {mirrorDraft: next};
       }),
     cancelMirror: () => set({mirrorDraft: null}),
@@ -243,12 +236,7 @@ export const createMirrorSlice: CellBuilderSlice<MirrorSlice> = (set, get) => {
         const spaceNameMap = predictedSpaceNameMap(selected, s.cells);
         const ctx = riderContext(s.docExtras, spaceNameMap, selected, draft, planePosition);
         for (const rider of plugins) {
-          let count = 0;
-          try {
-            count = rider.count(ctx);
-          } catch (err) {
-            console.warn(`[builder mirror] rider "${rider.id}" count() threw -- treated as 0`, err);
-          }
+          const count = riderCount("builder mirror", rider, ctx);
           if (count > 0) kinds.push({id: rider.id, label: rider.label, count, enabled: !disabled.has(rider.id)});
         }
       }
@@ -259,9 +247,6 @@ export const createMirrorSlice: CellBuilderSlice<MirrorSlice> = (set, get) => {
       const draft = s0.mirrorDraft;
       const selected = explicitSelection(s0);
       const loftNames = selectedLoftMemberNames(s0);
-      // An engine that owns one structure per loft member (loft_profile.owns_structure) gets a
-      // FRESH structure for a mirrored copy too -- the same rule duplicateSelection applies.
-      const ownsStructure = Boolean(engineLoftProfile(s0.engines, s0.selectedEngine)?.owns_structure);
       if (!draft || (!selected.length && !loftNames.length)) {
         set({mirrorDraft: null});
         return null;
@@ -327,10 +312,8 @@ export const createMirrorSlice: CellBuilderSlice<MirrorSlice> = (set, get) => {
           // mirrored copy's -- never left pointing at the space it did NOT come along with.
           for (const newId of idMap.values()) {
             const copy = cells[newId];
-            const named = copy.params?.SPACE_NAME;
-            if (typeof named === "string" && spaceNameMap.has(named)) {
-              cells = {...cells, [newId]: {...copy, params: {...copy.params, SPACE_NAME: spaceNameMap.get(named)}}};
-            }
+            const retargeted = retargetSpaceName(copy, spaceNameMap);
+            if (retargeted !== copy) cells = {...cells, [newId]: retargeted};
           }
           if (!newIds.length) return {};
           return {cells, dirty: true};
@@ -342,37 +325,16 @@ export const createMirrorSlice: CellBuilderSlice<MirrorSlice> = (set, get) => {
         // swept shape.
         if (loftNames.length) {
           set((s) => {
-            let loftMembers = s.loftMembers;
-            let cells = s.cells;
-            let groups = s.groups;
+            const ownStructure = ownsLoftStructure(s);
+            let next: LoftState = {cells: s.cells, loftMembers: s.loftMembers, groups: s.groups};
             for (const name of loftNames) {
-              const source = loftMembers.find((m) => m.NAME === name);
+              const source = next.loftMembers.find((m) => m.NAME === name);
               if (!source) continue;
-              const mirrored = mirrorMember(source, draft.axis, planePos);
-              const newName = nextFreeName(nameStem(name), loftMembers.map((m) => ({name: m.NAME})));
-              let copy = {...mirrored, NAME: newName};
-              // The new structure (when one is made) carries over the source group's origin,
-              // include and any extra per-group columns another tool wrote (MODEL_INPUT,
-              // LOFT_AXIS, CONDITION_NAME, ...), not only {name, blueprint} -- the same rule
-              // duplicateSelection's own copy applies.
-              const origGroup = source.STRUCTURE_NAME
-                ? groups.find((g) => g.name === source.STRUCTURE_NAME)
-                : undefined;
-              if (ownsStructure && origGroup) {
-                const newGroupName = nextFreeName(
-                  nameStem(source.STRUCTURE_NAME as string),
-                  groups.map((g) => ({name: g.name})),
-                );
-                groups = [...groups, {...origGroup, name: newGroupName}];
-                copy = {...copy, STRUCTURE_NAME: newGroupName};
-              }
-              loftMembers = [...loftMembers, copy];
-              cells = regenLoftMemberCells(cells, copy);
-              for (const c of Object.values(cells)) if (c.kind === "loft" && c.loft?.member === newName) newIds.push(c.id);
+              const {bandIds, ...copied} = copyLoftMember(next, source, ownStructure, (m) => mirrorMember(m, draft.axis, planePos));
+              next = copied;
+              newIds.push(...bandIds);
             }
-            return loftMembers === s.loftMembers
-              ? {}
-              : {loftMembers, cells, ...(groups !== s.groups ? {groups} : {}), dirty: true};
+            return next.loftMembers === s.loftMembers ? {} : {...next, dirty: true};
           });
         }
 
@@ -389,11 +351,7 @@ export const createMirrorSlice: CellBuilderSlice<MirrorSlice> = (set, get) => {
           set((s) => {
             let docExtras = s.docExtras;
             for (const rider of plugins) {
-              try {
-                docExtras = rider.apply(riderContext(docExtras, committedSpaceNameMap, selected, draft, planePos));
-              } catch (err) {
-                console.warn(`[builder mirror] rider "${rider.id}" apply() threw -- its rows were not carried over`, err);
-              }
+              docExtras = applyRider("builder mirror", rider, riderContext(docExtras, committedSpaceNameMap, selected, draft, planePos));
             }
             return docExtras === s.docExtras ? {} : {docExtras, dirty: true};
           });

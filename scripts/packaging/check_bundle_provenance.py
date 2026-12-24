@@ -1,4 +1,4 @@
-"""Assert the committed viewer bundle was built from this repository, and only this repository.
+"""Assert the viewer bundle was built from this repository, and only this repository.
 
 ``src/ada/visit/rendering/resources/index.zip`` is a compiled frontend bundle
 committed as a binary and shipped as package data, so it goes out inside every
@@ -243,9 +243,7 @@ def main() -> int:
         print(f"  … and {len(orphans) - len(shown)} more", file=sys.stderr)
     print(
         "\nThe bundle was almost certainly rebuilt with out-of-tree plugins overlaid.\n"
-        "Rebuild it from a clean checkout with no plugin environment variables set,\n"
-        "or restore the committed blob:\n"
-        "    git checkout origin/main -- src/ada/visit/rendering/resources/index.zip",
+        "Rebuild it from a clean checkout with no plugin environment variables set.",
         file=sys.stderr,
     )
     return 1

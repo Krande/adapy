@@ -317,6 +317,8 @@ class AdacppBackend:
                 float(g.angle),
                 is_area,
             )
+        elif isinstance(g, so.FixedReferenceSweptAreaSolid) and (smooth := self._smooth_sweep(g)) is not None:
+            shape = smooth
         elif isinstance(g, so.FixedReferenceSweptAreaSolid):
             area = _arbitrary(g.swept_area)
             if not isinstance(area, su.ArbitraryProfileDef):
@@ -763,6 +765,22 @@ class AdacppBackend:
         for other in volumes[1:]:
             shape = self.boolean(BoolOpEnum.UNION, shape, other)
         return shape
+
+    def _smooth_sweep(self, g) -> ShapeHandle | None:
+        """A sweep along an alignment curve, or along a curve the builders below have no records for, from its own
+        exact or smooth B-rep. Lofted as a polyline an alignment sweep can come out with no height at all. None
+        leaves the sweep to those builders."""
+        import ada.geom.curves as gcu
+        from ada.cadit.step.write.cut_solids import CutNotEvaluated, swept_shape
+        from ada.geom.sweep_brep import SweepUnsupported
+
+        if isinstance(g.directrix, (gcu.PolyLine, gcu.IndexedPolyCurve, gcu.SegmentedReferenceCurve)):
+            return None
+        try:
+            return swept_shape(g, self)
+        except (SweepUnsupported, CutNotEvaluated) as exc:
+            logger.debug("sweep left to the loft builders: %s", exc)
+            return None
 
     def _exact_planar_sweep(self, g, area, origins, dir_x, dir_y) -> ShapeHandle | None:
         """A flat section swept along a path of lines and circular arcs, built EXACTLY: a prism
@@ -1742,6 +1760,11 @@ class AdacppBackend:
         # OCAF/XCAF STEP write via adacpp's bundled OCCT — no pythonocc needed.
         rgb = [[float(c[0]), float(c[1]), float(c[2])] for c in colors]
         self._cad.write_step(list(shapes), [str(n) for n in names], rgb, str(filename), unit, schema)
+
+    def write_step_solids(self, shapes: list, names: list, colors: list, filename: str) -> None:
+        """Shapes read from a file: ``write_step`` writes one that carries a location twice, this does not."""
+        rgb = [[float(c[0]), float(c[1]), float(c[2])] for c in colors]
+        self._cad.write_step_solids(list(shapes), [str(n) for n in names], str(filename), colors=rgb)
 
     def is_handle(self, obj: Any) -> bool:
         # Recognise an adacpp-native shape so callers can keep handle-type

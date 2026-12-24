@@ -104,6 +104,9 @@ class _Scope:
             raise FileNotFoundError(key)
         return path.read_bytes()
 
+    async def iter_raw(self, scope, key: str):
+        yield await self.get_bytes(scope, key)
+
     async def put_bytes(self, scope, key: str, data: bytes, **_kw) -> None:
         self.put(key, data)
 

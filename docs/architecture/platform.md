@@ -88,6 +88,121 @@ flowchart TB
 | Database | `db/pool.py`, `db/migrations.py`, `migrations/*.sql` | PostgreSQL via asyncpg. Numbered SQL migrations are applied under an advisory lock. Tables: users, projects, members, audit (log, runs, schedules, parity, issue rechecks), app settings, profiling stats, corpora, worker packages, procedural models / equipment types / system templates / engines, source nodes, plugin job schedules. **Optional:** without a DB the API runs shared-only and DB-backed routes return 503, with four exceptions that fall back to hidden files in storage: user preferences (`_prefs/<user hash>/<key>.json` in the shared scope, `routes/preferences.py`; never served by the blob routes), a queue-less server's local job limits (`_prefs/_server/local_jobs.json`, `routes/local_jobs.py`; also never served), procedural models (`_procedural/<id>/model.json`, `procedural_store.py`), and the equipment-type and system-template catalogs (`_catalogs/equipment-types/<id>.json`, `_catalogs/system-templates/<id>.json`, `catalog_store.py`; the same records as the postgres rows, seeded with the defaults when a scope first uses them, archived by a flag). The last two only on a queue-less server, which also compiles, exports and imports those models itself and resolves their equipment and systems from those files. The public settings (`/api/settings/public.*`, `routes/public_settings.py`) are not 503 either: with no settings table every key reads as unset (200, `value: null`), so the viewer's reads of them on each load stay quiet. With a queue but no DB, procedural models and the catalogs stay 503. |
 | Storage | `storage.py` | obstore `S3Store` (S3, Garage) or `LocalStore` (`ADA_VIEWER_STORAGE_KIND`), with gzip helpers. Sources and derived artefacts share one key space (`_derived/...`). |
 
+### The object store and the browser (CORS)
+
+With an S3 store, the browser reads and writes large objects at the store itself, by presigned
+links the API hands out after checking the caller's rights (`download-url`, `upload-url`). The
+store is then another origin than the viewer's page, and must allow it with a CORS rule on the
+bucket. It must also be reachable from the browser: `storage.s3.endpointPublic` in the Helm chart
+(`ADA_VIEWER_S3_ENDPOINT_PUBLIC`) is the address the links are signed for.
+
+| For | Origin | Methods | Request headers | Exposed response headers |
+|---|---|---|---|---|
+| Reading: models (Files and Sources), sources converted in the browser | the viewer's, scheme and port included | `GET`, `HEAD` | `Range` | `Content-Length` |
+| Uploads | the same | `PUT` | `Content-Type` | none |
+
+As an S3 CORS configuration:
+
+```json
+{
+  "CORSRules": [
+    {
+      "AllowedOrigins": ["https://viewer.example.com"],
+      "AllowedMethods": ["GET", "HEAD", "PUT"],
+      "AllowedHeaders": ["Range", "Content-Type"],
+      "ExposeHeaders": ["Content-Length"],
+      "MaxAgeSeconds": 3600
+    }
+  ]
+}
+```
+
+* `Range` is sent when a large source is read piece by piece; a model is one plain `GET`.
+* `Content-Length` is the only header the viewer reads from the store, for the progress of a
+  download. The object's size and version (`etag`) come with the link, from the API.
+* `Authorization` is not needed: a link carries its own signature, and the viewer sends the store no
+  token.
+* Optional: `Timing-Allow-Origin` on the store's responses gives the recorded model-load metrics
+  their network split; without it they have the total only.
+
+**Without the rule for reading**, or where the store cannot be reached from the browser, models still
+load, streamed through the API server (`GET /blobs`): every byte of them then costs the server
+bandwidth. The viewer finds out with one short request per session (`directStoreProbe.ts`). A missing
+rule fails that request at once. A store that never answers is waited for at most half a second, by
+the first load only; the check itself ends after 5 s. Loads then go to the server without asking for
+a link, and the store is checked again beside a load after 5 minutes. **Without the rule for
+uploads**, a file too large for the API's own upload cannot be uploaded from the browser.
+
+A link cannot be called back: one handed out stays good until it ends (15 minutes by default),
+also when the right it was given for is withdrawn meanwhile. The next link needs the right again.
+
+### Memory for published trees
+
+A published tree (`hierarchy.json`) can be tens of MB. The asset routes read trees for the geometry
+roll-up of a collection, for a level of a tree and for a whole one, and keep them for the next
+question. One budget, in bytes of memory, holds for
+all of it in the whole process (`load_budget.py`, used in `routes/assets.py` and
+`collection_overview.py`): what is being read,
+what is kept (trees and patches), and the answers on their way to a client.
+
+| Variable | Default | What it limits |
+|---|---|---|
+| `ADA_ASSET_MEMORY_BYTES` | 512 MiB | All of it together. One piece of work may take seven eighths. |
+| `ADA_ASSET_MEMORY_MAX_WAITING` | 128 | How many requests of a kind may wait for room. The next one gets a 503 with `Retry-After`. |
+| `ADA_ASSET_MEMORY_MAX_WAIT_S` | 30 | How long one waits before it gets the same 503. Keep it below the timeout of the proxy in front. |
+
+- **Reserved before it is read**, from the size in storage (for a gzipped object, the size it unpacks
+  to), and checked while it is read, whatever that size said.
+- **Kept as text.** Documents are unpacked and parsed a piece at a time (`ada/assets/compact.py`), and
+  kept as their own text with an index: 1.1 to 1.9 times the JSON, where parsed objects take up to 7
+  times. What is kept makes room for what is being read, least recently used first.
+- **Too large.** A document that does not fit seven eighths of the budget, by default a
+  tree of about 180 MB of JSON to be sent whole, or 250 MB to be opened level by level, gets a 413
+  that says so. Trying again would not help, so it is not a 503. Its collection is still listed.
+- A tree somebody opens goes ahead of waiting roll-ups, equal requests share one read, and a request
+  whose caller has gone is dropped if its turn has not come. Work that had begun is finished, and
+  counts until then.
+
+The default fits a process limited to 1 GiB; about 150 MB of that is the API itself. With a higher
+limit, raise the budget by at most half of what is added. The server sets glibc's
+`MALLOC_MMAP_THRESHOLD_` and `MALLOC_TRIM_THRESHOLD_` to 128 KiB for itself, unless the environment
+sets them, so that freed buffers go back to the system.
+
+Which collections have geometry or a tree at all is asked with
+`GET /api/scopes/{scope}/assets/collections?sources=true`. It is answered from what is stored with the
+collection's overview (below); without one from the first 16 KB of the collection's index, and from
+manifests only for a collection without a tree.
+
+#### The overview of a collection
+
+The geometry roll-up, and whether the collection is a source, need all its trees. They are made when
+files are written, not when somebody asks (`collection_overview.py`), and stored in the scope that
+holds the collection:
+
+```
+_derived/assets/_geometry/<collection>/<token>.json          the geometry roll-up
+_derived/assets/_geometry/<collection>/<token>.listed.json   {"listed", "by"}, for the list of sources
+```
+
+The token hashes the collection's listing, so any change makes a stored overview a missing one, never
+a wrong one. It is written only while the listing is still the one it was made from; those of other
+listings are then deleted.
+
+- **A publish or a patch** makes it at the end of its job, on the worker. A failure is a warning in the
+  job's summary (`overviews` says what became of each) and in the log; the publish stays done.
+- **A removal** through the API (unpublish, a deleted source, a purge of old revisions, a deleted,
+  renamed or moved file under `assets/<collection>/`) asks for an `asset_overview` job, once per
+  collection for all that is removed within five seconds. When nothing of the collection is left, the
+  server deletes the stored overview itself. A worker that does not know the job refuses it.
+- **At most once a minute** per collection. What is written sooner is put off, and made once when the
+  worker has no job waiting, after five minutes in any case. It takes one of the worker's job slots.
+- **Memory on a worker:** the same budget code, one overview at a time, with `ADA_ASSET_MEMORY_BYTES`
+  but at most half of what is free under the container's limit, and at most 5 % of that limit when
+  `ADA_WORKER_MAX_CONCURRENT_JOBS` is above 1. A collection that needs more is left to the server.
+- **Without a queue** the server does the same in its own process, within its own budget.
+- **What is missing the server makes** when it is asked for, within the limits above, and stores it:
+  after a failure, with an older worker, or for a collection that was published before.
+
 ## Jobs
 
 ```mermaid
@@ -185,7 +300,7 @@ sequenceDiagram
   passes/specs, asset concept providers, simulation providers), gated by
   `qualification.evaluate`. `routing.py` detects misrouted jobs.
 - **Job kinds** (`rest/formats/__init__.py`): `convert` (fallback), `fea_artefacts`,
-  `fea_meta`, `asset_build`, `asset_publish`, `component_build`, `procedural_*` (build,
+  `fea_meta`, `asset_build`, `asset_publish`, `asset_overview`, `component_build`, `procedural_*` (build,
   detail, relocations, xlsx import/export, model export, engine build), `equipment_bbox`,
   `plugin_job`, `clash_check`, `clash_check_asset`, `clash_check_group`, `clash_detail`,
   `clash_detail_group`, `export_selection`, `export_selection_asset`, `simulation_run`,

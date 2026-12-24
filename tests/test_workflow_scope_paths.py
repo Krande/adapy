@@ -1,7 +1,7 @@
 """Every file path named in a pr-tests.yml scope regex must exist in the repository.
 
 The jobs decide whether to run by grepping the PR's changed files against a regex such as
-``grep -qE '^(src/frontend/|scripts/packaging/check_bundle_provenance\\.py$)'``. If a named file is
+``grep -qE '^(src/frontend/|deploy/Dockerfile\\.viewer$)'``. If a named file is
 moved or renamed, that regex silently stops matching and the job is skipped on the PR that changes it.
 This test expands the literal alternatives of each such regex and checks that each file exists.
 Directory prefixes and anything with a wildcard are not files, so they are left out.
@@ -127,10 +127,8 @@ def test_scope_regexes_are_found():
 
 def test_scope_regex_paths_are_extracted():
     paths = _named_file_paths()
-    assert "scripts/packaging/check_bundle_provenance.py" in paths
-    assert "scripts/packaging/bundle_provenance_baseline.txt" in paths
+    assert "scripts/packaging/build_pyodide_adapy_wheel.py" in paths
     assert "deploy/Dockerfile.viewer-fast" in paths  # from the optional `(-fast)?` group
-    assert "src/ada/visit/rendering/resources/index.zip" in paths
     assert len(paths) >= 10
 
 

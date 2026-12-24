@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from ada.core.file_system import new_temp_path
 
+from . import engine_record
 from .ada_load import (
     _FEM_SOURCE_EXTS,
     _apply_fem_to_objects,
@@ -113,15 +114,16 @@ def _seed_empty_scene(scene) -> None:
     scene.add_geometry(placeholder, node_name="empty", geom_name="empty")
 
 
-# STEP solid-root keywords — mirrors adacpp's StepNgeomStream root taxonomy
-# (cadit/step/step_reader.h). Used only to detect a fully-empty OCC re-export so
-# the IFC->STEP path can fall back to the faceted streaming writer.
+# STEP solid-root keywords: the statements adacpp's StepNgeomStream indexes as roots (its root
+# taxonomy, ``ada.cadit.step.write._solid_source.NATIVE_ROOT_KINDS``). Used only to detect a file
+# with no solid in it, so the B-rep writer's output can be replaced by the streaming writer's.
 _STEP_SOLID_ROOTS: tuple[bytes, ...] = (
     b"MANIFOLD_SOLID_BREP",
     b"SHELL_BASED_SURFACE_MODEL",
     b"BREP_WITH_VOIDS",
     b"EXTRUDED_AREA_SOLID",
     b"REVOLVED_AREA_SOLID",
+    b"SWEPT_DISK_SOLID",
     b"BOOLEAN_RESULT",
 )
 
@@ -144,6 +146,28 @@ def _step_has_solids(path: pathlib.Path) -> bool:
                 tail = window[-overlap:]
     except OSError:
         return False
+
+
+def write_step_leaving_nothing_out(model, out_path: pathlib.Path, schema: str | None = None) -> dict:
+    """Write ``model`` with the B-rep writer, and return its stats.
+
+    An object the CAD backend cannot build is added to the same file by ``Part.to_stp`` itself. Only a file
+    without a single solid is written again, whole, by the streaming writer; it is kept when it holds more."""
+    from ada.config import logger
+
+    stats = model.to_stp(str(out_path), schema=schema) or {"emitted": 0, "skipped": 0}
+    if _step_has_solids(out_path) or not stats["skipped"]:
+        return stats
+    names = stats.get("skipped_names", [])
+    # Not at the top: the API's image, which imports this module, has no ada.cadit.
+    from ada.cadit.step.write.ap242_stream import name_list
+
+    logger.warning(
+        "the B-rep writer put no solid in the STEP file; writing all %d object(s) again with the streaming writer: %s",
+        len(names),
+        name_list(names),
+    )
+    return model.to_stp(str(out_path), writer="stream", fuse_fem=False, schema=schema)
 
 
 def _via_ada_to_step(
@@ -209,12 +233,13 @@ def _via_ada_to_step(
             )
             skipped = (stats or {}).get("skipped", 0)
             if skipped:
-                logger.warning(f"streaming STEP writer skipped {skipped} non-extrudable object(s)")
+                logger.warning(f"streaming STEP writer skipped {skipped} object(s): {stats.get('reasons')}")
         else:
             # Genie-XML fast path (default on, ADA_CAD_NATIVE_NGEOM_EXPORT=false to opt
             # out): NGEOM records -> adacpp's C++ AP242 writer instead of the OCC XCAF /
-            # per-entity Python writers. Wholesale fallback below when adacpp is absent
-            # or any object fails to serialize (mirrors the xml->ifc leg).
+            # per-entity Python writers. Wholesale fallback below when adacpp is absent,
+            # any object fails to serialize (mirrors the xml->ifc leg), or it writes IFC's
+            # entities, which it does for plates and straight beams.
             if source_ext.lower() in _GXML_SOURCE_EXTS:
                 from ada.cadit.ngeom.export import (
                     NativeExportUnsupported,
@@ -229,17 +254,21 @@ def _via_ada_to_step(
                         returned_path = True
                         return out_path
                     except NativeExportUnsupported as exc:
-                        logger.warning("native xml->step route unavailable (%s); using the OCC writer", exc)
-            model.to_stp(str(out_path))
-            if not _step_has_solids(out_path):
-                # The OCC/adacpp writer emitted no solid root — e.g. an alignment
-                # IfcFixedReferenceSweptAreaSolid swept over an IfcGradientCurve,
-                # which has no analytic AP242 form and isn't ported to the adacpp
-                # B-rep builder, so every object was skipped. Retry via the
-                # kernel-free streaming writer, which tessellates such solids to a
-                # faceted MANIFOLD_SOLID_BREP so no geometry is left behind.
-                logger.info("OCC ifc->step produced no solids; retrying via streaming faceted writer")
-                model.to_stp(str(out_path), writer="stream", fuse_fem=False)
+                        logger.warning("native xml->step route unavailable (%s); using the streaming writer", exc)
+                        engine_record.fell_back("adacpp:native STEP writer", "python STEP writer", exc)
+                # Next the streaming writer, whose memory does not grow with the model.
+                stats = model.to_stp(str(out_path), writer="stream")
+                if stats["emitted"] and not stats["skipped"]:
+                    engine_record.ran("python STEP writer", {**stats, "total": stats["emitted"]})
+                    on_progress("ready", 1.0)
+                    returned_path = True
+                    return out_path
+                logger.warning(
+                    "the streaming STEP writer left %d object(s) out: %s", stats["skipped"], stats.get("reasons")
+                )
+            stats = write_step_leaving_nothing_out(model, out_path)
+            if stats.get("skipped") or stats.get("faceted"):
+                engine_record.ran("occ STEP writer", {**stats, "total": stats["emitted"] + stats["skipped"]})
         on_progress("ready", 1.0)
         returned_path = True
         return out_path

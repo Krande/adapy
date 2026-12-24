@@ -20,6 +20,7 @@ from ada.config import logger
 from ada.core.file_system import new_temp_path
 
 from . import db as db_module
+from .failure_issues import post_failures
 from .queue import JobQueue
 from .routes.admin_audit_perf import run_issue_bot_for, run_issue_bot_for_conversion
 from .routes.admin_audit_runs import audit_dispatch
@@ -505,6 +506,10 @@ async def dispatch_auto_validation(ctx: RestContext, pool, parent: dict) -> None
         logger.exception("auto-validate: dispatch failed for run %s", parent["id"])
 
 
+#: How often the issue bot looks for something to post.
+ISSUE_BOT_EVERY_S = 30.0
+
+
 async def issue_bot_loop(ctx: RestContext, pool) -> None:
     """Background task: drain (1) finished audit runs + (2)
     failed user-driven conversions per tick. Defensive —
@@ -516,11 +521,10 @@ async def issue_bot_loop(ctx: RestContext, pool) -> None:
     batch all of a run's failures into one sync, so they're
     not rate-limited the same way.
     """
-    TICK_INTERVAL_S = 30.0
     USER_BATCH_PER_TICK = 10
     logger.info(
         "issue-bot poller: starting (tick every %ss, user batch %d)",
-        TICK_INTERVAL_S,
+        ISSUE_BOT_EVERY_S,
         USER_BATCH_PER_TICK,
     )
     try:
@@ -538,6 +542,8 @@ async def issue_bot_loop(ctx: RestContext, pool) -> None:
                     if parent is None:
                         break
                     await dispatch_auto_validation(ctx, pool, parent)
+                # Claims whose server died are free again after a while (db/issue_bot.py).
+                await db_module.settle_issue_bot_claims(pool)
                 # Drain finished audit runs (each represents many
                 # failures batched into one sync, more valuable
                 # to keep current).
@@ -552,6 +558,8 @@ async def issue_bot_loop(ctx: RestContext, pool) -> None:
                     if conv is None:
                         break
                     await run_issue_bot_for_conversion(pool, conv, ctx.storage, ctx.jobs)
+                # Then the server's own failures (failures.py), capped per tick and per day.
+                await post_failures(pool)
                 # Link failed rows to their issue fingerprint (audit_log.issue_fp) so a
                 # recheck can find the cells behind an issue. One batch per tick: old
                 # rows are caught up gradually, new ones within a tick of failing.
@@ -560,7 +568,7 @@ async def issue_bot_loop(ctx: RestContext, pool) -> None:
                 raise
             except Exception:
                 logger.exception("issue-bot poller: tick failed")
-            await asyncio.sleep(TICK_INTERVAL_S)
+            await asyncio.sleep(ISSUE_BOT_EVERY_S)
     except asyncio.CancelledError:
         logger.info("issue-bot poller: stopped")
         raise

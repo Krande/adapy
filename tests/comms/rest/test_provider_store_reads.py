@@ -47,6 +47,7 @@ from ada.comms.rest.routes.attribute_search import (  # noqa: E402
     search_origins,
 )
 from ada.comms.rest.scope import Scope  # noqa: E402
+from ada.comms.rest.storage import Storage  # noqa: E402
 
 COLLECTION = "fixture-a"
 MEMBER = User(sub="member-1", email="m@x.invalid", display_name="Member", groups=frozenset(), is_admin=False)
@@ -224,6 +225,91 @@ def test_a_granted_build_is_read_cached_and_answered_from_the_store(world, monke
     dest.write_bytes(b'{"ok":true}')
     again = world.client.post("/api/scopes/shared/assets/build", json={**body, "force": True}).json()
     assert again["cached"] is True and again["scope"] == "providers"  # a member cannot force over it
+
+
+# --- a link and the blob route: the same rights --------------------------------------------------
+
+
+@pytest.fixture
+def links(world, monkeypatch):
+    """Both ways to a blob's bytes, asked as a member: ``read(key)`` answers their common status and
+    where the bytes lie, having checked that the link names the object the blob route serves."""
+    signed: list[tuple[Scope, str]] = []
+
+    async def presign(self, scope, key, expires_in_seconds=900, *, internal=False, response_headers=None):
+        signed.append((scope, key))
+        return f"https://store.invalid/{scope.prefix()}/{key}"
+
+    monkeypatch.setattr(Storage, "supports_presigned_uploads", property(lambda self: True))
+    monkeypatch.setattr(Storage, "presigned_get_url", presign)
+    _as_member(world.client)
+
+    def read(key: str, scope: str = "shared") -> tuple[int, str | None]:
+        signed.clear()
+        link = world.client.post(f"/api/scopes/{scope}/download-url", json={"key": key})
+        blob = world.client.get(f"/api/scopes/{scope}/blobs/{key}")
+        assert link.status_code == blob.status_code, (link.text, blob.text)
+        if blob.status_code != 200:
+            assert not signed, "no link is signed for what the blob route refuses"
+            return blob.status_code, None
+        [(where, signed_key)] = signed
+        assert signed_key == key
+        assert (world.root / where.prefix() / key).read_bytes() == blob.content
+        return 200, where.prefix()
+
+    return read
+
+
+def _mesh_key(world) -> str:
+    return next(k for k in world.store.blobs if k.endswith(".glb"))
+
+
+def _build_key(world, folder: str) -> str:
+    key = f"_derived/assets/{FIXTURE_PROVIDER_ID}/{COLLECTION}/pump-b/r1/all/fp/model.glb"
+    dest = world.root / folder / key
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(b"glTF-built")
+    return key
+
+
+def test_link_and_blob_route_agree_on_the_scopes_own_models(world, links, monkeypatch):
+    _grants(monkeypatch, [])
+    _publish_into(world.root / "shared", world.store)
+    assert links(_mesh_key(world)) == (200, "shared")
+    assert links(_build_key(world, "shared")) == (200, "shared")
+
+
+def test_link_and_blob_route_agree_on_a_granted_dataset(world, links, monkeypatch):
+    _grants(monkeypatch, [{**GRANT, "attributes": False, "geometry": True}])
+    assert links(_mesh_key(world)) == (200, "providers")
+    assert links(_build_key(world, "providers")) == (200, "providers")
+
+
+def test_link_and_blob_route_agree_without_a_geometry_grant(world, links, monkeypatch):
+    mesh, build = _mesh_key(world), _build_key(world, "providers")
+    for rows in (
+        [],
+        [{**GRANT, "attributes": True, "geometry": False}],
+        [{**GRANT, "target_scope": "users/other", "attributes": True, "geometry": True}],
+    ):
+        _grants(monkeypatch, rows)
+        assert links(mesh) == (404, None)
+        assert links(build) == (404, None)
+
+
+def test_link_and_blob_route_agree_once_a_grant_is_withdrawn(world, links, monkeypatch):
+    """At once on both: what the server remembers for a while is what the store holds, not who may read."""
+    _grants(monkeypatch, [{**GRANT, "attributes": True, "geometry": True}])
+    mesh, build = _mesh_key(world), _build_key(world, "providers")
+    assert links(mesh) == links(build) == (200, "providers")
+    _grants(monkeypatch, [])
+    assert links(mesh) == links(build) == (404, None)
+
+
+def test_link_and_blob_route_both_refuse_a_member_the_store_itself(world, links, monkeypatch):
+    _grants(monkeypatch, [{**GRANT, "attributes": True, "geometry": True}])
+    status, where = links(_mesh_key(world), scope="providers")
+    assert status in (401, 403, 404) and where is None
 
 
 # --- publishes -----------------------------------------------------------------------------------

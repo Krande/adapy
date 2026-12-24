@@ -201,12 +201,22 @@ from .execution_policy import (
     set_execution_policy,
     set_user_execution_policy,
 )
+from .failures import (
+    NEW_ISSUES_PER_DAY,
+    add_failures,
+    claim_failure_for_issue_bot,
+    failure_issues_opened_today,
+    list_failures,
+    mark_failure_issue_bot,
+)
 from .geometry_compare import (
     geometry_compare_previous,
     list_geometry_compare,
     replace_geometry_compare,
 )
 from .issue_bot import (
+    ISSUE_CLAIM_S,
+    ISSUE_RETRY_S,
     PgIssueClaims,
     audit_log_history_for_cell,
     audit_log_steps_before,
@@ -217,6 +227,7 @@ from .issue_bot import (
     claim_failed_conversion_for_issue_bot,
     claim_run_for_validation,
     count_issue_fp_cells,
+    count_unposted_audit_failures,
     create_issue_recheck,
     latest_rechecks,
     list_issue_fp_rows,
@@ -225,9 +236,11 @@ from .issue_bot import (
     mark_audit_log_issue_bot,
     mark_audit_run_issue_bot,
     pending_recheck_fps,
+    renew_issue_bot_claim,
     reset_audit_log_issue_bot,
     reset_audit_run_issue_bot,
     set_issue_recheck_verdict,
+    settle_issue_bot_claims,
 )
 from .issue_reports import (
     count_issue_reports_since,
@@ -322,6 +335,15 @@ from .provider_grants import (
     revoke_provider_grant,
     set_collection_grants,
     upsert_provider_grant,
+)
+from .server_runs import (
+    beat_server_run,
+    judge_server_run,
+    mark_server_run_ended,
+    mark_server_run_stopping,
+    other_server_runs,
+    server_runs_stopped_by_sigterm,
+    tidy_server_runs,
 )
 from .settings import get_setting, set_setting
 from .source_nodes import SourceNode
@@ -528,6 +550,11 @@ __all__ = [
     "claim_failed_conversion_for_issue_bot",
     "mark_audit_log_issue_bot",
     "reset_audit_log_issue_bot",
+    "count_unposted_audit_failures",
+    "renew_issue_bot_claim",
+    "settle_issue_bot_claims",
+    "ISSUE_CLAIM_S",
+    "ISSUE_RETRY_S",
     "PgIssueClaims",
     "backfill_audit_log_issue_fps",
     "list_issue_fp_rows",
@@ -538,6 +565,19 @@ __all__ = [
     "pending_recheck_fps",
     "set_issue_recheck_verdict",
     "list_recent_failures",
+    "add_failures",
+    "list_failures",
+    "NEW_ISSUES_PER_DAY",
+    "claim_failure_for_issue_bot",
+    "failure_issues_opened_today",
+    "mark_failure_issue_bot",
+    "beat_server_run",
+    "judge_server_run",
+    "mark_server_run_ended",
+    "mark_server_run_stopping",
+    "other_server_runs",
+    "server_runs_stopped_by_sigterm",
+    "tidy_server_runs",
     "insert_issue_report",
     "get_issue_report",
     "list_issue_reports",

@@ -34,6 +34,7 @@ class PrimCyl(Shape):
             # serialisable ``_geom`` slot. The parametric (p1, p2, r)
             # is the durable representation.
             self._units = value
+            self._convert_booleans(value)
             self._occ_cache = self.solid_occ()
 
     def solid_occ(self) -> ShapeHandle:

@@ -409,7 +409,7 @@ def stream_assembly_to_ifc(
     from ada.geom import surfaces as geo_su
 
     def _streams_as_text(obj) -> bool:
-        if type(obj) is not Plate:
+        if type(obj) is not Plate or obj.booleans:
             return False
         return not any(isinstance(s, SplineSegment) for s in obj.poly.segments3d)
 
@@ -420,7 +420,8 @@ def stream_assembly_to_ifc(
         (body graph via the C++ fragment emitter), else None -> the normal ifcopenshell
         writer keeps it. Serialization happens here, BEFORE the preamble is built, so a
         non-serializable object falls back to the existing per-entity path untouched."""
-        if frag_fn is None:
+        if frag_fn is None or obj.booleans:
+            # Only the ifcopenshell writer states a plate's cuts, as openings and half-space results.
             return None
         try:
             if isinstance(obj, PlateCurved):

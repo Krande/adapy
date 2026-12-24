@@ -47,6 +47,12 @@ strategy:
 ## The worker pools have had this for a while; the API had no hook at all,
 ## which is why a deployment could authenticate its workers to NATS but not
 ## its API — see deploy/worker-trust.md §5.
+##
+## What the API may hold while it reads published trees (docs/architecture/platform.md, "Memory for
+## published trees"). The defaults fit the 1Gi limit under `resources`; raise both together:
+##   ADA_ASSET_MEMORY_BYTES         trees being read, trees kept and answers, in bytes (default 512 MiB)
+##   ADA_ASSET_MEMORY_MAX_WAITING   requests that may wait before the next gets a 503 (128)
+##   ADA_ASSET_MEMORY_MAX_WAIT_S    seconds one waits before it gets a 503 (30)
 extraEnv: {}
 
 ## envFrom sources for the API container (e.g. [{secretRef: {name: my-secret}}]).
@@ -237,7 +243,9 @@ storage:
     bucket: viewer
     endpoint: ""    # e.g. http://garage:3900 — required for non-AWS
     ## Optional public-facing endpoint used ONLY for presigned URL minting
-    ## (large-file browser uploads). Set this when the API talks to the
+    ## (large-file browser uploads, and models read straight from the store). The
+    ## bucket needs a CORS rule for the viewer's origin, for reading and for uploads:
+    ## docs/architecture/platform.md, "The object store and the browser". Set this when the API talks to the
     ## object store over an in-cluster hostname (e.g. http://s3.example.internal:3900)
     ## but the browser must reach the same store
     ## over a public HTTPS URL — leaving it empty signs URLs against the

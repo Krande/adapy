@@ -57,6 +57,7 @@ from dataclasses import dataclass, field
 from typing import IO, Any, Awaitable, Callable
 
 from . import local_queue
+from .collection_overview import OverviewMaker, collections_of_keys
 from .plugin_registry import locally_registered_spec
 
 logger = logging.getLogger(__name__)
@@ -1202,6 +1203,7 @@ def start_asset_publish(
     derived_key: str,
     storage: Any,
     scope: Any,
+    overviews: OverviewMaker,
 ) -> LocalJob:
     """Run an ``asset_publish`` in a thread. The queue-less half of the publish surface.
 
@@ -1261,6 +1263,14 @@ def start_asset_publish(
                 provider=provider_id,
             )
             payload = outcome.to_dict()
+            if not dry_run:
+                # Once every file is written, as on a worker (formats/asset_publish.py).
+                _apply_update(job, {"stage": "overview", "progress": 0.9})
+                for name in sorted(collections_of_keys(w.key for w in plan.writes)):
+                    made = asyncio.run_coroutine_threadsafe(overviews.written(scope, name), loop).result()
+                    payload.setdefault("overviews", {})[name] = made["status"]
+                    if made.get("warning"):
+                        payload["warnings"] = [*(payload.get("warnings") or []), made["warning"]]
             _apply_update(job, {"stage": "upload", "progress": 0.95})
             sync_storage.put_bytes(derived_key, json.dumps(payload).encode("utf-8"), content_encoding="gzip")
             # Clear what the publish consumed, as the queued path does (see `consumed_staging`).
@@ -1281,6 +1291,33 @@ def start_asset_publish(
             logger.debug("local asset publish traceback:\n%s", traceback.format_exc())
 
     _start_queued(job, _run, f"local-asset-publish-{provider_id}", light=True)
+    return job
+
+
+def start_asset_overview(*, collection: str, overviews: OverviewMaker, derived_key: str, scope: Any) -> LocalJob:
+    """Make the overview of a published collection after files of it were removed: the queue-less twin
+    of the worker's ``asset_overview`` kind."""
+    loop = asyncio.get_running_loop()
+    job = LocalJob(
+        job_id=f"local-{uuid.uuid4().hex[:16]}",
+        plugin_id="asset_overview",
+        scope_kind=getattr(scope, "kind", "shared"),
+        scope_id=getattr(scope, "id", None),
+        derived_key=derived_key,
+    )
+    registry.add(job)
+
+    def _run() -> None:
+        try:
+            made = asyncio.run_coroutine_threadsafe(overviews.written(scope, collection), loop).result()
+        except Exception as exc:  # noqa: BLE001 - the server is stopping: it is made when it is asked for
+            made = {"warning": f"{type(exc).__name__}: {exc}"}
+        if made.get("warning"):
+            _apply_update(job, {"error": made["warning"], "status": STATUS_ERROR, "stage": "error"})
+        else:
+            _apply_update(job, {"status": STATUS_DONE, "stage": made["status"], "progress": 1.0})
+
+    _start_queued(job, _run, f"local-asset-overview-{collection}", light=True)
     return job
 
 

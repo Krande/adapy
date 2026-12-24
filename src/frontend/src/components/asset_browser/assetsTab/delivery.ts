@@ -8,12 +8,14 @@ import type { LoadNodeDeps, NodeRef } from "@/assets/delivery";
 import type { RowBadge } from "@/assets/rowFacts";
 import type { TreeNodeData } from "@/components/tree_view/CustomNode";
 import { makePluginContextStandalone } from "@/plugins";
+import { importLoadModel } from "@/plugins/context";
 import { assetsApi } from "@/services/api/assets";
-import { authHeader, type ScopeUrl } from "@/services/api/client";
+import type { ScopeUrl } from "@/services/api/client";
 import { conversionApi } from "@/services/api/conversion";
 import { browserAssetBuild } from "@/services/compute/assetBuild";
 import { filesApi } from "@/services/api/files";
 import { useModelSessionStore } from "@/state/modelSession";
+import { requestRender } from "@/state/perfStore";
 import { getViewerRuntime } from "@/state/viewerRuntime";
 
 // Owner tag for every scene object this tab adds. A standalone plugin context
@@ -54,12 +56,26 @@ export function realDeliveryDeps(
                 assetsApi.getAssetDelivery(scope as ScopeUrl, provider, collection, subject, opts),
         },
         loadModelFromUrl: (owner, url, opts) => makePluginContextStandalone(OWNER).scene.loadModelFromUrl(owner, url, opts),
+        // Core's own loader, asked for a stored blob rather than a URL: it reads the object store by a
+        // link, and through the server where that does not work. Placed as `loadModelFromUrl` places.
+        loadStoredModel: async (scope, key, opts) => {
+            const { loadModel } = await importLoadModel();
+            await loadModel({
+                sourceName: opts.sourceName,
+                displayName: opts.displayName,
+                bytes: { from: "storage", scope, glbKey: key },
+                placement: "overlay",
+                sourceUpAxis: opts.sourceUpAxis ?? "z",
+                published: true,
+                signal: opts.signal,
+            });
+            requestRender();
+        },
         isLoaded,
         // A build runs in the browser when a baked wheel registers its capability and the
         // execution policy's asset_build order puts the browser first (services/compute/assetBuild).
         browserBuild: browserAssetBuild(),
         blobUrl: (scope, key) => filesApi.blobUrl(scope, key),
-        blobHeaders: () => authHeader(),
         trackJob:
             trackJob ??
             ((opts) => {

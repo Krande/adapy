@@ -100,10 +100,14 @@ export interface BuilderRefProvider {
    *  each), returning the COPIES' keys (not ids): `duplicateSelection` builds their ids as
    *  `${owner}:${key}` and calls `refreshRefs()` itself once every owner has run. A provider
    *  with no verb here is simply skipped -- Shift+D copies nothing of its rows, same as an
-   *  older core talking to a provider that predates this. Called inside the duplicate's own
+   *  older core talking to a provider that predates this. `context.spaceNameMap` (1.52.0) has the
+   *  spaces copied along with them, original name -> copy's name: the copy of a row on one of them
+   *  belongs on the copied space. No context when no space was copied. A selected ref whose row a
+   *  duplicate rider already copied with its space is not among `refs`; that is read off the refs, so
+   *  a ref on a space must say so (`BuilderRef.space`). Called inside the duplicate's own
    *  transaction: a provider writes its own doc key(s) (`setDocExtra`) and must not change the
    *  selection itself. */
-  duplicate?(refs: BuilderRef[]): string[];
+  duplicate?(refs: BuilderRef[], context?: {spaceNameMap?: ReadonlyMap<string, string>}): string[];
   /** A space cell is being renamed from `from` to `to`: the doc keys of the provider's own rows
    *  that name it, rewritten (`{key: value}`), or null when none does. Applied in the rename's own
    *  undo step (cellsSlice `renameCell`), so one undo takes back both. Keys the builder owns are
@@ -223,9 +227,27 @@ export function builderRefProvider(ref: Pick<BuilderRef, "owner">): BuilderRefPr
   return providers.get(ref.owner)?.provider;
 }
 
+let lastKinds: readonly {key: string; label: string}[] = [];
+
+/** The `visibilityKind` of every registered provider, in registration order, each key once -- of a
+ *  provider with no rows too. The same array while nothing changed, so a store listener sees none. */
+export function registeredVisibilityKinds(): readonly {key: string; label: string}[] {
+  const kinds = new Map<string, {key: string; label: string}>();
+  for (const {provider} of providers.values()) {
+    const kind = provider.visibilityKind;
+    if (kind && !kinds.has(kind.key)) kinds.set(kind.key, kind);
+  }
+  const next = [...kinds.values()];
+  if (next.length !== lastKinds.length || next.some((k, i) => k.key !== lastKinds[i].key || k.label !== lastKinds[i].label)) lastKinds = next;
+  return lastKinds;
+}
+
 export interface RefsSlice {
   /** The plugins' refs, by id: projected from `docExtras` and `cells`, never set directly. */
   refs: Record<string, BuilderRef>;
+  /** `registeredVisibilityKinds()` as of the last `refreshRefs`, so that a view follows a provider
+   *  that comes or goes without having any refs. */
+  refKinds: readonly {key: string; label: string}[];
   /** Project the refs again (a provider came or went). */
   refreshRefs: () => void;
   /** Hand an edit of a ref to its provider. Each does nothing when the ref is gone or the
@@ -244,6 +266,7 @@ export const createRefsSlice: CellBuilderSlice<RefsSlice> = (set, get) => {
   };
   return {
     refs: {},
+    refKinds: registeredVisibilityKinds(),
     refreshRefs: () => {
       const s = get();
       const refs = projectBuilderRefs(s.docExtras, s.cells);
@@ -257,9 +280,11 @@ export const createRefsSlice: CellBuilderSlice<RefsSlice> = (set, get) => {
       const hiddenChanged = hiddenRefIds.length !== s.hiddenRefIds.length;
       const selectedRefIds = s.selectedRefIds.filter((id) => refs[id]);
       const selectedChanged = selectedRefIds.length !== s.selectedRefIds.length;
-      if (refs === s.refs && !selGone && !hiddenChanged && !selectedChanged) return;
+      const refKinds = registeredVisibilityKinds();
+      if (refs === s.refs && refKinds === s.refKinds && !selGone && !hiddenChanged && !selectedChanged) return;
       set({
         refs,
+        refKinds,
         ...(hiddenChanged ? {hiddenRefIds} : {}),
         ...(selectedChanged ? {selectedRefIds} : {}),
         ...(selGone ? {selection: null, gizmoMode: "none" as const, gizmoAxisLock: null} : {}),

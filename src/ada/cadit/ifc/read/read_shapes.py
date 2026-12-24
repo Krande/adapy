@@ -220,7 +220,11 @@ def _is_plain_brep_body(product: ifcopenshell.entity_instance) -> bool:
     """True when every item of the product's Body representation is a plain manifold-solid B-rep
     (IfcAdvancedBrep / IfcFacetedBrep) — i.e. no boolean/CSG or parametric/mapped item that the
     Python reader must own to preserve bool_operations / profiles. Such bodies route to the adacpp
-    ngeom blob instead of pickling a ClosedShell tree into the lazy store."""
+    ngeom blob instead of pickling a ClosedShell tree into the lazy store. A product with openings
+    is not plain: the native stream cuts them out of the body, and the reader adds them to the
+    object as booleans, so they would be cut twice."""
+    if getattr(product, "HasOpenings", None):
+        return False
     rep = getattr(product, "Representation", None)
     if rep is None:
         return False
