@@ -47,6 +47,7 @@ test("attachment limits", () => {
   assert.match(model.imageProblem({ type: "image/png", size: 10 }, 4) ?? "", /At most 4 images/);
   assert.equal(model.imageProblem({ type: "image/webp", size: 10 }, 1), null);
   assert.equal(model.attachmentsProblem({ images: [10], trace: 10, video: 10 }), null);
+  assert.match(model.attachmentsProblem({ images: [1, 1, 1, 1, 1], trace: 0, video: 0 }) ?? "", /At most 4 images: remove 1/);
   assert.match(model.attachmentsProblem({ images: [], trace: 0, video: 21 * 1024 * 1024 }) ?? "", /screen recording/);
   assert.equal(model.base64Bytes("data:image/png;base64,AAAA"), 3);
   assert.equal(model.base64Bytes("AA=="), 1);
@@ -87,7 +88,11 @@ const formProps = {
   trailSteps: 3,
   missing: model.missingFeedbackFields(draft),
   touched: false,
-  problem: null,
+  problems: [],
+  refused: [],
+  locked: false,
+  recording: false,
+  dropping: false,
   withScreen: false,
   onChange: () => {},
   onAddFiles: () => {},
@@ -98,16 +103,65 @@ const formProps = {
   onWithScreen: () => {},
 };
 
-test("the form: attachments and Record for a bug only, hints once the user tried to send", () => {
-  const bug = renderToStaticMarkup(<FeedbackForm {...formProps} />);
+const form = (over: object = {}, draftOver: object = {}) =>
+  renderToStaticMarkup(<FeedbackForm {...formProps} {...over} draft={{ ...formProps.draft, ...draftOver }} />);
+
+test("the form: images for every category, Record for a bug only, hints once the user tried to send", () => {
+  const bug = form();
   assert.ok(bug.includes("data-feedback-attachments") && bug.includes("data-feedback-record"));
-  assert.ok(!bug.includes("data-missing"));
-  const loud = renderToStaticMarkup(<FeedbackForm {...formProps} touched />);
+  assert.ok(!bug.includes("data-missing") && !bug.includes("aria-invalid"));
+  const loud = form({ touched: true });
   assert.ok(loud.includes('data-missing="summary"') && loud.includes('data-missing="steps"'));
-  const feature = renderToStaticMarkup(<FeedbackForm {...formProps} draft={{ ...formProps.draft, category: "feature" }} />);
-  assert.ok(!feature.includes("data-feedback-attachments") && !feature.includes('data-field="expected"'));
-  const recorded = renderToStaticMarkup(<FeedbackForm {...formProps} traceLine="4.2 s: 1 action" hasVideo />);
+  // Each hint is tied to its field.
+  const title = /<input[^>]*data-field="summary"[^>]*>/.exec(loud)![0];
+  assert.ok(title.includes('aria-invalid="true"'));
+  assert.ok(loud.includes(`<p id="${/aria-describedby="([^"]*)"/.exec(title)![1]}"`));
+  const feature = form({}, { category: "feature" });
+  assert.ok(feature.includes("data-feedback-capture") && feature.includes("data-feedback-add-image"));
+  assert.ok(!feature.includes("data-feedback-record=") && !feature.includes('data-field="expected"') && !feature.includes("Record my screen"));
+  const recorded = form({ traceLine: "4.2 s: 1 action", hasVideo: true });
   assert.ok(recorded.includes("Recorded: 4.2 s: 1 action") && recorded.includes("+ screen video") && recorded.includes("Record again"));
+  assert.ok(!recorded.includes("only sent with a bug"));
+  assert.ok(form({ traceLine: "4.2 s: 1 action" }, { category: "docs" }).includes("The recording is only sent with a bug. It is kept here if you change back."));
+});
+
+test("the category is a group of native radio buttons with the hints as descriptions", () => {
+  const html = form({}, { category: "question" });
+  const radios = html.match(/<input type="radio"[^>]*>/g)!;
+  assert.equal(radios.length, model.CATEGORIES.length);
+  assert.equal(new Set(radios.map((r) => /name="([^"]*)"/.exec(r)![1])).size, 1);
+  assert.deepEqual(radios.filter((r) => r.includes("checked")).map((r) => /value="([^"]*)"/.exec(r)![1]), ["question"]);
+  for (const r of radios) assert.ok(html.includes(`<span id="${/aria-describedby="([^"]*)"/.exec(r)![1]}"`));
+});
+
+test("the steps are folded while a trail or a recording covers them, open and needed otherwise", () => {
+  const state = (html: string) => /data-feedback-steps="(\w+)"/.exec(html)?.[1];
+  const optional = (html: string) => /in words <span[^>]*>\(optional\)/.test(html);
+  assert.equal(state(form()), "folded");
+  for (const html of [form({ trailSteps: 0 }), form({}, { includeTrail: false })]) {
+    assert.equal(state(html), "open");
+    assert.ok(!optional(html));
+  }
+  assert.equal(state(form({ trailSteps: 0, traceLine: "1 s" })), "folded");
+  // Text is never hidden; and the server may ask for steps the form held for covered.
+  const written = form({}, { steps: "Open the file" });
+  assert.ok(state(written) === "open" && optional(written));
+  const refused = form({ refused: ["steps"] });
+  assert.ok(state(refused) === "open" && refused.includes('data-missing="steps"'));
+  assert.equal(state(form({}, { category: "docs" })), undefined);
+});
+
+test("the action trail has a line only when it has steps", () => {
+  assert.ok(form().includes("Send my last 3 steps in the viewer along"));
+  assert.ok(form({ trailSteps: 1 }).includes("Send my last step in the viewer along"));
+  assert.ok(!form({ trailSteps: 0 }).includes("data-feedback-trail"));
+});
+
+test("attachment problems are an alert right under the images, before the recording", () => {
+  const html = form({ problems: ["At most 4 images."], traceLine: "1 s", images: [{ dataUrl: "data:image/png;base64,AAAA", name: "a.png", bytes: 3 }] });
+  const order = ["data-feedback-images", 'role="alert"', "data-feedback-recording"].map((s) => html.indexOf(s));
+  assert.ok(order.every((at) => at > 0));
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
 });
 
 const text = (html: string) => html.replace(/<[^>]*>/g, "").replace(/&#x27;/g, "'");
@@ -124,11 +178,10 @@ test("the privacy note follows the server's setting, word for word", () => {
   );
 });
 
-test("every text field and list of the form carries the shared field style", () => {
-  const html = renderToStaticMarkup(<FeedbackForm {...formProps} />);
-  const fields = html.match(/<(input|textarea|select)[^>]*data-field=[^>]*>/g) ?? [];
-  assert.equal(fields.length, 5);
-  for (const f of fields) assert.ok(f.includes(`class="${FIELD_CLASS}"`), f);
+test("every text field of the form carries the shared field style", () => {
+  const fields = form({ trailSteps: 0 }).match(/<(input|textarea)[^>]*data-field=[^>]*>/g) ?? [];
+  assert.equal(fields.length, 4);
+  for (const f of fields) assert.ok(f.includes(`class="${FIELD_CLASS} `), f);
 });
 
 test("the panel has one scroll area; the tabs and the privacy note are outside it, the note above the buttons", () => {
@@ -138,6 +191,7 @@ test("the panel has one scroll area; the tabs and the privacy note are outside i
     for (const tab of ["send", "log"] as const) {
       const html = renderToStaticMarkup(<FeedbackPanel onClose={() => {}} tab={tab} />);
       assert.equal(html.match(/overflow(-y)?-(auto|scroll)/g)?.length, 1, tab);
+      assert.ok(html.indexOf("data-ada-panel-body") < html.indexOf('role="dialog"'), "a shell's body palette reaches the dialog");
       const body = html.indexOf("data-modal-body");
       assert.ok(html.indexOf("overflow-y-auto") < body && html.indexOf('role="tablist"') < html.indexOf("overflow-y-auto"), tab);
       if (tab === "log") {
@@ -171,11 +225,37 @@ test("the log shows each item's status, release and link only when given", () =>
   const html = renderToStaticMarkup(<FeedbackLogList items={items} everyone={false} onOpenAsset={() => {}} />);
   assert.ok(html.includes('data-status="fix_in_release"') && html.includes('data-release="plugins-1.4.0"'));
   assert.ok(html.includes("issue #7") && !html.includes("issues/7"));
-  assert.ok(html.includes('href="https://forge.example.com/o/r/issues/3"') && html.includes("3×"));
+  assert.ok(html.includes('href="https://forge.example.com/o/r/issues/3"') && html.includes("3 times"));
   assert.ok(html.includes("Automatic failure report") && html.includes("image-1.png"));
   assert.ok(!html.includes("by u2"));
+  // The release has a place of its own, and is not said twice.
+  assert.ok(html.includes(">Fix expected in release</span>") && html.includes("Triaged: to be fixed"));
+  const none = renderToStaticMarkup(<FeedbackLogList items={[{ ...items[0], issue: null }]} everyone={false} assetProblems={{ a: "image-1.png could not be opened." }} />);
+  assert.ok(none.includes("No issue yet") && none.includes('role="alert"'));
   assert.ok(renderToStaticMarkup(<FeedbackLogList items={items} everyone onOpenAsset={() => {}} />).includes("by u2"));
   assert.ok(renderToStaticMarkup(<FeedbackLogList items={[]} everyone={false} />).includes("data-feedback-log-empty"));
+});
+
+/** The contrast of two colours given as sRGB hex. */
+function contrast(a: string, b: string): number {
+  const l = (hex: string) => {
+    const [r, g, bl] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [hi, lo] = [l(a), l(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+test("status and tag colours are opaque and reach 4.5:1", () => {
+  // Tailwind's palette as sRGB.
+  const hex: Record<string, string> = {
+    "emerald-900": "#004f3b", "emerald-100": "#d0fae5", "sky-900": "#024a70", "sky-100": "#dff2fe", "amber-900": "#7b3306", "amber-100": "#fef3c6",
+    "red-900": "#82181a", "red-100": "#ffe2e2", "gray-700": "#364153", "gray-200": "#e5e7eb",
+  };
+  for (const cls of Object.values(model.TONE_CLASS)) {
+    const [, bg, fg] = /^bg-([a-z]+-\d+) text-([a-z]+-\d+)$/.exec(cls)!;
+    assert.ok(contrast(hex[bg], hex[fg]) >= 4.5, cls);
+  }
 });
 
 test("the admin switch says where items go and whether users see the button", () => {

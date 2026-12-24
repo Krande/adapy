@@ -20,6 +20,7 @@ from typing import Any
 import numpy as np
 
 from ada.config import logger
+from ada.fem.hexpipe.extract.corners import outline_corners
 
 from ..selection_export import SelectionExportError
 
@@ -61,101 +62,6 @@ def _world_brep(obj: Any) -> str | None:
 #: solid, and lie inside its box (m).
 _PLATE_VOLUME_RTOL = 2e-3
 _PLATE_TOL = 1e-3
-
-
-#: The widest arc one centre stands for: the marker means the SHORTER way round between its neighbours.
-_MAX_CENTRE_ARC = math.radians(170)
-#: An outline's built arcs are good to about 1e-5 m: two whose centres and radii differ by less than this are
-#: on one circle, and a corner this close to a given one is that one.
-_ARC_TOL = 5e-5
-#: A line further (rad) than this from an arc's tangent makes a corner with it.
-_TANGENT_TOL = 2e-3
-
-
-def outline_corners(segments, given=()) -> list[tuple[float, ...]] | None:
-    """A plate's outline, a closed loop of 2D line and arc ``segments``, as a PlateSpec's corners.
-
-    An arc that rounds the corner between two lines is that corner with its fillet radius ``(x, y, r)``; any
-    other arc is its centre ``(cx, cy, -r)`` between its two ends, so it is the same circle in the partition
-    as on the plate. Lines are their ends. An outline drawn as chords stays as drawn. ``given`` are the
-    corners the plate was made with, ``(x, y, r)`` where one has a fillet: a fillet found is given back as
-    exactly that corner, and the outline begins at the first of them. None for an outline with a segment that is neither line nor arc (a spline).
-    """
-    from ada.api.curves import ArcSegment, SplineSegment
-    from ada.core.curve_utils import arc_circle
-
-    parts: list[tuple[np.ndarray, np.ndarray, tuple | None]] = []
-    for s in segments:
-        if isinstance(s, SplineSegment):
-            return None
-        a, b = np.asarray(s.p1, float)[:2], np.asarray(s.p2, float)[:2]
-        parts.append((a, b, arc_circle(s) if isinstance(s, ArcSegment) else None))
-    # Arcs that run on along one circle are one arc.
-    k = next((i for i, part in enumerate(parts) if part[2] is None), 0)
-    joined: list = []
-    for a, b, arc in parts[k:] + parts[:k]:
-        last = joined[-1][2] if joined else None
-        if arc and last and arc[3] * last[3] > 0 and math.dist(arc[:3], last[:3]) <= _ARC_TOL:
-            joined[-1] = (joined[-1][0], b, (*last[:3], last[3] + arc[3]))
-        else:
-            joined.append((a, b, arc))
-    n = len(joined)
-
-    def meets(line, p, arc) -> bool:
-        """Whether the straight ``line`` runs tangent into the arc at its end ``p``."""
-        along = line[1] - line[0]
-        return line[2] is None and abs(along @ (p - arc[:2])) <= _TANGENT_TOL * np.linalg.norm(along) * arc[2]
-
-    def fillet_corner(i: int) -> tuple[tuple[float, ...], float, bool, bool] | None:
-        """The corner arc ``i`` rounds, how far it is from the arc's ends, and which of its two edges are
-        left beside the arc. None for an arc that rounds no corner."""
-        a, b, arc = joined[i]
-        if arc is None or n < 3 or abs(arc[3]) > _MAX_CENTRE_ARC:
-            return None
-        x, y, r, sweep = arc
-        reach, mid = r * math.tan(0.5 * abs(sweep)), math.atan2(a[1] - y, a[0] - x) + 0.5 * sweep
-        d = math.hypot(r, reach)
-        corner = (x + d * math.cos(mid), y + d * math.sin(mid), r)
-        near = min((c for c in given if len(c) > 2), key=lambda c: math.dist(c, corner), default=None)
-        as_given = near is not None and math.dist(near, corner) <= 4 * _ARC_TOL
-        before, after = meets(joined[i - 1], a, arc), meets(joined[(i + 1) % n], b, arc)
-        # A given fillet may use up its edges, and then meets what comes after them at an angle.
-        if not (before and after) and not as_given:
-            return None
-        return tuple(map(float, near)) if as_given else corner, reach, before, after
-
-    corners = [fillet_corner(i) for i in range(n)]
-    # Two fillets share the edge between them half and half in the partition: a longer one is its centre.
-    for i in [i for i in range(n) if corners[i]]:
-        reach = corners[i][1]
-        for line, other in ((joined[i - 1], corners[i - 2]), (joined[(i + 1) % n], corners[(i + 2) % n])):
-            if line[2] is None and other and reach > other[1] + float(np.linalg.norm(line[1] - line[0])):
-                corners[i] = None
-                break
-
-    out: list[tuple[float, ...]] = []
-    for i, (a, _, arc) in enumerate(joined):
-        last = corners[i - 1]
-        if arc is None:
-            if last is None or not last[3]:
-                out.append((float(a[0]), float(a[1])))
-            continue
-        if corners[i]:
-            if not corners[i][2] and not (last and last[3]):
-                out.append((float(a[0]), float(a[1])))
-            out.append(corners[i][0])
-            continue
-        x, y, r, sweep = arc
-        start = math.atan2(a[1] - y, a[0] - x)
-        pieces = math.ceil(abs(sweep) / _MAX_CENTRE_ARC)
-        for j in range(pieces):
-            at = start + sweep * j / pieces
-            out.append((float(a[0]), float(a[1])) if j == 0 else (x + r * math.cos(at), y + r * math.sin(at)))
-            out.append((x, y, -r))
-    if given:  # begin where the plate does
-        k = min(range(len(out)), key=lambda i: math.dist(out[i][:2], given[0][:2]))
-        out = out[k:] + out[:k]
-    return out
 
 
 def _is_the_solid(kernel: Any, spec: Any, solid: Any) -> bool:
@@ -225,16 +131,47 @@ def _plate_spec(obj: Any, name: str, solid_brep: str, metadata: dict[str, Any]) 
     return None
 
 
+def _recognised_spec(name: str, brep: str, metadata: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """``("plate" | "solid", document)`` of a body that is geometry only (read from a STEP file): the plate its
+    faces say it is, else its solid with the direction a constant profile runs along."""
+    from ada.fem.hexpipe.extract.body import (
+        NotRecognised,
+        plate_of_solid,
+        sweep_of_solid,
+    )
+    from ada.fem.hexpipe.geom.facade import Kernel
+
+    kernel = Kernel()
+    found = kernel.backend.solids(kernel.backend.deserialize_brep(brep))
+    document = {"name": name, "brep": brep, "metadata": metadata}
+    if len(found) != 1:
+        return "solid", document
+    try:
+        return "plate", plate_of_solid(kernel, found[0], name, metadata)[0].to_dict()
+    except NotRecognised as exc:
+        swept = sweep_of_solid(kernel, found[0])
+        document["metadata"] = {**metadata, "not_a_plate": str(exc)}
+        return "solid", {**document, "sweep_dir": list(swept[0])} if swept else document
+
+
+def _plain_solid(name: str, exc: Exception) -> str:
+    """The warning, logged too, that the check of the body ``name`` failed and it is given as a plain solid."""
+    warning = f"{name}: given as a plain solid, the plate check failed ({type(exc).__name__}: {exc})"
+    logger.warning("partition: %s", warning, exc_info=exc)
+    return warning
+
+
 def specs_from_model(model: Any) -> tuple[dict[str, Any], list[str]]:
     """``({"plates": [...], "solids": [...]}, warnings)`` for every physical object of ``model``.
 
     One spec per object with a solid body: a PlateSpec for a flat plate, else a SolidSpec. A plate
-    whose description does not reproduce its solid is given as the solid. Each is named after its
-    object (a repeated name gets ``#2``, ``#3``, ... since the partition keys bodies by name); its
-    metadata keeps the object's own name, type and guid. Objects without a solid body (a mass point, a line or face body) are
-    named in the warnings. Raises :class:`SelectionExportError` when nothing has a solid body.
+    whose description does not reproduce its solid is given as the solid; a body that is geometry only (from a
+    STEP file) is a plate when its faces say so. Each is named after its object (a repeated name gets ``#2``,
+    ``#3``, ... since the partition keys bodies by name); its metadata keeps the object's own name, type and
+    guid. Objects without a solid body (a mass point, a line or face body) are named in the warnings. Raises :class:`SelectionExportError` when nothing has a solid body.
     """
-    from ada import MassPoint
+    from ada import MassPoint, Shape
+    from ada.api.shapes.proxies import ShapeProxy
 
     plates: list[dict[str, Any]] = []
     solids: list[dict[str, Any]] = []
@@ -262,12 +199,19 @@ def specs_from_model(model: Any) -> tuple[dict[str, Any], list[str]]:
             metadata["guid"] = str(guid)
         try:
             plate = _plate_spec(obj, body, brep, metadata)
-        except Exception:  # noqa: BLE001 - its solid is as good an answer as it was before
-            logger.debug("partition: %s is given as a solid", name, exc_info=True)
+        except Exception as exc:  # noqa: BLE001 - its solid is as good an answer as it was before
+            warnings.append(_plain_solid(name, exc))
             plate = None
         if plate is not None:
             plates.append(plate)
             continue
+        if type(obj) in (Shape, ShapeProxy):  # not a primitive, which says itself what it is
+            try:
+                kind, document = _recognised_spec(body, brep, metadata)
+                (plates if kind == "plate" else solids).append(document)
+                continue
+            except Exception as exc:  # noqa: BLE001 - as above
+                warnings.append(_plain_solid(name, exc))
         solids.append({"name": body, "brep": brep, "metadata": metadata})
     if not plates and not solids:
         detail = "; ".join(warnings[:5])

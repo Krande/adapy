@@ -296,10 +296,9 @@ def _miter_end(kernel: Kernel, new_shp: list, i: int, p0, m, flip: bool, mo, tol
         if len(rest) != 1 or not bk.is_valid(rest[0]) or abs(v0 - vn - float(bk.volume(rest[0]))) > 1e-9 + 2e-6 * v0:
             continue
         _sh, j, un = best
-        unify = getattr(bk, "unify_coplanar_faces", None)
-        if unify is not None:
+        if hasattr(bk, "unify_coplanar_faces"):
             try:
-                uu = unify(un)
+                uu = kernel.unified_faces(un)
                 if bk.is_valid(uu) and abs(float(bk.volume(uu)) - float(bk.volume(un))) <= 1e-9 + 2e-6 * float(
                     bk.volume(un)
                 ):
