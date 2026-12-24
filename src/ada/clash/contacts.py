@@ -26,6 +26,7 @@ import hashlib
 import uuid
 from dataclasses import replace
 from datetime import datetime, timezone
+from functools import cache
 from typing import Any, Callable, Mapping, Sequence
 
 from ada.clash.sidecar import ContactRecord, ContactRun, run_from_glb_contacts
@@ -124,11 +125,13 @@ def _judged(run: ContactRun, binding: MemberBinding | None, mesh_of: Callable[[]
     """``run`` without the contacts its criteria drop (``ContactCriteria.from_options(run.options,
     of_run=True)``: a rule a run's options do not name is off for it), counted in its provenance
     (``below_min_area``, ``below_min_width``). The members' thicknesses and ends come from the bound
-    members where ``binding`` binds them, else from their meshes (``ada.clash.contact_criteria``)."""
+    members where ``binding`` binds them, else from their meshes (``ada.clash.contact_criteria``).
+    ``mesh_of`` reads every member's mesh, so it is asked at most once, when the first is needed."""
     from ada.clash.contact_criteria import ContactCriteria, member_shape, mesh_shape
 
     criteria = ContactCriteria.from_options(run.options, of_run=True)
     shapes: dict[int, Any] = {}
+    mesh_of = cache(mesh_of)
 
     def shape_of(k: int):
         if k not in shapes:
