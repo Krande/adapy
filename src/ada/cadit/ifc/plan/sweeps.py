@@ -190,34 +190,92 @@ def adapy_fixed_reference_sweep(
     rot = np.column_stack([x, np.cross(z, x), z])
     identity = np.allclose(rot, np.eye(3)) and np.allclose(loc, 0.0)
     if not identity:
-        directrix = _placed_curve(directrix, rot, loc)
-        if directrix is None:  # a directrix kind this cannot place: keep the entity as stated
-            return geo_so.FixedReferenceSweptAreaSolid(swept_area, pos, directrix, fixed_reference=ref)
+        directrix = placed_curve(directrix, rot, loc)
         ref = Direction(*(rot @ np.asarray(ref, dtype=float)))
     # adapy's general frames are (tangent x up, up): (x_ada, y_ada) = (y_ifc, x_ifc).
-    mapped = _map_profile(swept_area, np.array([[0.0, 1.0], [1.0, 0.0]]))
     return geo_so.FixedReferenceSweptAreaSolid(
-        mapped if mapped is not None else swept_area, Axis2Placement3D(), directrix, fixed_reference=ref
+        profile_with_swapped_axes(swept_area), Axis2Placement3D(), directrix, fixed_reference=ref
     )
 
 
-def _placed_curve(curve, rot: np.ndarray, loc: np.ndarray):
+def profile_with_swapped_axes(profile):
+    """``profile`` with its x and y axes exchanged. A profile stated by its dimensions becomes the outline it
+    stands for, and an outline that is neither a polygon, arcs nor a circle becomes its exact pieces. Raises
+    NotImplementedError for one that is neither: left as it was it would be swept a quarter turn off."""
+    from ada.api.beams.geom_beams import parametric_profile_to_arbitrary
+
+    swap = np.array([[0.0, 1.0], [1.0, 0.0]])
+    if getattr(profile, "outer_curve", None) is None:
+        profile = parametric_profile_to_arbitrary(profile)
+    mapped = _map_profile(profile, swap)
+    if mapped is not None:
+        return mapped
+    if not isinstance(profile, geo_su.ArbitraryProfileDef):
+        raise NotImplementedError(f"swept profile {type(profile).__name__}")
+    from ada.geom.sweep_brep import (
+        curve_from_pieces,
+        curve_pieces,
+        placed_pieces,
+        reversed_pieces,
+    )
+
+    # A half turn about the diagonal exchanges x and y and turns the plane over; walked the other way round the
+    # outline is counter-clockwise again.
+    turn = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
+
+    def swapped(curve):
+        return curve_from_pieces(reversed_pieces(placed_pieces(curve_pieces(curve), turn, np.zeros(3))))
+
+    return geo_su.ArbitraryProfileDef(
+        profile_type=profile.profile_type,
+        outer_curve=swapped(profile.outer_curve),
+        inner_curves=[swapped(c) for c in (profile.inner_curves or [])],
+        profile_name=getattr(profile, "profile_name", None),
+    )
+
+
+def placed_curve(curve, rot: np.ndarray, loc: np.ndarray):
+    """``curve`` turned by ``rot`` and moved by ``loc``, the same kind of curve as before."""
+    from dataclasses import replace
+
+    from ada.geom.direction import Direction
+    from ada.geom.placement import Axis2Placement3D
     from ada.geom.points import Point
 
     def tp(p):
-        v = rot @ np.asarray([float(c) for c in p][:3], dtype=float) + loc
-        return Point(*v)
+        q = np.zeros(3)
+        q[: len(p)] = [float(c) for c in p]
+        return Point(*(rot @ q + loc))
+
+    def turned(d, default):
+        q = np.zeros(3)
+        d = default if d is None else d
+        q[: len(d)] = [float(c) for c in d]
+        return Direction(*(rot @ q))
+
+    def position(p):
+        return Axis2Placement3D(tp(p.location), turned(p.axis, (0, 0, 1)), turned(p.ref_direction, (1, 0, 0)))
 
     if isinstance(curve, geo_cu.PolyLine):
         return geo_cu.PolyLine([tp(p) for p in curve.points])
+    if isinstance(curve, geo_cu.ArcLine):
+        return geo_cu.ArcLine(tp(curve.start), tp(curve.midpoint), tp(curve.end))
+    if type(curve) is geo_cu.Edge:
+        return geo_cu.Edge(tp(curve.start), tp(curve.end))
     if isinstance(curve, geo_cu.IndexedPolyCurve):
-        segs = []
-        for s in curve.segments:
-            if isinstance(s, geo_cu.ArcLine):
-                segs.append(geo_cu.ArcLine(tp(s.start), tp(s.midpoint), tp(s.end)))
-            elif isinstance(s, geo_cu.Edge):
-                segs.append(geo_cu.Edge(tp(s.start), tp(s.end)))
-            else:
-                return None
-        return geo_cu.IndexedPolyCurve(segs)
-    return None
+        return geo_cu.IndexedPolyCurve([placed_curve(s, rot, loc) for s in curve.segments])
+    if isinstance(curve, geo_cu.Line):
+        return replace(curve, pnt=tp(curve.pnt), dir=turned(curve.dir, (1, 0, 0)))
+    if isinstance(curve, (geo_cu.Circle, geo_cu.Ellipse)):
+        return replace(curve, position=position(curve.position))
+    if isinstance(curve, geo_cu.BSplineCurveWithKnots):
+        return replace(curve, control_points_list=[tp(p) for p in curve.control_points_list])
+    if isinstance(curve, geo_cu.TrimmedCurve):
+        trims = [t if isinstance(t, (int, float)) else tp(t) for t in (curve.trim1, curve.trim2)]
+        return replace(curve, basis_curve=placed_curve(curve.basis_curve, rot, loc), trim1=trims[0], trim2=trims[1])
+    if isinstance(curve, geo_cu.CompositeCurve) and all(
+        isinstance(s, geo_cu.CompositeCurveSegment) for s in curve.segments
+    ):
+        segs = [replace(s, parent_curve=placed_curve(s.parent_curve, rot, loc)) for s in curve.segments]
+        return replace(curve, segments=segs)
+    raise NotImplementedError(f"a sweep along a {type(curve).__name__} with a placement of its own")

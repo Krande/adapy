@@ -94,6 +94,7 @@ class PrimBox(Shape):
             self.p1 = Point(*[x * scale_factor for x in self.p1])
             self.p2 = Point(*[x * scale_factor for x in self.p2])
             self._units = value
+            self._convert_booleans(value)
 
     def copy_to(
         self,

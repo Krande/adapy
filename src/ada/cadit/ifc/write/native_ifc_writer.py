@@ -168,7 +168,7 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
     + the products this writer could not encode (``"<name> (<type>): <why>"``), from the export plan."""
     import numpy as np
 
-    from ada import Beam, PipeSegElbow, PipeSegStraight, Plate
+    from ada import Beam, PipeSegElbow, PipeSegStraight, Plate, PlateCurved
     from ada.api.fasteners import Weld
     from ada.api.shapes import ShapeProxy
     from ada.cadit.ifc.native_caps import member_records_version, writer_records_version
@@ -183,6 +183,7 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
         pipe_body_record,
     )
     from ada.cadit.ngeom.serialize import _Encoder, _Unsupported
+    from ada.geom import Geometry
 
     if plan is None:
         from ada.cadit.ifc.plan.model import prepare_model_for_export
@@ -284,7 +285,6 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
             if with_csg and type(obj) is Plate and not obj.booleans:
                 shell = plate_brep_shell(obj)
                 if shell is not None:  # a spline-edged plate: its analytic B-rep, as IfcAdvancedBrep
-                    from ada.geom import Geometry
                     from ada.geom.solids import AdvancedBrep
 
                     enc = _Encoder()
@@ -305,6 +305,11 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
                     rec = {**product_record(prod), "sweep": sweep, **beam_material_profile(obj)}
                     records.append((name, b"", prod.color, None, None, rec))
                     continue
+            rec = product_record(prod, blob_placed=False) if with_products else None
+            if rec is not None and rec.get("openings") and isinstance(obj, (Plate, PlateCurved)):
+                # The openings state these cuts already: the body keeps the half-space cuts alone.
+                half_spaces = [cut.operation(obj) for cut in prod.cuts]
+                geom = Geometry(geom.id, geom.geometry, geom.color, bool_operations=half_spaces)
             enc = _Encoder()
             idx = enc.root(geom)
             blob = enc.finish([(idx, name)])
@@ -319,7 +324,7 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
         placed = not np.allclose(np.asarray(prod.placement), np.eye(4).flatten(order="F"))
         tfs = [list(np.asarray(prod.placement, dtype="float32"))] if placed or with_products else None
         if with_products:
-            records.append((name, bytes(blob), prod.color, tfs, None, product_record(prod, blob_placed=False)))
+            records.append((name, bytes(blob), prod.color, tfs, None, rec))
         else:
             records.append((name, bytes(blob), prod.color, tfs, legacy_path(prod)))
     if with_products:

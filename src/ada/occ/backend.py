@@ -989,6 +989,9 @@ class OccBackend:
             sw.add_shape(shape, str(name), rgb_color=tuple(color))
         sw.export(filename)
 
+    def write_step_solids(self, shapes: list, names: list, colors: list, filename: str) -> None:
+        self.write_step(shapes, names, colors, filename)
+
     def is_handle(self, obj: Any) -> bool:
         # Under this backend a ShapeHandle IS a TopoDS_Shape. Centralising
         # the isinstance here lets callers (e.g. the tessellator's raw-import

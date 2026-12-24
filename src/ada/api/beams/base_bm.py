@@ -442,6 +442,9 @@ class Beam(BackendGeom):
             pen.units = value
 
         self._units = value
+        from ada.cad.shape_cache import invalidate
+
+        invalidate(self.guid)  # a body built in the old units
         # Todo: incorporate change_type
         # self.change_type = ChangeAction.MODIFIED
 

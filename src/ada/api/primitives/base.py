@@ -339,14 +339,23 @@ class Shape(BackendGeom):
                 # solid_geom() (native exporters, tessellation) sees the new unit,
                 # and drop any kernel body built from the old one.
                 self._geom = scale_geometry(self._geom, scale_factor)
-                self._drop_cad_bodies()
+                self._convert_booleans(value)
             elif self._occ_cache is not None:
                 # Only a raw CAD body (no ada.geom tree): scale it with the backend
                 # that owns it.
-                self._occ_cache = _scale_cad_body(self._occ_cache, scale_factor)
+                body = _scale_cad_body(self._occ_cache, scale_factor)
+                self._convert_booleans(value)
+                self._occ_cache = body
 
             self._bbox = None
             self._units = value
+
+    def _convert_booleans(self, units) -> None:
+        """What every change of units ends with: the operands are lengths too, and a body built in the old units,
+        or with the cuts in them, must not be served any more."""
+        for boolean in self.booleans:
+            boolean.units = units
+        self._drop_cad_bodies()
 
     def _drop_cad_bodies(self) -> None:
         """Forget kernel bodies built from the current geometry (the transient slot and

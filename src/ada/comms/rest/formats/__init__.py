@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from . import (
     asset_build,
+    asset_overview,
     asset_publish,
     clash_check,
     clash_check_asset,
@@ -50,6 +51,7 @@ from .registry import (
 register(component.ComponentBuildHandler())
 register(asset_build.AssetBuildHandler())
 register(asset_publish.AssetPublishHandler())
+register(asset_overview.AssetOverviewHandler())
 register(procedural_build.ProceduralBuildHandler())
 register(plugin.PluginJobHandler())
 register(procedural_detail.ProceduralDetailHandler())

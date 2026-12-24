@@ -10,6 +10,7 @@ import pytest
 
 import ada
 from ada.cadit.ngeom import export
+from ada.cadit.step import _native_audit
 
 adacpp = pytest.importorskip("adacpp")
 if not export.native_ngeom_writers_available():
@@ -55,12 +56,57 @@ def test_an_existing_destination_is_kept_when_the_export_fails(tmp_path, monkeyp
     assert dest.read_text() == "the last good export"
 
 
-def test_a_complete_export_lands_at_the_destination(tmp_path):
+def _b_rep_part() -> ada.Part:
+    """A block as faces, the one form adacpp's emitter has never written as IFC does."""
+    from ada.geom import Geometry
+    from ada.geom.sweep_brep import extrusion_to_shell
+
+    shell = extrusion_to_shell(ada.PrimExtrude("b", [(0, 0), (1, 0), (1, 2), (0, 2)], 3.0).solid_geom().geometry).outer
+    return ada.Part("p") / ada.Shape("b", Geometry("b", shell))
+
+
+def _solid_volumes(path) -> list[float]:
+    return [
+        adacpp.cad.volume(s)
+        for r in adacpp.cad.read_step_shapes(path.read_bytes(), "M")
+        for s in adacpp.cad.solids(r.shape)
+    ]
+
+
+def test_a_complete_export_lands_at_the_destination(tmp_path, monkeypatch):
+    """With adacpp's own emitter. What the file is worth to a CAD kernel is asked of the build apart from this."""
+    fault = _native_audit.native_ngeom_to_step_fault()
+    monkeypatch.setattr(_native_audit, "native_ngeom_to_step_fault", lambda: None)
     dest = tmp_path / "out" / "m.stp"
-    stats = export.native_to_stp(_part(), dest)
+    stats = export.native_to_stp(_b_rep_part(), dest)
+    assert stats["solids_out"] == 1
+    assert "MANIFOLD_SOLID_BREP(" in dest.read_text()
+    if fault is None:
+        assert _solid_volumes(dest) == pytest.approx([6.0])
     assert not stats.get("solids_skipped")
     assert dest.read_bytes().startswith(b"ISO-10303-21")
     assert [p.name for p in dest.parent.iterdir()] == ["m.stp"]
+
+
+def test_solids_that_do_not_read_back_are_refused(tmp_path):
+    """Either a CAD kernel finds the solid, or there is no file and an error that says why."""
+    dest = tmp_path / "m.stp"
+    try:
+        export.native_to_stp(_b_rep_part(), dest)
+    except export.NativeExportUnsupported as exc:
+        assert "do not read back" in str(exc)
+        assert list(tmp_path.iterdir()) == []
+    else:
+        assert _solid_volumes(dest) == pytest.approx([6.0])
+
+
+def test_a_step_file_in_ifc_s_form_is_refused(tmp_path):
+    """An extrusion over a profile definition is IFC: OCC reads that file without a word and finds no solid."""
+    dest = tmp_path / "m.stp"
+    dest.write_text("the last good export")
+    with pytest.raises(export.NativeExportUnsupported, match="PROFILE_DEF"):
+        export.native_to_stp(_part(), dest)
+    assert dest.read_text() == "the last good export"
 
 
 def _ifc_writer():
