@@ -77,6 +77,13 @@ useCellBuilderStore.subscribe((s, prev) => {
   if (name && name !== s.activeGroup) useCellBuilderStore.setState({ activeGroup: name });
 });
 
+// The Mirror and Duplicate panels ask about the open model's selection: another model, or none, closes
+// them, however it came to be open (a sequence swaps it without `open` or `close`).
+useCellBuilderStore.subscribe((s, prev) => {
+  if (s.active?.modelId === prev.active?.modelId || !(s.mirrorDraft || s.duplicateDraft)) return;
+  useCellBuilderStore.setState({ mirrorDraft: null, duplicateDraft: null });
+});
+
 // The plugins' refs follow the doc's extras and the cells: projected again on a change of
 // either (an edit, an undo, a model opened), and a pick of a ref that went is dropped.
 useCellBuilderStore.subscribe((s, prev) => {

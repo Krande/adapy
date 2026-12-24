@@ -422,16 +422,15 @@ export function BuilderViewTools() {
 /**
  * Topology Input's per-kind "Show" toggles (Spaces, Equipment, Openings; a plugin's own ref
  * kinds too, Loads/Supports/Modifications in the Docked UI, when it has opted in --
- * `BuilderRefProvider.visibilityKind`). One icon toggle button per kind the builder actually
- * draws right now (`kindToggles`'s own rule: a model with none of a kind offers no button for
- * it), each on by default. Independent of Hide/Unhide all: a kind toggle only ever changes
+ * `BuilderRefProvider.visibilityKind`). One icon toggle button per kind the builder has
+ * (`kindToggles`'s own rule: the three built-in ones and every registered provider's, whether or
+ * not the model has any of it), each on by default. Independent of Hide/Unhide all: a kind toggle only ever changes
  * `kindVisibilityStore`, never the per-item hidden set, and vice versa.
  */
 export function BuilderShowTools() {
-  const {cells, refs} = useCellBuilderStore(useShallow((s) => ({cells: s.cells, refs: s.refs})));
+  const {cells, refs, refKinds} = useCellBuilderStore(useShallow((s) => ({cells: s.cells, refs: s.refs, refKinds: s.refKinds})));
   const kindVisibility = useKindVisibilityStore((s) => s.kindVisibility);
-  const toggles = React.useMemo(() => kindToggles(cells, Object.values(refs)), [cells, refs]);
-  if (!toggles.length) return null;
+  const toggles = React.useMemo(() => kindToggles(cells, Object.values(refs), refKinds), [cells, refs, refKinds]);
   return (
     <div className={BAR} role="group" aria-label="Show" data-builder-tools="show">
       {toggles.map(({key, label}) => {

@@ -931,7 +931,16 @@
 //          `SceneAnnotationLine.labelPixelHeight` is now 20 px, was 12: a plugin that does not set
 //          it has its labels drawn larger. A plugin that sets it sees no change; set 12 to keep
 //          the old size.
-export const VIEWER_CORE_API_VERSION = "1.51.0";
+//   1.52.0 Additive: a plugin's own rows on the builder's Duplicate panel,
+//          `registerBuilderDuplicateRiders(rider)` / `releaseBuilderDuplicateRiders(id)`
+//          (`BuilderDuplicateRider` = `{id, label, count(ctx), apply(ctx)}`,
+//          `BuilderDuplicateRiderContext` = `{spaceNameMap, structure, docExtras}`), registered as the
+//          mirror riders are; with spaces of several structures selected, both are called once per
+//          structure. `BuilderRefProvider.duplicate` gets an optional second argument,
+//          `{spaceNameMap?}`: the spaces copied along, original name -> copy's name. `kindToggles`
+//          always lists Spaces, Equipment and Openings, and takes the registered providers' kinds as
+//          an optional third argument.
+export const VIEWER_CORE_API_VERSION = "1.52.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —
@@ -1368,9 +1377,9 @@ export { DEFAULT_MODEL_VIEW, MODEL_VIEWS, buildModelTree, nodeItemIds } from "@/
 export type { GroupNode as ModelGroupNode, IncludeMark, ItemNode, ModelNode, ModelTreeInput, ModelView, RefNode as ModelRefNode } from "@/utils/cellbuilder/modelTree";
 // Builder refs (1.31.0): the shape of a plugin's ref and of its provider; `registerBuilderRefs` is on /app.
 export type { BuilderRef, BuilderRefEdit, BuilderRefProvider, BuilderRefSpec } from "@/state/cellbuilder/refsSlice";
-// Topology Input's per-kind "Show" toggles (1.48.0): one toggle per kind the builder actually
-// draws right now (`kindToggles`), Spaces/Equipment/Openings built in, a plugin's own ref kind
-// opted in through `BuilderRefProvider.visibilityKind` above. `useKindVisibilityStore` is the
+// Topology Input's per-kind "Show" toggles (1.48.0): one toggle per kind the builder
+// has (`kindToggles`): Spaces/Equipment/Openings always, a plugin's own ref kind opted in through
+// `BuilderRefProvider.visibilityKind` above. Whether the model has any item of a kind plays no part. `useKindVisibilityStore` is the
 // one state (remembered per browser, never the doc) a shell's own toggle buttons read and write;
 // `kindVisible`/`isKindVisible` are the read-only rule `buildModelTree`'s own `kindVisible` input
 // and a shell's toolbar both want, live or pure.
@@ -1393,6 +1402,10 @@ export type { BuilderCellMenuContext, BuilderCellMenuItem, BuilderCellMenuItemPr
 // `builderMirrorRiders()` -- not part of the public surface, so it is not re-exported here.
 export { registerBuilderMirrorRiders, releaseBuilderMirrorRiders } from "@/plugins/builderMirrorRiders";
 export type { BuilderMirrorRider, BuilderMirrorRiderContext } from "@/plugins/registryTypes/scene";
+// Builder duplicate riders (1.52.0): the same for the builder's Duplicate panel. duplicateSlice.ts
+// reads the registered riders through the module's own `builderDuplicateRiders()`, not exported here.
+export { registerBuilderDuplicateRiders, releaseBuilderDuplicateRiders } from "@/plugins/builderDuplicateRiders";
+export type { BuilderDuplicateRider, BuilderDuplicateRiderContext } from "@/plugins/registryTypes/scene";
 export { isItemIncluded, itemIncludeState, setCellIncludeRule } from "@/utils/cellbuilder/include";
 export type { CellInclude, CellIncludeRule, IncludeState } from "@/utils/cellbuilder/include";
 export { refIncludeState } from "@/utils/cellbuilder/refInclude";
