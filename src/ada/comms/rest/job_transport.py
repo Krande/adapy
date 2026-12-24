@@ -55,7 +55,9 @@ from fastapi import HTTPException
 from . import local_jobs
 from .auth import User, get_request_user
 from .browser_jobs import RUN_ON_BROWSER, browser_choice, claimable
+from .collection_overview import OverviewMaker
 from .execution_policy import current_requested_operation, require_execution_policy
+from .load_budget import ASSET_BUDGET
 from .queue import JobQueue
 from .scope import Scope
 from .storage import Storage
@@ -78,6 +80,7 @@ ADVERTISEMENT_REVISION_TTL_S = 2.0
 #: itself (:mod:`local_jobs`).
 TransportFeature = Literal[
     "asset_build",
+    "asset_overview",
     "asset_publish",
     "audit_conversion",
     "bake",
@@ -122,6 +125,7 @@ FEATURE_UNAVAILABLE_DETAIL: dict[str, str] = {
     "audit_conversion": "conversion disabled (no NATS configured)",
     "job_status_report": "no job queue configured",
     "asset_build": "asset builds disabled (no NATS configured)",
+    "asset_overview": "collection overviews disabled (no NATS configured)",
     "asset_publish": "asset publishing disabled (no NATS configured)",
     "clash_check": "clash check disabled (no NATS configured)",
     "clash_detail": "clash detail disabled (no NATS configured)",
@@ -174,12 +178,16 @@ FEATURE_UNAVAILABLE_DETAIL: dict[str, str] = {
 #: mesh and the mesh-quality metrics are the worker's handlers (``formats/fem_partition.py``),
 #: which need only ada's own partition engine and adacpp, both here.
 #:
+#: ``asset_overview`` with ``asset_publish``: what a removal leaves of a collection is read in this
+#: process anyway, by whoever looks at it first.
+#:
 #: Together these are every job feature an operation of the execution policy submits
 #: (``execution_policy.OPERATIONS``): on a user's own computer the installed packages do all the
 #: work, and the browser's Pyodide is never needed.
 LOCAL_FEATURES: frozenset[str] = frozenset(
     {
         "asset_build",
+        "asset_overview",
         "asset_publish",
         "bake",
         "bbox_inference",
@@ -596,6 +604,8 @@ class LocalJobTransport(_BaseTransport):
         self._storage = storage
         #: The database pool (or a getter for it) the gates read policies from; None without one.
         self._pool = pool
+        #: Overviews are made in this process, so within the budget its readers share.
+        self._overviews = OverviewMaker(storage, lambda: ASSET_BUDGET, by_itself=True)
 
     async def submit(self, req: JobRequest, *, before_dispatch: BeforeDispatch | None = None) -> SubmittedJob:
         # `before_dispatch` is deliberately never called -- see the Protocol.
@@ -611,6 +621,8 @@ class LocalJobTransport(_BaseTransport):
             return self._submit_asset_build(req)
         if req.feature == "asset_publish":
             return self._submit_asset_publish(req)
+        if req.feature == "asset_overview":
+            return self._submit_asset_overview(req)
         if req.target_format == "clash_contacts":
             # A convex-contact run (check / annotate) or a detail from one: the same kind behind
             # both features, told apart by its own mode (formats/clash_contacts.py).
@@ -920,9 +932,19 @@ class LocalJobTransport(_BaseTransport):
                 derived_key=req.derived_key or "",
                 storage=self._storage,
                 scope=req.scope,
+                overviews=self._overviews,
             )
         except LookupError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
+        return _submitted_from_local(job)
+
+    def _submit_asset_overview(self, req: JobRequest) -> SubmittedJob:
+        job = local_jobs.start_asset_overview(
+            collection=str((req.conversion_options or {}).get("collection") or ""),
+            overviews=self._overviews,
+            derived_key=req.derived_key or "",
+            scope=req.scope,
+        )
         return _submitted_from_local(job)
 
     def inprocess(self, job_id: str) -> JobSnapshot | None:

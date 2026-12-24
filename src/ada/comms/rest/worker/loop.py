@@ -28,6 +28,7 @@ from . import state
 from .advertise import _capture_worker_packages
 from .audit import _audit_done
 from .memory import _trim_parent_memory
+from .overviews import log_unmade, overview_maker, start_due_overview
 from .pools import (
     BUS_HEARTBEAT_FAILURE_LIMIT,
     BUS_HEARTBEAT_SECONDS,
@@ -689,6 +690,7 @@ async def _run() -> None:
 
     # Jobs in flight: one at a time unless ADA_WORKER_MAX_CONCURRENT_JOBS says more (see pools).
     slots = _JobSlots(_max_concurrent_jobs())
+    overviews = overview_maker(storage)
     if slots.limit > 1:
         logger.info("worker: up to %d jobs in flight at once (ADA_WORKER_MAX_CONCURRENT_JOBS)", slots.limit)
 
@@ -707,6 +709,8 @@ async def _run() -> None:
                 continue
             # A message is leased only for a free slot: never one this worker is not working on.
             if not await slots.wait_for_free(stop, FETCH_TIMEOUT):
+                continue
+            if start_due_overview(overviews, slots, idle=False):
                 continue
             pending = None
             if streak == 0 and probe.due():
@@ -746,6 +750,8 @@ async def _run() -> None:
             rr, streak = _advance_pool_cursor(rr, streak, bool(msgs))
             yielded = idx if msgs and streak == 0 else None
             if not msgs:
+                # No job waits: the turn of an overview that a publish put off.
+                start_due_overview(overviews, slots, idle=True)
                 continue
             cap = subs[idx][0]
             via = " (preferred)" if idx in preferred else ""
@@ -754,6 +760,7 @@ async def _run() -> None:
     finally:
         # A stopped worker finishes the jobs it holds, as it always finished the one.
         await slots.drain()
+        log_unmade(overviews)
         heartbeat_task.cancel()
         try:
             await heartbeat_task
