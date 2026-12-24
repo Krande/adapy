@@ -163,6 +163,8 @@ def revolved_area_solid(
     """
     import math
 
+    from ada.cadit.ifc.utils import plane_angle_scale
+
     axis3d = ifc_placement_from_axis3d(ras.position, f)
 
     if profile is not None:
@@ -174,7 +176,7 @@ def revolved_area_solid(
 
     loc_pt, loc_dir = _axis_global_to_position_local(ras)
     revolve_axis1 = f.create_entity("IfcAxis1Placement", point(loc_pt, f), direction(loc_dir, f))
-    angle = math.radians(ras.angle)
+    angle = math.radians(ras.angle) / plane_angle_scale(f)
 
     return f.create_entity("IfcRevolvedAreaSolid", SweptArea=profile, Position=axis3d, Axis=revolve_axis1, Angle=angle)
 

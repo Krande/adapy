@@ -4,42 +4,29 @@ import numpy as np
 from ifcopenshell import file as ifile
 
 import ada.cadit.ifc.write.geom.solids as igeo_so
-from ada import CurveRevolve, Placement, Point
+from ada import CurveRevolve
 from ada.api.beams import BeamRevolve
-from ada.cadit.ifc.utils import add_colour, create_ifc_placement, create_local_placement
+from ada.cadit.ifc.utils import (
+    add_colour,
+    create_ifc_placement,
+    create_object_placement,
+    plane_angle_scale,
+)
 from ada.cadit.ifc.write.geom.points import cpt
+from ada.config import logger
 
 
 def create_revolved_beam(beam: BeamRevolve, f: "ifile", profile):
     a = beam.parent.get_assembly()
+    parent = f.by_guid(beam.parent.guid)
 
     body_context = a.ifc_store.get_context("Body")
     axis_context = a.ifc_store.get_context("Axis")
 
-    curve: CurveRevolve = beam.curve
-
-    p1 = Point(0, 0, 0)
-
-    if beam.placement.is_identity() is False:
-        ident_place = Placement()
-        place_abs = beam.placement.get_absolute_placement(include_rotations=True)
-        place_abs_rot_mat = place_abs.rot_matrix
-        ident_rot_mat = ident_place.rot_matrix
-        # check if the 3x3 rotational np arrays are identical
-        if not np.allclose(place_abs_rot_mat, ident_rot_mat):
-            tra_vectors = place_abs.transform_array_from_other_place(np.asarray([p1]), ident_place)
-            p1 = tra_vectors[0]
-        else:
-            p1 = place_abs.origin + p1
-
-    ifc_trim_curve = create_ifc_trimmed_curve(curve, f)
-    # placement = create_local_placement(f, curve.p1, (0, 0, 1))
-    # loc_z = curve.profile_normal
-    # loc_x = curve.profile_perpendicular
-    placement = create_local_placement(f, p1)  # , loc_x, loc_z)
-    solid_geom = beam.solid_geom()
-
-    rev_area_solid = igeo_so.revolved_area_solid(solid_geom.geometry, f)
+    # The body and the axis are in the local system of the beam, placed by the beam placement relative to its parent
+    placement = create_object_placement(f, beam, relative_to=parent.ObjectPlacement)
+    ifc_trim_curve = create_ifc_trimmed_curve(beam.curve, f, name=beam.name)
+    rev_area_solid = igeo_so.revolved_area_solid(beam.solid_geom().geometry, f)
 
     axis = f.create_entity("IfcShapeRepresentation", axis_context, "Axis", "Curve3D", [ifc_trim_curve])
     body = f.create_entity("IfcShapeRepresentation", body_context, "Body", "SweptSolid", [rev_area_solid])
@@ -51,17 +38,39 @@ def create_revolved_beam(beam: BeamRevolve, f: "ifile", profile):
     return body, axis, placement
 
 
-def create_ifc_trimmed_curve(curve: CurveRevolve, f: "ifile"):
-    loc_plac = create_ifc_placement(f, origin=curve.rot_origin)
-    ifc_circle = f.create_entity("IFCCIRCLE", loc_plac, curve.radius)
-    param1 = (f.create_entity("IFCPARAMETERVALUE", 0.0), cpt(f, curve.p1))
-    param2 = (f.create_entity("IFCPARAMETERVALUE", np.deg2rad(curve.angle)), cpt(f, curve.p2))
-    trim_curve = f.create_entity(
-        "IFCTRIMMEDCURVE",
-        BasisCurve=ifc_circle,
-        Trim1=param1,
-        Trim2=param2,
+def create_ifc_trimmed_curve(curve: CurveRevolve, f: "ifile", name: str = ""):
+    """The arc as a trimmed ``IfcCircle``. The parameters of a circle are angles about the Z axis of its placement,
+    counted from its X axis: Z is the rotation axis and X points to the first point of the arc."""
+    p1 = np.asarray(curve.p1, dtype=float)
+    p2 = np.asarray(curve.p2, dtype=float)
+    axis = np.asarray(curve.rot_axis, dtype=float)
+    axis = axis / np.linalg.norm(axis)
+    # The centre is the foot of p1 on the rotation axis, wherever along the axis its origin is given
+    center = np.asarray(curve.rot_origin, dtype=float)
+    center = center + axis * float(axis @ (p1 - center))
+    radius = float(np.linalg.norm(p1 - center))
+
+    # The trims name the arc the body is swept along
+    end = np.asarray(curve.end_point(), dtype=float)
+    miss = float(np.linalg.norm(end - p2))
+    if miss <= 1e-4 * radius:
+        end = p2
+    else:
+        logger.warning(
+            f'Beam "{name}": its arc of {float(curve.angle):g} degrees ends {miss:g} from its second point. '
+            "The IFC axis is written along the arc."
+        )
+
+    # A negative angle about an axis is the positive one about the opposite axis
+    angle = float(curve.angle)
+    loc_z = axis if angle >= 0 else -axis
+    trim_angle = float(np.deg2rad(abs(angle))) / plane_angle_scale(f)
+    position = create_ifc_placement(f, origin=center, loc_z=loc_z, loc_x=(p1 - center) / radius)
+    return f.create_entity(
+        "IfcTrimmedCurve",
+        BasisCurve=f.create_entity("IfcCircle", position, radius),
+        Trim1=(f.create_entity("IfcParameterValue", 0.0), cpt(f, p1)),
+        Trim2=(f.create_entity("IfcParameterValue", trim_angle), cpt(f, end)),
         SenseAgreement=True,
         MasterRepresentation="PARAMETER",
     )
-    return trim_curve
