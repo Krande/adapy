@@ -9,13 +9,17 @@ name: Release watch
 # with a maintainer.
 #
 # Credentials. The bump branch is pushed over SSH with the SOURCE_KEY deploy key (the checkout
-# below), as tag-on-pr-merge.yaml and bundle-rebuild.yml do, so the push starts workflow runs.
+# below), as tag-on-pr-merge.yaml does, so the push starts workflow runs.
 # The PR itself is opened through the API with RELEASE_WATCH_TOKEN when that secret is set (a
 # fine-grained PAT or GitHub App token with contents + pull-requests write on this repository).
 # Without it the default GITHUB_TOKEN opens the PR, and a PR opened by GITHUB_TOKEN starts no
 # `pull_request` workflows. The last step covers that: when the bump PR's head commit has no
 # check runs yet, it pushes one empty commit over the deploy key, and that push (not made with
-# GITHUB_TOKEN) starts pr-tests, pr-review and bundle-rebuild on the PR. Squash-merge drops it.
+# GITHUB_TOKEN) starts pr-tests and pr-review on the PR. Squash-merge drops it.
+#
+# The bump changes what the viewer is built from (its WebGPU renderer), but the PR leaves the committed
+# viewer bundle alone: pr-tests builds and tests the new viewer, and tag-on-pr-merge.yaml commits it on
+# main after the merge.
 
 on:
   schedule:

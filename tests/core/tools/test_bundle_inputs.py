@@ -239,6 +239,150 @@ def test_the_hash_command_prints_the_hash_of_the_current_inputs(bi, repo, capsys
     assert capsys.readouterr().out != f"{stamped}\n"
 
 
+# --- `check` without --built: a branch leaves the bundle alone -----------------------------------------
+
+
+def _git(root: pathlib.Path, *args: str) -> str:
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false")
+    done = subprocess.run(["git", "-C", str(root), *identity, *args], capture_output=True, text=True, check=True)
+    return done.stdout.strip()
+
+
+def _commit(root: pathlib.Path, rel: str, text: str) -> None:
+    _put(root, rel, text)
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", f"change {rel}")
+
+
+def _check(root: pathlib.Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(_SCRIPT), "check", *args, "--root", str(root)], capture_output=True, text=True
+    )
+
+
+APP = "src/frontend/src/App.tsx"
+
+
+@pytest.fixture
+def branch(bi, repo, tmp_path):
+    """A clone on a branch that changed the frontend; main, with a fresh bundle, went on since."""
+    bi.write(repo)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "start")
+    _git(repo, "branch", "-M", "main")
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(repo), str(clone)], check=True)
+    _put(repo, bi.BUNDLE, "main's next zip")
+    bi.write(repo)
+    _git(repo, "commit", "-qam", "chore: rebuild the viewer bundle")
+    _git(clone, "fetch", "-q")
+    _git(clone, "checkout", "-qb", "topic")
+    _commit(clone, APP, "changed\n")
+    return clone
+
+
+def test_a_branch_that_leaves_the_bundle_alone_passes(branch):
+    result = _check(branch)
+    assert result.returncode == 0, result.stderr
+    # The bundle is not the viewer of the branch's sources, which is for --built to say.
+    assert _check(branch, "--built").returncode == 1
+
+
+@pytest.mark.parametrize("how", ["committed", "stamp only", "deleted", "staged", "working tree"])
+def test_a_branch_that_changes_the_bundle_fails_and_the_printed_command_repairs_it(bi, branch, how):
+    if how == "stamp only":
+        _commit(branch, bi.STAMP, "x\n")
+    elif how == "deleted":
+        _git(branch, "rm", "-q", bi.BUNDLE)
+        _git(branch, "commit", "-qm", "delete")
+    else:
+        _put(branch, bi.BUNDLE, "the branch's zip")
+        bi.write(branch)
+        if how != "working tree":
+            _git(branch, "add", "-A")
+        if how == "committed":
+            _git(branch, "commit", "-qm", "rebuild")
+
+    result = _check(branch)
+
+    assert result.returncode == 1
+    command = result.stderr.strip().splitlines()[-1].strip()
+    assert command.startswith("git checkout ")
+    restore, _, commit = command.partition(" && ")
+    assert bool(commit) == (how in ("committed", "stamp only", "deleted"))
+    _git(branch, *restore.split()[1:])
+    if commit:
+        assert _check(branch).returncode == 1  # not before it is committed
+        _git(branch, "commit", "-qm", "restore")
+    assert _check(branch).returncode == 0
+
+
+def test_a_change_that_was_staged_and_undone_in_the_working_tree_only_fails(bi, branch):
+    before = (branch / bi.BUNDLE).read_text()
+    _put(branch, bi.BUNDLE, "x")
+    _git(branch, "add", "-A")
+    _put(branch, bi.BUNDLE, before)
+    assert _check(branch).returncode == 1
+
+
+def test_a_branch_that_merged_main_has_mains_bundle(bi, branch):
+    _git(branch, "merge", "-q", "--no-edit", "origin/main")
+    assert (branch / bi.BUNDLE).read_text() == "main's next zip"
+    assert _check(branch).returncode == 0
+
+
+def test_a_branch_without_a_known_main_is_checked_strictly(branch):
+    _git(branch, "update-ref", "-d", "refs/remotes/origin/main")
+    assert _check(branch).returncode == 1
+
+
+def test_a_branch_unrelated_to_main_is_checked_strictly(branch):
+    _git(branch, "checkout", "-q", "--orphan", "other")
+    _git(branch, "commit", "-qm", "a history of its own")
+    result = _check(branch)
+    assert result.returncode == 1
+    assert "stale" in result.stderr
+
+
+@pytest.mark.parametrize("main_is_known", [False, True])
+@pytest.mark.parametrize("stale", [False, True])
+def test_the_release_checks_a_tag_strictly(bi, repo, tmp_path, stale, main_is_known):
+    """As release-on-new-tag.yaml: actions/checkout fetches the tag with depth 1 and detaches HEAD."""
+    bi.write(repo)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "start")
+    _git(repo, "branch", "-M", "main")
+    if stale:
+        _commit(repo, APP, "changed\n")
+    _commit(repo, "CHANGELOG.md", "1.0.1\n")
+    _git(repo, "tag", "v1.0.1")
+    _commit(repo, "README.md", "main goes on\n")
+    checkout = tmp_path / "checkout"
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    _git(checkout, "remote", "add", "origin", repo.as_uri())
+    _git(checkout, "fetch", "-q", "--no-tags", "--depth=1", "origin", "+refs/tags/v1.0.1:refs/tags/v1.0.1")
+    if main_is_known:
+        _git(checkout, "fetch", "-q", "--no-tags", "--depth=1", "origin", "+refs/heads/main:refs/remotes/origin/main")
+    _git(checkout, "checkout", "-q", "--force", "refs/tags/v1.0.1")
+
+    result = _check(checkout)
+
+    assert result.returncode == int(stale), result.stderr
+    assert ("stale" in result.stderr) == stale
+
+
+def test_a_release_tag_off_main_is_checked_strictly(branch):
+    _git(branch, "tag", "v1.0.1")
+    assert _check(branch).returncode == 1
+
+
+def test_main_is_checked_strictly(bi, branch):
+    _git(branch, "checkout", "-q", "--detach", "origin/main")
+    assert _check(branch).returncode == 0
+    _put(branch, APP, "changed\n")
+    assert _check(branch).returncode == 1
+
+
 def test_this_repos_input_set_excludes_tests_and_includes_the_registry(bi):
     names = bi.collect(_REPO) if (_REPO / ".git").exists() else None
     if names is None:
