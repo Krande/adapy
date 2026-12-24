@@ -22,4 +22,4 @@ runs:
       shell: bash
       run: |
         if [ "$RUNNER_OS" = Windows ]; then python=python; else python=python3; fi
-        "$python" scripts/packaging/bundle_inputs.py check
+        "$python" scripts/packaging/bundle_inputs.py check --built

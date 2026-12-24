@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterable
 
 if TYPE_CHECKING:
     from ada.cadit.sat.store import SatStore
@@ -81,25 +82,87 @@ def normalize_entity_block(chunks: list[str]) -> list[str]:
     return chunks[:3] + [_ABSENT_FIELD] * width + chunks[3:]
 
 
-@dataclass
+class _GivenTokens(tuple):
+    """Tokens somebody gave a record, instead of those its text has: they cannot be split from it again."""
+
+    __slots__ = ()
+
+
 class AcisRecord:
-    type: str
-    chunks: list[str]
-    index: int
-    _string: str | None
-    sat_store: SatStore | None = None
+    """One record of an ACIS body: its text, and its tokens as :attr:`chunks`.
+
+    The text is split when the tokens are first asked for. A record in a store then leaves it to the store
+    (:meth:`SatStore.keep_split`) how long they are kept: split, a record is several times the size of its text, and
+    most are looked at for the length of one face or not at all.
+
+    The tokens are a tuple, so that they can be let go of and split again without a look at whether somebody changed
+    them. To change a record, assign to ``chunks``: assigned tokens are kept for good.
+    """
+
+    __slots__ = ("type", "index", "_string", "_chunks", "sat_store")
+
+    def __init__(
+        self,
+        type: str,
+        chunks: Iterable[str] | None,
+        index: int,
+        _string: str | None,
+        sat_store: SatStore | None = None,
+    ):
+        self.type = type
+        self.index = index
+        self._string = _string
+        self._chunks = None if chunks is None else _GivenTokens(chunks)
+        self.sat_store = sat_store
 
     @staticmethod
     def from_string(s: str) -> AcisRecord:
-        chunks = normalize_entity_block(s.split())
-        index = int(chunks[0][1:])
-        return AcisRecord(chunks[1], chunks, index, s)
+        head = s.split(None, 2)
+        return AcisRecord(sys.intern(head[1]), None, int(head[0][1:]), s)
+
+    @property
+    def chunks(self) -> tuple[str, ...]:
+        chunks = self._chunks
+        if chunks is None:
+            chunks = self._chunks = tuple(normalize_entity_block(self._string.split()))
+            if self.sat_store is not None:
+                self.sat_store.keep_split(self)
+        return chunks
+
+    @chunks.setter
+    def chunks(self, chunks: Iterable[str]) -> None:
+        self._chunks = _GivenTokens(chunks)
+
+    def drop_chunks(self) -> None:
+        """Forget the tokens, to be split from the text again when next asked for; not those assigned to it."""
+        if type(self._chunks) is tuple:
+            self._chunks = None
+
+    @property
+    def name_ref(self) -> str:
+        """``chunks[2]``, what the record's name is found by, without splitting the rest of it for that."""
+        if self._chunks is not None:
+            return self._chunks[2]
+        return self._string.split(None, 3)[2]
+
+    def __eq__(self, other) -> bool:
+        if other.__class__ is not self.__class__:
+            return NotImplemented
+        return (self.type, self.chunks, self.index, self._string, self.sat_store) == (
+            other.type,
+            other.chunks,
+            other.index,
+            other._string,
+            other.sat_store,
+        )
+
+    __hash__ = None
 
     def get_as_string(self) -> str:
         return self._string
 
     def get_name(self) -> str:
-        return self.sat_store.get_name(self.chunks[2])
+        return self.sat_store.get_name(self.name_ref)
 
     def get_sub_type_str(self):
         spline_data_str = self.get_as_string()

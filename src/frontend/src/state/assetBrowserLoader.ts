@@ -16,7 +16,7 @@ import type { SourceNodesAnswer } from "@/assets/changes";
 import { parseHierarchySlice } from "@/assets/projection";
 import { levelKey, type LevelRequest } from "@/assets/spines";
 import type { TreeViewHints } from "@/assets/treeView";
-import type { AssetIndex, AssetNode, WireAssetIndex, WireGeometryRollup, WireGeometrySection, WireHierarchySlice } from "@/assets/types";
+import type { AssetIndex, AssetNode, WireAssetIndex, WireAssetSources, WireGeometryRollup, WireGeometrySection, WireHierarchySlice } from "@/assets/types";
 import { sortProjects } from "@/utils/sortProjects";
 
 import { localAssetTreeCache, type AssetTreeCache } from "./assetBrowserCache";
@@ -26,6 +26,9 @@ export interface AssetsApiLike {
   getAssetIndex(scope: string, collection?: string): Promise<WireAssetIndex>;
   /** The collection names alone. Optional: without it they come from the unscoped index. */
   listCollections?(scope: string): Promise<string[]>;
+  /** The names with, per name, whether it is a source. Optional, as is `sources` in its answer: a
+   *  server that does not know the question answers the names alone. */
+  listSources?(scope: string): Promise<WireAssetSources>;
   getAssetTree(
     scope: string,
     provider: string,
@@ -155,8 +158,23 @@ export function createAssetBrowserLoader(
     store.getState().setIndexError(message(e));
   }
 
-  /** The collection names, sorted; `all` is the unscoped index when it had to be read for them. */
+  /** The collection names, sorted; `all` is the unscoped index when it had to be read for them. The
+   *  server says in one answer which are sources; an older one is asked for each one's roll-up
+   *  instead. When it cannot answer right now every name is listed: a hiccup must not hide a project. */
   async function collectionNames(scope: string): Promise<{ names: string[]; all: AssetIndex | null }> {
+    if (api.listSources) {
+      let answer: WireAssetSources;
+      try {
+        answer = await api.listSources(scope);
+      } catch (e) {
+        if (!api.listCollections) throw e;
+        console.warn(`assets: which collections are sources could not be read, so all stay listed: ${message(e)}`);
+        return { names: sortProjects(await api.listCollections(scope)), all: null };
+      }
+      const names = sortProjects(answer.collections);
+      const sources = answer.sources;
+      return { names: sources ? names.filter((n) => sources[n]?.listed !== false) : await sourceCollections(scope, names), all: null };
+    }
     if (api.listCollections) return { names: await sourceCollections(scope, sortProjects(await api.listCollections(scope))), all: null };
     const all = indexFromWire(await api.getAssetIndex(scope));
     return { names: await sourceCollections(scope, sortProjects([...all.collections.keys()])), all };
