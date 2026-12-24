@@ -167,11 +167,6 @@ class Config:
                 # the rare strict consumer that needs pcurves written explicitly.
                 ConfigEntry("occ_step_write_pcurves", bool, False),
                 ConfigEntry("add_trace_to_exception", bool, False),
-                # Controls caching of guids
-                ConfigEntry("guid_cache_num", int, 25000),
-                ConfigEntry("guid_cache_enabled", bool, True),
-                ConfigEntry("guid_cache_refill_threshold", int, 500),
-                #
                 ConfigEntry("target_id_support", bool, False),
             ],
         ),
