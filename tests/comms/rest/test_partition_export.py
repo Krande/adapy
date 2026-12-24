@@ -3,6 +3,7 @@
 the JSON beside the STEP. Synthetic runs only."""
 
 import json
+import logging
 import re
 
 import pytest
@@ -100,6 +101,167 @@ def test_raw_and_adjusted_geometry(feed):
     with pytest.raises(FeedError) as e:
         export_input(feed, "full", "step", "exclude", "smoothed")
     assert e.value.status == 400
+
+
+def test_the_step_says_what_each_member_is(tmp_path):
+    """The member data beside the bodies of a run's STEP survives the rewrite of the export."""
+    from ada.fem.hexpipe.geom.facade import Kernel
+    from ada.fem.hexpipe.input.step_model import read_model, write_model
+    from ada.fem.hexpipe.models import PlateSpec
+
+    kernel = Kernel()
+    if kernel.name != "adacpp":
+        pytest.skip("the descriptions are read with adacpp")
+    corners = ((0.0, 0.0), (1.0, 0.0), (1.0, 0.5), (0.0, 0.5))
+    plates = [
+        PlateSpec(
+            n,
+            (0.0, 0.0, z),
+            (1.0, 0.0, 0.0),
+            (0.0, 0.0, 1.0),
+            0.02,
+            corners=corners,
+            metadata={"type": "Plate", "guid": f"id-{n}"},
+        )
+        for n, z in (("PL_A", 0.0), ("PL_B", 1.0))
+    ]
+    run = tmp_path / "runs" / "said"
+    run.mkdir(parents=True)
+    write_model(kernel, plates, [], run / "input.step")
+    write_model(kernel, plates, [], run / "input_all.step")
+    names = {"bodies": [{"index": i, "name": p.name} for i, p in enumerate(plates)]}
+    (run / "input_all.json").write_text(json.dumps(names))
+    (run / "DONE").write_text("")
+    data, _, _ = export_input(tmp_path, "said", "step", "exclude", "raw")
+    back = read_model(kernel, data)
+    assert [r["how"] for r in back.rows] == ["member data in the file"] * 2
+    assert back.plates == plates
+
+
+@pytest.fixture
+def warnings_log(caplog, monkeypatch):
+    """adapy's logger does not propagate to the root one caplog listens on: hand it caplog's handler."""
+    from ada.config import logger
+
+    monkeypatch.setattr(logger, "handlers", [*logger.handlers, caplog.handler])
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        yield caplog
+
+
+@pytest.mark.parametrize("geometry", ["adjusted", "raw"])
+def test_each_body_of_a_published_run_keeps_its_own_member_data(tmp_path, warnings_log, geometry):
+    """publish_run shortens the product names of input.step, and writes a body in two pieces as two products."""
+    from ada.cad.step_members import StepText
+    from ada.fem.hexpipe import HexPipeConfig, run
+    from ada.fem.hexpipe.geom.facade import Kernel
+    from ada.fem.hexpipe.models import PlateSpec
+    from ada.fem.hexpipe.report.publish import publish_run
+    from ada.fem.hexpipe.store import DirFeedStore
+
+    kernel = Kernel()
+    if kernel.name != "adacpp":
+        pytest.skip("the export is written with adacpp")
+    corners = ((0.0, 0.0), (1.0, 0.0), (1.0, 0.5), (0.0, 0.5))
+    gap = kernel.backend.serialize(ada.PrimBox("gap", (0.4, -1, 1), (0.5, 2, 3)).solid_occ())
+    plates = [
+        PlateSpec(n, (0.0, 0.0, z), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.02, corners=corners, cutters=cutters)
+        for n, z, cutters in (("model_deck", 0.0, ()), ("model_split", 2.0, (gap,)))
+    ]
+    cfg = HexPipeConfig.from_dict({"reconstruct": {"input": "asgiven"}, "partition": {"procs": 1}})
+    published = publish_run(run(plates, [], cfg, kernel=kernel, mesh=False), DirFeedStore(tmp_path), "t", kernel=kernel)
+    data, _, _ = export_input(tmp_path, published["run_id"], "step", "exclude", geometry)
+
+    said = {m["product"]: m for m in StepText(data.decode()).members()}
+    deck, split = ("deck", "split") if geometry == "adjusted" else ("model_deck", "model_split")
+    assert {p: (m["name"], m.get("piece")) for p, m in said.items()} == {
+        deck: ("model_deck", None),
+        split: ("model_split", "1 of 2"),
+        f"{split}_2": ("model_split", "2 of 2"),
+    }
+    assert all(m["spec"] for m in said.values())
+    bodies = {d.name: d.shape for d in kernel.backend.read_step_shapes(data, "M")}
+    for product, m in said.items():  # the data of this very piece
+        centre = [float(v) for v in m["centre [m]"].split()]
+        assert centre == pytest.approx(list(kernel.backend.center_of_mass(bodies[product])), abs=1e-6)
+    assert "member data" not in warnings_log.text
+
+
+def test_a_name_that_fits_several_members_gets_no_member_data(tmp_path, warnings_log):
+    from ada.cad.step_members import StepText, with_members
+
+    run = tmp_path / "runs" / "twice"
+    run.mkdir(parents=True)
+    text = _step(run / "input.step", 3).read_text()
+    text = with_members(text, {f"s{i}": {"name": f"member_{i}"} for i in range(3)})
+    (run / "input.step").write_text(re.sub(r"PRODUCT\('s1','s1'", "PRODUCT('s0','s0'", text))
+    (run / "DONE").write_text("")
+    data, _, _ = export_input(tmp_path, "twice", "step", "exclude", "adjusted")
+    assert _products(data) == ["s0", "s0_2", "s2"]
+    assert [(m["product"], m["name"]) for m in StepText(data.decode()).members()] == [("s2", "member_2")]
+    assert "the member data of 2 bodies has no body in the export" in warnings_log.text
+
+
+def _published(root, names):
+    """A finished run of one plate per name: ``(kernel, publish_run's answer)``."""
+    from ada.fem.hexpipe import HexPipeConfig, run
+    from ada.fem.hexpipe.geom.facade import Kernel
+    from ada.fem.hexpipe.models import PlateSpec
+    from ada.fem.hexpipe.report.publish import publish_run
+    from ada.fem.hexpipe.store import DirFeedStore
+
+    kernel = Kernel()
+    if kernel.name != "adacpp":
+        pytest.skip("the export is written with adacpp")
+    corners = ((0.0, 0.0), (1.0, 0.0), (1.0, 0.5), (0.0, 0.5))
+    plates = [
+        PlateSpec(n, (0.0, 0.0, float(z)), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.02, corners=corners)
+        for z, n in enumerate(names)
+    ]
+    out = run(plates, [], HexPipeConfig.from_dict({"partition": {"procs": 1}}), kernel=kernel, mesh=False)
+    return kernel, publish_run(out, DirFeedStore(root), "t", kernel=kernel)
+
+
+INPUT_STEPS = ("input.step", "input_regularised.step", "input_all.step")
+
+
+@pytest.mark.parametrize("name", ["pl\u00e5te", "x" * 41 + "\u00e5" * 9])
+def test_a_name_that_is_not_ascii_is_right_in_the_files_of_a_run_and_in_its_export(tmp_path, name):
+    """OCCT's writer encodes such a name twice, and breaks the lines of a long one inside a character."""
+    from ada.cad.step_members import StepText
+    from ada.fem.hexpipe.input.step_model import read_model
+
+    kernel, published = _published(tmp_path, [name, "web"])
+    files = {f: (tmp_path / "runs" / published["run_id"] / f).read_bytes() for f in INPUT_STEPS}
+    for geometry in ("raw", "adjusted"):
+        files[geometry] = export_input(tmp_path, published["run_id"], "step", "exclude", geometry)[0]
+    for which, data in files.items():
+        text = StepText(data.decode("ascii"))
+        solids = [text.string(i) for i in text.of("MANIFOLD_SOLID_BREP")]
+        assert {name, "web"} == set(solids) == {s.product for s in text.solids()}, which
+        assert {(m["product"], m["name"]) for m in text.members()} == {(name, name), ("web", "web")}, which
+        assert {d.name for d in kernel.backend.read_step_shapes(data, "M")} >= {name, "web"}, which
+        assert {r["name"] for r in read_model(kernel, data).rows} == {name, "web"}, which
+
+
+def test_member_data_that_cannot_be_added_costs_no_step_file(tmp_path, monkeypatch, warnings_log):
+    from ada.cad import step_members
+    from ada.fem.hexpipe.report import step
+
+    def broken(*_):
+        raise ValueError("no room")
+
+    monkeypatch.setattr(step, "with_members", broken)
+    _, published = _published(tmp_path, ["deck", "web"])
+    run = tmp_path / "runs" / published["run_id"]
+    for f in INPUT_STEPS:
+        assert sorted(_products((run / f).read_bytes())) == ["deck", "web"]
+        assert published["report"]["step_writer"]["files"][f]["members_error"] == "ValueError: no room"
+    assert warnings_log.text.count("written without its member data (ValueError: no room)") == 3
+
+    monkeypatch.setattr(step_members, "with_members", broken)
+    data = export_input(tmp_path, published["run_id"], "step", "exclude", "raw")[0]
+    assert sorted(_products(data)) == ["deck", "web"]
+    assert "exported without its member data (ValueError: no room)" in warnings_log.text
 
 
 def test_the_adjustments_and_a_reconstructed_run_without_raw_geometry(tmp_path):

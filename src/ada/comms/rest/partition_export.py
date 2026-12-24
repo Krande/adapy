@@ -40,7 +40,10 @@ import contextlib
 import pathlib
 import re
 import tempfile
+from collections import Counter
 from typing import Iterable, Iterator, Literal, Mapping
+
+from ada.config import logger
 
 from .partition_feed import DONE, FeedError, _read_json, _run_dir
 from .partition_trace import algorithm_of_kind
@@ -307,7 +310,7 @@ def _read_bodies(c, text: str, metres: bool | None) -> tuple[list, bool]:
 _UNIT_M = {"M": 1.0, "MM": 1e-3, "CM": 1e-2, "KM": 1e3, "UM": 1e-6}
 
 #: Bump when the rewrite or the check changes: the cached exports are keyed on it.
-_CACHE_VERSION = 4
+_CACHE_VERSION = 7
 
 
 class _Part:
@@ -380,6 +383,14 @@ def _plan(run_dir: pathlib.Path, run_id: str, geometry: str, ignored: str, repor
     return [_Part(INPUT)]
 
 
+def _member_data(members: list[dict], bodies: list[str]) -> dict[str, dict]:
+    """``{body name: its member data}``, by the product the data is on: the member's own name can be longer than
+    its product's, and all pieces of a member share it. A name that several members or several bodies have
+    gets none, as nothing tells them apart."""
+    products, names = Counter(m["product"] for m in members), Counter(bodies)
+    return {m["product"]: m for m in members if products[m["product"]] == names[m["product"]] == 1}
+
+
 def _load(c, run_dir: pathlib.Path, part: _Part, validity: dict) -> dict:
     """``part``'s bodies in metres: the publisher's healed copy (``<file>.healed.step``, true units,
     AP214) when there is one and it lines up with the names, else the file; named from its JSON;
@@ -403,8 +414,20 @@ def _load(c, run_dir: pathlib.Path, part: _Part, validity: dict) -> dict:
         used, metres = src, (bool(entry.get("unit_mismatch")) if entry else None)
     shapes, as_metres = _read_bodies(c, text, metres)
     tol = _tolerance(text) * (1.0 if as_metres else _UNIT_M[_verbatim_unit(text)])
+    from ada.cad.step_members import StepText
+
+    # Read after the products are named from the JSON, so product and body have the same name. Matched over all
+    # bodies: the data of one this part leaves out is not lost.
+    try:
+        stated = StepText(text).members()
+    except Exception as exc:  # noqa: BLE001 - an extra, not worth the export
+        logger.warning("%s: its member data is not readable (%s: %s)", used, type(exc).__name__, exc)
+        stated = []
+    members = _member_data(stated, [d.name for d in shapes])
+    if len(members) < len(stated):
+        logger.warning("%s: the member data of %d bodies has no body in the export", used, len(stated) - len(members))
     shapes = [d for d in shapes if part.wants(d.name)]
-    return {"used": used, "shapes": shapes, "tol": tol, "entry": entry, "as_metres": as_metres}
+    return {"used": used, "shapes": shapes, "tol": tol, "entry": entry, "as_metres": as_metres, "members": members}
 
 
 def _validity_lists(loaded: list[tuple[_Part, dict]]) -> dict[str, list[str]] | None:
@@ -530,6 +553,15 @@ def _cached(root: pathlib.Path, run_id: str, geometry: str, ignored: str) -> tup
             schema="AP214",
         )
         text = out.read_text(encoding="utf-8", errors="surrogateescape")
+    from ada.cad.step_members import with_members, with_solid_names, with_written_names
+
+    text = with_written_names(text, names)
+    # The writer keeps names only: what each member is, is written again beside its body.
+    said = [ld["members"].get(d.name) for _, ld in loaded for d in ld["shapes"]]
+    try:
+        text = with_members(with_solid_names(text), {n: m for n, m in zip(names, said) if m is not None})
+    except Exception as exc:  # noqa: BLE001 - an extra, not worth the export
+        logger.warning("run %s: exported without its member data (%s: %s)", run_id, type(exc).__name__, exc)
     text = _header(text, export_name(run_id, "step", ignored, geometry), _describe(run_id, geometry, ignored))
     summary = summarise(rows)
     summary.update(

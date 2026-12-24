@@ -1,0 +1,319 @@
+"""What each body of a STEP file is: its member data as standard STEP properties, and its names.
+
+A STEP body is a finished B-rep. That it is a plate, how thick, its outline and its cutters is written
+beside it as a ``PROPERTY_DEFINITION`` named :data:`MEMBER` on the body's product definition, with one
+``DESCRIPTIVE_REPRESENTATION_ITEM`` per field: readable in a STEP viewer, and the whole
+:class:`~ada.fem.hexpipe.models.PlateSpec` / ``SolidSpec`` as JSON in the ``spec`` items.
+
+Many CAD programs drop such properties when they import and export a file, and most keep the names. So the
+name of a body is written twice, as its product and as its solid, and :class:`StepText` reads both.
+
+Text only: no CAD kernel and nothing above :mod:`ada.cad`, so the API can read and write it too.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from typing import Any, Iterable, Mapping
+
+#: The property's name.
+MEMBER = "ada:member"
+#: Characters of the JSON description per item: a reader need not take a string of any length.
+_CHUNK = 8000
+#: Names a writer gives to what has none.
+_NO_NAME = re.compile(r"^(|solid|compound|compsolid|shell|body|none|untitled|open cascade step translator.*)$", re.I)
+
+_STATEMENT = re.compile(r"#(\d+)\s*=\s*([^;']*(?:'[^']*'[^;']*)*);")
+_STRING = re.compile(r"'((?:[^']|'')*)'")
+_REF = re.compile(r"#(\d+)")
+_KIND = re.compile(r"\s*([A-Z0-9_]+)\s*\(")
+_ESCAPE = re.compile(r"\\X2\\((?:[0-9A-Fa-f]{4})*)\\X0\\|\\X\\([0-9A-Fa-f]{2})|\\\\")
+_SOLIDS = ("MANIFOLD_SOLID_BREP", "BREP_WITH_VOIDS", "FACETED_BREP")
+#: The kinds that say what a body is, by a part of their names, which holds for their subtypes too.
+_KEPT = re.compile("PRODUCT|DEFINITION|REPRESENTATION|ASSEMBLY|BREP|SHELL")
+#: Geometry all the same: the 2D curves on the faces, and of the entities written as several in one the splines,
+#: the contexts (one for each 2D curve) and the units.
+_GEOMETRY = re.compile(
+    r"DEFINITIONAL_REPRESENTATION\s*\(|\(.*\b(GEOMETRIC_REPRESENTATION_(ITEM|CONTEXT)|NAMED_UNIT)\s*\(", re.S
+)
+
+
+def _readable(text: str) -> str:
+    """``text`` with the bytes ``surrogateescape`` kept as characters: UTF-8 where they are (a writer can break a
+    line inside a character), else Latin-1. Any other lone surrogate, which no STEP string can hold, as U+FFFD."""
+
+    def one(m: re.Match) -> str:
+        raw = m.group(0).encode("utf-8", "surrogateescape")
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return raw.decode("latin-1")
+
+    return re.sub("[\ud800-\udfff]", "\ufffd", re.sub("[\udc80-\udcff]+", one, text))
+
+
+def step_string(text: str) -> str:
+    r"""``text`` as a STEP string: quotes and backslashes doubled, other than ASCII as ``\X2\``. Bytes that were no
+    UTF-8 when the text was read are written as the characters they stand for."""
+
+    def coded(m: re.Match) -> str:
+        return "\\X2\\" + m.group(0).encode("utf-16-be").hex().upper() + "\\X0\\"
+
+    return "'" + re.sub(r"[^\x20-\x7e]+", coded, _readable(text).replace("\\", "\\\\").replace("'", "''")) + "'"
+
+
+def step_text(raw: str) -> str:
+    """The text a STEP string (without its outer quotes) stands for. A line break inside it is no part of it."""
+
+    def one(m: re.Match) -> str:
+        if m.group(1) is not None:
+            return bytes.fromhex(m.group(1)).decode("utf-16-be", errors="replace")
+        if m.group(2) is not None:
+            return bytes.fromhex(m.group(2)).decode("latin-1")
+        return "\\"
+
+    return _ESCAPE.sub(one, re.sub(r"[\r\n]", "", raw).replace("''", "'"))
+
+
+def is_name(name: str | None) -> bool:
+    """Whether ``name`` says which body this is, and is not what a writer puts where there is none."""
+    return bool(name) and not _NO_NAME.match(name.strip())
+
+
+@dataclass(frozen=True)
+class StepSolid:
+    """One solid as the file states it: its ``names`` (product, solid, then the assemblies that hold nothing
+    else), the name of its product and its number of faces."""
+
+    names: tuple[str, ...]
+    product: str
+    faces: int
+
+
+class StepText:
+    """The products, solids and member properties of a STEP file.
+
+    Only the statements about those are kept, with where they are in the text (``span``). The points, curves and
+    faces are nearly all of a file, and as strings and lists several times its size."""
+
+    def __init__(self, text: str):
+        self.last_id = 0
+        self.body: dict[int, str] = {}
+        self.span: dict[int, tuple[int, int]] = {}
+        self.kind: dict[int, str] = {}
+        self.refs: dict[int, list[int]] = {}
+        for m in _STATEMENT.finditer(text, max(text.find("DATA;"), 0)):
+            i = int(m.group(1))
+            self.last_id = max(self.last_id, i)
+            kind = _KIND.match(text, m.start(2))
+            if kind and not _KEPT.search(kind.group(1)):
+                continue
+            body = m.group(2)
+            if _GEOMETRY.match(body):
+                continue
+            self.body[i], self.span[i] = body, m.span()
+            self.kind[i] = kind.group(1) if kind else ""
+            self.refs[i] = [int(r) for r in _REF.findall(_STRING.sub("", body))]
+
+    def of(self, *kinds: str) -> list[int]:
+        return [i for i, k in self.kind.items() if k in kinds]
+
+    def string(self, i: int, k: int = 0) -> str:
+        found = _STRING.findall(self.body.get(i, ""))
+        return step_text(found[k]) if len(found) > k else ""
+
+    def _first(self, i: int) -> int:
+        return (self.refs.get(i) or [0])[0]
+
+    def product_name(self, definition: int) -> str:
+        """The name of the PRODUCT a PRODUCT_DEFINITION is of."""
+        p = self._first(self._first(definition))
+        return self.string(p, 1) or self.string(p, 0)
+
+    def shapes(self) -> dict[int, list[int]]:
+        """``{product definition: its shape representations}``."""
+        linked: dict[int, list[int]] = {}
+        for i in self.of("SHAPE_REPRESENTATION_RELATIONSHIP"):
+            a, b = (self.refs[i] + [0, 0])[:2]
+            linked.setdefault(a, []).append(b)
+            linked.setdefault(b, []).append(a)
+        out: dict[int, list[int]] = {}
+        for i in self.of("SHAPE_DEFINITION_REPRESENTATION"):
+            shape, rep = (self.refs[i] + [0, 0])[:2]
+            if self.kind.get(shape) == "PRODUCT_DEFINITION_SHAPE":
+                reps = out.setdefault(self._first(shape), [])
+                reps += [r for r in (rep, *linked.get(rep, ())) if r not in reps]
+        return out
+
+    def own_solids(self, reps: list[int]) -> list[int]:
+        return [s for r in reps for s in self.refs.get(r, ()) if self.kind.get(s) in _SOLIDS]
+
+    def solids(self) -> list[StepSolid]:
+        """The file's solids, in the order of their products and in each product's own order."""
+        above: dict[int, list[int]] = {}
+        below: dict[int, int] = {}
+        for i in self.of("NEXT_ASSEMBLY_USAGE_OCCURRENCE"):
+            parent, child = (self.refs[i] + [0, 0])[:2]
+            above.setdefault(child, []).append(parent)
+            below[parent] = below.get(parent, 0) + 1
+        out = []
+        for definition, reps in self.shapes().items():
+            own = self.own_solids(reps)
+            product = self.product_name(definition)
+            around: list[str] = []
+            at = definition
+            while len(own) == 1 and len(above.get(at, ())) == 1 and below[above[at][0]] == 1 and len(around) < 8:
+                at = above[at][0]
+                around.append(self.product_name(at))
+            for s in own:
+                names = [product, self.string(s)] if len(own) == 1 else [self.string(s)]
+                names = [n for n in dict.fromkeys(names + around) if is_name(n)]
+                out.append(StepSolid(tuple(names), product, len(self.refs.get(self._first(s), ()))))
+        return out
+
+    def members(self) -> list[dict[str, Any]]:
+        """The member data of the file's bodies: each the fields of :func:`member_doc`, with ``product`` the
+        name of the product it is on. One whose description is not readable comes with ``spec`` None."""
+        rep_of = {}
+        for i in self.of("PROPERTY_DEFINITION_REPRESENTATION"):
+            a, b = (self.refs[i] + [0, 0])[:2]
+            rep_of[a] = b
+        out = []
+        for i in self.of("PROPERTY_DEFINITION"):
+            if self.string(i) != MEMBER or i not in rep_of:
+                continue
+            doc: dict[str, Any] = {"product": self.product_name(self._first(i))}
+            chunks: dict[int, str] = {}
+            for item in self.refs.get(rep_of[i], ()):
+                if self.kind.get(item) != "DESCRIPTIVE_REPRESENTATION_ITEM":
+                    continue
+                label, value = self.string(item, 0), self.string(item, 1)
+                part = re.match(r"spec (\d+) of \d+$", label)
+                if part:
+                    chunks[int(part.group(1))] = value
+                else:
+                    doc[label] = value
+            try:
+                doc["spec"] = json.loads("".join(chunks[k] for k in sorted(chunks))) if chunks else None
+            except ValueError:
+                doc["spec"] = None
+            out.append(doc)
+        return out
+
+
+def member_doc(
+    name: str, spec: Any = None, *, piece: int = 1, pieces: int = 1, full: bool = True, size: Any = None
+) -> dict[str, Any]:
+    """The member data of one body: what it is, in words, and with ``full`` its whole description ``spec`` (a
+    PlateSpec or SolidSpec). A body in several pieces has it on each. ``size``: the body's ``(volume, centre)`` in
+    metres, by which a reader sees whether a solid is still the one its data is about."""
+    doc: dict[str, Any] = {"name": name}
+    if spec is None:
+        return doc
+    meta = spec.metadata or {}
+    plate = hasattr(spec, "corners")
+    doc["kind"] = "plate" if plate else "solid"
+    for label, key in (("type", "type"), ("id", "guid"), ("source name", "source_name")):
+        if meta.get(key):
+            doc[label] = str(meta[key])
+    if plate:
+        doc["thickness [m]"] = repr(float(spec.thickness))
+        doc["normal"] = " ".join(repr(float(v)) for v in spec.normal)
+    elif spec.sweep_dir is not None:
+        doc["sweep direction"] = " ".join(repr(float(v)) for v in spec.sweep_dir)
+    if size is not None:
+        doc["volume [m3]"] = repr(float(size[0]))
+        doc["centre [m]"] = " ".join(repr(float(v)) for v in size[1])
+    if pieces > 1:
+        doc["piece"] = f"{piece} of {pieces}"
+    if full:
+        # a solid's own B-rep is the body beside it: only a plate needs its geometry said again
+        doc["spec"] = {k: v for k, v in spec.to_dict().items() if plate or k != "brep"}
+    return doc
+
+
+def with_written_names(text: str, names: Iterable[str]) -> str:
+    """``text``, as OCCT's writer wrote it, with those of ``names`` right that are not ASCII: the writer takes the
+    UTF-8 bytes of a name for Latin-1 characters and encodes them once more, and may break a line inside one. Every
+    other string stays as it is, and with ASCII names only so does the whole text."""
+    asked = {n.encode("utf-8").decode("latin-1"): n for n in names if not n.isascii()}
+    if not asked:
+        return text
+
+    def one(m: re.Match) -> str:
+        name = None if m.group(0).isascii() else asked.get(_readable(step_text(m.group(1))))
+        return m.group(0) if name is None else step_string(name)
+
+    at = max(text.find("DATA;"), 0)
+    return text[:at] + _STRING.sub(one, text[at:])
+
+
+def with_members(text: str, docs: Mapping[str, Mapping[str, Any]]) -> str:
+    """``text`` with the member data ``{product name: fields}`` as properties of those products."""
+    step = StepText(text)
+    at = text.rfind("ENDSEC;")
+    if at < 0 or not step.last_id:
+        raise ValueError("not a STEP file")
+    new = step.last_id + 1
+    lines: list[str] = []
+    left = dict(docs)
+
+    def add(statement: str) -> int:
+        nonlocal new
+        lines.append(f"#{new} = {statement};")
+        new += 1
+        return new - 1
+
+    for definition, reps in step.shapes().items():
+        doc = left.pop(step.product_name(definition), None)
+        if doc is None:
+            continue
+        context = next(step.refs[r][-1] for r in reps if step.refs.get(r))  # a representation's last argument
+        fields = [(str(k), str(v)) for k, v in doc.items() if k not in ("spec", "product") and v is not None]
+        if doc.get("spec") is not None:
+            whole = json.dumps(doc["spec"], separators=(",", ":"))
+            parts = [whole[k : k + _CHUNK] for k in range(0, len(whole), _CHUNK)]
+            fields += [(f"spec {k + 1} of {len(parts)}", part) for k, part in enumerate(parts)]
+        items = [add(f"DESCRIPTIVE_REPRESENTATION_ITEM({step_string(k)},{step_string(v)})") for k, v in fields]
+        prop = add(f"PROPERTY_DEFINITION({step_string(MEMBER)},'member data of the body',#{definition})")
+        rep = add(f"REPRESENTATION({step_string(MEMBER)},({','.join(f'#{i}' for i in items)}),#{context})")
+        add(f"PROPERTY_DEFINITION_REPRESENTATION(#{prop},#{rep})")
+    if left:
+        raise ValueError(f"no product in the file for {sorted(left)[:5]}")
+    return text[:at] + "\n".join(lines) + "\n" + text[at:]
+
+
+def with_solid_names(text: str) -> str:
+    """``text`` with every unnamed solid named after its product, where the product holds that solid only."""
+    step = StepText(text)
+    renamed: dict[int, str] = {}
+    for definition, reps in step.shapes().items():
+        own = step.own_solids(reps)
+        if len(own) == 1 and not is_name(step.string(own[0])):
+            name = step_string(step.product_name(definition))
+            body = _STRING.sub(lambda _: name, step.body[own[0]], count=1)
+            renamed[own[0]] = f"#{own[0]} = {body};"
+    if not renamed:
+        return text
+    parts, at = [], 0
+    for i in sorted(renamed, key=step.span.get):
+        start, end = step.span[i]
+        parts += (text[at:start], renamed[i])
+        at = end
+    return "".join((*parts, text[at:]))
+
+
+__all__ = [
+    "MEMBER",
+    "StepSolid",
+    "StepText",
+    "is_name",
+    "member_doc",
+    "step_string",
+    "step_text",
+    "with_members",
+    "with_solid_names",
+    "with_written_names",
+]
