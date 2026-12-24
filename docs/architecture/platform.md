@@ -93,7 +93,8 @@ flowchart TB
 A published tree (`hierarchy.json`) can be tens of MB. The asset routes read trees for the geometry
 roll-up of a collection, for a level of a tree and for a whole one, and keep them for the next
 question. One budget, in bytes of memory, holds for
-all of it in the whole process (`load_budget.py`, used in `routes/assets.py`): what is being read,
+all of it in the whole process (`load_budget.py`, used in `routes/assets.py` and
+`collection_overview.py`): what is being read,
 what is kept (trees and patches), and the answers on their way to a client.
 
 | Variable | Default | What it limits |
@@ -120,9 +121,39 @@ limit, raise the budget by at most half of what is added. The server sets glibc'
 sets them, so that freed buffers go back to the system.
 
 Which collections have geometry or a tree at all is asked with
-`GET /api/scopes/{scope}/assets/collections?sources=true`. It is
-answered from the first 16 KB of each collection's index, and from manifests only for a collection
-without a tree.
+`GET /api/scopes/{scope}/assets/collections?sources=true`. It is answered from what is stored with the
+collection's overview (below); without one from the first 16 KB of the collection's index, and from
+manifests only for a collection without a tree.
+
+#### The overview of a collection
+
+The geometry roll-up, and whether the collection is a source, need all its trees. They are made when
+files are written, not when somebody asks (`collection_overview.py`), and stored in the scope that
+holds the collection:
+
+```
+_derived/assets/_geometry/<collection>/<token>.json          the geometry roll-up
+_derived/assets/_geometry/<collection>/<token>.listed.json   {"listed", "by"}, for the list of sources
+```
+
+The token hashes the collection's listing, so any change makes a stored overview a missing one, never
+a wrong one. It is written only while the listing is still the one it was made from; those of other
+listings are then deleted.
+
+- **A publish or a patch** makes it at the end of its job, on the worker. A failure is a warning in the
+  job's summary (`overviews` says what became of each) and in the log; the publish stays done.
+- **A removal** through the API (unpublish, a deleted source, a purge of old revisions, a deleted,
+  renamed or moved file under `assets/<collection>/`) asks for an `asset_overview` job, once per
+  collection for all that is removed within five seconds. When nothing of the collection is left, the
+  server deletes the stored overview itself. A worker that does not know the job refuses it.
+- **At most once a minute** per collection. What is written sooner is put off, and made once when the
+  worker has no job waiting, after five minutes in any case. It takes one of the worker's job slots.
+- **Memory on a worker:** the same budget code, one overview at a time, with `ADA_ASSET_MEMORY_BYTES`
+  but at most half of what is free under the container's limit, and at most 5 % of that limit when
+  `ADA_WORKER_MAX_CONCURRENT_JOBS` is above 1. A collection that needs more is left to the server.
+- **Without a queue** the server does the same in its own process, within its own budget.
+- **What is missing the server makes** when it is asked for, within the limits above, and stores it:
+  after a failure, with an older worker, or for a collection that was published before.
 
 ## Jobs
 
@@ -221,7 +252,7 @@ sequenceDiagram
   passes/specs, asset concept providers, simulation providers), gated by
   `qualification.evaluate`. `routing.py` detects misrouted jobs.
 - **Job kinds** (`rest/formats/__init__.py`): `convert` (fallback), `fea_artefacts`,
-  `fea_meta`, `asset_build`, `asset_publish`, `component_build`, `procedural_*` (build,
+  `fea_meta`, `asset_build`, `asset_publish`, `asset_overview`, `component_build`, `procedural_*` (build,
   detail, relocations, xlsx import/export, model export, engine build), `equipment_bbox`,
   `plugin_job`, `clash_check`, `clash_check_asset`, `clash_check_group`, `clash_detail`,
   `clash_detail_group`, `export_selection`, `export_selection_asset`, `simulation_run`,

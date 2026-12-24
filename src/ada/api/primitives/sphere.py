@@ -48,8 +48,9 @@ class PrimSphere(Shape):
             # OCC body cached transiently — never stored in the
             # serialisable ``_geom`` slot. The parametric (cog,
             # radius) is the durable representation.
-            self._occ_cache = self.geom_occ()
             self._units = value
+            self._convert_booleans(value)
+            self._occ_cache = self.geom_occ()
 
     def __repr__(self):
         return f'PrimSphere("{self.name}", {self.cog.tolist()}, {self.radius})'

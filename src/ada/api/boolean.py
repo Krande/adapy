@@ -18,7 +18,7 @@ class Boolean(BackendGeom):
         bool_op: BoolOpEnum = BoolOpEnum.DIFFERENCE,
         metadata=None,
         parent=None,
-        units=Units.M,
+        units=None,
         guid=None,
     ):
         from ada.api.primitives.base import Shape
@@ -26,6 +26,8 @@ class Boolean(BackendGeom):
         if issubclass(type(primitive), Shape) is False:
             raise ValueError(f'Unsupported primitive type "{type(primitive)}"')
 
+        # The units are the primitive's, or a change to what this was thought to be in would leave it as it is.
+        units = primitive.units if units is None else units
         super(Boolean, self).__init__(primitive.name, guid=guid, metadata=metadata, units=units)
         self._primitive = primitive
         self._bool_op = bool_op

@@ -131,6 +131,21 @@ UNSCALED_FIELDS = frozenset(
 )
 
 
+def rigid_and_scale(matrix) -> tuple[float, tuple] | None:
+    """A 4x4 placement as ``(scale, rigid)``: a uniform scale about the local origin, then the rigid placement as a
+    row-major flat 16-tuple. None when it stretches, shears or mirrors."""
+    m = np.array(matrix, dtype=float)
+    det = float(np.linalg.det(m[:3, :3]))
+    if det <= 0.0:
+        return None
+    scale = det ** (1.0 / 3.0)
+    scale = 1.0 if abs(scale - 1.0) < 1e-9 else scale
+    m[:3, :3] /= scale
+    if np.abs(m[:3, :3] @ m[:3, :3].T - np.eye(3)).max() > 1e-9:
+        return None
+    return scale, tuple(float(x) for x in m.ravel())
+
+
 def scale_geometry(geometry: Geometry, factor: float) -> Geometry:
     """A copy of ``geometry`` uniformly scaled about the local origin by ``factor``.
 

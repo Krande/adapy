@@ -202,7 +202,10 @@ def test_rollup_is_cached_per_listing_and_moves_on_a_new_publish(scope_and_clien
     assert {k: v for k, v in again.items() if k != "cached"} == {k: v for k, v in first.items() if k != "cached"}
 
     cache_dir = scope.root / "_derived" / "assets" / "_geometry" / COLLECTION
-    assert [p.name for p in cache_dir.iterdir()] == [f"{first['index_token']}.json"]
+    assert sorted(p.name for p in cache_dir.iterdir()) == [
+        f"{first['index_token']}.json",
+        f"{first['index_token']}.listed.json",
+    ]
 
     # A new publish moves the token: recomputed, and the old entry is gone.
     scope.publish("unit-b1x", "20260905T100000Z", MEMBER, delivery="build")
@@ -211,7 +214,10 @@ def test_rollup_is_cached_per_listing_and_moves_on_a_new_publish(scope_and_clien
     assert moved["index_token"] != first["index_token"]
     assert moved["providers"][MEMBER]["here"] == ["deck-a1x-1", "unit-b1x"]
     assert "area-b1" in moved["providers"][MEMBER]["below"]
-    assert [p.name for p in cache_dir.iterdir()] == [f"{moved['index_token']}.json"]
+    assert sorted(p.name for p in cache_dir.iterdir()) == [
+        f"{moved['index_token']}.json",
+        f"{moved['index_token']}.listed.json",
+    ]
 
 
 def test_rollup_cache_is_not_an_orphan_of_any_source(scope_and_client):

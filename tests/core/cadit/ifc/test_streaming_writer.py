@@ -282,3 +282,87 @@ def test_streaming_typed_roundtrip_matches_python_writer(tmp_path):
     assert bm.material.name == a_n.get_by_name("bm1").material.name
     assert isinstance(a_s.get_by_name("flat1"), ada.Plate)
     assert isinstance(a_s.get_by_name("spline_pl"), ada.Plate)
+
+
+def _flat_plate() -> ada.Plate:
+    return ada.Plate("flat1", [(0, 0), (1, 0), (1, 1), (0, 1)], 0.05)
+
+
+def _refused_fragment(blob, first_id):
+    raise RuntimeError("no fragment for this body")
+
+
+#: A plate, and its volume whole, cut by the box and cut by the half-space.
+_CUT_PLATES = [
+    (_flat_plate, {"none": 0.05, "box": 0.0455, "half": 0.025}),
+    (_spline_plate, {"none": 0.05 * 1.1, "box": 0.05 * 1.01, "half": 0.025 * 1.1}),
+    (_arch_plate_curved, {"none": 0.025, "box": 0.02275, "half": 0.0125}),
+]
+_CUT_PATHS = {
+    "ifcopenshell": dict(writer="ifcopenshell"),
+    "native": dict(writer="native"),
+    "stream": dict(streaming=True),
+    "stream-no-fragment": dict(streaming=True),
+    "stream-refused-fragment": dict(streaming=True),
+}
+
+
+@pytest.mark.parametrize("path", _CUT_PATHS)
+@pytest.mark.parametrize("cut", ["none", "box", "half"])
+def test_plate_cut_is_written_once_and_valid(tmp_path, monkeypatch, cut, path):
+    """A plate's cut is in the file once, in entities the schema allows for its body, and each plate
+    read back has the volume the CAD kernel gives for the cut plate."""
+    import ifcopenshell
+    from ifcopenshell.validate import json_logger, validate
+
+    from ada.cad import active_backend
+    from ada.cadit.ifc.write import stream_ifc
+    from ada.cadit.step.write.cut_solids import built_solid
+
+    if path == "native":
+        from ada.cadit.ifc.write.native_ifc_writer import native_ifc_writer_available
+
+        if not native_ifc_writer_available():
+            pytest.skip("adacpp's IFC writer is not installed")
+    if path == "stream-no-fragment":
+        monkeypatch.setattr(stream_ifc, "_ngeom_body_fragment", lambda: None)
+    if path == "stream-refused-fragment":
+        monkeypatch.setattr(stream_ifc, "_ngeom_body_fragment", lambda: _refused_fragment)
+
+    part, expected = ada.Part("p"), {}
+    for make, volumes in _CUT_PLATES:
+        plate = make()
+        if cut == "box":
+            plate.add_boolean(ada.PrimBox("cut", (0.3, 0.3, -1), (0.6, 0.6, 1)))
+        elif cut == "half":
+            plate.add_boolean(ada.BoolHalfSpace((0, 0.5, 0), (0, 1, 0)))
+        part.add_plate(plate)
+        expected[plate.name] = volumes[cut]
+    dest = tmp_path / "plates.ifc"
+    (ada.Assembly("A") / part).to_ifc(dest, **_CUT_PATHS[path])
+
+    f = ifcopenshell.open(str(dest))
+    log = json_logger()
+    validate(f, log, express_rules=True)
+    assert log.statements == []
+
+    products = f.by_type("IfcPlate")
+    assert {p.Name for p in products} == set(expected)
+    for product in products:
+        (body,) = [r for r in product.Representation.Representations if r.RepresentationIdentifier == "Body"]
+        (item,) = body.Items
+        # One statement of the cut: an opening for the box, a boolean result for the half-space.
+        assert len(product.HasOpenings) == (1 if cut == "box" else 0), product.Name
+        assert item.is_a("IfcBooleanResult") == (cut == "half"), product.Name
+        if cut == "half":
+            stated = (item.is_a(), body.RepresentationType)
+            assert stated in [("IfcBooleanResult", "CSG"), ("IfcBooleanClippingResult", "Clipping")], product.Name
+            assert not item.FirstOperand.is_a("IfcBooleanResult"), product.Name
+
+    be = active_backend()
+    read = {o.name: o for o in ada.from_ifc(dest).get_all_physical_objects()}
+    assert set(read) == set(expected)
+    for name, volume in expected.items():
+        # A body read as a shell of faces encloses a volume only once the kernel has made it a solid.
+        solid = built_solid(read[name].solid_geom(), be)
+        assert be.volume(solid) == pytest.approx(volume, rel=2e-3), name

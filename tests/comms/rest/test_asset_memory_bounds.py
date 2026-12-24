@@ -27,6 +27,7 @@ from ada.assets.projection import (  # noqa: E402
     build_hierarchy,
     head_has_rows,
 )
+from ada.comms.rest import collection_overview as overview  # noqa: E402
 from ada.comms.rest import hierarchy_patches as hp  # noqa: E402
 from ada.comms.rest.app import create_app  # noqa: E402
 from ada.comms.rest.load_budget import (  # noqa: E402
@@ -215,8 +216,8 @@ def _tree(store: _Store, collection: str, parent=None, revision: str = R1):
 
 def _rollup_cost(store: _Store, collection: str) -> int:
     """What the roll-up of a collection that is one small tree reserves."""
-    size = len(store.blobs[asset_key(collection, collection, R1, "hierarchy.json")]) * routes._ASSUMED_GZIP_RATIO
-    return routes._load_cost(size) + routes._EDGES_COST * size + routes._rollup_base(2)
+    size = len(store.blobs[asset_key(collection, collection, R1, "hierarchy.json")]) * overview.ASSUMED_GZIP_RATIO
+    return overview.load_cost(size) + overview.EDGES_COST * size + overview.rollup_base(2)
 
 
 def _status(answers) -> list[int]:
@@ -262,6 +263,7 @@ def test_what_is_held_stays_within_the_budget_over_all_requests(budget, users):
 
     with pytest.MonkeyPatch.context() as patched:
         patched.setattr(routes, "HierarchyReader", Counted)
+        patched.setattr(overview, "HierarchyReader", Counted)
         answers = asyncio.run(asyncio.wait_for(run(), 15))
     assert set(_status(answers)) == {200}
     del answers
@@ -491,11 +493,11 @@ def test_the_budget_counts_the_decoded_size_of_a_gzipped_document():
     store.blobs["zipped"], store.blobs["plain"], store.blobs["small"] = gzip.compress(raw), raw, b"x" * 100
 
     def size(key):
-        return asyncio.run(routes._raw_size(_ctx(store), SCOPE, key, len(store.blobs[key])))
+        return asyncio.run(overview.raw_size(store, SCOPE, key, len(store.blobs[key]), ASSET_BUDGET.largest))
 
-    assert len(store.blobs["zipped"]) > routes._PROBE_ABOVE_BYTES
+    assert len(store.blobs["zipped"]) > overview.PROBE_ABOVE_BYTES
     assert size("zipped") == size("plain") == len(raw)
-    assert size("small") == 100 * routes._ASSUMED_GZIP_RATIO
+    assert size("small") == 100 * overview.ASSUMED_GZIP_RATIO
 
 
 def test_an_open_tree_goes_ahead_of_waiting_rollups():
@@ -721,7 +723,7 @@ def test_a_spine_is_counted_by_what_it_holds(label):
     finally:
         tracemalloc.stop()
     assert 0.9 * held < spine.held_bytes < 1.1 * held
-    assert held < routes._LOAD_COST * len(raw)
+    assert held < overview.LOAD_COST * len(raw)
 
 
 def test_what_is_kept_gives_way_to_what_is_read_oldest_first(budget):
