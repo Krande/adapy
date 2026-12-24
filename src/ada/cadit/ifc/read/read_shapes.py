@@ -70,6 +70,9 @@ def import_ifc_shape(product: ifcopenshell.entity_instance, name, ifc_store: Ifc
             idx = store.add_geometry(geom)
         else:
             blob, meta = blob_rec
+            # The stream reads the file on disk: the buffer and the transform are in ITS length
+            # unit, also when ``ifc_store.f`` was converted to the model's.
+            unit_scale = ifc_store.source_unit_scale
             # meta.transforms is the composed world placement (column-major 16-float,
             # like the STEP path); a single instance becomes the Shape placement so
             # downstream behaves exactly like the eager IFC path (local geometry +
@@ -77,9 +80,13 @@ def import_ifc_shape(product: ifcopenshell.entity_instance, name, ifc_store: Ifc
             if len(meta.transforms) == 1:
                 import numpy as np
 
-                mat = np.asarray(meta.transforms[0], dtype=float).reshape(4, 4, order="F")
+                mat = np.array(meta.transforms[0], dtype=float).reshape(4, 4, order="F")
+                mat[:3, 3] *= unit_scale
                 common["placement"] = placement_from_ifc_4x4(mat)
             idx = store.add_blob(blob, gid=product.GlobalId, color=color)
+            if unit_scale != 1.0:
+                # shares the buffer, and scales the body when it is hydrated
+                idx = store.add_scaled(idx, unit_scale)
         return ShapeProxy(name, store, idx, **common)
 
     shape = Shape(name, geom=geom, **common)
@@ -176,8 +183,9 @@ def _read_shape_geometry(product: ifcopenshell.entity_instance, color, ifc_store
 
 def _native_geom_blob(product: ifcopenshell.entity_instance, ifc_store: IfcStore):
     """``(ngeom_buffer, meta)`` for a product from adacpp's ``IfcNgeomStream``, or
-    ``None``. The whole file is scanned ONCE per store on first need (guid-keyed map;
-    buffers retained zero-copy as they arrive). Multi-instance (mapped-item) products
+    ``None``, in the length unit of the file on disk (``IfcStore.source_unit_scale``).
+    The whole file is scanned ONCE per store on first need (guid-keyed map; buffers
+    retained zero-copy as they arrive). Multi-instance (mapped-item) products
     are excluded — the lazy Shape path models one placement per Shape."""
     if ifc_store is None or not Config().cad_lazy_shape_store:
         return None
@@ -257,6 +265,8 @@ def _kernel_occ_shape(product: ifcopenshell.entity_instance):
     settings = ifcopenshell.geom.settings()
     settings.set(settings.USE_PYTHON_OPENCASCADE, True)
     settings.set(settings.USE_WORLD_COORDS, True)
+    # the kernel answers in metres unless told to keep the length unit of the (converted) file
+    settings.set("convert-back-units", True)
     try:
         return ifcopenshell.geom.create_shape(settings, product).geometry
     except Exception as e:  # IfcOpenShell raises RuntimeError for unprocessable geometry
