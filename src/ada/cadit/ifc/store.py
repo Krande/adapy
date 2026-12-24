@@ -54,6 +54,8 @@ class IfcStore:
     writer: IfcWriter = None
     reader: IfcReader = None
     callback: Callable[[int, int], None] | None = None
+    # The first section read under each name that was not that of its profile
+    unnamed_sections: dict = field(default_factory=dict)
 
     def __getstate__(self):
         # ifcopenshell.file, ifcopenshell.geom.settings and entity_instance

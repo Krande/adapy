@@ -1,5 +1,6 @@
 import ifcopenshell
 
+from ada.cadit.ifc.utils import plane_angle_scale
 from ada.geom import curves as geo_cu
 from ada.geom.direction import Direction
 from ada.geom.points import Point
@@ -190,17 +191,6 @@ def composite_curve(ifc_entity: ifcopenshell.entity_instance) -> geo_cu.Composit
     return geo_cu.CompositeCurve(segments=segments, self_intersect=bool(ifc_entity.SelfIntersect))
 
 
-def _plane_angle_scale(f) -> float:
-    """Radians per file plane-angle unit (1.0 for SI radian files; 0.01745…
-    for files declaring a conversion-based DEGREE unit)."""
-    import ifcopenshell.util.unit as uu
-
-    try:
-        return float(uu.calculate_unit_scale(f, unit_type="PLANEANGLEUNIT"))
-    except Exception:  # noqa: BLE001 - missing/odd unit assignment: assume radians
-        return 1.0
-
-
 def trimmed_curve(ifc_entity: ifcopenshell.entity_instance) -> geo_cu.TrimmedCurve:
     trim1 = _trim_select(ifc_entity.Trim1)
     trim2 = _trim_select(ifc_entity.Trim2)
@@ -209,7 +199,7 @@ def trimmed_curve(ifc_entity: ifcopenshell.entity_instance) -> geo_cu.TrimmedCur
         # plane-angle unit — normalize to radians at read time so
         # downstream evaluators need no unit context (the buildingSMART
         # curve-parameter samples ship one file in degrees, one in radians).
-        scale = _plane_angle_scale(ifc_entity.file)
+        scale = plane_angle_scale(ifc_entity.file)
         if isinstance(trim1, float):
             trim1 *= scale
         if isinstance(trim2, float):

@@ -7,19 +7,20 @@ import numpy as np
 
 from ada.api.nodes import Node
 from ada.api.transforms import Placement
-from ada.config import Config
+from ada.config import Config, logger
 from ada.core.curve_utils import (
     area_and_centroid_of_segments,
     build_polycurve,
     calc_2darc_start_end_from_lines_radius,
-    calc_arc_radius_center_from_3points,
     calc_center_from_start_end_radius,
+    calc_center_from_three_points,
     calculate_angle,
     segments3d_from_points3d,
     segments_to_indexed_lists,
     transform_2d_arc_segment_to_3d,
 )
-from ada.core.vector_transforms import global_2_local_nodes, local_2_global_points
+from ada.core.utils import roundoff
+from ada.core.vector_transforms import local_2_global_points
 from ada.core.vector_utils import (
     is_clockwise,
     poly2d_center_of_gravity,
@@ -66,7 +67,23 @@ class SplineEdge(PlateEdgeCurve):
     curve: BSplineCurveWithKnots
 
 
+def _is_plus_z(axis) -> bool:
+    x, y, z = (float(c) for c in axis)
+    return z > 0 and max(abs(x), abs(y)) <= 1e-9 * z
+
+
 class CurveRevolve:
+    """A circular arc from ``p1`` to ``p2``, turning right-handed about ``rot_axis`` by ``angle`` degrees.
+
+    Give ``rot_origin`` and ``angle``, or leave the centre to be found:
+
+    * from ``radius``: the arc of less than half a turn about ``rot_axis``. About +Z the centre is the one on the
+      other side, for which the arc leads away from ``p2``; that is logged as a warning.
+    * from ``point_on``: the arc through that point. ``rot_axis`` may then be left out.
+
+    Raises ValueError when there is no such arc.
+    """
+
     def __init__(
         self, p1, p2, radius=None, rot_axis=None, point_on=None, rot_origin=None, angle=None, parent=None, metadata=None
     ):
@@ -87,48 +104,68 @@ class CurveRevolve:
         self.metadata = metadata if metadata is not None else dict()
 
         if self._point_on is not None:
-            from ada.core.constants import O, X, Y, Z
+            center, radius, arc_axis, angle = calc_center_from_three_points(p1, self._point_on, p2)
+            if rot_axis is None:
+                self._rot_axis = rot_axis = arc_axis
+            else:
+                cos_a = float(np.dot(rot_axis.get_normalized(), arc_axis))
+                if abs(cos_a) < 1 - 1e-6:
+                    raise ValueError(
+                        f"The arc from {p1} through {self._point_on} to {p2} runs about "
+                        f"{tuple(round(float(c), 6) for c in arc_axis)}, not about the given axis {tuple(rot_axis)}."
+                    )
+                # About the opposite axis the same arc has a negative angle
+                angle = np.copysign(angle, cos_a)
 
-            p1, p2 = self.p1, self.p2
-
-            csys0 = [X, Y, Z]
-            res = global_2_local_nodes(csys0, O, [p1, self._point_on, p2])
-            lcenter, radius = calc_arc_radius_center_from_3points(res[0][:2], res[1][:2], res[2][:2])
-            if True in np.isnan(lcenter) or np.isnan(radius):
-                raise ValueError("Curve is not valid. Please check your input")
-            res2 = local_2_global_points([lcenter], O, X, Z)
-            center = res2[0]
-
-            self._radius = radius
+            self._radius = roundoff(radius)
             self._rot_origin = center
+            if self._angle is None:
+                self._angle = float(np.rad2deg(angle))
+            self._set_profile_frame(p1, center, rot_axis)
+        elif self._radius is not None and self._rot_origin is None:
+            right_handed, left_handed = calc_center_from_start_end_radius(p1, p2, self._radius, rot_axis)
+            angle = float(np.rad2deg(calculate_angle(p1, p2, self._radius)))
+            center = right_handed
+            if rot_axis is None:
+                center = left_handed
+            elif _is_plus_z(rot_axis):
+                # The centre of an arc about +Z has always been the left-handed one, and models are built on it
+                center = left_handed
+                if not np.allclose(left_handed, right_handed, atol=1e-9 * self._radius):
+                    logger.warning(
+                        f"CurveRevolve from {Point(p1).tolist()} to {Point(p2).tolist()}: turning from the first point about +Z around "
+                        f"the centre {tuple(round(float(c), 6) for c in center)} leads away from the second point, so "
+                        "the arc does not end there. For an arc that does, give the axis as (0, 0, -1), or give "
+                        f"rot_origin={tuple(round(float(c), 6) for c in right_handed)} and the angle."
+                    )
 
-            # Compute the profile frame here too — the BeamRevolve
-            # solid-geom path reads ``profile_normal`` /
-            # ``profile_perpendicular`` regardless of which branch
-            # constructed the curve. Without these set the
-            # downstream ``get_normalized()`` chain crashes when
-            # the curve came in via the (p1, point_on, p2) form
-            # (IFC import path). xvec is the radial direction from
-            # rot_origin to p1 at the start of the arc; the
-            # placement frame ties it to ``rot_axis``.
-            xvec1 = Direction(center - p1).get_normalized()
-            place = Placement(p1, xdir=xvec1, zdir=rot_axis)
-            self._profile_normal = place.xdir
-            self._profile_perpendicular = place.ydir
-        else:
-            if self._radius is not None and self._rot_origin is None:
-                center1, center2 = calc_center_from_start_end_radius(p1, p2, self._radius)
-                angle = calculate_angle(p1, p2, self._radius)
+            self._angle = angle
+            self._rot_origin = center
+            self._set_profile_frame(p1, center, rot_axis)
 
-                center = center2
-                # get normal direction of the section profile plane at the start and end points
-                xvec1 = Direction(center - p1).get_normalized()
-                place = Placement(p1, xdir=xvec1, zdir=rot_axis)
-                self._profile_normal = place.xdir
-                self._profile_perpendicular = place.ydir
+    def _set_profile_frame(self, p1, center, rot_axis) -> None:
+        """The direction of the section profile's normal and perpendicular at the start point"""
+        place = Placement(p1, xdir=Direction(center - p1).get_normalized(), zdir=rot_axis)
+        self._profile_normal = place.xdir
+        self._profile_perpendicular = place.ydir
 
-                self._angle = np.rad2deg(angle)
-                self._rot_origin = center
+    def scale(self, factor: float) -> None:
+        """Multiply every length of the curve by ``factor`` (a change of units)."""
+        self._p1, self._p2, self._point_on, self._rot_origin = (
+            None if p is None else Point(*(float(c) * factor for c in getattr(p, "p", p)))
+            for p in (self._p1, self._p2, self._point_on, self._rot_origin)
+        )
+        if self._radius is not None:
+            self._radius = float(self._radius) * factor
+
+    def end_point(self) -> Point:
+        """Where turning from ``p1`` about ``rot_axis`` by ``angle`` ends."""
+        axis = np.asarray(self.rot_axis, dtype=float)
+        axis = axis / np.linalg.norm(axis)
+        origin = np.asarray(self.rot_origin, dtype=float)
+        v = np.asarray(self.p1, dtype=float) - origin
+        a = np.deg2rad(float(self.angle))
+        return Point(*(origin + v * np.cos(a) + np.cross(axis, v) * np.sin(a) + axis * (axis @ v) * (1 - np.cos(a))))
 
     @property
     def p1(self):

@@ -147,6 +147,17 @@ def create_absolute_placement(f: ifcopenshell.file, obj):
     return create_local_placement(f, origin=place.origin, loc_z=place.zdir, loc_x=place.xdir)
 
 
+def plane_angle_scale(f) -> float:
+    """Radians per file plane-angle unit (1.0 for SI radian files; 0.01745…
+    for files declaring a conversion-based DEGREE unit)."""
+    import ifcopenshell.util.unit as uu
+
+    try:
+        return float(uu.calculate_unit_scale(f, unit_type="PLANEANGLEUNIT"))
+    except Exception:  # noqa: BLE001 - missing/odd unit assignment: assume radians
+        return 1.0
+
+
 def assembly_to_ifc_file(a: "Assembly"):
     schema = a.metadata["schema"]
     f = ifcopenshell.api.run("project.create_file", version=schema)

@@ -1343,33 +1343,53 @@ def segments3d_from_points3d(
     return segments
 
 
-def calc_center_from_start_end_radius(p1, p2, radius) -> tuple[Point, Point]:
-    # Convert points to numpy arrays for easier computation
+def calc_center_from_start_end_radius(p1, p2, radius, rot_axis=None) -> tuple[Point, Point]:
+    """The two centres of the circles of ``radius`` through ``p1`` and ``p2``, in the plane across ``rot_axis``.
+
+    An arc of less than half a turn from ``p1`` to ``p2`` runs right-handed about ``rot_axis`` around the
+    first centre, and left-handed around the second. Without a ``rot_axis`` the centres are looked for along
+    the perpendicular of the two points in the XY plane.
+
+    Raises ValueError when there is no such circle: the points coincide, they are further apart than the
+    diameter, the line between them is not across ``rot_axis``, or it is along Z and there is no ``rot_axis``.
+    """
     p1 = Point(p1)
     p2 = Point(p2)
 
-    # Calculate the distance between p1 and p2
-    d = np.linalg.norm(p2 - p1)
+    direction = np.asarray(p2 - p1, dtype=float)
+    d = float(np.linalg.norm(direction))
+    if d == 0.0:
+        raise ValueError(f"No arc from {p1} to {p2}: the points coincide.")
+    # Half a turn is the largest distance: allow for the rounding of the points, nothing more
+    if d > 2 * radius * (1 + 1e-9):
+        raise ValueError(
+            f"The distance between the points is too large to fit a circle of the given radius: they are {d:g} "
+            f"apart, and the diameter is {2 * radius:g}."
+        )
 
-    if d >= 2 * radius:
-        raise ValueError("The distance between the points is too large to fit a circle of the given radius.")
-
-    # Midpoint of p1 and p2
     midpoint = (p1 + p2) / 2
 
-    # Direction of the line segment between the two points
-    direction = p2 - p1
-
-    # The perpendicular direction is a vector that is orthogonal to the direction
-    # Since the points lie on the Y-axis, the perpendicular is along the X-axis
-    perp_direction = np.array([-direction[1], direction[0], 0.0])
-
-    # Normalize the perpendicular direction
-    perp_direction /= np.linalg.norm(perp_direction)
+    if rot_axis is None:
+        perp_direction = np.array([-direction[1], direction[0], 0.0])
+        if float(np.linalg.norm(perp_direction)) <= 1e-9 * d:
+            raise ValueError(
+                f"The line from {p1} to {p2} is along Z, so the XY plane does not give the side the centre is on: "
+                "give the rot_axis the arc runs about."
+            )
+    else:
+        axis = np.asarray(rot_axis, dtype=float)
+        axis = axis / np.linalg.norm(axis)
+        along = float(direction @ axis)
+        if abs(along) > 1e-4 * d:
+            raise ValueError(
+                f"No arc about the axis {tuple(float(c) for c in axis)} goes from {p1} to {p2}: the line between "
+                f"the points is not across the axis (they are {abs(along):g} apart along it)."
+            )
+        perp_direction = np.cross(axis, direction)
+    perp_direction = perp_direction / np.linalg.norm(perp_direction)
 
     # Distance from midpoint to the circle center
-    half_distance = d / 2
-    center_distance = np.sqrt(radius**2 - half_distance**2)
+    center_distance = np.sqrt(max(radius**2 - (d / 2) ** 2, 0.0))
 
     # The center could be in two possible directions (on the perpendicular bisector)
     center1 = midpoint + perp_direction * center_distance
@@ -1378,13 +1398,29 @@ def calc_center_from_start_end_radius(p1, p2, radius) -> tuple[Point, Point]:
     return Point(center1), Point(center2)
 
 
+def calc_center_from_three_points(p1, point_on, p2) -> tuple[Point, float, Direction, float]:
+    """The arc from ``p1`` through ``point_on`` to ``p2``: its centre, its radius, the axis it runs right-handed
+    about, and its angle (radians). Raises ValueError when the points are on one line."""
+    a, b, c = (np.asarray(p, dtype=float) for p in (p1, point_on, p2))
+    u, v = b - a, c - a
+    n = np.cross(u, v)
+    n2 = float(n @ n)
+    if n2 <= (1e-9 * float(np.linalg.norm(u)) * float(np.linalg.norm(v))) ** 2:
+        raise ValueError(f"Curve is not valid: {p1}, {point_on} and {p2} are on one line, so no arc goes through them.")
+    from_a = (float(u @ u) * np.cross(v, n) + float(v @ v) * np.cross(n, u)) / (2 * n2)
+    axis = n / np.sqrt(n2)
+    end = v - from_a
+    angle = np.arctan2(float(np.cross(-from_a, end) @ axis), float(-from_a @ end)) % (2 * np.pi)
+    return Point(a + from_a), float(np.linalg.norm(from_a)), Direction(*axis), float(angle)
+
+
 def calculate_angle(p1, p2, radius) -> float:
     # Calculate the distance between p1 and p2
     d = np.linalg.norm(np.array(p2) - np.array(p1))
 
-    if d >= 2 * radius:
+    if d > 2 * radius * (1 + 1e-9):
         raise ValueError("The distance between the points is too large to fit a circle of the given radius.")
 
     # Using the law of cosines to calculate the angle
     cos_theta = (2 * radius**2 - d**2) / (2 * radius**2)
-    return np.arccos(cos_theta)  # Resulting angle in radians
+    return np.arccos(max(cos_theta, -1.0))  # Resulting angle in radians

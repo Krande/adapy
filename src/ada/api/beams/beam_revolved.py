@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterable
 
 from ada.api.beams import geom_beams as geo_conv
+from ada.base.units import Units
 from ada.geom import Geometry
 from ada.geom.placement import Axis1Placement, Axis2Placement3D
 from ada.geom.solids import RevolvedAreaSolid
@@ -14,11 +15,26 @@ if TYPE_CHECKING:
 
 
 class BeamRevolve(Beam):
-    def __init__(self, name: str, curve: CurveRevolve, sec: str | Section, up=None, **kwargs):
+    """A beam along a circular arc.
+
+    ``profile_xdir`` is the direction of the section's x axis at the start of the arc. Left out, it points away
+    from the centre of the arc.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        curve: CurveRevolve,
+        sec: str | Section,
+        up=None,
+        profile_xdir: Iterable[float] = None,
+        **kwargs,
+    ):
         n1 = curve.p1
         n2 = curve.p2
         super().__init__(name=name, n1=n1, n2=n2, sec=sec, up=up, **kwargs)
         self._curve = curve
+        self._profile_xdir = None if profile_xdir is None else tuple(float(c) for c in profile_xdir)
         curve.parent = self
 
     @staticmethod
@@ -32,12 +48,29 @@ class BeamRevolve(Beam):
     def curve(self) -> CurveRevolve:
         return self._curve
 
+    @property
+    def profile_xdir(self) -> tuple[float, float, float] | None:
+        """The section's x axis at the start of the arc, or None where it points away from the centre"""
+        return self._profile_xdir
+
+    @property
+    def units(self):
+        return self._units
+
+    @units.setter
+    def units(self, value):
+        if isinstance(value, str):
+            value = Units.from_str(value)
+        if self._units != value:
+            self._curve.scale(Units.get_scale_factor(self._units, value))
+        Beam.units.fset(self, value)
+
     def solid_geom(self) -> Geometry[RevolvedAreaSolid]:
         """Revolve the section profile around the curve's rotation axis.
 
         The profile is placed perpendicular to the arc at ``p1`` and revolved.
-        The placement frame is X = radial (p1 -> away from axis), Y = rotation
-        axis (the section "up"), Z = arc tangent (the profile normal).
+        The placement frame is X = radial (p1 -> away from axis) or ``profile_xdir``,
+        Z = arc tangent (the profile normal), Y = Z x X.
 
         The revolution ``axis`` is in global coordinates — the convention both CAD
         backends build from. The IFC writer converts it to the Position-local frame
@@ -61,8 +94,17 @@ class BeamRevolve(Beam):
         tangent = np.cross(rot_axis, radial)
         tangent = tangent / np.linalg.norm(tangent)
 
+        xdir = radial
+        if self._profile_xdir is not None:
+            xdir = np.asarray(self._profile_xdir, dtype=float)
+            size = np.linalg.norm(xdir)
+            xdir = xdir - np.dot(xdir, tangent) * tangent
+            if np.linalg.norm(xdir) <= 1e-6 * size:
+                raise ValueError(f'"{self.name}": profile_xdir {self._profile_xdir} is along the arc at its start')
+            xdir = xdir / np.linalg.norm(xdir)
+
         profile = geo_conv.section_to_arbitrary_profile_def_with_voids(self.section)
-        position = Axis2Placement3D(Point(*p1), Direction(*tangent), Direction(*radial))
+        position = Axis2Placement3D(Point(*p1), Direction(*tangent), Direction(*xdir))
         axis = Axis1Placement(location=Point(*rot_origin), axis=Direction(*rot_axis))
 
         solid = RevolvedAreaSolid(profile, position, axis, self.curve.angle)
