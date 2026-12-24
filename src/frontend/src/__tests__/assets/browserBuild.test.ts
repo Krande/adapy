@@ -121,6 +121,7 @@ function deps(opts: {
       api,
       browserBuild,
       loadModelFromUrl: async () => undefined,
+      loadStoredModel: async () => undefined,
       isLoaded: () => false,
       blobUrl: (scope, key) => `blob://${scope}/${key}`,
       wait: () => Promise.resolve(),

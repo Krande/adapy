@@ -19,10 +19,10 @@ import {
 import { rowFacts, type RowBadge } from "@/assets/rowFacts";
 import { beginBulkLoad, endBulkLoad } from "@/utils/scene/loadingView";
 import { dropPrefetchedModels, peekPrefetchedModel, prefetchModel } from "@/utils/scene/modelPrefetch";
+import { downloadStoredModel } from "@/utils/scene/storedBlob";
 import { beginGlbPreparing, dropPreparedGlbs, glbPreparingAvailable, prepareGlbAhead } from "@/viewport/native/glbPrepare";
 import { isNativeViewportActive } from "@/viewport/native/nativeModel";
 import { loadClock, loadPhase, timedPhase } from "@/utils/scene/loadTimeline";
-import { authHeader } from "@/services/api/client";
 import type { TreeNodeData } from "@/components/tree_view/CustomNode";
 import { makePluginContextStandalone } from "@/plugins";
 import { assetsApi } from "@/services/api/assets";
@@ -558,8 +558,14 @@ async function loadEach(scope: string, collection: string, controls: readonly As
                 bytesOf: (p) => p.glbSize,
                 download: async (p, o) => {
                     ahead.add(p.url);
+                    const {stored} = p;
                     await timedPhase("download", control.rowId, () =>
-                        prefetchModel(p.url, {headers: p.headers ?? (p.viaBlobRoute ? authHeader() : undefined), signal: o?.signal}),
+                        prefetchModel(
+                            p.url,
+                            stored
+                                ? {download: () => downloadStoredModel(stored.scope, stored.key, o?.signal)}
+                                : {headers: p.headers, signal: o?.signal},
+                        ),
                     );
                 },
             },

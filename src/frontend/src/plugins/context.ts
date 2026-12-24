@@ -151,7 +151,7 @@ type Object3DLike = {
 // with a large scene on screen that is a frame's worth of work: 29 ms per model of a 144-model
 // bulk load, 4 s in all, spent waiting to start. An already-settled promise resumes at once.
 let loadModelModule: Promise<typeof import("@/components/viewer/sceneHelpers/loadModel")> | null = null;
-const importLoadModel = () =>
+export const importLoadModel = () =>
   (loadModelModule ??= import("@/components/viewer/sceneHelpers/loadModel").catch((err) => {
     // A chunk that failed to load is asked for again by the next load, not remembered as failed.
     loadModelModule = null;

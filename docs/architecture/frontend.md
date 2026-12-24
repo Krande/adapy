@@ -167,6 +167,13 @@ sequenceDiagram
     L->>V: batched meshes + picking ranges
 ```
 
+A stored model, from the Files tab or from Sources, is read by a presigned link first and through the
+API server when that does not work: no link, a store this browser cannot reach, a link that ends or
+breaks off (`utils/scene/storedBlob.ts`; the bulk load downloads ahead by the same function). What the
+store must allow for it is in [the platform page](platform.md#the-object-store-and-the-browser-cors). A
+model a live provider hands out by an absolute URL is fetched from that URL as given, with the
+provider's own headers.
+
 `ADA_EXT_data` provides the object hierarchy and per-object draw ranges, so one merged mesh
 can still be picked, hidden and coloured object by object (`utils/mesh_select`).
 

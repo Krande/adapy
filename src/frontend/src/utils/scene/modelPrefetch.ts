@@ -24,13 +24,22 @@ type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
  *  URL already being downloaded is not downloaded twice. */
 export function prefetchModel(
     url: string,
-    opts: {headers?: Record<string, string>; signal?: AbortSignal; fetch?: Fetch} = {},
+    opts: {
+        headers?: Record<string, string>;
+        signal?: AbortSignal;
+        fetch?: Fetch;
+        /** How the bytes are got, for a stored model whose `url` only names it (storedBlob.ts
+         *  `downloadStoredModel`: by a link first). Absent, `url` is fetched. */
+        download?: () => Promise<ArrayBuffer>;
+    } = {},
 ): Promise<void> {
     let bytes = pending.get(url);
     if (!bytes) {
         const doFetch = opts.fetch ?? ((u: string, init?: RequestInit) => fetch(u, init));
         const headers = opts.headers && Object.keys(opts.headers).length ? opts.headers : undefined;
+        const {download} = opts;
         bytes = (async () => {
+            if (download) return await download();
             const response = await doFetch(url, {...(headers ? {headers} : {}), ...(opts.signal ? {signal: opts.signal} : {})});
             if (!response.ok) throw new Error(`prefetch of ${url} failed: ${response.status} ${response.statusText}`);
             return await response.arrayBuffer();
