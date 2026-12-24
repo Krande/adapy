@@ -24,6 +24,25 @@ if TYPE_CHECKING:
     pass
 
 
+#: The largest STEP file the B-rep writer re-exports: it holds the whole model in memory, many times the file.
+_BREP_REEXPORT_LIMIT = 64_000_000
+
+
+def _copy_step_shapes(src_path: pathlib.Path, out_path: pathlib.Path) -> None:
+    """Every shape of a STEP file, with its name and colour, to a new one by the CAD kernel's own reader and writer.
+
+    Not by way of ``ada.from_step``: a solid it reads comes out of ``to_stp`` as a shell."""
+    from ada.cad import active_backend
+
+    backend = active_backend()
+    shapes = backend.read_step_shapes(src_path.read_bytes(), "M")
+    if not shapes:
+        raise RuntimeError("the CAD kernel finds no shape in the STEP file")
+    names = [s.name or f"solid_{i}" for i, s in enumerate(shapes)]
+    colors = [tuple(s.color) for s in shapes]
+    backend.write_step_solids([s.shape for s in shapes], names, colors, str(out_path))
+
+
 def _via_step_stream_to_step(
     src_path: pathlib.Path,
     on_progress: ProgressFn,
@@ -37,6 +56,10 @@ def _via_step_stream_to_step(
     the kernel-free :class:`Ap242StreamWriter`. Peak memory is O(one solid), so
     the multi-GB assemblies that OOM/timed out through ``ada.from_step`` →
     ``to_stp`` now stream through. No tessellation, no OCC anywhere in the path.
+
+    adacpp's own writer goes first only when the installed build is seen to write solids a CAD kernel
+    reads back. A solid the Python writer has no form for sends the file through the B-rep writer,
+    unless it is too large to hold in memory: it is then left out, counted and named by its kind.
     """
     from ada.config import logger
 
@@ -60,6 +83,14 @@ def _via_step_stream_to_step(
 
     stats = stream_step_to_step(src_path, out_path, on_progress=on_progress)
     logger.info("stream STEP->STEP (python): %s", stats)
+    if skipped := stats.get("skipped", 0):
+        why = f"{skipped} of {stats['total']} solid(s) have no form in it: {stats['reasons']}"
+        if src_path.stat().st_size <= _BREP_REEXPORT_LIMIT:
+            logger.warning("STEP->STEP: %s; falling back to the B-rep writer", why)
+            engine_record.fell_back("python STEP writer", "occ STEP writer", why)
+            _copy_step_shapes(src_path, out_path)
+            return out_path
+        logger.warning("STEP->STEP: %s; left out, as the file is too large for the B-rep writer", why)
     engine_record.ran("python STEP writer", stats)
     return out_path
 
@@ -83,15 +114,16 @@ def _via_ifc_to_step(
     from ada.config import logger
 
     if native_ifc_to_step_available():
+        out_path = new_temp_path(suffix=".step")
         try:
-            out_path = new_temp_path(suffix=".step")
             stats = native_ifc_to_step(src_path, out_path, on_progress=on_progress)
             logger.info("native IFC->STEP: %s", stats)
             engine_record.ran("adacpp:native IFC->STEP", stats)
             return out_path
         except Exception as exc:  # noqa: BLE001 - native can't cover this IFC; use the OCC writer
-            logger.info("native IFC->STEP unavailable/incomplete (%s); using OCC", exc)
+            logger.warning("native IFC->STEP failed or left solids out (%s); falling back to the B-rep writer", exc)
             engine_record.fell_back("adacpp:native IFC->STEP", "occ STEP writer", exc)
+            pathlib.Path(out_path).unlink(missing_ok=True)
     engine_record.ran("occ STEP writer")
     return _via_ada_to_step(src_path, ".ifc", on_progress)
 

@@ -21,6 +21,7 @@ from .solids import (
     ifc_sphere,
     revolved_solid_area,
     sectioned_solid_horizontal,
+    surface_curve_swept_area_solid,
     swept_disk_solid,
 )
 from .surfaces import (
@@ -63,6 +64,8 @@ def import_geometry_from_ifc_geom(geom_repr: ifcopenshell.entity_instance) -> GE
         return revolved_solid_area(geom_repr)
     elif geom_repr.is_a("IfcFixedReferenceSweptAreaSolid"):
         return fixed_reference_swept_area_solid(geom_repr)
+    elif geom_repr.is_a("IfcSurfaceCurveSweptAreaSolid"):
+        return surface_curve_swept_area_solid(geom_repr)
     elif geom_repr.is_a("IfcSectionedSolidHorizontal"):
         # Subtype of IfcSectionedSolid — a profile swept along an alignment directrix.
         return sectioned_solid_horizontal(geom_repr)

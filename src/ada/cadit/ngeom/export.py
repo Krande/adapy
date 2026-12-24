@@ -336,7 +336,16 @@ def whole_or_nothing(out_path: pathlib.Path) -> Iterator[pathlib.Path]:
 
 
 def native_to_stp(part: Part, out_path: str | pathlib.Path) -> dict:
-    """Write ``part`` to AP242 STEP via adacpp's NGEOM-record emitter. Returns the audit dict."""
+    """Write ``part`` to AP242 STEP via adacpp's NGEOM-record emitter. Returns the audit dict.
+
+    Raises NativeExportUnsupported when the emitter states an object as IFC does (extrusions and revolves over a
+    profile definition), as well as when it leaves one out or the installed adacpp writes solids no CAD kernel
+    reads back."""
+    from ada.cadit.step._native_audit import (
+        ifc_entity_in_step,
+        native_ngeom_to_step_fault,
+    )
+
     if not native_ngeom_writers_available():
         raise NativeExportUnsupported("adacpp with stream_ngeom_to_step is not importable")
     import adacpp
@@ -349,6 +358,16 @@ def native_to_stp(part: Part, out_path: str | pathlib.Path) -> dict:
         if stats.get("solids_skipped"):
             raise NativeExportUnsupported(
                 f"native STEP emit skipped {stats['solids_skipped']} solid(s): {stats.get('drop_reasons')}"
+            )
+        if entity := ifc_entity_in_step(tmp):
+            raise NativeExportUnsupported(
+                f"native STEP emit wrote IFC's {entity}: STEP readers find no solid in that. "
+                "Use writer='occ' or writer='stream'"
+            )
+        if fault := native_ngeom_to_step_fault():
+            raise NativeExportUnsupported(
+                f"the installed adacpp writes STEP solids that do not read back ({fault}). "
+                "Use writer='occ' or writer='stream'"
             )
     logger.info("native NGEOM->STEP: %s", stats)
     return stats

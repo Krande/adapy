@@ -5,8 +5,10 @@ import types
 
 import pytest
 
+from ada.cadit.step.native_ifc_to_step import native_ifc_to_step
 from ada.cadit.step.native_step_to_ifc import native_step_to_ifc
 from ada.cadit.step.native_step_to_step import native_step_to_step
+from ada.config import logger
 
 OK = {"solids_in": 3, "solids_out": 3, "faces_in": 30, "faces_out": 30, "faces_dropped": 0, "drop_reasons": {}}
 
@@ -15,8 +17,11 @@ def _stub_adacpp(monkeypatch, stats):
     cad = types.SimpleNamespace(
         stream_step_to_ifc=lambda *a, **k: dict(stats),
         stream_step_to_step=lambda *a, **k: dict(stats),
+        stream_ifc_to_step=lambda *a, **k: dict(stats),
     )
     monkeypatch.setitem(sys.modules, "adacpp", types.SimpleNamespace(cad=cad))
+    # These tests are on what is made of the stats of one file, by a build found to write good ones.
+    monkeypatch.setattr("ada.cadit.step.native_step_to_step.native_step_to_step_fault", lambda: None)
 
 
 WRITERS = [native_step_to_ifc, native_step_to_step]
@@ -25,6 +30,7 @@ WRITERS = [native_step_to_ifc, native_step_to_step]
 @pytest.mark.parametrize("writer", WRITERS)
 def test_complete_output_is_returned(monkeypatch, tmp_path, writer):
     _stub_adacpp(monkeypatch, OK)
+    (tmp_path / "out").write_text("ISO-10303-21;")
     assert writer(tmp_path / "a.step", tmp_path / "out", num_threads=1)["solids_out"] == 3
 
 
@@ -67,3 +73,46 @@ def test_converters_fall_back_to_python_writer_on_incomplete_native(monkeypatch,
     step_stream._via_step_stream_to_ifc(src, lambda *a, **k: None)
     step_stream._via_step_stream_to_step(src, lambda *a, **k: None)
     assert calls == ["ifc", "step"]
+
+
+IFC_OK = {**OK, "products_total": 3, "products_skipped": 0}
+
+
+def test_ifc_to_step_returns_complete_output(monkeypatch, tmp_path):
+    _stub_adacpp(monkeypatch, IFC_OK)
+    (tmp_path / "out").write_text("ISO-10303-21;")
+    assert native_ifc_to_step(tmp_path / "a.ifc", tmp_path / "out", 1.0, 20.0)["solids_out"] == 3
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"faces_dropped": 2},
+        {"drop_reasons": {"unsupported surface": 1}},
+        {"products_skipped": 1},
+        # Solids that were read and not written, with nothing else said about them.
+        {"solids_out": 2},
+    ],
+)
+def test_ifc_to_step_raises_on_incomplete_output(monkeypatch, tmp_path, patch):
+    _stub_adacpp(monkeypatch, {**IFC_OK, **patch})
+    with pytest.raises(RuntimeError, match="incomplete"):
+        native_ifc_to_step(tmp_path / "a.ifc", tmp_path / "out", 1.0, 20.0)
+
+
+def test_ifc_to_step_falls_back_when_solids_are_missing(monkeypatch, tmp_path, capsys, caplog):
+    """The converter then writes every solid with the B-rep writer, and the log and the engine record say so."""
+    from ada.comms.rest.converters import engine_record, step_stream
+
+    _stub_adacpp(monkeypatch, {**IFC_OK, "solids_in": 5, "solids_out": 2})
+    monkeypatch.setattr(step_stream, "_via_ada_to_step", lambda src, ext, progress: tmp_path / "complete.step")
+    monkeypatch.setattr("ada.cad.registry.stream_tess_defaults", lambda: (1.0, 20.0))
+    monkeypatch.setattr(logger, "propagate", True)  # caplog listens on the root logger
+    with caplog.at_level("WARNING", logger=logger.name):
+        assert step_stream._via_ifc_to_step(tmp_path / "a.ifc", lambda *a: None) == tmp_path / "complete.step"
+
+    assert "solids_in=5, solids_out=2" in caplog.text
+    record = engine_record.parse(capsys.readouterr().err)
+    assert record["engine"] == "occ STEP writer"
+    assert record["fallbacks"][0]["from"] == "adacpp:native IFC->STEP"
+    assert "solids_out=2" in record["fallbacks"][0]["reason"]
