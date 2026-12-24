@@ -47,6 +47,63 @@ def test_a_run_on_a_viewer_glb(tmp_path):
     assert parse_run(run.to_json()) == run
 
 
+def _beam_row(n: int):
+    """``n`` beams end to end: one contact per joint."""
+    beams = [ada.Beam(f"b{i}", (i, 0, 0), (i + 1, 0, 0), "IPE300") for i in range(n)]
+    return ada.Assembly("a") / (ada.Part("p") / beams)
+
+
+@pytest.fixture
+def mesh_reads(monkeypatch) -> list[str]:
+    """The run id of every read of the members' meshes (``contacts.member_vertices``)."""
+    reads: list[str] = []
+    read = contacts.member_vertices
+
+    def counted(run, *args, **kwargs):
+        reads.append(run.run_id)
+        return read(run, *args, **kwargs)
+
+    monkeypatch.setattr(contacts, "member_vertices", counted)
+    return reads
+
+
+def test_a_check_reads_the_meshes_once_for_all_its_members(tmp_path, mesh_reads):
+    run = _run(_beam_row(5), tmp_path)
+    assert [sorted(run.names(c)) for c in run.contacts] == [[f"b{i}", f"b{i + 1}"] for i in range(4)]
+    assert mesh_reads == [run.run_id]
+
+
+@pytest.mark.parametrize(
+    "options, kept",
+    [
+        ({"min_contact_width_ratio": 0.0}, 2),  # no width is judged
+        ({"min_contact_area": 1.0, "keep_penetration_depth": 0.0}, 0),  # every contact goes by its area
+    ],
+)
+def test_a_check_that_judges_no_width_does_not_read_the_meshes(tmp_path, mesh_reads, options, kept):
+    glb = _glb(_beam_row(3), tmp_path)
+    run = contacts.check_glb(glb, target=TARGET, glb_key="k.glb", options=options)
+    assert len(run.contacts) == kept
+    assert mesh_reads == []
+
+
+def test_an_annotate_reads_the_meshes_once_and_only_for_members_that_do_not_bind(tmp_path):
+    model = _beam_row(4)
+    run = _run(model, tmp_path)
+    reads: list[int] = []
+
+    def no_meshes():
+        reads.append(1)
+        return {}
+
+    contacts.annotate_applicable(run, model, vertices=no_meshes)
+    assert reads == []
+    # Nothing binds: the criteria and the roles both ask, of a read that found nothing.
+    annotated, unbound = contacts.annotate_applicable(run, None, vertices=no_meshes)
+    assert unbound == len(annotated.contacts) == 3
+    assert reads == [1]
+
+
 def test_a_clash_binds_back_to_the_members_incoming_first(tmp_path):
     model = _frame()
     run = _run(model, tmp_path)
