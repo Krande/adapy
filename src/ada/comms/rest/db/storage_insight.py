@@ -220,6 +220,17 @@ AREAS: tuple[Area, ...] = (
         ),
         prune_note="Only schedules removed (archived) before the cutoff; live schedules are never touched.",
     ),
+    Area(
+        "failures",
+        "Server failures",
+        "Errors of the server's routes and deaths of the server, one row each with a count.",
+        tables=("failures", "server_runs"),
+        prune="age",
+        steps=(
+            Step("failures", "last_seen < $1", key="fp"),
+            Step("server_runs", "beat_at < $1 AND state <> 'running'", key="run_id"),
+        ),
+    ),
     Area("other", "Other", "Users, projects, settings, catalogues and everything else."),
 )
 AREA_BY_ID = {a.id: a for a in AREAS}
@@ -240,6 +251,8 @@ TS_COLUMNS: dict[str, str] = {
     "attr_provider_precedence": "set_at",
     "source_nodes": "observed_at",
     "users": "last_seen_at",
+    "failures": "last_seen",
+    "server_runs": "beat_at",
     "app_settings": "updated_at",
 }
 

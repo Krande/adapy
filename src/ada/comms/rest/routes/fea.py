@@ -101,11 +101,7 @@ async def api_scope_fea_artefacts_upload(
     # convert-registry target and the browser path runs worker-free.
     if not is_fea_artefact_source(source):
         raise HTTPException(status_code=415, detail=f"not a FEA artefact source: {source}")
-    try:
-        source_exists = await ctx.storage.exists(scope_obj, source)
-    except Exception:
-        source_exists = False
-    if not source_exists:
+    if not await ctx.storage.exists(scope_obj, source):
         raise HTTPException(status_code=404, detail=f"source not found in scope: {source}")
 
     cl = request.headers.get("content-length")
@@ -220,11 +216,7 @@ async def api_scope_fea_artefact_upload_one(
     if base != name or not base or base.startswith(".") or not base.startswith("fea."):
         raise HTTPException(status_code=400, detail=f"illegal artefact name: {name!r}")
 
-    try:
-        source_exists = await ctx.storage.exists(scope_obj, source)
-    except Exception:
-        source_exists = False
-    if not source_exists:
+    if not await ctx.storage.exists(scope_obj, source):
         raise HTTPException(status_code=404, detail=f"source not found in scope: {source}")
 
     cl = request.headers.get("content-length")

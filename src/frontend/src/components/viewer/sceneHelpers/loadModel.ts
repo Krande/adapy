@@ -16,13 +16,13 @@
 import * as THREE from "three";
 
 import {capabilities} from "@/services/capabilities";
-import type {PresignedDownload} from "@/services/capabilities/types";
 import {localDerivedBytes, noteDerivedShown} from "@/services/conversion/localDerived";
 import {useModelState} from "@/state/modelState";
 import {pinSceneFrame, sceneOffset} from "@/state/sceneFrameStore";
 import {duringSceneReplace} from "@/state/sceneReplace";
-import {directStoreReachable} from "@/utils/scene/directStoreProbe";
 import {beginLoadMetrics} from "@/utils/scene/loadMetrics";
+import {peekPrefetchedModel} from "@/utils/scene/modelPrefetch";
+import {readStoredBlob} from "@/utils/scene/storedBlob";
 import {disposeObject3D} from "@/utils/scene/dispose_object";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import {useStatsStore} from "@/state/statsStore";
@@ -34,7 +34,7 @@ import {recordModelLoad} from "./loadedModelJournal";
 
 /** Where a model's bytes come from. */
 export type ModelBytes =
-    /** A stored blob, read straight from the object store. Presigned-direct
+    /** A stored blob, read straight from the object store. By a link
      *  when the backend can vend one, else the authed streaming `/blobs` GET. */
     | {from: "storage"; scope: string; glbKey: string}
     /** An already-usable URL: a `blob:` from a websocket frame, or any URL the
@@ -85,6 +85,15 @@ export interface LoadModelSource {
      * wording in its own file.
      */
     presignFallbackWarning?: string;
+    /**
+     * A stored model that is part of a publish, loaded under a source name of its own (the Sources
+     * tab). Its load metrics are recorded under that name, no take-off is asked for (a publish has
+     * no such sidecar), and the server refusing the link is the answer, not a reason to try the
+     * blob route.
+     */
+    published?: boolean;
+    /** Aborted, a stored blob's load ends before its next read starts, with the signal's reason. */
+    signal?: AbortSignal;
 }
 
 /** Whether this load joins the scene frame on screen (state/sceneFrameStore) rather than establishing
@@ -221,13 +230,10 @@ async function loadFrom(
     });
 }
 
-/** Stream a stored blob in, presigned-direct first. The fallback covers the
- *  LOAD as well as the presign: local backends 503 the presign, and an object
- *  stored without the Content-Encoding metadata the browser needs decodes to
- *  garbage on the direct URL but streams correctly through the server, which
- *  forwards `Content-Encoding: gzip` reliably. An object store this browser
- *  cannot reach at all doesn't fail the load, it hangs it, so the presigned
- *  path is only taken once `directStoreReachable` has seen the store answer. */
+/** Stream a stored blob in, by a link to the object store first, through the server when that does
+ *  not work (utils/scene/storedBlob.ts `readStoredBlob`). The LOAD is what is tried again, not only
+ *  the download: bytes the store hands over in a state the loader cannot read are read once more
+ *  through the server. */
 async function loadStoredBlob(
     source: LoadModelSource & {bytes: {from: "storage"; scope: string; glbKey: string}},
     metrics: ReturnType<typeof beginLoadMetrics>,
@@ -249,48 +255,35 @@ async function loadStoredBlob(
             noteDerivedShown(scope, glbKey);
         }
     }
-    const {files} = capabilities;
-    const fallBack = (reason: string, detail?: unknown) => {
-        if (source.presignFallbackWarning) console.warn(source.presignFallbackWarning, reason, detail ?? "");
-        metrics?.setFallbackReason(reason);
+    const stopped = () => {
+        source.signal?.throwIfAborted();
+        return ticket?.abandoned === true;
     };
-
-    let presigned: PresignedDownload | null = null;
-    try {
-        presigned = await files.requestDownloadUrl(scope, glbKey);
-    } catch (e) {
-        fallBack("presign_failed", e);
-    }
-    if (presigned && !(await directStoreReachable(presigned.url))) {
-        fallBack("store_unreachable");
-        presigned = null;
-    }
-    // The presign (and its reachability probe) is the async gap this ticket is most likely to
-    // cross: re-check right before handing the resolved URL to loadFrom, which clears/replaces
-    // the scene.
-    if (ticket?.abandoned) return undefined;
-    if (presigned) {
-        try {
-            metrics?.setTransport("presigned");
-            metrics?.setUrl(presigned.url);
-            return await loadFrom(source, presigned.url, undefined, metrics, treatAsReplace, ticket);
-        } catch (e) {
-            fallBack("direct_load_failed", e);
+    if (source.published) {
+        // Downloaded ahead of its turn by a bulk load (modelPrefetch.ts), under the blob route's URL:
+        // the bytes are here, and the loader takes them by that name.
+        const blobUrl = capabilities.files.blobUrl(scope, glbKey);
+        if (await peekPrefetchedModel(blobUrl)) {
+            if (stopped()) return undefined;
+            return await loadFrom(source, blobUrl, undefined, metrics, treatAsReplace, ticket);
         }
     }
-    if (ticket?.abandoned) return undefined;
-    const {getAccessToken} = await import("@/services/auth/oidc");
-    const url = files.blobUrl(scope, glbKey);
-    const token = getAccessToken();
-    metrics?.setTransport("relayed");
-    metrics?.setUrl(url);
-    return await loadFrom(
-        source,
-        url,
-        token ? {Authorization: `Bearer ${token}`} : undefined,
-        metrics,
-        treatAsReplace,
-        ticket,
+    return await readStoredBlob(
+        scope,
+        glbKey,
+        async ({transport, url, headers}) => {
+            metrics?.setTransport(transport);
+            metrics?.setUrl(url);
+            return await loadFrom(source, url, headers, metrics, treatAsReplace, ticket);
+        },
+        {
+            stopped,
+            refusalIsFinal: source.published,
+            onFallback: (reason, detail) => {
+                if (source.presignFallbackWarning) console.warn(source.presignFallbackWarning, reason, detail ?? "");
+                metrics?.setFallbackReason(reason);
+            },
+        },
     );
 }
 
@@ -441,7 +434,7 @@ async function loadAndRegisterInFrame(source: LoadModelSource, ticket?: ReplaceT
     const metrics = (source.metrics ?? stored)
         ? beginLoadMetrics({
               scope: stored ? bytes.scope : scopeUrlPart(useScopeStore.getState().current),
-              key: stored ? bytes.glbKey : sourceName,
+              key: stored && !source.published ? bytes.glbKey : sourceName,
               sourceName,
               transport: "unknown",
           })
@@ -521,7 +514,7 @@ async function loadAndRegisterInFrame(source: LoadModelSource, ticket?: ReplaceT
     // what is already in the scene), so a replace-only rule fetched a take-off for almost
     // nothing. Fire-and-forget: statistics never hold up a load, and a model with no sidecar
     // (an FEA result, a big source the conversion did not take off) simply has none.
-    if (stored && sourceName && useModelState.getState().loadedSourceName === sourceName) {
+    if (stored && !source.published && sourceName && useModelState.getState().loadedSourceName === sourceName) {
         void useStatsStore
             .getState()
             .fetchModelStats(bytes.scope, "", bytes.glbKey)

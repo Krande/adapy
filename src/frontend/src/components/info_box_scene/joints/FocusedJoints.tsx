@@ -5,11 +5,11 @@
 
 import React from "react";
 
+import WeldSymbolIcon from "@/components/common/WeldSymbolIcon";
 import {findConnection, useConnectionGraphStore, type ConnectionRef} from "@/state/connectionGraphStore";
 import {useJointFocusStore, type FocusedJoint} from "@/state/jointFocusStore";
 import {useLineageStore} from "@/state/lineageStore";
 import {selectInOtherModel} from "@/utils/scene/crossModelSelect";
-import {weldSymbolSvg} from "@/utils/weldSymbols";
 import {weldTypeName} from "@/utils/weldTypeNames";
 import {fmtWeldLength, fmtWeldMm, isWeldMeta} from "@/components/info_box_selected_object/WeldRows";
 
@@ -42,10 +42,9 @@ function membersByRole(conn: ConnectionRef): [string, string[]][] {
 const WeldLine: React.FC<{file: string; name: string}> = ({file, name}) => {
     const meta = useLineageStore((s) => s.getMetadata(file, name));
     const weld = isWeldMeta(meta) ? meta : null;
-    const svg = weld ? (weld.symbol_svg ?? weldSymbolSvg(weld.weld_type, {size: 16})) : null;
     return (
         <li className="flex items-center gap-1.5 min-w-0">
-            {svg && <span className="inline-flex shrink-0" aria-hidden="true" dangerouslySetInnerHTML={{__html: svg}} />}
+            {weld && <WeldSymbolIcon type={weld.weld_type} size={16} />}
             <NameButton file={file} names={[name]}>
                 {name}
             </NameButton>

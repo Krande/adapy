@@ -306,6 +306,6 @@ async def admin_geometry_compare_picture(key: str, ctx: RestContext = Depends(re
         raise HTTPException(status_code=400, detail="not a geometry comparison picture")
     try:
         data = await ctx.storage.get_bytes(PROVIDER_STORE, key)
-    except Exception as exc:  # noqa: BLE001
+    except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="picture not found") from exc
     return Response(content=data, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})

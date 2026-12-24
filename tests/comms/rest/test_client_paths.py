@@ -69,6 +69,11 @@ def client(tmp_path, monkeypatch):
         yield c, tmp_path, store
 
 
+def _files(folder) -> list:
+    """The files below ``folder`` but the server's own state (``_server/``), which no request writes."""
+    return [p for p in folder.rglob("*") if p.is_file() and "_server" not in p.parts]
+
+
 @pytest.mark.parametrize(
     "quoted",
     ["..%2F..%2F..%2Fescape.glb", "%2E%2E/%2E%2E/escape.glb", "x/..%2F..%2F..%2Fescape.glb", "..%5C..%5Cescape.glb"],
@@ -81,7 +86,7 @@ def test_the_blob_routes_refuse_keys_that_climb_out(client, quoted):
     assert c.get(f"/api/scopes/user:me/blobs/{quoted}").status_code == 400
     outside = [p for p in root.rglob("*") if p.is_file() and store not in p.parents]
     assert outside == []
-    assert [p for p in store.rglob("*") if p.is_file()] == []
+    assert _files(store) == []
 
 
 def test_moves_and_renames_stay_inside_the_scope(client):
@@ -90,7 +95,7 @@ def test_moves_and_renames_stay_inside_the_scope(client):
     r = c.post("/api/scopes/user:me/keys/rename", json={"old_key": "a.glb", "new_key": "../../escape.glb"})
     assert r.status_code == 400
     c.post("/api/scopes/user:me/keys/move-to-folder", json={"keys": ["a.glb"], "folder": "../../.."})
-    files = [p for p in root.rglob("*") if p.is_file()]
+    files = _files(root)
     assert len(files) == 1 and store in files[0].parents
 
 

@@ -276,6 +276,13 @@ async def aclose(app) -> None:
         await verifier.aclose()
 
 
+def _set_current_user(request: Request, user: User) -> None:
+    from .failures import remember_user
+
+    _current_request_user.set(user)
+    remember_user(request, user.sub)
+
+
 async def current_user(request: Request) -> User:
     """FastAPI dep: returns the authenticated User, or 401s.
 
@@ -292,7 +299,7 @@ async def current_user(request: Request) -> User:
     config: AuthConfig = request.app.state.auth_config
     if not config.enabled:
         user = User.local_dev()
-        _current_request_user.set(user)
+        _set_current_user(request, user)
         return user
     token = _bearer_token(request)
     if token.startswith("adabridge_"):
@@ -300,7 +307,7 @@ async def current_user(request: Request) -> User:
         from .local_bridge import credential_user
 
         user = credential_user(request, token)
-        _current_request_user.set(user)
+        _set_current_user(request, user)
         return user
     try:
         unverified = jwt.decode(token, options={"verify_signature": False})
@@ -308,12 +315,12 @@ async def current_user(request: Request) -> User:
         raise TokenError(f"malformed token: {exc}") from exc
     if unverified.get("iss") == _CLI_TOKEN_ISS:
         user = await _verify_cli_token(request, token, config)
-        _current_request_user.set(user)
+        _set_current_user(request, user)
         return user
     verifier: _JWKSVerifier = request.app.state.auth_verifier
     claims = await verifier.verify(token)
     user = _claims_to_user(claims, config.admin_group)
-    _current_request_user.set(user)
+    _set_current_user(request, user)
     return user
 
 

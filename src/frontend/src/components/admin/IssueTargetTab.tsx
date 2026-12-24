@@ -3,6 +3,7 @@ import {IssueTargetConfig, viewerApi} from "@/services/viewerApi";
 import InfoIcon from "@/components/icons/InfoIcon";
 import AuditIssuesSection from "./AuditIssuesSection";
 import FeedbackSwitchSection from "./FeedbackSwitchSection";
+import ServerFailuresSection from "./ServerFailuresSection";
 
 // Admin tab — configure where the audit-bot publishes failure
 // issues (the admin audit-panel design notes).
@@ -199,7 +200,11 @@ const IssueTargetTab: React.FC = () => {
 
     if (loadErr) {
         return (
-            <div className="text-xs text-red-400 px-3 py-2">{loadErr}</div>
+            <div className="h-full overflow-auto">
+                <div className="text-xs text-red-400 px-3 py-2">{loadErr}</div>
+                {/* Recorded without a database too, where there is no target to configure. */}
+                <ServerFailuresSection/>
+            </div>
         );
     }
     if (!draft || !cfg) {
@@ -458,6 +463,7 @@ const IssueTargetTab: React.FC = () => {
                 {/* Remounted on save: it reads whether the target is ready. */}
                 <FeedbackSwitchSection key={savedAt ?? 0}/>
             </div>
+            <ServerFailuresSection/>
             {cfg.kind !== "disabled" && cfg.token_present && <AuditIssuesSection/>}
         </div>
     );

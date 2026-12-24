@@ -57,7 +57,7 @@ async def _read_object(ctx: RestContext, scope: Scope, key: str):
 
     try:
         data = await ctx.storage.get_bytes(scope, key)
-    except Exception:  # noqa: BLE001 - missing is the common case
+    except FileNotFoundError:  # the common case; a store that is down must not read as "none yet"
         return None
     try:
         return FeaAnalysis.loads(data)
@@ -255,7 +255,7 @@ async def api_fea_object_save(
             raise HTTPException(status_code=400, detail=f"{mesh_key}: a mesh is a {', '.join(sorted(MESH_FORMATS))}")
         try:
             mesh_bytes = await ctx.storage.get_bytes(scope_obj, mesh_key)
-        except Exception:  # noqa: BLE001
+        except FileNotFoundError:
             raise HTTPException(status_code=404, detail=f"no mesh at {mesh_key!r}") from None
         mesh = FeaMeshRef(
             mesh_key,

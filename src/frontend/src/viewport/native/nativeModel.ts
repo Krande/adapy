@@ -4,6 +4,7 @@
 import {create} from "zustand";
 
 import {takePrefetchedModel} from "@/utils/scene/modelPrefetch";
+import {fetchModelBytes} from "@/utils/scene/storedBlob";
 import {hasPreparedGlb, takePreparedGlb, type PreparedGlb} from "./glbPrepare";
 
 export type NativeViewportState = "off" | "starting" | "active" | "failed";
@@ -99,9 +100,7 @@ export async function showInNativeViewport(
     // Downloaded ahead of its turn by a bulk load (utils/scene/modelPrefetch.ts), else fetched now.
     let buffer = await takePrefetchedModel(url);
     if (!buffer) {
-        const response = await fetch(url, requestHeaders ? {headers: requestHeaders} : undefined);
-        if (!response.ok) throw new Error(`loading the model failed: ${response.status} ${response.statusText}`);
-        buffer = await response.arrayBuffer();
+        buffer = await fetchModelBytes(url, requestHeaders ? {headers: requestHeaders} : undefined);
     }
     const bytes = new Uint8Array(buffer);
     // Prepared for the renderer ahead of its turn too (a bulk load, glbPrepare.ts): waited for when

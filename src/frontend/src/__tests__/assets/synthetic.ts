@@ -7,7 +7,8 @@ import { HIERARCHY_SCHEMA } from "../../assets/projection";
 import type { WireHierarchySlice } from "../../assets/types";
 
 export const SYNTHETIC_ROOT = "area-1";
-const BRANCH_COUNT = 40;
+/** How many branches the full-size spine has; a test of how work grows asks for fewer. */
+export const BRANCH_COUNT = 40;
 const GROUPS_PER_BRANCH = 10;
 const LEAVES_PER_GROUP = 100;
 
@@ -20,7 +21,7 @@ export interface SyntheticSpine {
   readonly rowCount: number;
 }
 
-export function buildSyntheticSpine(): SyntheticSpine {
+export function buildSyntheticSpine(branchCount = BRANCH_COUNT): SyntheticSpine {
   const cols = ["id", "parent", "label", "kind", "leaf", "delivery"];
   const rows: unknown[][] = [];
   const branchIds: string[] = [];
@@ -28,7 +29,7 @@ export function buildSyntheticSpine(): SyntheticSpine {
 
   rows.push([SYNTHETIC_ROOT, null, "Area 1", "area", 0, "none"]);
 
-  for (let b = 0; b < BRANCH_COUNT; b++) {
+  for (let b = 0; b < branchCount; b++) {
     const branchId = `branch-${b}`;
     branchIds.push(branchId);
     rows.push([branchId, SYNTHETIC_ROOT, `Branch ${b}`, "level", 0, "none"]);

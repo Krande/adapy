@@ -54,6 +54,25 @@ class IssueClientError(RuntimeError):
         self.body = body
 
 
+def worth_retrying(exc: BaseException) -> bool:
+    """Whether the same call may work later: the forge (or the database that holds the claims)
+    could not be reached, was busy or answered with a server error. A refusal (no access, no such
+    repository, a request it will not take) is not."""
+    if isinstance(exc, IssueClientError):
+        if exc.status is None:
+            return isinstance(exc.__cause__, httpx.HTTPError)
+        if exc.status == 403:
+            return "rate limit" in exc.body.lower()
+        return exc.status in (408, 425, 429) or exc.status >= 500
+    if isinstance(exc, (OSError, httpx.TransportError)):
+        return True
+    try:
+        import asyncpg
+    except ImportError:  # a client without the database's driver
+        return False
+    return isinstance(exc, (asyncpg.InterfaceError, asyncpg.PostgresConnectionError))
+
+
 @dataclass
 class IssueRef:
     """One issue as the client sees it. ``number`` is the integer used
@@ -363,6 +382,19 @@ class _BaseClient:
             json={"body": body},
         )
 
+    async def issue_comments(self, number: int) -> list[str]:
+        """The text of an issue's comments, oldest first."""
+        out: list[str] = []
+        for page in range(1, _GITHUB_MAX_PAGES + 1):
+            r = await self._request(
+                "GET", self._issues_url(int(number), "comments"), params={"per_page": 100, "page": page}
+            )
+            batch = r.json() or []
+            out += [d.get("body") or "" for d in batch]
+            if len(batch) < 100:
+                break
+        return out
+
     async def update_issue_body(self, number: int, *, body: str) -> None:
         await self._request(
             "PATCH",
@@ -601,6 +633,11 @@ class ForgejoClient(_BaseClient):
             if d.get("title") == title:
                 return _parse_issue(d)
         return None
+
+    async def issue_comments(self, number: int) -> list[str]:
+        # Forgejo lists an issue's comments whole, without pages.
+        r = await self._request("GET", self._issues_url(int(number), "comments"))
+        return [d.get("body") or "" for d in r.json() or []]
 
     async def _load_labels(self) -> dict[str, int]:
         ids: dict[str, int] = {}
