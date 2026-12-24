@@ -27,7 +27,7 @@ runs:
           src/ada/visit/rendering/resources/index.zip.inputs
         key: viewer-bundle-${{ steps.inputs.outputs.hash }}
 
-    - uses: prefix-dev/setup-pixi@v0.11.3
+    - uses: prefix-dev/setup-pixi@v0.11.4
       if: steps.cache.outputs.cache-hit != 'true'
       with:
         pixi-version: v0.84.2

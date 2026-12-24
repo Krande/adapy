@@ -39,7 +39,7 @@ jobs:
           - { os: macos-latest, environments: tests }
     steps:
       - uses: actions/checkout@v7
-      - uses: prefix-dev/setup-pixi@v0.11.3
+      - uses: prefix-dev/setup-pixi@v0.11.4
         with:
           pixi-version: v0.84.2
           environments: ${{ matrix.environments }}

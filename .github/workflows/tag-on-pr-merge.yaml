@@ -121,7 +121,7 @@ jobs:
             echo "build=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: prefix-dev/setup-pixi@v0.11.3 # https://github.com/prefix-dev/setup-pixi
+      - uses: prefix-dev/setup-pixi@v0.11.4 # https://github.com/prefix-dev/setup-pixi
         if: steps.needed.outputs.build == 'true'
         with:
           pixi-version: v0.84.2
