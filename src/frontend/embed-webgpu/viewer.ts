@@ -69,8 +69,9 @@ export class Viewer {
     private readonly resizeObserver: ResizeObserver;
     private readonly cleanups: (() => void)[] = [];
     private readonly matPtr: {view: number; proj: number} = {view: 0, proj: 0};
-    /** The GPU cannot draw this figure (a compatibility-mode device reported an error). */
-    onGpuFailure: ((message: string) => void) | null = null;
+    /** The figure cannot be drawn any more, and why: a compatibility-mode device reported an error, the
+     *  device was lost, or a frame failed. */
+    onFailure: ((reason: Error) => void) | null = null;
     /** A tap (no drag) at a client position: the mount picks there. */
     onTap: ((clientX: number, clientY: number) => void) | null = null;
     /** Called before each frame (an animation drives the model from here); return true to keep going. */
@@ -106,13 +107,15 @@ export class Viewer {
             this.release();
             throw new Error("disposed");
         }
-        this.ctx.onFatalError((m) => this.onGpuFailure?.(m));
+        this.ctx.onFatalError((m) => this.onFailure?.(new Error(`WebGPU compatibility mode failed: ${m.split("\n")[0]}`)));
         const [r, g, b] = BACKGROUND;
         this.ctx.renderer.setBackground(r, g, b);
         this.matPtr.view = this.ctx.module._malloc(64);
         this.matPtr.proj = this.ctx.module._malloc(64);
         void this.ctx.device.lost.then((info) => {
-            if (!this.disposed) console.error("[ada-viewer-webgpu] device lost:", info.message);
+            if (this.disposed) return; // destroyed by `release`
+            console.error("[ada-viewer-webgpu] device lost:", info.message);
+            this.onFailure?.(new Error(`the GPU device was lost${info.message ? ` (${info.message})` : ""}`));
         });
     }
 
@@ -145,6 +148,16 @@ export class Viewer {
     private tick(t: number) {
         this.raf = 0;
         if (this.disposed || !this.ctx) return;
+        try {
+            this.draw(t);
+        } catch (err) {
+            console.error("[ada-viewer-webgpu] a frame failed:", err);
+            // The renderer's own errors are C++ exceptions, which carry no readable message.
+            this.onFailure?.(new Error(`drawing failed${err instanceof Error ? ` (${err.message})` : ""}`));
+        }
+    }
+
+    private draw(t: number) {
         const animating = this.onFrame ? this.onFrame(t) : false;
         if (!this.dirty && !animating) return;
         this.dirty = false;
@@ -255,17 +268,20 @@ export class Viewer {
     onReframe: (() => void) | null = null;
 
     private release() {
+        const ctx = this.ctx;
+        this.ctx = null;
         try {
-            if (this.ctx) {
-                if (this.matPtr.view) this.ctx.module._free(this.matPtr.view);
-                if (this.matPtr.proj) this.ctx.module._free(this.matPtr.proj);
-                this.ctx.renderer.delete();
-                this.ctx.device.destroy();
+            if (ctx) {
+                if (this.matPtr.view) ctx.module._free(this.matPtr.view);
+                if (this.matPtr.proj) ctx.module._free(this.matPtr.proj);
+                ctx.renderer.delete();
             }
         } catch {
             /* best effort */
+        } finally {
+            // Whatever state a failed renderer is in: the device holds the GPU memory.
+            ctx?.device.destroy();
         }
-        this.ctx = null;
     }
 
     dispose() {

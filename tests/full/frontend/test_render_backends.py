@@ -602,6 +602,87 @@ def _second_model_glb(tmp_path) -> bytes:
     return glb.read_bytes()
 
 
+async def _start_viewer_at(playwright, url: str, backend: str, init_script: str | None = None):
+    """A page that starts at `url` on `backend`, with nothing opened in it first; skips when WebGPU has
+    no adapter here."""
+    browser = await playwright.chromium.launch(headless=True, args=CHROMIUM_ARGS)
+    page = await browser.new_page(viewport=VIEWPORT)
+    await page.add_init_script(COUNT_WEBGL)
+    await page.add_init_script(BASE_LOOK)
+    if init_script:
+        await page.add_init_script(init_script)
+    await page.goto(f"{url}&renderer={backend}", timeout=30000)
+    if backend != "three" and not await page.evaluate(HAS_ADAPTER):
+        await browser.close()
+        pytest.skip("this Chromium offers no WebGPU adapter")
+    return browser, page
+
+
+def _store_model(local_viewer, tmp_path, key: str) -> None:
+    glb = tmp_path / key
+    _model().to_gltf(glb)
+    local_viewer.put(key, glb.read_bytes())
+
+
+@pytest.mark.parametrize("backend", ["three", NATIVE])
+async def test_a_file_link_opens_on_a_viewer_that_just_started(local_viewer, backend, tmp_path):
+    await asyncio.to_thread(_store_model, local_viewer, tmp_path, "linked.glb")
+    async with async_playwright() as playwright:
+        browser, page = await _start_viewer_at(playwright, local_viewer.url("linked.glb"), backend)
+        try:
+            # On the viewport's background first: the blank page before the viewer starts is as light as a model.
+            await _until(page, lambda: _model_on_screen(page), "the model to be drawn", 40)
+            await _until_framed_and_steady(page)
+            await _assert_backend(page, backend, NATIVE_STATE[backend])
+        finally:
+            await browser.close()
+
+
+@pytest.mark.parametrize("backend", ["three", NATIVE])
+async def test_a_file_link_that_cannot_be_opened_says_so(local_viewer, backend):
+    async with async_playwright() as playwright:
+        browser, page = await _start_viewer_at(playwright, local_viewer.url("missing.glb"), backend)
+        try:
+            dismiss = page.get_by_label("Dismiss error for missing.glb")
+            await _until(page, dismiss.is_visible, "the message about the file that did not open", 40)
+        finally:
+            await browser.close()
+
+
+@pytest.mark.parametrize("backend", ["three", NATIVE])
+async def test_a_file_the_viewport_cannot_read_is_an_error_and_not_listed_as_loaded(local_viewer, backend):
+    local_viewer.put("broken.glb", b"glTF, but nothing after that")
+    async with async_playwright() as playwright:
+        browser, page = await _start_viewer_at(playwright, local_viewer.url("broken.glb"), backend)
+        try:
+            dismiss = page.get_by_label("Dismiss error for broken.glb")
+            await _until(page, dismiss.is_visible, "the message about the file that could not be read", 40)
+            answer = await asyncio.to_thread(wait_for_tab, local_viewer, [])
+            assert answer["state"]["loaded_models"] == []
+            if backend == NATIVE:
+                assert await page.get_by_text("The renderer could not read this file.").is_visible()
+            await _assert_backend(page, backend, NATIVE_STATE[backend])  # the viewport itself is fine
+        finally:
+            await browser.close()
+
+
+@pytest.mark.parametrize("backend", ["three", NATIVE])
+async def test_the_last_scene_is_restored_on_a_viewer_that_just_started(local_viewer, backend, tmp_path):
+    await asyncio.to_thread(_store_model, local_viewer, tmp_path, "last.glb")
+    # What a page that had loaded this file from the storage browser leaves behind for the next one.
+    record = """localStorage.setItem('ada.sceneRestore:user:me',
+        JSON.stringify({v: 1, models: [{kind: 'file', name: 'last.glb'}], camera: null}));"""
+    async with async_playwright() as playwright:
+        browser, page = await _start_viewer_at(playwright, local_viewer.url(), backend, record)
+        try:
+            # On the viewport's background first: the blank page before the viewer starts is as light as a model.
+            await _until(page, lambda: _model_on_screen(page), "the model to be drawn", 40)
+            await _until_framed_and_steady(page)
+            await _assert_backend(page, backend, NATIVE_STATE[backend])
+        finally:
+            await browser.close()
+
+
 @pytest.mark.parametrize("backend", ["three", NATIVE])
 async def test_a_second_model_joins_the_first_on_whichever_viewport_is_on_screen(local_viewer, backend, tmp_path):
     async with async_playwright() as playwright:
@@ -637,6 +718,52 @@ async def test_a_second_model_joins_the_first_on_whichever_viewport_is_on_screen
             assert (
                 _count(await _pixels(page), _is_selected) > 1500
             ), f"{backend}: the second model's row selected nothing"
+        finally:
+            await browser.close()
+
+
+# Keeps the WebGPU devices the page makes, so a test can lose them.
+KEEP_DEVICES = """window.__devices = [];
+if (window.GPUAdapter) {
+    const requestDevice = GPUAdapter.prototype.requestDevice;
+    GPUAdapter.prototype.requestDevice = async function (...args) {
+        const device = await requestDevice.apply(this, args);
+        window.__devices.push(device);
+        return device;
+    };
+}"""
+
+
+async def test_a_lost_device_brings_every_model_back_on_the_three_viewport(local_viewer, tmp_path):
+    names = ["first.glb", "second.glb", "third.glb"]
+    async with async_playwright() as playwright:
+        browser, page, _ = await _open_viewer(playwright, local_viewer, NATIVE, init_script=KEEP_DEVICES)
+        try:
+            for i, name in enumerate(names):
+                part = ada.Part(f"part{i}")
+                part.add_shape(ada.PrimBox(f"box{i}", (3 * i, 0, 0), (3 * i + 2, 2, 2)))
+                (ada.Assembly(f"a{i}") / part).to_gltf(tmp_path / name)
+                await add_model(local_viewer, name, (tmp_path / name).read_bytes())
+            await _command(page, "Selection tree")
+            roots = page.locator("[role=treeitem][aria-level='1']")
+
+            async def all_listed():
+                return await roots.count() == len(names)
+
+            await _until(page, all_listed, "the Scene tree to list every model")
+            before = await roots.all_inner_texts()
+
+            await page.evaluate("window.__devices.forEach((device) => device.destroy())")
+
+            async def three_took_over():
+                state = await page.evaluate("document.documentElement.dataset.nativeViewport")
+                return state == "failed" and await all_listed() and await _model_on_screen(page)
+
+            await _until(page, three_took_over, "every model on the three.js viewport", 40)
+            await _steady(page, MIDDLE)
+            assert await roots.all_inner_texts() == before, "the models came back in another order"
+            answer = await asyncio.to_thread(wait_for_tab, local_viewer, [])
+            assert answer["state"]["loaded_models"] == names
         finally:
             await browser.close()
 

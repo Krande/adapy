@@ -27,6 +27,8 @@ interface LoadQueueState {
     errors: Array<{name: string; message: string}>;
     enqueue: (task: LoadTask) => void;
     removeQueued: (name: string) => void;
+    /** List a load that failed outside the queue with the queue's own failures. */
+    addError: (name: string, message: string) => void;
     clearError: (name: string) => void;
 }
 
@@ -47,6 +49,8 @@ export const useLoadQueueStore = create<LoadQueueState>((set, get) => ({
     },
     removeQueued: (name) =>
         set((s) => ({queued: s.queued.filter((t) => t.name !== name)})),
+    addError: (name, message) =>
+        set((s) => ({errors: [...s.errors.filter((e) => e.name !== name), {name, message}]})),
     clearError: (name) =>
         set((s) => ({errors: s.errors.filter((e) => e.name !== name)})),
 }));

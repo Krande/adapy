@@ -79,8 +79,66 @@ export function nativeLoadOptions(
 
 let seq = 0;
 
-/** Fetch a model and hand it to the native viewport. The fetch finishes before this returns: a caller
- *  may revoke the URL right after.
+/** Whether a mounted viewport takes the models handed over, and answers for each (`answerForModel`). */
+let attached = false;
+/** The model handed over and not answered for yet: one at a time, as the store holds one. */
+let pending: {
+    model: NativeModel;
+    done: Promise<void>;
+    shown: () => void;
+    refused: (reason: Error) => void;
+    isAbandoned?: () => boolean;
+} | null = null;
+
+/** The mounted viewport has shown `model`, or could not (`error`): the load that handed it over goes on
+ *  from here, and fails with that error. */
+export function answerForModel(model: NativeModel, error?: Error): void {
+    if (pending?.model !== model) return;
+    const {shown, refused} = pending;
+    pending = null;
+    if (error) refused(error);
+    else shown();
+}
+
+/** Whether the load that handed `model` over has given up on it since: it is not to be shown any more. */
+export function modelGivenUp(model: NativeModel): boolean {
+    return pending?.model === model && pending.isAbandoned?.() === true;
+}
+
+/** The viewport is mounted and answers for the models handed to it; returns its leave-taking. */
+export function attachNativeViewport(): () => void {
+    attached = true;
+    return () => {
+        attached = false;
+        if (pending) answerForModel(pending.model, new Error("the viewport was closed before the model was shown"));
+    };
+}
+
+useNativeViewport.subscribe((s) => {
+    if (!pending) return;
+    // A viewport that fails leaves what it was given to the three.js one, which loads it in its place
+    // (CanvasWrapper's fallback); a model taken back from the store is not coming either way.
+    if (s.state === "failed" || s.model !== pending.model) answerForModel(pending.model);
+});
+
+function handOver(model: NativeModel, isAbandoned?: () => boolean): Promise<void> {
+    if (attached) {
+        let shown!: () => void;
+        let refused!: (reason: Error) => void;
+        const done = new Promise<void>((resolve, reject) => {
+            shown = resolve;
+            refused = reject;
+        });
+        pending = {model, done, shown, refused, isAbandoned};
+    }
+    const answer = pending?.done;
+    useNativeViewport.setState({model});
+    return answer ?? Promise.resolve();
+}
+
+/** Fetch a model, hand it to the native viewport and wait until it is on screen there; rejects when
+ *  the viewport could not show it. The fetch finishes before this returns: a caller may revoke the URL
+ *  right after.
  *
  * `isAbandoned`, when given, is checked again right after the fetch, before the model is swapped
  * in: a caller whose own load window (loadModel.ts's LOAD_WINDOW_MS) timed out while this fetch
@@ -97,6 +155,7 @@ export async function showInNativeViewport(
     translate?: boolean,
     isAbandoned?: () => boolean,
 ): Promise<void> {
+    const wasAttached = attached;
     // Downloaded ahead of its turn by a bulk load (utils/scene/modelPrefetch.ts), else fetched now.
     let buffer = await takePrefetchedModel(url);
     if (!buffer) {
@@ -106,7 +165,10 @@ export async function showInNativeViewport(
     // Prepared for the renderer ahead of its turn too (a bulk load, glbPrepare.ts): waited for when
     // a worker is still at it, which leaves this thread free meanwhile.
     let prepared = hasPreparedGlb(url) ? await takePreparedGlb(url) : null;
+    // Another load's model still to be shown: the store holds one, and this would take its place unseen.
+    while (pending) await pending.done.catch(() => undefined);
     if (isAbandoned?.()) return;
+    if (wasAttached && !attached) throw new Error("the viewport was closed while the model was being fetched");
     const takePrepared = prepared
         ? () => {
               const once = prepared;
@@ -114,5 +176,5 @@ export async function showInNativeViewport(
               return once;
           }
         : undefined;
-    useNativeViewport.setState({model: {bytes, sourceName, displayName, placement, posable, keepCamera, translate, takePrepared, seq: ++seq}});
+    await handOver({bytes, sourceName, displayName, placement, posable, keepCamera, translate, takePrepared, seq: ++seq}, isAbandoned);
 }

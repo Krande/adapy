@@ -5,8 +5,13 @@ import {clearFaceHighlight} from "@/utils/mesh_select/faceHighlight";
 import {useObjectInfoStore} from "@/state/objectInfoStore";
 import {markGroupParts, readGroupParts} from "@/utils/groups/groupModel";
 import {addModelTree} from "./addModelTree";
+import {CachedModels} from "./cachedModels";
 
 export {maxNodeId} from "./addModelTree";
+
+const cachedModels = new CachedModels((key) => {
+    void modelStore.remove(key).catch((err: unknown) => console.warn("Failed to drop cached model metadata", err));
+});
 
 /**
  * 1) cache hierarchy + drawRanges
@@ -63,21 +68,23 @@ export async function cacheAndBuildTree(
         useObjectInfoStore.getState().setClickedFace(null);
     }
 
-    // 2) cache → IndexedDB
-    try {
-        await modelStore.add(key, hierarchy, drawRanges, faceRanges);
-    } catch (err: unknown) {
-        console.error("Failed to cache model metadata", err);
-        // you could even early-return here if caching is critical
-    }
+    await cachedModels.add(key, async () => {
+        // 2) cache
+        try {
+            await modelStore.add(key, hierarchy, drawRanges, faceRanges);
+        } catch (err: unknown) {
+            console.error("Failed to cache model metadata", err);
+            // you could even early-return here if caching is critical
+        }
 
-    // 3) build hierarchy off the main thread, 4) populate the store: after every model whose tree
-    //    was asked for before this one, so neither drops the other's root.
-    const parts = readGroupParts(rawUserData, sourceName);
-    const build = async (startId: number) => {
-        const root = await modelStore.buildHierarchy(key, hierarchy, startId);
-        if (root && parts && sourceName) markGroupParts(root, sourceName, parts);
-        return root;
-    };
-    await addModelTree(key, build, sourceName, displayName);
+        // 3) build hierarchy off the main thread, 4) populate the store: after every model whose tree
+        //    was asked for before this one, so neither drops the other's root.
+        const parts = readGroupParts(rawUserData, sourceName);
+        const build = async (startId: number) => {
+            const root = await modelStore.buildHierarchy(key, hierarchy, startId);
+            if (root && parts && sourceName) markGroupParts(root, sourceName, parts);
+            return root;
+        };
+        await addModelTree(key, build, sourceName, displayName);
+    });
 }

@@ -76,7 +76,7 @@ function mount(
         showFallback(element, opts, e.message);
         opts.onError?.(e);
     };
-    viewer.onGpuFailure = (m) => fallBack(new Error(`WebGPU compatibility mode failed: ${m.split("\n")[0]}`));
+    viewer.onFailure = fallBack;
     (async () => {
         try {
             await viewer.start();
