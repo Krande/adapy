@@ -174,6 +174,24 @@ class SolidSpec(_Model):
 
 
 @dataclass(frozen=True)
+class WeldSpec(_Model):
+    """A fillet weld between the end of ``plate`` and the face of ``onto`` it butts against, named by the
+    two bodies and its legs: the geometry comes from their faces (``input/welds.py``).
+
+    ``leg_plate`` runs along the plate's cap to the toe; ``leg_onto`` up the face of ``onto`` (None: to
+    that face's edge). ``side``: the cap it sits on, +1 along the plate's normal, -1 against it. The weld
+    is as long as the plate's end."""
+
+    name: str
+    plate: str
+    onto: str
+    leg_plate: float
+    leg_onto: float | None = None
+    side: int = 1
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class Body(_Model):
     """One input body: a plate (with its sweep direction and thickness) or a general solid."""
 
@@ -309,6 +327,7 @@ __all__ = [
     "BodyKind",
     "PlateSpec",
     "SolidSpec",
+    "WeldSpec",
     "Body",
     "Cell",
     "PlateCells",
