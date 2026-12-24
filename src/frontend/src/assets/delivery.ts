@@ -408,9 +408,9 @@ export interface DeliveryApi {
   ): Promise<WireDeliveryClaim>;
 }
 
-/** Everything `loadNode` needs beyond the network: put a model in the scene,
- *  ask whether a source name is already there, resolve a storage key to a
- *  fetchable URL, and (optionally) hand a build job to the global toast. */
+/** Everything `loadNode` needs beyond the network: put a model in the scene
+ *  (a provider's URL as given, a stored one by its key), ask whether a source
+ *  name is already there, name a stored model by its blob URL, and (optionally) hand a build job to the global toast. */
 export interface LoadNodeDeps {
   api: DeliveryApi;
   loadModelFromUrl: (
@@ -418,13 +418,16 @@ export interface LoadNodeDeps {
     url: string,
     opts?: { sourceName?: string; displayName?: string; headers?: Record<string, string>; sourceUpAxis?: "z" | "y" },
   ) => Promise<void>;
+  /** Load the model stored at `key` of `scope`: by a link to the object store first, through the
+   *  server where that does not work. The link and the server's authorization are got at load
+   *  time, not at prepare time: a bulk load prepares ahead, and a build can outlive both. */
+  loadStoredModel: (
+    scope: string,
+    key: string,
+    opts: { sourceName: string; displayName?: string; sourceUpAxis?: "z" | "y"; signal?: AbortSignal },
+  ) => Promise<void>;
   isLoaded: (sourceName: string) => boolean;
   blobUrl: (scope: string, key: string) => string;
-  /** Headers a `blobUrl` URL needs (the bearer token when auth is on). The blob route is
-   *  authed and the scene loader fetches the URL itself, so without them every relayed
-   *  load is a 401. Read at load time, not at prepare time: a bulk load prepares ahead,
-   *  and a build can outlive the token it started with. */
-  blobHeaders?: () => Record<string, string>;
   trackJob?: (opts: { jobId: string; label: string; derivedKey?: string; scope?: string }) => void;
   /** Poll backoff between job-status checks. Defaults to a real 1.5s timer;
    *  tests inject an instant no-op so a job/poll test runs with no fake timers
@@ -571,10 +574,12 @@ export async function loadNode(
 /** Everything `loadNode` needs to put a node in the scene, worked out ahead of doing so: the URL
  *  to load (a build's GLB, built first when it was not yet), and what the load reports. */
 export interface PreparedNode {
+  /** Where a provider's own model is fetched from, as the provider gave it. For a `stored` one its
+   *  blob URL: the name its bytes are kept under when they are downloaded ahead of the load. */
   url: string;
   headers?: Record<string, string>;
-  /** `url` came from `deps.blobUrl`, so it is loaded with `deps.blobHeaders()`. */
-  viaBlobRoute?: boolean;
+  /** The model lies in the viewer's own storage, and is loaded by its key. */
+  stored?: { readonly scope: string; readonly key: string };
   sourceUpAxis?: "z" | "y";
   revision: string;
   provider: string;
@@ -605,13 +610,7 @@ export async function loadPrepared(
   if (deps.isLoaded(sourceName)) {
     return { sourceName, ref, revision: p.revision, provider: p.provider };
   }
-  const headers = p.headers ?? (p.viaBlobRoute ? deps.blobHeaders?.() : undefined);
-  await deps.loadModelFromUrl(OWNER, p.url, {
-    sourceName,
-    ...(displayName ? { displayName } : {}),
-    ...(headers && Object.keys(headers).length ? { headers } : {}),
-    ...(p.sourceUpAxis ? { sourceUpAxis: p.sourceUpAxis } : {}),
-  });
+  await loadPreparedModel(deps, p, sourceName, displayName);
   const overrides = await loadOverrides(deps, ref, p);
   return {
     sourceName,
@@ -624,6 +623,28 @@ export async function loadPrepared(
     ...(p.warnings ? { warnings: p.warnings } : {}),
     ...(displayName ? { label: displayName } : {}),
   };
+}
+
+/** Put a prepared model in the scene: a stored one by its key, a provider's own from its URL,
+ *  with the provider's headers and no others. */
+async function loadPreparedModel(deps: LoadNodeDeps, p: PreparedNode, sourceName: string, displayName?: string): Promise<void> {
+  const opts = {
+    sourceName,
+    ...(displayName ? { displayName } : {}),
+    ...(p.sourceUpAxis ? { sourceUpAxis: p.sourceUpAxis } : {}),
+  };
+  if (!p.stored) {
+    const { headers } = p;
+    await deps.loadModelFromUrl(OWNER, p.url, { ...opts, ...(headers && Object.keys(headers).length ? { headers } : {}) });
+    return;
+  }
+  try {
+    await deps.loadStoredModel(p.stored.scope, p.stored.key, { ...opts, ...(deps.signal ? { signal: deps.signal } : {}) });
+  } catch (e) {
+    // Cancelled while the link was asked for: a cancelled load, not a failed one.
+    throwIfCancelled(deps);
+    throw e;
+  }
 }
 
 /** Load a build's overrides, each the way the browser loads a node normally -- its delivery asked
@@ -667,8 +688,10 @@ export async function prepareNode(
     // told apart from a live provider's (possibly presigned) absolute URL by
     // SHAPE, never by provider id, so no provider-conditional code lands here.
     const absolute = /^[a-z][a-z0-9+.-]*:\/\//i.test(claim.url);
-    const url = absolute ? claim.url : deps.blobUrl(scope, claim.url);
-    return { url, headers: claim.headers, viaBlobRoute: !absolute, sourceUpAxis: claim.sourceUpAxis, revision: claim.revision, provider: claim.provider };
+    const from = absolute
+      ? { url: claim.url, headers: claim.headers }
+      : { url: deps.blobUrl(scope, claim.url), stored: { scope, key: claim.url } };
+    return { ...from, sourceUpAxis: claim.sourceUpAxis, revision: claim.revision, provider: claim.provider };
   }
 
   // `node` is the row actually built -- the clicked row for a covered load,
@@ -726,7 +749,7 @@ async function finishBuild(
 
   const prepared: PreparedNode = {
     url: deps.blobUrl(scope, summary.glbKey),
-    viaBlobRoute: true,
+    stored: { scope, key: summary.glbKey },
     revision: built.revision,
     provider: built.provider,
     glbKey: summary.glbKey,
@@ -776,12 +799,7 @@ export async function loadGroupModel(
   if (other) throw new DeliveryError(`${provider} does not publish ${other.called} as ${other.node}`);
   const labels = new Map(nodes.flatMap((n) => (n.label ? [[n.node, n.label] as const] : [])));
   nameGroupParts(sourceName, labels);
-  const headers = deps.blobHeaders?.();
-  await deps.loadModelFromUrl(OWNER, prepared.url, {
-    sourceName,
-    displayName: label,
-    ...(headers && Object.keys(headers).length ? { headers } : {}),
-  });
+  await loadPreparedModel(deps, prepared, sourceName, label);
   const overrides = await loadOverrides(deps, ref, prepared);
   const within: GroupHolder = {
     sourceName,
