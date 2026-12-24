@@ -7,6 +7,7 @@ passed. The scripts of the composite actions are taken from the YAML and run wit
 
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -102,6 +103,84 @@ def test_the_checks_of_a_pull_request_keep_their_names():
 
 def test_the_release_builds_from_no_cache():
     assert BUILD not in _uses(_jobs("release-on-new-tag.yaml")["pypi"])
+
+
+RELEASE = "tag-on-pr-merge.yaml"
+
+
+def _release() -> dict:
+    return yaml.safe_load((REPO / ".github" / "workflows" / RELEASE).read_text(encoding="utf-8"))
+
+
+def test_the_job_that_runs_npm_before_a_release_can_write_nothing():
+    workflow = _release()
+    assert workflow["permissions"] == {}
+    builders = [name for name, job in workflow["jobs"].items() if "wbuild" in str(job)]
+    assert builders == ["viewer"]
+    for name in ("viewer", "trial"):
+        job = workflow["jobs"][name]
+        assert job["permissions"] == {"contents": "read"}
+        assert "secrets." not in str(job) and "github.token" not in str(job)
+        checkout = next(s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout@"))
+        assert checkout["with"]["persist-credentials"] is False
+
+
+def test_the_viewer_of_a_release_comes_from_no_cache_and_is_checked():
+    steps = _release()["jobs"]["viewer"]["steps"]
+    assert not any(use.startswith("actions/cache") or use == BUILD for use in _uses({"steps": steps}))
+    build = next(s for s in steps if "wbuild" in s.get("run", ""))
+    check = next(s for s in steps if "check_bundle_provenance.py" in s.get("run", ""))
+    upload = next(s for s in steps if s.get("uses", "").startswith("actions/upload-artifact@"))
+    assert build["run"].index("rm -f") < build["run"].index("wbuild")
+    assert "bundle_inputs.py check --built" in check["run"]
+    assert steps.index(build) < steps.index(check) < steps.index(upload)
+    assert build["if"] == check["if"] == upload["if"]
+
+
+def test_the_viewer_is_committed_before_the_tag_and_a_failure_stops_both():
+    tag = _release()["jobs"]["tag"]
+    assert _needs(tag) == ["viewer"]
+    assert not any(function in tag["if"] for function in ("always(", "cancelled(", "failure("))
+    assert not any("continue-on-error" in step for step in tag["steps"])
+    commit = next(i for i, s in enumerate(tag["steps"]) if "release_viewer.py commit" in s.get("run", ""))
+    deputy = next(i for i, u in enumerate(_uses(tag)) if u.startswith("Krande/deputy@"))
+    assert commit < deputy and "if" not in tag["steps"][commit] and "if" not in tag["steps"][deputy]
+
+
+def test_a_trial_neither_pushes_nor_releases():
+    jobs = _release()["jobs"]
+    assert "pull_request" not in jobs["tag"]["if"] and "!inputs.dry_run" in jobs["tag"]["if"]
+    trial = jobs["trial"]
+    assert not any("--push" in step.get("run", "") for step in trial["steps"])
+    deputy = [step for step in trial["steps"] if step.get("uses", "").startswith("Krande/deputy@")]
+    assert [step["with"]["args"] for step in deputy] == ["--help"]
+    assert {step["uses"] for step in deputy} <= set(_uses(jobs["tag"]))
+
+
+def test_a_waiting_release_is_not_thrown_out_by_the_commits_of_a_running_one():
+    workflow = _release()
+    assert workflow["concurrency"]["queue"] == "max"
+    assert workflow["concurrency"]["cancel-in-progress"] is False
+    script = (REPO / "scripts/packaging/release_viewer.py").read_text(encoding="utf-8")
+    assert 'AUTHOR = "adapy-bundle-bot"' in script
+    for author in ("semantic-release", "adapy-bundle-bot"):
+        assert f"github.event.head_commit.author.name != '{author}'" in workflow["jobs"]["viewer"]["if"]
+
+
+def test_the_builds_are_checked_strictly():
+    # Without --built a branch passes with a viewer of other sources.
+    for action in (BUILD, USE):
+        checks = [s["run"] for s in _steps(action) if "bundle_inputs.py check" in s.get("run", "")]
+        assert checks and all("bundle_inputs.py check --built" in run for run in checks)
+
+
+@pytest.mark.parametrize("name", ["conda-package", "docs-image"])
+def test_a_viewer_change_starts_the_jobs_that_ship_it(name):
+    # A pull request holds the viewer's sources, not the bundle.
+    scope = next(s["run"] for s in _jobs("pr-tests.yml")[name]["steps"] if s.get("id") == "scope")
+    pattern = re.search(r"grep -qE '(.*)'", scope).group(1)
+    for path in ("src/frontend/src/app.tsx", "deploy/Dockerfile.viewer"):
+        assert re.search(pattern, path)
 
 
 def test_a_cached_bundle_is_found_by_its_inputs_only_and_checked_like_a_built_one():

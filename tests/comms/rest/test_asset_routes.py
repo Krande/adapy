@@ -426,17 +426,17 @@ def test_a_spine_is_read_and_parsed_once_per_revision(client_and_revision, monke
 
     client, revision = client_and_revision
     reads: list[str] = []
-    real_get = Storage.get_bytes
+    real_read = Storage.iter_raw
 
-    async def counting_get(self, scope, key):
+    def counting_read(self, scope, key):
         if key.endswith("/hierarchy.json"):
             reads.append(key)
-        return await real_get(self, scope, key)
+        return real_read(self, scope, key)
 
-    monkeypatch.setattr(Storage, "get_bytes", counting_get)
+    monkeypatch.setattr(Storage, "iter_raw", counting_read)
     parses = []
-    real_parse = assets_routes.parse_hierarchy
-    monkeypatch.setattr(assets_routes, "parse_hierarchy", lambda raw: (parses.append(1), real_parse(raw))[1])
+    real_reader = assets_routes.HierarchyReader
+    monkeypatch.setattr(assets_routes, "HierarchyReader", lambda **kw: (parses.append(1), real_reader(**kw))[1])
 
     for parent in (COLLECTION, "site", "unit-1", "unit-2"):
         _level(client, revision, parent)

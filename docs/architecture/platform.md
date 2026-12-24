@@ -136,6 +136,42 @@ uploads**, a file too large for the API's own upload cannot be uploaded from the
 A link cannot be called back: one handed out stays good until it ends (15 minutes by default),
 also when the right it was given for is withdrawn meanwhile. The next link needs the right again.
 
+### Memory for published trees
+
+A published tree (`hierarchy.json`) can be tens of MB. The asset routes read trees for the geometry
+roll-up of a collection, for a level of a tree and for a whole one, and keep them for the next
+question. One budget, in bytes of memory, holds for
+all of it in the whole process (`load_budget.py`, used in `routes/assets.py`): what is being read,
+what is kept (trees and patches), and the answers on their way to a client.
+
+| Variable | Default | What it limits |
+|---|---|---|
+| `ADA_ASSET_MEMORY_BYTES` | 512 MiB | All of it together. One piece of work may take seven eighths. |
+| `ADA_ASSET_MEMORY_MAX_WAITING` | 128 | How many requests of a kind may wait for room. The next one gets a 503 with `Retry-After`. |
+| `ADA_ASSET_MEMORY_MAX_WAIT_S` | 30 | How long one waits before it gets the same 503. Keep it below the timeout of the proxy in front. |
+
+- **Reserved before it is read**, from the size in storage (for a gzipped object, the size it unpacks
+  to), and checked while it is read, whatever that size said.
+- **Kept as text.** Documents are unpacked and parsed a piece at a time (`ada/assets/compact.py`), and
+  kept as their own text with an index: 1.1 to 1.9 times the JSON, where parsed objects take up to 7
+  times. What is kept makes room for what is being read, least recently used first.
+- **Too large.** A document that does not fit seven eighths of the budget, by default a
+  tree of about 180 MB of JSON to be sent whole, or 250 MB to be opened level by level, gets a 413
+  that says so. Trying again would not help, so it is not a 503. Its collection is still listed.
+- A tree somebody opens goes ahead of waiting roll-ups, equal requests share one read, and a request
+  whose caller has gone is dropped if its turn has not come. Work that had begun is finished, and
+  counts until then.
+
+The default fits a process limited to 1 GiB; about 150 MB of that is the API itself. With a higher
+limit, raise the budget by at most half of what is added. The server sets glibc's
+`MALLOC_MMAP_THRESHOLD_` and `MALLOC_TRIM_THRESHOLD_` to 128 KiB for itself, unless the environment
+sets them, so that freed buffers go back to the system.
+
+Which collections have geometry or a tree at all is asked with
+`GET /api/scopes/{scope}/assets/collections?sources=true`. It is
+answered from the first 16 KB of each collection's index, and from manifests only for a collection
+without a tree.
+
 ## Jobs
 
 ```mermaid

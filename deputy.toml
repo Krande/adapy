@@ -38,9 +38,9 @@ version_json = ["src/frontend/package.json", "src/frontend/package-lock.json"]
 # target moves all of them in one PR, and only once the release is on conda-forge AND its image
 # is on ghcr.io -- a version released but not yet built is reported as waiting, not bumped.
 # The `run` steps move the pins' upper bound along (a new minor would otherwise leave
-# ">=0.59.0,<0.59") and re-lock, so the PR carries the lockfile too. The viewer bundle's stamp
-# names the base image, so the PR's "Viewer bundle is up to date" check then fails until
-# bundle-rebuild.yml pushes the rebuilt bundle to the branch. Workflow: release-watch.yml.
+# ">=0.59.0,<0.59") and re-lock, so the PR carries the lockfile too. The viewer is built from
+# these pins as well, but the PR does not carry the rebuilt bundle: its checks build and test the
+# new viewer, and tag-on-pr-merge.yaml commits it on main after the merge. Workflow: release-watch.yml.
 [[release_watch]]
 name = "adacpp"
 repo = "Krande/adacpp"

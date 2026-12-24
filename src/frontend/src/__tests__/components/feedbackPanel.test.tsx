@@ -5,13 +5,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-await import("../fixtures/panelRealm");
+const { setServerState } = await import("../fixtures/panelRealm");
 
 const React = (await import("react")).default;
 const { renderToStaticMarkup } = await import("react-dom/server");
 const model = await import("@/utils/feedback/feedbackModel");
 const { TraceBuilder, cameraMoved, traceSummary, TRACE_FORMAT } = await import("@/utils/feedback/traceBuilder");
-const { FeedbackForm, FeedbackLogList } = await import("@/components/feedback/FeedbackPanel");
+const { default: FeedbackPanel, FeedbackForm, FeedbackLogList, FeedbackPrivacyNote } = await import("@/components/feedback/FeedbackPanel");
+const { FIELD_CLASS } = await import("@/components/ui/fieldStyle");
 const { FeedbackSwitchView } = await import("@/components/admin/FeedbackSwitchSection");
 const { elapsedLabel } = await import("@/components/feedback/RecordingIndicator");
 const { CORE_STATUS_ITEM_IDS } = await import("@/layout/statusItems");
@@ -97,19 +98,59 @@ const formProps = {
   onWithScreen: () => {},
 };
 
-test("the form: attachments and Record for a bug only, and a privacy note that follows the server", () => {
+test("the form: attachments and Record for a bug only, hints once the user tried to send", () => {
   const bug = renderToStaticMarkup(<FeedbackForm {...formProps} />);
   assert.ok(bug.includes("data-feedback-attachments") && bug.includes("data-feedback-record"));
-  assert.ok(bug.includes("your notes stay on this server"));
   assert.ok(!bug.includes("data-missing"));
   const loud = renderToStaticMarkup(<FeedbackForm {...formProps} touched />);
   assert.ok(loud.includes('data-missing="summary"') && loud.includes('data-missing="steps"'));
   const feature = renderToStaticMarkup(<FeedbackForm {...formProps} draft={{ ...formProps.draft, category: "feature" }} />);
   assert.ok(!feature.includes("data-feedback-attachments") && !feature.includes('data-field="expected"'));
-  const priv = renderToStaticMarkup(<FeedbackForm {...formProps} config={{ ...config, notes_to_tracker: true }} />);
-  assert.ok(priv.includes("Your title and notes go to the issue tracker"));
   const recorded = renderToStaticMarkup(<FeedbackForm {...formProps} traceLine="4.2 s: 1 action" hasVideo />);
   assert.ok(recorded.includes("Recorded: 4.2 s: 1 action") && recorded.includes("+ screen video") && recorded.includes("Record again"));
+});
+
+const text = (html: string) => html.replace(/<[^>]*>/g, "").replace(/&#x27;/g, "'");
+
+test("the privacy note follows the server's setting, word for word", () => {
+  const kept = "Images, recordings, console lines and the open models stay on this server, visible to you and its administrators.";
+  assert.equal(
+    text(renderToStaticMarkup(<FeedbackPrivacyNote notesToTracker />)),
+    `Your title and notes go to the issue tracker, where the maintainers see them. Don't write secrets, customer or project names you would not put there. ${kept}`,
+  );
+  assert.equal(
+    text(renderToStaticMarkup(<FeedbackPrivacyNote notesToTracker={false} />)),
+    `Your title goes to the issue tracker, where the maintainers see it; your notes stay on this server. Keep secrets and customer or project names out of the title. ${kept}`,
+  );
+});
+
+test("every text field and list of the form carries the shared field style", () => {
+  const html = renderToStaticMarkup(<FeedbackForm {...formProps} />);
+  const fields = html.match(/<(input|textarea|select)[^>]*data-field=[^>]*>/g) ?? [];
+  assert.equal(fields.length, 5);
+  for (const f of fields) assert.ok(f.includes(`class="${FIELD_CLASS}"`), f);
+});
+
+test("the panel has one scroll area; the tabs and the privacy note are outside it, the note above the buttons", () => {
+  const before = useFeedbackConfig.getState().config;
+  setServerState(useFeedbackConfig, { config });
+  try {
+    for (const tab of ["send", "log"] as const) {
+      const html = renderToStaticMarkup(<FeedbackPanel onClose={() => {}} tab={tab} />);
+      assert.equal(html.match(/overflow(-y)?-(auto|scroll)/g)?.length, 1, tab);
+      const body = html.indexOf("data-modal-body");
+      assert.ok(html.indexOf("overflow-y-auto") < body && html.indexOf('role="tablist"') < html.indexOf("overflow-y-auto"), tab);
+      if (tab === "log") {
+        assert.ok(!html.includes("data-feedback-privacy") && !html.includes("data-modal-notice"));
+        continue;
+      }
+      const order = [body, html.indexOf("data-feedback-attachments"), html.indexOf("data-modal-notice"), html.indexOf("data-feedback-privacy"), html.indexOf(">Send</button>")];
+      assert.ok(order.every((at) => at > 0));
+      assert.deepEqual(order, [...order].sort((a, b) => a - b));
+    }
+  } finally {
+    setServerState(useFeedbackConfig, { config: before });
+  }
 });
 
 test("the log shows each item's status, release and link only when given", () => {

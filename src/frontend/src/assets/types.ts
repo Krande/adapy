@@ -91,6 +91,14 @@ export interface WireGeometrySection {
   readonly top?: readonly string[];
 }
 
+/** `GET /assets/collections?sources=true`. */
+export interface WireAssetSources {
+  collections: string[];
+  /** Per name: `listed` when it has provider geometry or a published tree (or could not be read),
+   *  `by` what decided it. Absent from a server that does not know the question. */
+  sources?: Record<string, { listed: boolean; by?: string }>;
+}
+
 /** `GET /assets/geometry/{collection}` (`ada.assets/geometry@1`), under the `latest` resolution. */
 export interface WireGeometryRollup {
   readonly schema: string;

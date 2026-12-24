@@ -1,4 +1,5 @@
-"""A viewer bundle without the WebGPU renderer must not be committed: the option then always falls back to three.js."""
+"""What a viewer bundle is checked for: the WebGPU renderer (without it the option always falls back to three.js),
+and no string from outside this repository."""
 
 from __future__ import annotations
 
@@ -44,6 +45,20 @@ def test_a_bundle_without_the_renderer_is_rejected(check, tmp_path, monkeypatch,
     monkeypatch.setattr(sys, "argv", ["check", "--bundle", str(bundle)])
     assert check.main() == 1
     assert "wasm-adacpp" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("text, code", [("Open the panel", 0), ("A panel from elsewhere", 1)])
+def test_a_string_from_outside_the_repository_is_rejected(check, tmp_path, monkeypatch, capsys, text, code):
+    frontend = tmp_path / "frontend"
+    (frontend / "node_modules").mkdir(parents=True)
+    (frontend / "src").mkdir()
+    (frontend / "src/App.tsx").write_text('export const title = "Open the panel";\n')
+    html = f'<script>window.ADACPP_RENDER_INLINE = {{js: "AA", wasm: "BB"}};const t="{text}";</script>'
+    bundle = _bundle(tmp_path / "index.zip", html)
+    monkeypatch.setattr(check, "FRONTEND", check.FRONTEND)  # main() sets it
+    monkeypatch.setattr(sys, "argv", ["check", "--bundle", str(bundle), "--frontend", str(frontend)])
+    assert check.main() == code
+    assert (text in capsys.readouterr().err) == bool(code)
 
 
 def test_the_committed_bundle_has_the_renderer(check):

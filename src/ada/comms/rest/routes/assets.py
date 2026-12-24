@@ -20,11 +20,15 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import gzip
 import json
 import os
+import re
+import sys
 import time
 import uuid
+import zlib
 from collections import OrderedDict
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -45,6 +49,7 @@ from ada.assets.build import (
     derived_asset_prefix,
 )
 from ada.assets.build_upload import check_uploaded_build, parse_build_upload
+from ada.assets.compact import HashIndex
 from ada.assets.index import fold_listing
 from ada.assets.keys import (
     ASSET_PREFIX,
@@ -61,7 +66,12 @@ from ada.assets.manifest import (
     parse_manifest,
 )
 from ada.assets.parts import MAX_PARTS, parts_fingerprint, parts_node
-from ada.assets.projection import HierarchyError, parse_hierarchy
+from ada.assets.projection import (
+    HierarchyError,
+    HierarchyMemory,
+    HierarchyReader,
+    head_has_rows,
+)
 from ada.assets.provider import BuildDelivery, MeshDelivery
 from ada.assets.provider_labels import (
     PROVIDER_LABELS_SETTING,
@@ -96,6 +106,20 @@ from .. import execution_policy
 from .. import hierarchy_patches as hp
 from ..auth import User
 from ..job_transport import JobRequest
+from ..load_budget import (
+    ASSET_BUDGET,
+    MemoryBudget,
+    Overloaded,
+    ProcessGate,
+    Reservation,
+    SharedWork,
+    TooLarge,
+    Underestimated,
+    Work,
+    in_thread,
+    read_decoded,
+    while_connected,
+)
 from ..scope import Scope
 from .deps import RestContext, rest_context, scope_from_path
 from .plugins import online_plugin_specs
@@ -149,6 +173,47 @@ async def _read_scope(ctx: RestContext, pool, scope_obj: Scope, provider: str | 
 #: Bodies above this are gzipped for a client that accepts it. A hierarchy slice is row after row of
 #: near-identical JSON and compresses about tenfold; a small one is not worth the round of work.
 _GZIP_MIN_BYTES = 32 * 1024
+
+
+class _Charged:
+    """Anything kept or passed on that the asset budget counts, for as long as it is referenced."""
+
+    __slots__ = ("value", "until", "__weakref__")
+
+    def __init__(self, value, until: float = 0.0) -> None:
+        self.value, self.until = value, until
+
+
+class _Body:
+    """An encoded JSON answer. ``encoded``: it is gzipped. ``listed``: see :func:`_rollup_is_listed`."""
+
+    __slots__ = ("data", "encoded", "listed", "__weakref__")
+
+    def __init__(self, data: bytes, encoded: bool, listed: bool = False) -> None:
+        self.data, self.encoded, self.listed = data, encoded, listed
+
+
+class _BodyResponse(Response):
+    """Sends a :class:`_Body` in pieces, each once the client took the last ones: in one piece, the
+    server's own copy of it would be in memory beside it, and not counted."""
+
+    PIECE = 256 * 1024
+
+    def __init__(self, body: _Body) -> None:
+        self.held = body
+        headers = {"Content-Encoding": "gzip", "Vary": "Accept-Encoding"} if body.encoded else {}
+        super().__init__(content=body.data, media_type="application/json", headers=headers)
+
+    async def __call__(self, scope, receive, send) -> None:
+        await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
+        view = memoryview(self.body)
+        for at in range(0, len(view), self.PIECE):
+            await send({"type": "http.response.body", "body": bytes(view[at : at + self.PIECE]), "more_body": True})
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+
+def _takes_gzip(request: Request) -> bool:
+    return "gzip" in request.headers.get("accept-encoding", "").lower()
 
 
 def _json_response(request: Request, body: object) -> Response:
@@ -301,6 +366,7 @@ async def api_asset_index(
 @router.get("/scopes/{scope}/assets/collections")
 async def api_asset_collections(
     request: Request,
+    sources: bool = False,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
@@ -313,10 +379,16 @@ async def api_asset_collections(
     Plus the provider store's collections this scope holds a ``geometry`` grant on
     (``provider_store.granted_store_collections``), once each: picking one reads it through this
     scope's routes like any of its own.
+
+    ``sources=true`` adds ``sources``: per name, whether it has provider geometry or a published
+    tree (``{"listed": bool, "by": ...}``, see :func:`_source_verdict`) -- the question a source
+    picker used to put to every collection's geometry roll-up, answered here for all of them
+    without parsing their hierarchies. A client reads its absence as a server that cannot say.
     """
+    pool = _db_pool(request)
     names = await ctx.storage.list_child_names(scope_obj, f"{ASSET_PREFIX}/")
     try:
-        granted = await granted_store_collections(ctx, _db_pool(request), scope_obj, "geometry")
+        granted = await granted_store_collections(ctx, pool, scope_obj, "geometry")
     except Exception as exc:  # noqa: BLE001 - the scope's own collections still answer
         logger.warning("assets: could not list the store collections granted to %s: %s", scope_obj.prefix(), exc)
         granted = []
@@ -326,7 +398,140 @@ async def api_asset_collections(
         if is_valid_segment(n) and n not in seen:
             seen.add(n)
             out.append(n)
-    return JSONResponse({"collections": out})
+    if not sources:
+        return JSONResponse({"collections": out})
+    verdicts = await while_connected(request, _source_verdicts(ctx, pool, scope_obj, out))
+    return JSONResponse({"collections": out, "sources": verdicts})
+
+
+# -- which collections are sources ------------------------------------------------------------
+#
+# A collection is a source when its geometry roll-up would show geometry anywhere, or would have
+# read a hierarchy row. Both follow from the listing and a few small reads:
+#
+# * a TREE: an index document of a complete revision holds a row. Its first KB say so.
+# * GEOMETRY: some subject's newest content is loadable -- its manifests (``plan_rollup``), read a
+#   batch at a time until one says yes. Only for a collection without a tree.
+#
+# One case needs more: a hierarchy patch that deletes nodes, over a collection with geometry and no
+# index rows. Whether what it deleted held the geometry is a question about the merged tree, so the
+# roll-up itself answers it (within the asset budget, and cached like any other).
+
+#: Collections looked at side by side, in the whole process.
+_SOURCES_GATE = ProcessGate(8)
+_SOURCES_WORK = SharedWork()
+#: ``(resolved scope prefix, collection) -> (listing token, verdict)``. The token moves with every
+#: publish, so a kept verdict costs the collection's listing and nothing else.
+_SOURCES_CACHE: "OrderedDict[tuple[str, str], tuple[str, dict]]" = OrderedDict()
+_SOURCES_CACHE_ENTRIES = 4096
+_HIERARCHY_HEAD_BYTES = 16 * 1024
+_SOURCES_MANIFEST_BATCH = 32
+
+
+async def _source_verdicts(ctx: RestContext, pool, scope_obj: Scope, names: list[str]) -> dict[str, dict]:
+    async def one(name: str) -> tuple[str, dict]:
+        async def compute(work: Work) -> dict:
+            async with _SOURCES_GATE.slot():
+                work.started = True
+                return await _source_verdict(ctx, await _read_scope(ctx, pool, scope_obj, None, name), name)
+
+        try:
+            return name, await _SOURCES_WORK.run((scope_obj.prefix(), name), compute)
+        except Exception as exc:  # noqa: BLE001 - a collection that cannot be read stays listed
+            logger.warning("assets: could not tell whether %s is a source, so it stays listed: %s", name, exc)
+            return name, {"listed": True, "by": "unreadable"}
+
+    return dict(await asyncio.gather(*(one(n) for n in names)))
+
+
+async def _source_verdict(ctx: RestContext, scope_obj: Scope, collection: str) -> dict:
+    """``{"listed", "by"}``: ``by`` is ``tree``, ``geometry``, ``rollup`` (it had to be asked),
+    ``unreadable`` (listed, because a failed read must not hide a collection) or ``none``."""
+    entries = await ctx.storage.list_prefix(scope_obj, f"{ASSET_PREFIX}/{collection}/")
+    if not entries:
+        return {"listed": True, "by": "unreadable"}  # gone since the names were read
+    token = _rollup_token(entries)
+    cache_key = (scope_obj.prefix(), collection)
+    hit = _SOURCES_CACHE.get(cache_key)
+    if hit is not None and hit[0] == token:
+        _SOURCES_CACHE.move_to_end(cache_key)
+        return hit[1]
+    verdict = await _read_source_verdict(ctx, scope_obj, collection, entries)
+    _SOURCES_CACHE[cache_key] = (token, verdict)
+    _SOURCES_CACHE.move_to_end(cache_key)
+    while len(_SOURCES_CACHE) > _SOURCES_CACHE_ENTRIES:
+        _SOURCES_CACHE.popitem(last=False)
+    return verdict
+
+
+async def _read_source_verdict(ctx: RestContext, scope_obj: Scope, collection: str, entries) -> dict:
+    sizes = {e.key: e.size for e in entries}
+    subjects = fold_listing(sizes).subjects(collection)
+    for doc in reversed(plan_rollup(collection, subjects, {}).index_documents):  # newest first
+        key = asset_key(collection, doc.subject, doc.revision, HIERARCHY_FILENAME)
+        if await _hierarchy_has_rows(ctx, scope_obj, key, sizes[key]):
+            return {"listed": True, "by": "tree"}
+
+    if not await _any_loadable(ctx, scope_obj, collection, subjects):
+        return {"listed": False, "by": "none"}
+    patch_keys = hp.patch_keys_in(sizes, collection)
+
+    async def any_deletes(held: Reservation) -> bool:
+        return any(p.delete for p in await hp.read_hierarchy_patches(ctx.storage, scope_obj, patch_keys, held))
+
+    cost = min(ASSET_BUDGET.largest, hp.PATCH_COST * sum(sizes[k] for k in patch_keys))
+    if not patch_keys or not await ASSET_BUDGET.run(cost, any_deletes, what=f"the patches of {collection!r}"):
+        return {"listed": True, "by": "geometry"}
+    rollup = await _geometry_rollup(ctx, scope_obj, collection, entries, gzips=True)
+    return {"listed": rollup.listed, "by": "rollup"}
+
+
+async def _any_loadable(ctx: RestContext, scope_obj: Scope, collection: str, subjects) -> bool:
+    """Whether any subject resolves to loadable geometry: ``plan_rollup``'s rule, a batch of
+    subjects at a time, so one that says yes ends the reading."""
+    batch: list = []
+    revisions = 0
+    for i, entry in enumerate(subjects):
+        batch.append(entry)
+        revisions += sum(r.has_manifest for r in entry.revisions)
+        if revisions < _SOURCES_MANIFEST_BATCH and i + 1 < len(subjects):
+            continue
+        summaries = await _delivery_summaries(ctx, scope_obj, collection, batch)
+        if plan_rollup(collection, batch, summaries).any_here:
+            return True
+        batch, revisions = [], 0
+    return False
+
+
+async def _hierarchy_has_rows(ctx: RestContext, scope_obj: Scope, key: str, size: int) -> bool:
+    """Whether the hierarchy document at ``key`` holds a row: from its first KB, or by reading through
+    it, a piece at a time, when they do not say. One that is missing or unreadable holds none, as for
+    the roll-up."""
+    kept = ASSET_BUDGET.kept(("spine", scope_obj.prefix(), key))
+    if kept is not None:
+        return bool(kept.slice_.rows)
+    try:
+        head = await ctx.storage.get_range(scope_obj, key, 0, min(size, _HIERARCHY_HEAD_BYTES))
+        said = head_has_rows(head)
+    except (FileNotFoundError, KeyError):
+        return False
+    except Exception as exc:  # noqa: BLE001 - a store that cannot serve a range: read it whole
+        logger.info("assets: no range read of %s (%s); reading it whole", key, exc)
+        said = None
+    if said is not None:
+        return said
+    async with ASSET_BUDGET.reserve(min(ASSET_BUDGET.largest, _READ_WINDOW)):
+        reader = HierarchyReader(keep=False)
+        try:
+            await _feed(ctx, scope_obj, key, reader)
+            return reader.count > 0
+        except (FileNotFoundError, KeyError):
+            return False
+        except HierarchyError as exc:
+            logger.warning("assets: %s unreadable: %s", key, exc)
+            return False
+        finally:
+            reader.close()
 
 
 @router.get("/scopes/{scope}/assets/geometry/{collection}")
@@ -356,29 +561,149 @@ async def api_asset_geometry(
     # Collection-addressed: the store's roll-up for a granted collection it holds, computed and
     # cached there once for every granted scope (a core-composed cache, like a build's).
     scope_obj = await _read_scope(ctx, _db_pool(request), scope_obj, None, collection)
-    entries = await ctx.storage.list_prefix(scope_obj, f"{ASSET_PREFIX}/{collection}/")
+    async with _LISTING_GATE.slot():
+        entries = await ctx.storage.list_prefix(scope_obj, f"{ASSET_PREFIX}/{collection}/")
     if not entries:
         raise HTTPException(status_code=404, detail=f"no published collection {collection!r}")
+    body = await while_connected(
+        request, _geometry_rollup(ctx, scope_obj, collection, entries, gzips=_takes_gzip(request))
+    )
+    return _BodyResponse(body)
+
+
+async def _geometry_rollup(ctx: RestContext, scope_obj: Scope, collection: str, entries, *, gzips: bool) -> _Body:
+    """The roll-up of the collection listed as ``entries``, encoded: the stored one, or computed;
+    within the asset budget, and shared by every caller that asks for the same."""
     token = _rollup_token(entries)
     cache_key = f"{_ROLLUP_PREFIX}/{collection}/{token}.json"
+    what = f"the geometry overview of {collection!r}"
+    docs = [(e.key, e.size) for e in entries if e.key.endswith(f"/{HIERARCHY_FILENAME}")]
+    patches = sum(e.size for e in entries if hp.is_patch_key(e.key))
+    listed = len(entries)
+    del entries  # listed again when its turn comes: a queue of long listings is memory too
 
+    async def compute(work: Work) -> _Body:
+        async def stored(held: Reservation) -> _Body | None:
+            work.started = True
+            try:
+                data = await read_decoded(ctx.storage, scope_obj, cache_key, lambda n: held.need(3 * n))
+            except (FileNotFoundError, KeyError):
+                return None
+            except Exception as exc:  # noqa: BLE001 - an unreadable cache entry is recomputed, never served
+                if isinstance(exc, Underestimated):
+                    raise
+                logger.warning("geometry roll-up cache %s unreadable: %s", cache_key, exc)
+                return None
+            if f'"index_token":"{token}"'.encode() not in data or data[-1:] != b"}":
+                return None
+            return await in_thread(answer, held, data, b"true")
+
+        async def computed(held: Reservation) -> _Body:
+            work.started = True
+            data = await _compute_rollup(ctx, scope_obj, collection, held)
+            return await in_thread(answer, held, data, b"false")
+
+        def answer(held: Reservation, data: bytes, cached: bytes) -> _Body:
+            data = data[:-1] + b',"cached":' + cached + b"}"
+            made = _Body(data, False, _rollup_is_listed(data))
+            if gzips and len(data) >= _GZIP_MIN_BYTES:
+                made.data, made.encoded = gzip.compress(data, compresslevel=5), True
+            return made
+
+        head = await ctx.storage.head(scope_obj, cache_key)
+        if head is not None:
+            raw = await _raw_size(ctx, scope_obj, cache_key, head["size"])
+            body = await _budgeted_body(3 * raw + 4096, stored, what)
+            if body is not None:
+                return body
+        largest, together = await _hierarchy_sizes(ctx, scope_obj, docs)
+        cost = _load_cost(largest) + _EDGES_COST * together + _rollup_base(listed)
+        cost += (hp.PATCH_COST + hp.OVERLAY_PATCH_COST) * patches
+        return await _budgeted_body(min(cost, ASSET_BUDGET.largest), computed, what)
+
+    return await _ROLLUP_WORK.run((scope_obj.prefix(), cache_key, gzips), compute)
+
+
+async def _budgeted_body(cost: int, make, what: str, *, urgent: bool = False) -> "_Body | None":
+    """The body ``make(reservation)`` gives, charged to the budget for as long as it is on its way."""
+
+    async def use(held: Reservation):
+        body = await make(held)
+        if body is not None:
+            held.hand_over(body, len(body.data))
+        return body
+
+    return await ASSET_BUDGET.run(cost, use, urgent=urgent, what=what)
+
+
+# -- the asset budget -------------------------------------------------------------------------
+#
+# Everything large these routes read, make and keep is charged to ONE budget, ``ASSET_BUDGET``
+# (``..load_budget``), in bytes of memory: what is being read is reserved first, from its size in
+# storage, and what is kept is charged by what it takes. The factors below are measured (CPython
+# 3.14, rows and nodes of 30 to 1,500 bytes); each estimate is also CHECKED while the work goes on,
+# and work that turns out larger starts again with as much as one piece of work may take.
+
+#: Reading a document: its text, 36 bytes of index a row, and the copy made as the text grows.
+_LOAD_COST = 2.5
+#: Beside that, a reader's window on the document and the piece that came from the store.
+_READ_WINDOW = 16 * 1024 * 1024
+#: What a roll-up keeps of a document, per byte of it, and per row.
+_EDGES_COST = 5
+_EDGE_BYTES = 240
+#: A hierarchy is stored gzipped, about a tenth to a twentieth of its size.
+_ASSUMED_GZIP_RATIO = 16
+#: Stored documents up to this size are estimated, not looked at.
+_PROBE_ABOVE_BYTES = 64 * 1024
+
+_ROLLUP_WORK = SharedWork()
+#: Whole-collection listings read side by side for roll-ups; one can be thousands of keys.
+_LISTING_GATE = ProcessGate(8)
+
+
+def _load_cost(raw: int) -> int:
+    return int(_LOAD_COST * raw) + min(_READ_WINDOW, 6 * raw + 64 * 1024)
+
+
+def _most_kept(reserved: int) -> int:
+    """What a reader may keep of a document read within ``reserved`` bytes."""
+    return reserved - min(_READ_WINDOW, reserved // 2)
+
+
+def _rollup_base(listed: int) -> int:
+    """What a roll-up takes beside the tree: the folded listing, the manifests' answers, its own."""
+    return 256 * 1024 + 2048 * listed
+
+
+async def _hierarchy_sizes(ctx: RestContext, scope_obj: Scope, docs: list[tuple[str, int]]) -> tuple[int, int]:
+    """``(largest, all together)``: the raw sizes of the hierarchy documents ``(key, stored size)``.
+    The largest few are looked up, the rest estimated."""
+    docs = sorted(docs, key=lambda d: -d[1])
+    sizes = list(await asyncio.gather(*(_raw_size(ctx, scope_obj, *d) for d in docs[:4])))
+    sizes += [size * _ASSUMED_GZIP_RATIO for _, size in docs[4:]]
+    return max(sizes, default=0), sum(sizes)
+
+
+async def _raw_size(ctx: RestContext, scope_obj: Scope, key: str, stored: int) -> int:
+    """The decoded size of the document stored at ``key`` in ``stored`` bytes. A gzip member ends
+    with it, so two tiny reads tell; a small document is estimated without them."""
+    guess = stored * _ASSUMED_GZIP_RATIO
+    if stored <= _PROBE_ABOVE_BYTES:
+        return guess
     try:
-        cached = json.loads(await ctx.storage.get_bytes(scope_obj, cache_key))
-        if isinstance(cached, dict) and cached.get("index_token") == token:
-            return _json_response(request, {**cached, "cached": True})
-    except (FileNotFoundError, KeyError):
-        pass
-    except Exception as exc:  # noqa: BLE001 - an unreadable cache entry is recomputed, never served
-        logger.warning("geometry roll-up cache %s unreadable: %s", cache_key, exc)
+        head, tail = await asyncio.gather(
+            ctx.storage.get_range(scope_obj, key, 0, 2), ctx.storage.get_range(scope_obj, key, stored - 4, 4)
+        )
+    except Exception:  # noqa: BLE001 - an estimate is enough; the read itself reports what is wrong
+        return stored if guess > ASSET_BUDGET.largest else guess  # a guess must not refuse it
+    return max(stored, int.from_bytes(tail, "little")) if head == b"\x1f\x8b" else stored
 
-    inflight_key = (scope_obj.prefix(), cache_key)
-    pending = _ROLLUP_INFLIGHT.get(inflight_key)
-    if pending is None:
-        pending = asyncio.ensure_future(_compute_rollup(ctx, scope_obj, collection, entries, token, cache_key))
-        _ROLLUP_INFLIGHT[inflight_key] = pending
-        pending.add_done_callback(lambda _f: _ROLLUP_INFLIGHT.pop(inflight_key, None))
-    body = await asyncio.shield(pending)
-    return _json_response(request, {**body, "cached": False})
+
+async def _feed(ctx: RestContext, scope_obj: Scope, key: str, reader) -> None:
+    """All of the object at ``key`` through ``reader``, off the event loop."""
+    async for chunk in ctx.storage.iter_raw(scope_obj, key):
+        await in_thread(reader.feed, chunk)
+    await in_thread(reader.finish)
 
 
 # -- geometry roll-up -------------------------------------------------------------------------
@@ -390,32 +715,33 @@ _ROLLUP_PREFIX = f"{DERIVED_ASSET_PREFIX}/_geometry"
 #: 2: hierarchy patches overlay the tree (their keys are in the listing, so they move the token).
 #: 3: each section lists its topmost subjects (``top``).
 _ROLLUP_VERSION = "3"
-#: Hierarchy documents read at once. Low on purpose: a site spine can be tens of MB parsed.
+#: Hierarchy documents one roll-up reads at once, as long as together they fit what it reserved for
+#: reading.
 _ROLLUP_SPINE_CONCURRENCY = 4
-_ROLLUP_INFLIGHT: "dict[tuple[str, str], asyncio.Future]" = {}
 
 
 def _rollup_token(entries) -> str:
     return listing_token(entries, salt=f"{ROLLUP_SCHEMA}|{_ROLLUP_VERSION}")
 
 
-def _hierarchy_edges(raw: bytes) -> list[tuple[str, str | None]]:
-    """``(id, parent)`` of every row -- all the roll-up needs of a document, so the parsed slice
-    is dropped as soon as this returns."""
-    return _slice_edges(parse_hierarchy(raw))
+def _rollup_is_listed(data: bytes) -> bool:
+    """Whether the roll-up ``data`` shows geometry anywhere, or read a hierarchy row: what makes its
+    collection a source. From the text: a quote inside a string is escaped, so none can look so."""
+    return re.search(rb'"(?:here|below)":\["|"rows":[1-9]', data) is not None
 
 
-def _slice_edges(slice_) -> list[tuple[str, str | None]]:
+def _slice_edges(slice_):
+    """``(id, parent)`` of every row, equal names being one string within the document."""
     id_at, parent_at = slice_.column("id"), slice_.column("parent")
-    return [(str(r[id_at]), None if r[parent_at] is None else str(r[parent_at])) for r in slice_.rows]
+    once: dict[str, str] = {}
+    for row in slice_.rows:
+        node, up = str(row[id_at]), row[parent_at]
+        yield once.setdefault(node, node), None if up is None else once.setdefault(str(up), str(up))
 
 
-async def _compute_rollup(
-    ctx: RestContext, scope_obj: Scope, collection: str, entries, token: str, cache_key: str
-) -> dict:
-    started = time.perf_counter()
-    subjects = fold_listing([e.key for e in entries]).subjects(collection)
-
+async def _delivery_summaries(ctx: RestContext, scope_obj: Scope, collection: str, subjects) -> dict:
+    """``(subject, revision) -> (provider, delivery)`` of every complete revision of ``subjects``,
+    as ``plan_rollup`` takes it."""
     gate = asyncio.Semaphore(_MANIFEST_READ_CONCURRENCY)
 
     async def manifest(subject: str, revision: str):
@@ -432,42 +758,100 @@ async def _compute_rollup(
         return (m.provider, rollup_delivery(m))
 
     wanted = [(s.subject, r.revision) for s in subjects for r in s.revisions if r.has_manifest]
-    summaries = await asyncio.gather(*(manifest(s, r) for s, r in wanted))
-    plan = plan_rollup(collection, subjects, dict(zip(wanted, summaries)))
+    return dict(zip(wanted, await asyncio.gather(*(manifest(s, r) for s, r in wanted))))
+
+
+async def _compute_rollup(ctx: RestContext, scope_obj: Scope, collection: str, held: Reservation) -> bytes:
+    """The roll-up as JSON, stored on the way, within ``held``."""
     placement = TreePlacement(collection)
+    try:
+        return await _merge_and_encode(ctx, scope_obj, collection, held, placement)
+    finally:
+        # The traceback of an error would keep the tree after its room was given back.
+        placement.__dict__.clear()
+
+
+async def _merge_and_encode(
+    ctx: RestContext, scope_obj: Scope, collection: str, held: Reservation, placement: TreePlacement
+) -> bytes:
+    """What takes the room: the listing and the manifests' answers, the patches, the tree merged so
+    far, and the documents being read."""
+    started = time.perf_counter()
+    alone = held.cost >= ASSET_BUDGET.largest
+    entries = await ctx.storage.list_prefix(scope_obj, f"{ASSET_PREFIX}/{collection}/")
+    token = _rollup_token(entries)
+    cache_key = f"{_ROLLUP_PREFIX}/{collection}/{token}.json"
+    sizes = {e.key: e.size for e in entries}
+    del entries
+    subjects = fold_listing(sizes).subjects(collection)
+    summaries = await _delivery_summaries(ctx, scope_obj, collection, subjects)
+    plan = plan_rollup(collection, subjects, summaries)
     # The collection's hierarchy patches, from the listing already in hand: the same overlay the
     # tree route serves, and their keys are part of the token, so a new patch re-computes this.
-    placement.apply_patches(
-        await hp.read_hierarchy_patches(ctx.storage, scope_obj, hp.patch_keys_in((e.key for e in entries), collection))
-    )
+    patch_keys = hp.patch_keys_in(sizes, collection)
+    placement.apply_patches(await hp.read_hierarchy_patches(ctx.storage, scope_obj, patch_keys, held))
+    base = _rollup_base(len(sizes)) + hp.OVERLAY_PATCH_COST * sum(sizes[k] for k in patch_keys)
 
+    documents = [*plan.index_documents, *plan.spines.values()]
+    keys = {doc: asset_key(collection, doc.subject, doc.revision, HIERARCHY_FILENAME) for doc in documents}
+    # With all one may take (`alone`: a first try was too little, or it is that large), estimates
+    # count for nothing any more: one document at a time, with all there is.
+    largest, together = await _hierarchy_sizes(ctx, scope_obj, [(k, sizes[k]) for k in keys.values()])
+    room = held.cost - base - (0 if alone else int(_EDGES_COST * together))
+    reading = MemoryBudget(max(room, min(_load_cost(largest), held.cost)))
     tree_gate = asyncio.Semaphore(_ROLLUP_SPINE_CONCURRENCY)
     targets = [s for s in plan.any_here if s != collection]
+
+    def merged() -> int:
+        return base + _EDGE_BYTES * len(placement.parent)
 
     def done() -> bool:
         return all(placement.placed(s) or placement.removed(s) for s in targets)
 
     async def read(doc: TreeDocument, *, skip_when_done: bool = False) -> None:
-        key = asset_key(collection, doc.subject, doc.revision, HIERARCHY_FILENAME)
-        hit = _SPINE_CACHE.get((scope_obj.prefix(), key))
-        try:
-            if hit is not None:
-                edges = _slice_edges(hit.slice_)
-            else:
-                async with tree_gate:
-                    if skip_when_done and done():
-                        return  # an earlier spine of this wave placed the last one
-                    raw = await ctx.storage.get_bytes(scope_obj, key)
-                    # Off the event loop: a whole-site spine takes a while to parse.
-                    edges = await asyncio.to_thread(_hierarchy_edges, raw)
-        except (FileNotFoundError, KeyError):
-            return
-        except HierarchyError as exc:
-            logger.warning("geometry roll-up: %s unreadable: %s", key, exc)
-            return
-        placement.add(doc, edges)
+        async with tree_gate:
+            if skip_when_done and done():
+                return  # an earlier spine of this wave placed the last one
+            raw = await _raw_size(ctx, scope_obj, keys[doc], sizes[keys[doc]])
+            if raw > ASSET_BUDGET.largest and sizes[keys[doc]] > _PROBE_ABOVE_BYTES:
+                raise TooLarge(raw, ASSET_BUDGET.largest, keys[doc])  # not read up to there to find out
+            cost = _load_cost(raw)
+            async with reading.reserve(reading.total if alone else min(cost, reading.total)) as part:
+                most = max(0, held.cost - merged()) if alone else part.cost
+                reader = HierarchyReader(max_held=_most_kept(most))
+                try:
+                    await _feed(ctx, scope_obj, keys[doc], reader)
+                    # Off the event loop: a whole-site spine takes a while.
+                    async with merging:
+                        await in_thread(merge, doc, reader)
+                except (FileNotFoundError, KeyError):
+                    return
+                except HierarchyError as exc:
+                    logger.warning("geometry roll-up: %s unreadable: %s", keys[doc], exc)
+                    return
+                except HierarchyMemory as exc:
+                    raise Underestimated(merged() + 2 * exc.args[0]) from None
+                finally:
+                    reader.close()
 
-    await asyncio.gather(*(read(d) for d in plan.index_documents))
+    merging = asyncio.Lock()  # one tree, filled by one document at a time
+
+    def merge(doc: TreeDocument, reader: HierarchyReader) -> None:
+        def edges():
+            for i, edge in enumerate(_slice_edges(reader.slice_)):
+                if i % 4096 == 0:
+                    held.need(merged() + (reader.held_bytes if alone else reading.in_use))
+                yield edge
+
+        placement.add(doc, edges())
+
+    async def read_all(documents, **how) -> None:
+        # Every one ends before the first failure is raised: what they hold is `held`'s.
+        for result in await asyncio.gather(*(read(d, **how) for d in documents), return_exceptions=True):
+            if isinstance(result, BaseException):
+                raise result
+
+    await read_all(plan.index_documents)
     # Spines in WAVES, each one the spines whose subject the tree now reaches -- exactly what the
     # browser could open -- and only while some subject with geometry is still not placed: once
     # every one is, its ancestry is complete and the rest of the spines cannot change the answer.
@@ -475,21 +859,25 @@ async def _compute_rollup(
         wave = placement.spines_to_read(plan)
         if not wave:
             break
-        await asyncio.gather(*(read(d, skip_when_done=True) for d in wave))
+        # A spine that cannot be read is never placed: asked for once, not for ever.
+        await read_all(wave, skip_when_done=True)
+        placement.read.update(d.subject for d in wave)
 
-    body = rollup_body(plan, placement, index_token=token)
-    body["stats"]["computed_ms"] = round((time.perf_counter() - started) * 1000, 1)
+    def encode() -> bytes:
+        body = rollup_body(plan, placement, index_token=token)
+        body["stats"]["computed_ms"] = round((time.perf_counter() - started) * 1000, 1)
+        return json.dumps(body, separators=(",", ":")).encode("utf-8")
+
+    data = await in_thread(encode)
     try:
-        await ctx.storage.put_bytes(
-            scope_obj, cache_key, json.dumps(body, separators=(",", ":")).encode("utf-8"), content_encoding="gzip"
-        )
+        await ctx.storage.put_bytes(scope_obj, cache_key, data, content_encoding="gzip")
         # Older tokens of this collection answer listings that no longer exist.
         for old in await ctx.storage.list_prefix(scope_obj, f"{_ROLLUP_PREFIX}/{collection}/"):
             if old.key != cache_key:
                 await ctx.storage.delete(scope_obj, old.key)
     except Exception as exc:  # noqa: BLE001 - the answer stands without its cache
         logger.warning("geometry roll-up cache %s not written: %s", cache_key, exc)
-    return body
+    return data
 
 
 @router.get("/scopes/{scope}/assets/tree/{provider}/{collection}")
@@ -544,160 +932,321 @@ async def api_asset_tree(
         key = asset_key(collection, subject, revision, HIERARCHY_FILENAME)
     except AssetKeyError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    spine = await _spine_cached(ctx, scope_obj, key, subject)
-    overlaid = await _overlaid_spine(ctx, scope_obj, collection, key, subject, revision, spine)
-    if overlaid is not None:
-        if parent is None:
-            return _json_response(request, overlaid.slice_body())
-        return _json_response(request, overlaid.children_slice(parent))
-    if parent is None:
-        return _json_response(request, _slice_to_dict(spine.slice_))
-    return _json_response(request, spine.children_slice(parent))
+    tree = _TreeKey(scope_obj, collection, key, subject, revision)
+    return _BodyResponse(await while_connected(request, _tree_body(ctx, tree, parent, _takes_gzip(request))))
 
 
 # -- spines -----------------------------------------------------------------------------------
 #
 # The tree route answers one LEVEL at a time out of a spine that can be a whole site (hundreds of
-# thousands of rows, tens of MB of JSON), so the spine is read and parsed once and the level is
-# what crosses the wire. Same trade as the attributes cache below, and for the same reason it
-# needs no invalidation: a spine is immutable at its key -- the revision is IN the key -- and a
-# republish is a new revision at a new key.
-#
-# Bounded two ways. At most `_SPINE_CACHE_ENTRIES` spines are held, and their RAW (decoded) bytes
-# together stay under `_SPINE_CACHE_MAX_BYTES`, evicted least-recently-used; a spine larger than
-# the whole budget is served without being retained. Unlike the attributes budget this one is
-# sized to HOLD very large documents -- the 48 MB site spine is the case the cache exists for --
-# so the default fits a few of them. Parsed rows are larger than their JSON, so this bounds how
-# many big spines are resident rather than resident memory itself.
-_SPINE_CACHE_ENTRIES = int(os.environ.get("ADA_ASSET_SPINE_CACHE_ENTRIES", "16"))
-_SPINE_CACHE_MAX_BYTES = int(os.environ.get("ADA_ASSET_SPINE_CACHE_MAX_BYTES", str(192 * 1024 * 1024)))
+# thousands of rows, tens of MB of JSON), so the spine is read once and the level is what crosses
+# the wire. It is kept as the text it is (``HierarchyReader``), with an index of the rows by parent:
+# 1.3 to 2.5 times the JSON, where parsed rows take 4 to 6 times. A spine is immutable at its key --
+# the revision is IN the key -- so what is kept needs no invalidation. It is kept in the asset
+# budget, which gives it up when the room is needed.
 
 
 class _Spine:
-    """One parsed spine plus its children index (parent id -> row indices), so answering a level
-    is O(children) rather than a scan of every row."""
+    """One spine and the index of its rows by parent, so answering a level is O(children) rather
+    than a scan of every row."""
 
-    __slots__ = ("slice_", "children", "raw_bytes")
+    __slots__ = ("slice_", "ids", "_ups", "_below", "_own", "_top", "held_bytes", "__weakref__")
 
-    def __init__(self, slice_, subject: str, raw_bytes: int) -> None:
-        self.slice_ = slice_
-        self.raw_bytes = raw_bytes
-        id_at = slice_.column("id")
-        parent_at = slice_.column("parent")
-        children: dict[str, list[int]] = {}
-        for i, row in enumerate(slice_.rows):
-            up = row[parent_at]
-            if up is None:
-                # A spine names its own top with no parent. Any OTHER parentless row is a top of
-                # this document -- a collection index's roots -- and sits under the subject.
-                if str(row[id_at]) == subject:
-                    continue
-                up = subject
-            children.setdefault(str(up), []).append(i)
-        self.children = children
+    def __init__(self, slice_, ids, ups, tops, subject: str) -> None:
+        self.slice_, self.ids, self._ups = slice_, ids, ups
+        self._top = hash(subject)
+        # A spine names its own top with no parent. Any OTHER parentless row is a top of this
+        # document -- a collection index's roots -- and sits under the subject.
+        self._own = frozenset(i for i in tops if ids[i] == self._top)
+        for i in tops:
+            ups[i] = self._top
+        self._below = HashIndex(ups, self._own)
+        self.held_bytes = 4096 + slice_.rows.held_bytes + sys.getsizeof(ids) + self._below.held_bytes
 
-    def children_slice(self, parent: str) -> dict:
-        slice_ = self.slice_
-        id_at = slice_.column("id")
-        rows = [slice_.rows[i] for i in self.children.get(parent, ())]
-        body = _slice_to_dict(slice_, rows=rows)
-        body["cols"].append("children")
-        for out, row in zip(body["rows"], rows):
-            out.append(len(self.children.get(str(row[id_at]), ())))
-        body["parent"] = parent
-        body["depth"] = 1
+    @classmethod
+    def read(cls, reader: HierarchyReader, subject: str) -> "_Spine":
+        return cls(reader.slice_, reader.ids, reader.ups, reader.tops, subject)
+
+    def rows_below(self, parent: int):
+        """The rows whose parent's id has the hash ``parent``."""
+        return self._below.find(parent)
+
+    def parent_of(self, row: int) -> int | None:
+        """The hash of the id of ``row``'s parent; None for the spine's own top."""
+        return None if row in self._own else self._ups[row]
+
+    def count_below(self, node: str) -> int:
+        """How many rows hang below ``node``, at any depth."""
+        seen = bytearray(len(self.ids))
+        frontier, n = [hash(node)], 0
+        while frontier:
+            for i in self.rows_below(frontier.pop()):
+                if not seen[i]:
+                    seen[i] = 1
+                    n += 1
+                    frontier.append(self.ids[i])
+        return n
+
+    def level(self, parent: str):
+        """The rows below ``parent`` as text, each with its own number of children."""
+        for i in self.rows_below(hash(parent)):
+            yield self.slice_.rows.text(i), sum(1 for _ in self.rows_below(self.ids[i]))
+
+
+@dataclasses.dataclass(frozen=True)
+class _TreeKey:
+    """The spine ``subject@revision`` of a collection, stored at ``key``."""
+
+    scope: Scope
+    collection: str
+    key: str
+    subject: str
+    revision: str
+
+    @property
+    def kept_as(self) -> tuple:
+        return ("spine", self.scope.prefix(), self.key)
+
+    @property
+    def what(self) -> str:
+        return f"the hierarchy of {self.subject!r} at {self.revision}"
+
+
+#: The spines being read, each by the first that got the room for it: the others wait for that one.
+_READING: dict[tuple, asyncio.Future] = {}
+#: Equal questions about a tree are answered once.
+_TREE_WORK = SharedWork()
+
+
+async def _document_cost(ctx: RestContext, scope_obj: Scope, key: str, missing: str) -> int:
+    """What to reserve for the document at ``key`` (404 when it is not there, 413 when its text alone is
+    too large). One whose estimate is over what may be reserved gets that: reading finds out."""
+    head = await ctx.storage.head(scope_obj, key)
+    if head is None:
+        raise HTTPException(status_code=404, detail=missing)
+    raw = await _raw_size(ctx, scope_obj, key, head["size"])
+    if raw > ASSET_BUDGET.largest and head["size"] > _PROBE_ABOVE_BYTES:
+        raise TooLarge(raw, ASSET_BUDGET.largest, key)
+    return min(_load_cost(raw), ASSET_BUDGET.largest)
+
+
+async def _read_spine(ctx: RestContext, tree: _TreeKey, held: Reservation) -> _Spine:
+    """The spine, read within ``held`` and kept (404 missing, 502 unreadable)."""
+    # Never twice at once: whoever reads it has the room it needs, so waiting for that ends.
+    while (reading := _READING.get(tree.kept_as)) is not None:
+        await asyncio.wait({reading})
+    kept = ASSET_BUDGET.kept(tree.kept_as)
+    if kept is not None:
+        return kept
+    done = _READING[tree.kept_as] = asyncio.get_running_loop().create_future()
+    try:
+        return await _load_spine(ctx, tree, held)
+    finally:
+        del _READING[tree.kept_as]
+        done.set_result(None)
+
+
+async def _load_spine(ctx: RestContext, tree: _TreeKey, held: Reservation) -> _Spine:
+    reader = HierarchyReader(max_held=_most_kept(held.cost))
+    try:
+        await _feed(ctx, tree.scope, tree.key, reader)
+        spine = await in_thread(_Spine.read, reader, tree.subject)
+    except (FileNotFoundError, KeyError) as exc:
+        raise HTTPException(status_code=404, detail=f"no {HIERARCHY_FILENAME} at {tree.key}") from exc
+    except HierarchyError as exc:
+        # A stored blob core cannot read is a 502, not a 404: the object IS there, and calling
+        # it missing would send the caller looking for the wrong problem.
+        raise HTTPException(status_code=502, detail=f"{tree.key}: {exc}") from exc
+    except HierarchyMemory as exc:
+        raise Underestimated(exc.args[0]) from None
+    finally:
+        reader.close()
+    held.hand_over(spine, spine.held_bytes)
+    ASSET_BUDGET.keep(tree.kept_as, spine)
+    return spine
+
+
+async def _with_tree(ctx: RestContext, tree: _TreeKey, extra, use):
+    """``await use(spine, view, held)`` with the spine, its patched view (None when no patch applies)
+    and ``extra(spine)`` bytes for what ``use`` makes of them (404 missing, 502 unreadable, 413 too
+    large for the budget, 503 when too much is waiting).
+
+    Nothing is held while it waits for room, so a spine that was kept may be given up meanwhile; then
+    it is read, and used, within one reservation."""
+    patches = await hp.list_hierarchy_patches(ctx.storage, tree.scope, tree.collection)
+
+    need = 0  # known once the spine was seen
+
+    async def use_now(spine: _Spine, held: Reservation) -> tuple | None:
+        nonlocal need
+        need = max(need, await needed(spine))
+        if spine.held_bytes + need > ASSET_BUDGET.largest:
+            raise TooLarge(spine.held_bytes + need, ASSET_BUDGET.largest, tree.what)
+        if need > held.cost:
+            return None  # again, with what it takes: the spine is kept by now
+        view = None if not patches else await _patched_view(ctx, tree, spine, patches, held)
+        return (await use(spine, view, held),)
+
+    async def needed(spine: _Spine) -> int:
+        return await in_thread(extra, spine) + _view_cost(tree, len(spine.ids), patches)
+
+    async def read_and_use(held: Reservation) -> tuple | None:
+        return await use_now(await _read_spine(ctx, tree, held), held)
+
+    for _ in range(4):
+        spine = ASSET_BUDGET.kept(tree.kept_as)
+        done = None
+        if spine is not None:
+            need = max(need, await needed(spine))
+            del spine  # not held while waiting
+            try:
+                async with ASSET_BUDGET.reserve(min(need, ASSET_BUDGET.largest), urgent=True, what=tree.what) as held:
+                    spine = ASSET_BUDGET.kept(tree.kept_as)
+                    if spine is not None:
+                        done = await use_now(spine, held)
+            except Underestimated as exc:
+                need = exc.needed
+            spine = None
+        else:
+            cost = await _document_cost(ctx, tree.scope, tree.key, f"no {HIERARCHY_FILENAME} at {tree.key}")
+            done = await ASSET_BUDGET.run(
+                min(cost + need, ASSET_BUDGET.largest), read_and_use, urgent=True, what=tree.what
+            )
+        if done is not None:
+            return done[0]
+    raise Overloaded(f"{tree.what} did not stay in memory long enough to be used", 5)
+
+
+#: What one row of an answer takes while it is made, beside its text.
+_ROW_OVERHEAD = 100
+
+
+async def _tree_body(ctx: RestContext, tree: _TreeKey, parent: str | None, gzips: bool) -> _Body:
+    """The tree route's answer: the whole document, or the level below ``parent``."""
+
+    def extra(spine: _Spine) -> int:
+        rows = spine.slice_.rows
+        if parent is None:
+            size = len(rows.buf)
+        else:
+            size = sum(len(rows.text(i)) + _ROW_OVERHEAD for i in spine.rows_below(hash(parent)))
+        return 64 * 1024 + (size if gzips else 2 * size)
+
+    async def answer(work: Work, spine: _Spine, view, held: Reservation) -> _Body:
+        work.started = True
+        body = await in_thread(_encode_tree, spine, view, parent, gzips, held)
+        held.hand_over(body, len(body.data))
         return body
 
+    async def compute(work: Work) -> _Body:
+        return await _with_tree(ctx, tree, extra, functools.partial(answer, work))
 
-_SPINE_CACHE: "OrderedDict[tuple[str, str], _Spine]" = OrderedDict()
-_SPINE_CACHE_BYTES = 0
-#: A cold spine is read once however many rows ask for it at the same time.
-_SPINE_INFLIGHT: "dict[tuple[str, str], asyncio.Future]" = {}
-
-
-def _spine_retain(cache_key: tuple[str, str], spine: _Spine) -> None:
-    global _SPINE_CACHE_BYTES
-    if spine.raw_bytes > _SPINE_CACHE_MAX_BYTES or cache_key in _SPINE_CACHE:
-        return
-    _SPINE_CACHE[cache_key] = spine
-    _SPINE_CACHE_BYTES += spine.raw_bytes
-    while _SPINE_CACHE and (len(_SPINE_CACHE) > _SPINE_CACHE_ENTRIES or _SPINE_CACHE_BYTES > _SPINE_CACHE_MAX_BYTES):
-        _, evicted = _SPINE_CACHE.popitem(last=False)
-        _SPINE_CACHE_BYTES -= evicted.raw_bytes
+    return await _TREE_WORK.run((tree.kept_as, tree.collection, parent, gzips), compute)
 
 
-async def _spine_cached(ctx: RestContext, scope_obj: Scope, key: str, subject: str) -> _Spine:
-    """The parsed spine at ``key``: from the cache, or read once (404 missing, 502 unreadable)."""
-    cache_key = (scope_obj.prefix(), key)
-    hit = _SPINE_CACHE.get(cache_key)
-    if hit is not None:
-        _SPINE_CACHE.move_to_end(cache_key)
-        return hit
+def _encode_tree(spine: _Spine, view, parent: str | None, gzips: bool, held: Reservation | None = None) -> _Body:
+    """The rows' own text, put together again: decoded and encoded, a whole site's document would be
+    in memory several times over."""
+    slice_ = spine.slice_
+    head = _slice_to_dict(slice_, rows=())
+    del head["rows"]
+    tail = {"view": head.pop("view")} if "view" in head else {}
+    if parent is not None:
+        head["cols"].append("children")
+        head["depth"] = 1
+        tail["parent"] = parent
 
-    async def _load() -> _Spine:
-        try:
-            raw = await ctx.storage.get_bytes(scope_obj, key)
-        except (FileNotFoundError, KeyError) as exc:
-            raise HTTPException(status_code=404, detail=f"no {HIERARCHY_FILENAME} at {key}") from exc
-        try:
-            # Off the event loop: a whole-site spine takes seconds to parse.
-            spine = await asyncio.to_thread(lambda: _Spine(parse_hierarchy(raw), subject, len(raw)))
-        except HierarchyError as exc:
-            # A stored blob core cannot read is a 502, not a 404: the object IS there, and calling
-            # it missing would send the caller looking for the wrong problem.
-            raise HTTPException(status_code=502, detail=f"{key}: {exc}") from exc
-        _spine_retain(cache_key, spine)
-        return spine
+    def rows():
+        if parent is not None:
+            for text, below in (view or spine).level(parent):
+                yield text[:-1] + b",%d]," % below
+        elif view is not None:
+            for text in view.row_texts():
+                yield text + b","
+        else:
+            buf = slice_.rows.buf
+            for at in range(0, len(buf), 256 * 1024):
+                yield bytes(buf[at : at + 256 * 1024])
 
-    pending = _SPINE_INFLIGHT.get(cache_key)
-    if pending is None:
-        pending = asyncio.ensure_future(_load())
-        _SPINE_INFLIGHT[cache_key] = pending
-        pending.add_done_callback(lambda _f: _SPINE_INFLIGHT.pop(cache_key, None))
-    # Shielded: one caller going away must not cancel the read the others are waiting on.
-    return await asyncio.shield(pending)
+    def dumps(value) -> bytes:
+        return json.dumps(value, separators=(",", ":")).encode("utf-8")
+
+    out = bytearray(dumps(head)[:-1] + b',"rows":[')
+    zipper = None
+    pending = bytearray()
+
+    def flush() -> None:
+        nonlocal zipper, pending
+        if zipper is None and gzips and len(out) + len(pending) >= _GZIP_MIN_BYTES:
+            zipper = zlib.compressobj(5, zlib.DEFLATED, zlib.MAX_WBITS | 16)
+            start = zipper.compress(bytes(out))
+            out[:] = start
+        out.extend(pending if zipper is None else zipper.compress(pending))
+        pending = bytearray()
+        if held is not None:
+            held.need(len(out) if gzips else 2 * len(out))
+
+    # One piece behind, so the comma after the last row can go.
+    for text in rows():
+        if len(pending) >= 256 * 1024:
+            flush()
+        pending += text
+    if pending:
+        del pending[-1:]
+    pending += b"]" + (b"," + dumps(tail)[1:-1] if tail else b"") + b"}"
+    flush()
+    if zipper is not None:
+        out.extend(zipper.flush())
+    return _Body(bytes(out), zipper is not None)
 
 
 def clear_asset_spine_cache() -> None:
-    """Test hook. The cache is keyed by an immutable revision, so nothing in production needs it.
-    Clears the patch overlays and the patch listings with it: they are views over the spines."""
-    global _SPINE_CACHE_BYTES
-    _SPINE_CACHE.clear()
-    _SPINE_CACHE_BYTES = 0
-    _OVERLAY_CACHE.clear()
-    _COLLECTION_LISTINGS.clear()
+    """Test hook. What is kept is keyed by an immutable revision, so nothing in production needs it.
+    Clears everything the asset budget keeps, the patch listings with it."""
+    ASSET_BUDGET.forget(lambda key: True)
+    _SOURCES_CACHE.clear()
     hp.clear_hierarchy_patch_caches()
 
 
 # -- hierarchy patches over spines --------------------------------------------------------------
 #
-# A spine seen through its collection's patches is cached keyed by (resolved scope prefix, spine
-# key, NEWEST patch key): a new patch is a new key, so nothing is ever invalidated, and a level
-# answer stays O(level). The overlay holds references into the cached spine plus a few small maps,
-# so the bound is a count. When no patch applies over a spine (none stored, or all superseded by
-# its revision) the bare spine answers and nothing is cached here.
-_OVERLAY_CACHE_ENTRIES = int(os.environ.get("ADA_ASSET_OVERLAY_CACHE_ENTRIES", "32"))
-_OVERLAY_CACHE: "OrderedDict[tuple[str, str, str], hp.OverlaidSpine | None]" = OrderedDict()
+# A spine seen through its collection's patches is kept by (resolved scope prefix, spine key, NEWEST
+# patch key): a new patch is a new key, so nothing is ever invalidated, and a level answer stays
+# O(level). When no patch applies over a spine (none stored, or all superseded by its revision) that
+# is what is kept, and the bare spine answers.
 
 
-async def _overlaid_spine(
-    ctx: RestContext, scope_obj: Scope, collection: str, key: str, subject: str, revision: str, spine: "_Spine"
+def _view_key(tree: _TreeKey, patches) -> tuple:
+    return ("view", *tree.kept_as[1:], patches[-1][0])
+
+
+def _view_cost(tree: _TreeKey, rows: int, patches) -> int:
+    if not patches or ASSET_BUDGET.kept(_view_key(tree, patches)) is not None:
+        return 0
+    return _view_bytes(rows, patches) + hp.PATCH_COST * sum(size for _, size in patches)
+
+
+def _view_bytes(rows: int, patches) -> int:
+    return 4096 + hp.OVERLAY_ROW_BYTES * rows + hp.OVERLAY_PATCH_COST * sum(size for _, size in patches)
+
+
+async def _patched_view(
+    ctx: RestContext, tree: _TreeKey, spine: _Spine, patches, held: Reservation
 ) -> "hp.OverlaidSpine | None":
     """``spine`` through the collection's patches, or None when none applies over it."""
-    patch_keys = await hp.list_hierarchy_patch_keys(ctx.storage, scope_obj, collection)
-    if not patch_keys:
-        return None
-    cache_key = (scope_obj.prefix(), key, patch_keys[-1])
-    if cache_key in _OVERLAY_CACHE:
-        _OVERLAY_CACHE.move_to_end(cache_key)
-        return _OVERLAY_CACHE[cache_key]
-    patches = await hp.read_hierarchy_patches(ctx.storage, scope_obj, patch_keys)
-    overlay = hp.HierarchyOverlay(patches, subject, revision)
-    overlaid = hp.OverlaidSpine(spine, overlay, subject, _slice_to_dict) if overlay else None
-    _OVERLAY_CACHE[cache_key] = overlaid
-    while len(_OVERLAY_CACHE) > _OVERLAY_CACHE_ENTRIES:
-        _OVERLAY_CACHE.popitem(last=False)
-    return overlaid
+    view_key = _view_key(tree, patches)
+    kept = ASSET_BUDGET.kept(view_key)
+    if kept is not None and (kept.value is None or kept.value.spine is spine):
+        return kept.value
+    read = await hp.read_hierarchy_patches(ctx.storage, tree.scope, [k for k, _ in patches], held)
+    overlay = hp.HierarchyOverlay(read, tree.subject, tree.revision)
+    view = await in_thread(hp.OverlaidSpine, spine, overlay, tree.subject) if overlay else None
+    made = _Charged(view)
+    held.hand_over(made, 4096 if view is None else _view_bytes(len(spine.ids), patches))
+    # An older patch's view of this spine is never asked for again.
+    ASSET_BUDGET.forget(lambda key: key[:-1] == view_key[:-1])
+    ASSET_BUDGET.keep(view_key, made)
+    return view
 
 
 # -- attributes -------------------------------------------------------------------------------
@@ -1532,7 +2081,7 @@ async def _build_exclusions(
     Both empty is the ordinary case, and then the build's fingerprint is what it always was.
     """
 
-    async def trees():
+    async def trees():  # in the order they are asked
         # The collection index is looked up only when the subject's own spine did not answer: its
         # newest revision is a storage listing, and a bulk load asks this once per node.
         if _carries_hierarchy(manifest):
@@ -1542,27 +2091,47 @@ async def _build_exclusions(
             if index_revision is not None:
                 yield collection, index_revision
 
-    spine = view = None
-    used_subject = collection
-    base: list[str] = []
-    now: list[str] = []
-    async for doc_subject, doc_revision in trees():
-        used_subject = doc_subject
-        key = asset_key(collection, doc_subject, doc_revision, HIERARCHY_FILENAME)
-        try:
-            spine = await _spine_cached(ctx, scope_obj, key, doc_subject)
-        except HTTPException:
-            continue  # no spine at that revision (or one core cannot read): try the next tree
-        view = await _overlaid_spine(ctx, scope_obj, collection, key, doc_subject, doc_revision, spine)
-        base = hp.base_descendants(spine, node)
-        now = view.descendants(node) if view is not None else base
-        if base or now:
-            break
-    if not base and not now:
-        return [], []
+    async def exclude(spine: _Spine, view, held: Reservation) -> tuple[list[str], list[dict]] | None:
+        base, now = await in_thread(below, spine, view)
+        if not base and not now:
+            return None
+        return await _exclusions_in(ctx, scope_obj, collection, node, manifest.subject, revision, base, now)
 
-    now_set = set(now)
-    gone = {d for d in base if d not in now_set}
+    def below(spine: _Spine, view) -> tuple[dict[str, str], dict[str, str]]:
+        base = hp.base_descendants(spine, node)
+        return base, base if view is None else view.descendants(node)
+
+    async for doc_subject, doc_revision in trees():
+        key = asset_key(collection, doc_subject, doc_revision, HIERARCHY_FILENAME)
+        tree = _TreeKey(scope_obj, collection, key, doc_subject, doc_revision)
+        try:
+            found = await _with_tree(ctx, tree, lambda s: _DESCENDANT_BYTES * (1 + s.count_below(node)), exclude)
+        except HTTPException as exc:
+            if exc.status_code in (413, 503):
+                raise  # there, but not read, which says nothing about what is in it
+            continue  # no spine at that revision (or one core cannot read): try the next tree
+        if found is not None:
+            return found
+    return [], []
+
+
+#: What one descendant takes while a build's exclusions are worked out.
+_DESCENDANT_BYTES = 600
+
+
+async def _exclusions_in(
+    ctx: RestContext,
+    scope_obj: Scope,
+    collection: str,
+    node: str,
+    covering: str,
+    revision: str,
+    base: dict[str, str],
+    now: dict[str, str],
+) -> tuple[list[str], list[dict]]:
+    """:func:`_build_exclusions` from ``node``'s descendants (with their parents) in the published
+    tree, ``base``, and in the patched one, ``now``."""
+    gone = {d for d in base if d not in now}
 
     overrides: dict[str, dict] = {}
     if now:
@@ -1571,7 +2140,7 @@ async def _build_exclusions(
 
         async def newer_content(d: str) -> dict | None:
             entry = subjects.get(d)
-            if entry is None or d == manifest.subject:
+            if entry is None or d == covering:
                 return None
             for rev in entry.revisions:  # newest first
                 if rev.revision <= revision:
@@ -1595,13 +2164,9 @@ async def _build_exclusions(
     excluded = gone | set(overrides)
     if not excluded:
         return [], []
-    base_parent = hp.base_parent_map(spine, used_subject)
 
-    def up(d: str):
-        if d in gone or view is None:
-            return base_parent.get(d)
-        p = view.effective_parent(d)
-        return p if isinstance(p, str) else None
+    def up(d: str) -> str | None:
+        return base.get(d) if d in gone else now.get(d)
 
     def topmost(d: str) -> bool:
         seen = {d}

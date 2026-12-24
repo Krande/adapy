@@ -1,14 +1,19 @@
 """Stamp the inputs of the committed viewer bundle, and fail when they have moved on.
 
 ``src/ada/visit/rendering/resources/index.zip`` is built by ``pixi run wbuild`` from ``src/frontend``
-and committed. Nothing used to tie it to the sources it came from, so a frontend change could merge
-without a rebuild and ship a stale viewer. ``index.zip.inputs`` next to it is that tie: a hash over
-everything the build reads, plus the per-file list it was made from (so a failing check can say which
-inputs changed).
+and committed, on main only (.github/workflows/tag-on-pr-merge.yaml). ``index.zip.inputs`` next to it
+ties it to its sources, so that a stale viewer cannot ship: a hash over everything the build reads, plus
+the per-file list it was made from (so a failing check can say which inputs changed).
 
-    python scripts/packaging/bundle_inputs.py write    # refresh the stamp (``pixi run wbuild`` does)
-    python scripts/packaging/bundle_inputs.py check    # exit 1 when the stamp is out of date
-    python scripts/packaging/bundle_inputs.py hash     # print the hash of the inputs as they are now
+    python scripts/packaging/bundle_inputs.py write          # refresh the stamp (``pixi run wbuild`` does)
+    python scripts/packaging/bundle_inputs.py check          # the rule of this checkout, see below
+    python scripts/packaging/bundle_inputs.py check --built  # exit 1 when the stamp is out of date
+    python scripts/packaging/bundle_inputs.py hash           # print the hash of the inputs as they are now
+
+``check`` has two rules. A branch must leave the two files as they are where it left main: when every
+branch committed its own build, each merge made the others conflict in them. A branch is a HEAD with
+commits that ``origin/main`` doesn't have. Everywhere else -- on main, on a release tag, in a shallow
+checkout without ``origin/main``, or when git can't tell -- the stamp must match, as with ``--built``.
 
 Stdlib only, needs ``git``, and no build: the hash is over git blob ids of the files as they would be
 committed, so it does not depend on the OS or on line endings.
@@ -47,6 +52,7 @@ STAMP = "src/ada/visit/rendering/resources/index.zip.inputs"
 BUNDLE = "src/ada/visit/rendering/resources/index.zip"
 DOCKERFILE = "deploy/Dockerfile.viewer"
 PINS = ("ADACPP_BASE_IMAGE", "ADACPP_RENDER_REF")
+MAIN = "refs/remotes/origin/main"
 HASH_LINE = "inputs-sha256"
 BUNDLE_LINE = "bundle-sha256"
 
@@ -155,7 +161,7 @@ def bundle_digest(root: pathlib.Path = REPO) -> str:
 def render(inputs: dict[str, str], bundle: str) -> str:
     header = (
         "# The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.\n"
-        "# Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.\n"
+        "# `pixi run wbuild` rebuilds the bundle and rewrites this. Only main's release workflow commits the two.\n"
         "# Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.\n"
     )
     body = "".join(f"{name} {inputs[name]}\n" for name in sorted(inputs))
@@ -242,20 +248,67 @@ def check(root: pathlib.Path = REPO) -> int:
     return 1
 
 
+def _ask_git(root: pathlib.Path, *args: str) -> str | None:
+    """git's answer, or None when it has none."""
+    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
+    return done.stdout.decode(errors="replace").strip() if done.returncode == 0 else None
+
+
+def left_main_at(root: pathlib.Path = REPO) -> str | None:
+    """The merge base with main when HEAD is on a branch; None everywhere else, or when git can't tell."""
+    if not _ask_git(root, "rev-list", "--max-count=1", f"{MAIN}..HEAD"):
+        return None
+    if _ask_git(root, "tag", "--points-at", "HEAD", "--list", "v[0-9]*") != "":
+        return None
+    # None in a shallow checkout that holds both commits but not what connects them.
+    return _ask_git(root, "merge-base", MAIN, "HEAD") or None
+
+
+def check_branch(base: str, root: pathlib.Path = REPO) -> int | None:
+    """Fail when the branch, the index or the working tree changes the bundle or its stamp against ``base``."""
+    diff = ("diff", "--name-only", "--no-renames")
+    committed = _ask_git(root, *diff, base, "HEAD", "--", BUNDLE, STAMP)
+    staged = _ask_git(root, *diff, "--cached", base, "--", BUNDLE, STAMP)
+    unstaged = _ask_git(root, *diff, base, "--", BUNDLE, STAMP)
+    if committed is None or staged is None or unstaged is None:
+        return None
+    changed = sorted({*committed.splitlines(), *staged.splitlines(), *unstaged.splitlines()})
+    if not changed:
+        print(f"this branch leaves the viewer bundle as it is on main (at {base[:12]})")
+        return 0
+    commit = ' && git commit -m "chore: leave the viewer bundle to main"' if committed else ""
+    print(
+        "the viewer bundle is changed on this branch; only main's release workflow commits it. Changed:\n"
+        + "".join(f"  {name}\n" for name in changed)
+        + f"take main's version back with:\n  git checkout {base[:12]} -- {BUNDLE} {STAMP}{commit}",
+        file=sys.stderr,
+    )
+    return 1
+
+
+def check_here(root: pathlib.Path = REPO) -> int:
+    """``check`` without ``--built``: the rule of a branch on a branch, the strict one everywhere else."""
+    base = left_main_at(root)
+    result = check_branch(base, root) if base else None
+    return check(root) if result is None else result
+
+
 def print_hash(root: pathlib.Path = REPO) -> int:
     print(digest(collect(root)))
     return 0
 
 
-_FIX = f"run `pixi run wbuild` and commit {BUNDLE.rsplit('/', 1)[-1]} and {STAMP.rsplit('/', 1)[-1]}"
+_FIX = "run `pixi run wbuild` (don't commit the result: main's release workflow does)"
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("command", choices=("write", "check", "hash"))
     ap.add_argument("--root", type=pathlib.Path, default=REPO, help="the repository (default: this one)")
+    ap.add_argument("--built", action="store_true", help="check: the stamp must match, on a branch too")
     args = ap.parse_args(argv)
-    return {"write": write, "check": check, "hash": print_hash}[args.command](args.root)
+    checker = check if args.built else check_here
+    return {"write": write, "check": checker, "hash": print_hash}[args.command](args.root)
 
 
 if __name__ == "__main__":
