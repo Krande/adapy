@@ -2077,7 +2077,12 @@ _ROOT_BUILDERS = {
 # Public entry point
 # --------------------------------------------------------------------------- #
 def stream_read_step(
-    filepath: str | Path, *, local_pool: bool = True, tolerant: bool = False, on_total=None
+    filepath: str | Path,
+    *,
+    local_pool: bool = True,
+    tolerant: bool = False,
+    on_total=None,
+    skipped: Counter | None = None,
 ) -> Iterator[Geometry]:
     """Lazily stream a STEP file, yielding one :class:`Geometry` per solid.
 
@@ -2110,9 +2115,13 @@ def stream_read_step(
         Optional callback ``on_total(n_roots)`` fired once (two-pass paths only) after
         the index scan, before any solid is yielded — lets a caller show conversion
         progress against the total solid count.
+    skipped:
+        Optional counter that receives the solids ``tolerant`` skips, by reason; complete
+        when the stream is exhausted.
     """
     filepath = Path(filepath)
-    skipped: Counter = Counter()
+    if skipped is None:
+        skipped = Counter()
 
     if not local_pool:
         yield from _read_two_pass(filepath, tolerant=tolerant, skipped=skipped, on_total=on_total)
