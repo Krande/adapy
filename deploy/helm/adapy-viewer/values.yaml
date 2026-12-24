@@ -47,6 +47,12 @@ strategy:
 ## The worker pools have had this for a while; the API had no hook at all,
 ## which is why a deployment could authenticate its workers to NATS but not
 ## its API — see deploy/worker-trust.md §5.
+##
+## What the API may hold while it reads published trees (docs/architecture/platform.md, "Memory for
+## published trees"). The defaults fit the 1Gi limit under `resources`; raise both together:
+##   ADA_ASSET_MEMORY_BYTES         trees being read, trees kept and answers, in bytes (default 512 MiB)
+##   ADA_ASSET_MEMORY_MAX_WAITING   requests that may wait before the next gets a 503 (128)
+##   ADA_ASSET_MEMORY_MAX_WAIT_S    seconds one waits before it gets a 503 (30)
 extraEnv: {}
 
 ## envFrom sources for the API container (e.g. [{secretRef: {name: my-secret}}]).

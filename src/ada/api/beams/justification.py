@@ -281,6 +281,8 @@ class OffsetHelper:
           recompute it here.
         - ``strict_centroid=False`` takes an ANGULAR/TPROFILE section with no centroid as centred
           instead of raising (see :func:`section_centroid_offset_local`).
+        - One of ``e1``/``e2`` alone means zero at the other end. ``Justification.CUSTOM`` with neither
+          raises ValueError: nothing says where the beam is.
         """
 
         # Absolute axes for the beam's local basis (x, y, up) expressed in global coords
@@ -362,9 +364,8 @@ class OffsetHelper:
 
                 e1_abs = np.array(e_abs, dtype=float)
                 e2_abs = np.array(e_abs, dtype=float)
-            elif just in (Justification.CUSTOM):
-                e1_abs = np.array(zv_abs * (-self.beam.e1), dtype=float)
-                e2_abs = np.array(zv_abs * (-self.beam.e2), dtype=float)
+            elif just == Justification.CUSTOM:
+                raise ValueError(f"Beam '{self.beam.name}': custom justification needs e1 or e2, and it has neither")
             else:
                 raise ValueError(f"Unknown justification: {just}")
 

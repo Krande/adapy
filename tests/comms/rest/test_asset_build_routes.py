@@ -305,19 +305,20 @@ def _exclusions_of(monkeypatch, children: dict) -> tuple[tuple, list[str]]:
     import asyncio
     from types import SimpleNamespace
 
+    from ada.assets.projection import HierarchyReader, build_hierarchy
+    from ada.comms.rest.load_budget import MemoryBudget, Reservation
     from ada.comms.rest.routes import assets as routes
 
-    spine = SimpleNamespace(
-        slice_=SimpleNamespace(rows=[["site", None], ["deck", "site"]], column={"id": 0, "parent": 1}.__getitem__),
-        children=children,
-    )
+    nodes = [{"id": "site", "parent": None}, *({"id": c, "parent": up} for up, ids in children.items() for c in ids)]
+    slice_ = build_hierarchy(provider="maker", collection=COLLECTION, produced_at="t", nodes=nodes)
+    reader = HierarchyReader()
+    reader.feed(slice_.to_json())
+    reader.finish()
+    spine = routes._Spine.read(reader, "site")
     listed: list[str] = []
 
-    async def spine_cached(ctx, scope, key, subject):
-        return spine
-
-    async def overlaid(*args):
-        return None
+    async def with_tree(ctx, tree, extra, use):
+        return await use(spine, None, Reservation(MemoryBudget(0), extra(spine)))
 
     async def subjects(*args):
         return {}
@@ -326,8 +327,7 @@ def _exclusions_of(monkeypatch, children: dict) -> tuple[tuple, list[str]]:
         listed.append(subject)
         return "20260101T000000Z"
 
-    monkeypatch.setattr(routes, "_spine_cached", spine_cached)
-    monkeypatch.setattr(routes, "_overlaid_spine", overlaid)
+    monkeypatch.setattr(routes, "_with_tree", with_tree)
     monkeypatch.setattr(routes, "_collection_subjects", subjects)
     monkeypatch.setattr(routes, "_latest_complete_revision", latest)
     manifest = SimpleNamespace(
@@ -340,7 +340,7 @@ def _exclusions_of(monkeypatch, children: dict) -> tuple[tuple, list[str]]:
 def test_a_subject_whose_own_spine_answers_does_not_look_up_the_collection_index(monkeypatch):
     # The index's newest revision is a storage listing, the same for every node of the collection:
     # a bulk load of N built nodes used to pay for it N times, and it was the slowest step of each.
-    out, listed = _exclusions_of(monkeypatch, {"site": [1]})
+    out, listed = _exclusions_of(monkeypatch, {"site": ["deck"]})
     assert out == ([], [])
     assert listed == []
 

@@ -41,30 +41,32 @@ import os
 import threading
 import time
 import uuid
-from collections import OrderedDict
+from array import array
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Iterable, Iterator, Mapping, Sequence
 
+from ada.assets.compact import HashIndex
 from ada.assets.index import fold_listing
 from ada.assets.keys import ASSET_PREFIX, is_valid_segment, revision_from_instant
 from ada.assets.manifest import HIERARCHY_FILENAME
 from ada.assets.projection import _as_leaf as as_leaf
 from ada.config import logger
 
+from .load_budget import ASSET_BUDGET, Reservation, read_decoded
+
 __all__ = [
     "HIERARCHY_PATCH_SCHEMA",
     "PATCHES_SEGMENT",
     "base_descendants",
-    "base_parent_map",
     "HierarchyOverlay",
     "HierarchyPatch",
     "HierarchyPatchError",
     "OverlaidSpine",
     "clear_hierarchy_patch_caches",
-    "collection_hierarchy_patches",
     "hierarchy_patch_prefix",
     "is_patch_key",
     "list_hierarchy_patch_keys",
+    "list_hierarchy_patches",
     "parse_hierarchy_patch",
     "patch_keys_in",
     "prune_superseded_hierarchy_patches",
@@ -342,9 +344,15 @@ def parse_hierarchy_patch(raw: bytes | str, key: str) -> HierarchyPatch:
 # collection's entry at once.
 
 _LISTING_TTL_S = float(os.environ.get("ADA_ASSET_PATCH_LISTING_TTL_S", "5"))
-_LISTINGS: dict[tuple[str, str], tuple[float, list[str]]] = {}
-_PATCH_CACHE_ENTRIES = int(os.environ.get("ADA_ASSET_PATCH_CACHE_ENTRIES", "4096"))
-_PATCHES: "OrderedDict[tuple[str, str], HierarchyPatch]" = OrderedDict()
+_LISTINGS: dict[tuple[str, str], tuple[float, list[tuple[str, int]]]] = {}
+#: What parsing a patch takes for each byte of its JSON, what the parsed one keeps, and what an
+#: overlay made of it adds. Measured on rows of 44 to 1,000 bytes; the short ones cost most.
+PATCH_COST = 11
+PATCH_KEPT_COST = 6
+OVERLAY_PATCH_COST = 14
+#: What a patched view of a spine takes per row of the spine, beside the spine: the index of its ids
+#: (12) and what is known of a row (1).
+OVERLAY_ROW_BYTES = 13
 
 
 def _scope_key(scope) -> str:
@@ -362,52 +370,59 @@ def _forget_listing(collection: str) -> None:
 def clear_hierarchy_patch_caches() -> None:
     """Test hook: forget every cached listing and parsed patch."""
     _LISTINGS.clear()
-    _PATCHES.clear()
+    ASSET_BUDGET.forget(lambda key: key[0] == "patch")
 
 
-async def list_hierarchy_patch_keys(storage, scope, collection: str, *, cached: bool = True) -> list[str]:
-    """The collection's patch keys, oldest first (one bounded listing, held briefly)."""
+async def list_hierarchy_patches(storage, scope, collection: str, *, cached: bool = True) -> list[tuple[str, int]]:
+    """The collection's patches as ``(key, stored size)``, oldest first (one bounded listing, held
+    briefly)."""
     ck = (_scope_key(scope), collection)
+    now = time.monotonic()
     if cached:
         hit = _LISTINGS.get(ck)
-        if hit is not None and hit[0] > time.monotonic():
+        if hit is not None and hit[0] > now:
             return hit[1]
     try:
         entries = await storage.list_prefix(scope, hierarchy_patch_prefix(collection))
     except (FileNotFoundError, KeyError):
         entries = []
-    keys = patch_keys_in((e.key for e in entries), collection)
-    _LISTINGS[ck] = (time.monotonic() + _LISTING_TTL_S, keys)
-    return keys
+    sizes = {e.key: e.size for e in entries}
+    listed = [(k, sizes[k]) for k in patch_keys_in(sizes, collection)]
+    for old in [k for k, (until, _) in _LISTINGS.items() if until <= now]:
+        del _LISTINGS[old]  # else one stays for every collection ever read
+    _LISTINGS[ck] = (now + _LISTING_TTL_S, listed)
+    return listed
 
 
-async def read_hierarchy_patches(storage, scope, keys: Sequence[str]) -> list[HierarchyPatch]:
+async def list_hierarchy_patch_keys(storage, scope, collection: str, *, cached: bool = True) -> list[str]:
+    """The keys of :func:`list_hierarchy_patches`."""
+    return [key for key, _ in await list_hierarchy_patches(storage, scope, collection, cached=cached)]
+
+
+async def read_hierarchy_patches(storage, scope, keys: Sequence[str], held: Reservation) -> list[HierarchyPatch]:
     """The patches at ``keys``, in the order given. One that is gone or unreadable is skipped with a
-    log line: a broken patch must not cost the whole tree."""
+    log line: a broken patch must not cost the whole tree.
+
+    ``held`` is the caller's reservation of the asset budget: :data:`PATCH_COST` times their size. A
+    patch read is kept in the budget, and its bytes move from the reservation to it."""
     sk = _scope_key(scope)
     out: list[HierarchyPatch] = []
     for key in keys:
-        hit = _PATCHES.get((sk, key))
+        kept = ("patch", sk, key)
+        hit = held.budget.kept(kept)
         if hit is None:
             try:
-                hit = parse_hierarchy_patch(await storage.get_bytes(scope, key), key)
+                raw = await read_decoded(storage, scope, key, lambda n: held.need(n * PATCH_COST))
+                hit = parse_hierarchy_patch(raw, key)
             except (FileNotFoundError, KeyError):
                 continue
             except HierarchyPatchError as exc:
                 logger.warning("hierarchy patch %s unreadable, ignored: %s", key, exc)
                 continue
-            _PATCHES[(sk, key)] = hit
-            while len(_PATCHES) > _PATCH_CACHE_ENTRIES:
-                _PATCHES.popitem(last=False)
-        else:
-            _PATCHES.move_to_end((sk, key))
+            held.hand_over(hit, len(raw) * PATCH_KEPT_COST)
+            held.budget.keep(kept, hit)
         out.append(hit)
     return out
-
-
-async def collection_hierarchy_patches(storage, scope, collection: str) -> list[HierarchyPatch]:
-    """Every patch of ``collection``, in store order."""
-    return await read_hierarchy_patches(storage, scope, await list_hierarchy_patch_keys(storage, scope, collection))
 
 
 async def prune_superseded_hierarchy_patches(storage, scope, collection: str, *, dry_run: bool = False) -> list[str]:
@@ -421,17 +436,24 @@ async def prune_superseded_hierarchy_patches(storage, scope, collection: str, *,
     handle; the patch stays for the rest.
     """
     listing = await storage.list_prefix(scope, f"{ASSET_PREFIX}/{collection}/")
-    keys = [e.key for e in listing]
+    keys = {e.key: e.size for e in listing}
     newest: dict[str, str] = {}
     for entry in fold_listing(keys).subjects(collection):
         spine = next((r for r in entry.revisions if r.has_manifest and HIERARCHY_FILENAME in r.files), None)
         if spine is not None:
             newest[entry.subject] = spine.revision
-    redundant: list[str] = []
-    for patch in await read_hierarchy_patches(storage, scope, patch_keys_in(keys, collection)):
-        subjects = {collection, *patch.applies_over}
-        if all(s in newest and patch.superseded_for(s, newest[s]) for s in subjects):
-            redundant.append(patch.key)
+    patch_keys = patch_keys_in(keys, collection)
+
+    async def superseded(held: Reservation) -> list[str]:
+        out: list[str] = []
+        for patch in await read_hierarchy_patches(storage, scope, patch_keys, held):
+            subjects = {collection, *patch.applies_over}
+            if all(s in newest and patch.superseded_for(s, newest[s]) for s in subjects):
+                out.append(patch.key)
+        return out
+
+    cost = min(ASSET_BUDGET.largest, PATCH_COST * sum(keys[k] for k in patch_keys))
+    redundant = await ASSET_BUDGET.run(cost, superseded, what=f"the hierarchy patches of {collection!r}")
     if not dry_run:
         for key in redundant:
             try:
@@ -493,221 +515,203 @@ class HierarchyOverlay:
 
 
 class OverlaidSpine:
-    """A parsed spine (the tree route's ``_Spine``) seen through a :class:`HierarchyOverlay`.
+    """A spine (the tree route's ``_Spine``) seen through a :class:`HierarchyOverlay`.
 
-    Answers what the bare spine answers -- one level (``children_slice``) or the whole document
-    (``slice_body``) -- with the overlay applied. Built once per (spine, newest patch) and cached by
-    the route, so a level costs O(level) plus the ancestry walks of the rows it returns; the per-id
-    answers are memoised here.
+    Answers what the bare spine answers -- one level (``level``) or the whole document
+    (``row_texts``) -- with the overlay applied, as the JSON text of each row. Built once per
+    (spine, newest patch) and kept by the route, so a level costs O(level) plus the ancestry walks of
+    the rows it returns.
 
     THE RULES. A row's effective parent is its overlay record's ``parent`` when the overlay upserts
     it, else the spine's (a parentless row other than the subject's own top hangs under the subject,
     as in ``_Spine``). A row is HIDDEN when it, or any ancestor on its effective chain, is deleted --
     or when an ancestor was deleted by a patch LATER than the one that placed the row (an ancestor
     deleted and re-inserted does not bring back what hung under it before).
+
+    Nodes are named by the hash of their id in here, as the spine's own index names them: a map of
+    the ids themselves would take several times what the whole spine does. Used by several threads.
     """
 
-    def __init__(self, spine, overlay: HierarchyOverlay, subject: str, to_dict: Callable[..., dict]):
+    def __init__(self, spine, overlay: HierarchyOverlay, subject: str):
         self.spine = spine
         self.overlay = overlay
         self.subject = subject
-        self._to_dict = to_dict
         slice_ = spine.slice_
         self.cols = tuple(slice_.cols)
         self._id_at = slice_.column("id")
-        self._parent_at = slice_.column("parent")
         self._provider_at = self.cols.index("provider") if "provider" in self.cols else None
         self._slice_provider = slice_.provider
-        self._base_parent: dict[str, str | None] | None = None
-        self._base_index: dict[str, int] | None = None
-        self._hidden: dict[str, bool] = {}
-        self._children: dict[str, list[str]] = {}
-        self._body: dict | None = None
-        # Upserted ids by their effective parent, in patch order.
-        ov_children: dict[str, list[str]] = {}
-        for node, rec in overlay.records.items():
+        self._by_id = HashIndex(spine.ids)
+        self._walked = bytearray(len(spine.ids))  # per row: 1 nothing above it was ever deleted, 2 something was
+        self._top = hash(subject)
+        self._deleted_at = {hash(n): seq for n, seq in overlay.delete_seq.items()}
+        self._gone = {hash(n) for n in overlay.delete_seq if overlay.state(n) == _DELETE}
+        self._known = {hash(n) for n in overlay.records}
+        self._upserted: dict[int, str] = {}
+        self._new_parent: dict[int, int | None] = {}
+        self._new_children: dict[int, list[int]] = {}  # by their effective parent, in patch order
+        for node in sorted(overlay.records, key=lambda n: overlay.upsert_seq[n]):
             if overlay.state(node) != _UPSERT:
                 continue
-            up = rec.get("parent")
-            ov_children.setdefault(subject if up is None else str(up), []).append(node)
-        for kids in ov_children.values():
-            kids.sort(key=lambda n: overlay.upsert_seq[n])
-        self._ov_children = ov_children
+            up = overlay.records[node].get("parent")
+            self._upserted[hash(node)] = node
+            self._new_children.setdefault(self._top if up is None else hash(str(up)), []).append(hash(node))
+            if up is None:
+                up = None if node == subject else subject
+            self._new_parent[hash(node)] = None if up is None else hash(str(up))
 
-    # -- base lookups (lazy: a level answer of a huge spine should not pay for a map it never uses)
+    # -- one node ----------------------------------------------------------------------------------
 
-    def _base(self) -> tuple[dict[str, str | None], dict[str, int]]:
-        if self._base_parent is None:
-            index: dict[str, int] = {}
-            for i, row in enumerate(self.spine.slice_.rows):
-                index.setdefault(str(row[self._id_at]), i)
-            self._base_parent, self._base_index = base_parent_map(self.spine, self.subject), index
-        return self._base_parent, self._base_index  # type: ignore[return-value]
+    def _row_of(self, node: int, *, last: bool = False) -> int | None:
+        """The spine's row of ``node``. Of a repeated id the first row counts, and the last one's parent."""
+        found = None
+        for found in self._by_id.find(node):
+            if not last:
+                break
+        return found
 
-    def effective_parent(self, node: str):
-        if self.overlay.state(node) == _UPSERT:
-            up = self.overlay.records[node].get("parent")
-            return self.subject if up is None and node != self.subject else (None if up is None else str(up))
-        parents, _ = self._base()
-        return parents.get(node, _MISSING)
+    def _up(self, node: int):
+        """The effective parent: None above the top, ``_MISSING`` for a node nothing holds."""
+        if node in self._new_parent:
+            return self._new_parent[node]
+        row = self._row_of(node, last=True)
+        return _MISSING if row is None else self.spine.parent_of(row)
 
-    def hidden(self, node: str) -> bool:
-        hit = self._hidden.get(node)
-        if hit is not None:
-            return hit
-        overlay = self.overlay
-        placed_at = overlay.upsert_seq.get(node, -1) if overlay.state(node) == _UPSERT else -1
+    def _was_deleted(self, node) -> bool:
+        """Whether ``node``, or anything above it, was ever deleted."""
+        path: list[int] = []
+        seen: set[int] = set()
         result = False
-        seen: set[str] = set()
-        cur: Any = node
-        while isinstance(cur, str) and cur not in seen:
-            seen.add(cur)
-            if overlay.state(cur) == _DELETE:
+        while node is not None and node is not _MISSING and node not in seen:
+            seen.add(node)
+            if node in self._deleted_at:
                 result = True
                 break
-            if cur != node:
-                down = overlay.delete_seq.get(cur)
-                if down is not None and down > placed_at:
-                    result = True
+            if node not in self._new_parent:
+                row = self._row_of(node, last=True)
+                if row is None:
                     break
-            cur = self.effective_parent(cur)
-        self._hidden[node] = result
+                if self._walked[row]:
+                    result = self._walked[row] == 2
+                    break
+                path.append(row)
+            node = self._up(node)
+        for row in path:
+            self._walked[row] = 2 if result else 1
         return result
 
-    def child_ids(self, parent: str) -> list[str]:
-        """The effective children of ``parent`` in this spine, in spine order then patch order."""
-        hit = self._children.get(parent)
-        if hit is not None:
-            return hit
-        rows = self.spine.slice_.rows
-        out: list[str] = []
-        seen: set[str] = set()
-        for i in self.spine.children.get(parent, ()):
-            node = str(rows[i][self._id_at])
-            if node in seen:
-                continue
-            if self.overlay.state(node) == _UPSERT and self.effective_parent(node) != parent:
-                continue  # moved away: it hangs under its new parent now
-            seen.add(node)
-            out.append(node)
-        for node in self._ov_children.get(parent, ()):
-            if node not in seen:
-                seen.add(node)
-                out.append(node)
-        out = [n for n in out if not self.hidden(n)]
-        self._children[parent] = out
-        return out
+    def _hidden(self, node: int) -> bool:
+        if node in self._gone:
+            return True
+        up = self._up(node)
+        if node not in self._upserted:
+            return self._was_deleted(up)
+        placed_at = self.overlay.upsert_seq[self._upserted[node]]
+        seen = {node}
+        while up is not None and up is not _MISSING and up not in seen:
+            if up in self._gone or self._deleted_at.get(up, -1) > placed_at:
+                return True
+            seen.add(up)
+            up = self._up(up)
+        return False
 
-    def row(self, node: str) -> tuple:
+    def _below(self, parent: int) -> list[int]:
+        """The effective children of ``parent`` in this spine, in spine order then patch order."""
+        ids = self.spine.ids
+        found: dict[int, None] = {}
+        for row in self.spine.rows_below(parent):
+            node = ids[row]
+            if self._new_parent.get(node, parent) == parent:  # else it hangs under its new parent now
+                found[node] = None
+        found.update(dict.fromkeys(self._new_children.get(parent, ())))
+        return [n for n in found if not self._hidden(n)]
+
+    def _name(self, node: int) -> str:
+        return self._upserted.get(node) or str(self.spine.slice_.rows[self._row_of(node)][self._id_at])
+
+    def _text(self, node: int) -> bytes:
         """``node``'s row against the SPINE's columns: its overlay record when upserted (a column
         the patch does not carry reads null, ``provider`` the patch's provider), else the spine's."""
-        if self.overlay.state(node) == _UPSERT:
-            rec = self.overlay.records[node]
-            values = [rec.get(c) for c in self.cols]
-            if self._provider_at is not None and not values[self._provider_at]:
-                provider = self.overlay.providers.get(node)
-                if provider and provider != self._slice_provider:
-                    values[self._provider_at] = provider
-            return tuple(values)
-        _, index = self._base()
-        return tuple(self.spine.slice_.rows[index[node]])
+        name = self._upserted.get(node)
+        if name is None:
+            return self.spine.slice_.rows.text(self._row_of(node))
+        rec = self.overlay.records[name]
+        values = [rec.get(c) for c in self.cols]
+        if self._provider_at is not None and not values[self._provider_at]:
+            provider = self.overlay.providers.get(name)
+            if provider and provider != self._slice_provider:
+                values[self._provider_at] = provider
+        return json.dumps(values, separators=(",", ":")).encode("utf-8")
 
-    def children_slice(self, parent: str) -> dict:
-        """One level, shaped exactly as ``_Spine.children_slice`` answers it."""
-        ids = [] if self.hidden(parent) else self.child_ids(parent)
-        rows = [self.row(n) for n in ids]
-        body = self._to_dict(self.spine.slice_, rows=rows)
-        body["cols"].append("children")
-        for out, node in zip(body["rows"], ids):
-            out.append(len(self.child_ids(node)))
-        body["parent"] = parent
-        body["depth"] = 1
-        return body
+    # -- what the routes ask -----------------------------------------------------------------------
 
-    def slice_body(self) -> dict:
+    def level(self, parent: str) -> Iterator[tuple[bytes, int]]:
+        """The rows below ``parent``, each with its own number of children."""
+        node = hash(parent)
+        for child in [] if self._hidden(node) else self._below(node):
+            yield self._text(child), len(self._below(child))
+
+    def row_texts(self) -> Iterator[bytes]:
         """The whole document with the overlay applied: spine rows in their order (an upserted one
         in place, carrying its new parent), minus the hidden ones and the ones moved to a parent
         this document does not hold; then the inserted rows (and rows moved in) whose parent this
         document holds, in patch order."""
-        if self._body is not None:
-            return self._body
-        parents, index = self._base()
-        kept: list[str] = []
-        held: set[str] = set()
-        for node in index:
-            if self.hidden(node):
+        ids, rows = self.spine.ids, self.spine.slice_.rows
+        kept = bytearray(len(ids))
+        for row, node in enumerate(ids):
+            if self._row_of(node) != row or self._hidden(node):
                 continue
-            if self.overlay.state(node) == _UPSERT:
-                up = self.effective_parent(node)
-                if up is not None and up != self.subject and up not in parents and up not in self.overlay.records:
-                    continue  # moved under a parent another document holds
-            kept.append(node)
-            held.add(node)
-        added: list[str] = []
-        frontier = [self.subject, *kept]
+            up = self._new_parent.get(node)
+            if up is not None and up != self._top and up not in self._known and self._row_of(up) is None:
+                continue  # moved under a parent another document holds
+            kept[row] = 1
+            yield self._text(node) if node in self._upserted else rows.text(row)
+        added: set[int] = set()
+        frontier = array("q", [self._top])
+        frontier.extend(node for row, node in enumerate(ids) if kept[row] and node in self._new_children)
         while frontier:
-            nxt: list[str] = []
+            following = array("q")
             for parent in frontier:
-                for node in self._ov_children.get(parent, ()):
-                    if node in held or self.hidden(node):
+                for node in self._new_children.get(parent, ()):
+                    row = self._row_of(node)
+                    if node in added or (row is not None and kept[row]) or self._hidden(node):
                         continue
-                    held.add(node)
-                    added.append(node)
-                    nxt.append(node)
-            frontier = nxt
-        # A row kept above whose overlay parent is itself an insertion was placed before the
-        # insertion was: still valid, the browser builds the tree by id.
-        rows = [self.row(n) for n in kept + added]
-        self._body = self._to_dict(self.spine.slice_, rows=rows)
-        return self._body
+                    added.add(node)
+                    following.append(node)
+                    yield self._text(node)
+            frontier = following
 
-    def descendants(self, node: str) -> list[str]:
-        """Every effective descendant of ``node`` in this spine, breadth first."""
-        out: list[str] = []
-        seen = {node}
-        frontier = [node]
-        while frontier:
-            nxt: list[str] = []
-            for parent in frontier:
-                for child in self.child_ids(parent):
-                    if child not in seen:
-                        seen.add(child)
-                        out.append(child)
-                        nxt.append(child)
-            frontier = nxt
-        return out
+    def descendants(self, node: str) -> dict[str, str]:
+        """Every effective descendant of ``node`` in this spine, breadth first, with its parent."""
+        return _breadth_first(node, self._below, self._name)
 
 
-def base_parent_map(spine, subject: str) -> dict[str, str | None]:
-    """``id -> parent`` of the bare spine, a parentless row other than the subject's own top
-    hanging under the subject (``_Spine``'s rule)."""
-    slice_ = spine.slice_
-    id_at, parent_at = slice_.column("id"), slice_.column("parent")
-    out: dict[str, str | None] = {}
-    for row in slice_.rows:
-        node = str(row[id_at])
-        up = row[parent_at]
-        if up is None and node != subject:
-            up = subject
-        out[node] = None if up is None else str(up)
-    return out
+def base_descendants(spine, node: str) -> dict[str, str]:
+    """Every descendant of ``node`` in the bare spine (no overlay), breadth first, with its parent."""
+    rows, ids, id_at = spine.slice_.rows, spine.ids, spine.slice_.column("id")
+    first: dict[int, int] = {}
+
+    def below(parent: int) -> list[int]:
+        found = list(spine.rows_below(parent))
+        for row in found:
+            first.setdefault(ids[row], row)
+        return [ids[row] for row in found]
+
+    return _breadth_first(node, below, lambda n: str(rows[first.pop(n)][id_at]))
 
 
-def base_descendants(spine, node: str) -> list[str]:
-    """Every descendant of ``node`` in the bare spine (no overlay), breadth first."""
-    rows = spine.slice_.rows
-    id_at = spine.slice_.column("id")
-    out: list[str] = []
-    seen = {node}
+def _breadth_first(node: str, below, name) -> dict[str, str]:
+    out: dict[str, str] = {}
+    seen = {hash(node)}
     frontier = [node]
     while frontier:
-        nxt: list[str] = []
+        following: list[str] = []
         for parent in frontier:
-            for i in spine.children.get(parent, ()):
-                child = str(rows[i][id_at])
+            for child in below(hash(parent)):
                 if child not in seen:
                     seen.add(child)
-                    out.append(child)
-                    nxt.append(child)
-        frontier = nxt
+                    child_name = name(child)
+                    out[child_name] = parent
+                    following.append(child_name)
+        frontier = following
     return out
