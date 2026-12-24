@@ -814,6 +814,78 @@ def _merge_cocircular_edges(edge_list: list[cu.OrientedEdge]) -> list[cu.Oriente
     return out
 
 
+def _close_corners(edge_list: list[cu.OrientedEdge]) -> list[cu.OrientedEdge]:
+    """Let the edges of a loop meet in one point where they miss each other by up to 1e-5 of the size of the loop.
+
+    A reader leaves such a gap alone, and a face is none the worse for it. Its side faces are: each of the two edges
+    gets a connector of its own there, and the shell is open along them, so no kernel finds a solid in it. The same
+    list comes back when every corner is closed as the writers compare points."""
+    ends = [(e.start, e.end) if oe.orientation else (e.end, e.start) for oe in edge_list for e in [oe.edge_element]]
+    size = max(max(float(p[k]) for a in ends for p in a) - min(float(p[k]) for a in ends for p in a) for k in range(3))
+    moved = {}
+    for (_, end), (start, _) in zip(ends, ends[1:] + ends[:1]):
+        if _vkey(end) != _vkey(start) and math.dist(end, start) <= 1e-5 * size:
+            moved[_vkey(end)] = start
+    if not moved:
+        return edge_list
+
+    def at(p):
+        for _ in moved:  # a corner may have been moved on from
+            p = moved.get(_vkey(p), p)
+        return p
+
+    if any(_vkey(at(a)) == _vkey(at(b)) and _vkey(a) != _vkey(b) for a, b in ends):
+        return edge_list  # an edge as short as the gap would be nothing
+    copies: dict = {}  # an edge the loop runs along twice stays one edge
+    out = []
+    for oe in edge_list:
+        e = oe.edge_element
+        if id(e) not in copies:
+            copies[id(e)] = cu.EdgeCurve(at(e.start), at(e.end), edge_geometry=e.edge_geometry, same_sense=e.same_sense)
+        e, forward = copies[id(e)], oe.orientation
+        out.append(
+            cu.OrientedEdge(
+                e.start if forward else e.end,
+                e.end if forward else e.start,
+                edge_element=e,
+                orientation=forward,
+                pcurve=oe.pcurve,
+                t_start=oe.t_start,
+                t_end=oe.t_end,
+            )
+        )
+    return out
+
+
+def _without_fins(edge_list: list[cu.OrientedEdge]) -> list[cu.OrientedEdge]:
+    """The loop without its detours along a line: out from a corner and straight back.
+
+    Such a detour encloses nothing, and on a face it does no harm. The side faces on it lie on each other, though: a
+    CAD kernel makes a cavity or a solid of no volume of them, or turns the whole solid inside out."""
+    out = list(edge_list)
+    i = 0
+    while i < len(out) and len(out) > 3:
+        j = (i + 1) % len(out)
+        (p, q), r = (out[i].start, out[i].end), out[j].end
+        there, back = _vsub(q, p), _vsub(r, q)
+        straight = all(isinstance(oe.edge_element.edge_geometry, cu.Line) for oe in (out[i], out[j]))
+        if (
+            not straight
+            or _vkey(q) != _vkey(out[j].start)
+            or _vdot(there, back) >= 0.0
+            or math.hypot(*_cross(there, back)) > 1e-9 * math.hypot(*there) * math.hypot(*back)
+        ):
+            i += 1
+            continue
+        left = []
+        if _vkey(p) != _vkey(r):  # one way is longer than the other
+            line = cu.EdgeCurve(p, r, edge_geometry=cu.Line(p, Direction(*_vsub(r, p))), same_sense=True)
+            left = [cu.OrientedEdge(p, r, edge_element=line, orientation=True)]
+        out = out[:i] + left + out[j + 1 :] if j > i else left + out[1:i]
+        i = 0  # what was before the detour may go back along what comes after it
+    return out if len(out) >= 3 else edge_list
+
+
 def face_to_thick_shell(
     advanced_face: su.AdvancedFace | su.FaceSurface,
     direction,
@@ -857,7 +929,8 @@ def face_to_thick_shell(
     # The source face is left untouched — this rewrite exists only for the shell.
     bounds = [
         su.FaceBound(
-            bound=cu.EdgeLoop(edge_list=_merge_cocircular_edges(fb.bound.edge_list)), orientation=fb.orientation
+            bound=cu.EdgeLoop(edge_list=_merge_cocircular_edges(_without_fins(_close_corners(fb.bound.edge_list)))),
+            orientation=fb.orientation,
         )
         for fb in bounds
     ]

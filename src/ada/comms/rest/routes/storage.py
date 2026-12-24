@@ -24,6 +24,7 @@ from ada.config import logger
 from .. import auth as auth_module
 from .. import pending_uploads
 from ..auth import User
+from ..overview_requests import ask_for_overviews_of_keys
 from ..presign import PresignOverridesUnavailable
 from ..scope import Scope
 from ..storage import InvalidKey, Storage
@@ -647,6 +648,7 @@ async def api_scope_blob_delete(
         raise HTTPException(status_code=400, detail="empty key")
     _reject_protected_key(clean)
     result = await delete_blob_cascade(ctx.storage, scope_obj, clean)
+    ask_for_overviews_of_keys(ctx, scope_obj, result["deleted"])
     await ctx.audit(
         request,
         user,
@@ -704,6 +706,7 @@ async def api_scope_keys_move_to_folder(
     for k in keys:
         _reject_protected_key(k.strip().lstrip("/"))
     result = await move_keys_to_folder(ctx.storage, scope_obj, keys, folder)
+    ask_for_overviews_of_keys(ctx, scope_obj, (e[k] for e in result["moved"] for k in ("old", "new")))
     for entry in result["moved"]:
         await ctx.audit(
             request,
@@ -729,6 +732,7 @@ async def api_scope_keys_rename(
     _reject_protected_key(old_key)
     _reject_protected_key(new_key)
     result = await rename_with_status(ctx.storage, scope_obj, old_key, new_key)
+    ask_for_overviews_of_keys(ctx, scope_obj, [old_key, new_key])
     await ctx.audit(request, user, scope_obj, "rename", key=old_key, status="ok")
     return JSONResponse(result)
 

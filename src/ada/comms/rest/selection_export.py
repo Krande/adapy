@@ -175,12 +175,6 @@ def export_options_identity(options: dict[str, Any], fmt: str) -> dict[str, Any]
 SelectionExportError = SelectionError
 
 
-def _step_has_solids(path: pathlib.Path) -> bool:
-    from .converters.mesh_step import _step_has_solids as has_solids
-
-    return has_solids(path)
-
-
 def write_selection(
     asm: Any, fmt: str, out_path: pathlib.Path, export_options: dict[str, Any] | None = None
 ) -> pathlib.Path:
@@ -190,12 +184,11 @@ def write_selection(
     written as swept solids (``ada.cadit.ifc.write.shapes.swept_primitives``)."""
     options = parse_export_options(export_options)
     if fmt == "step":
-        schema = options["step_schema"]
-        asm.to_stp(str(out_path), schema=schema)
-        if not _step_has_solids(out_path):
-            # Same retry as the converter's ifc->step leg: a body with no analytic AP242 form is
-            # skipped by the B-rep writer, and the faceted streaming writer leaves nothing behind.
-            asm.to_stp(str(out_path), writer="stream", fuse_fem=False, schema=schema)
+        from .converters.mesh_step import write_step_leaving_nothing_out
+
+        # The converter's ifc->step leg writes the same way: a body the CAD backend cannot build
+        # comes from the kernel-free writer.
+        write_step_leaving_nothing_out(asm, out_path, schema=options["step_schema"])
         return out_path
     if fmt == "ifc":
         # The in-memory writer, never the streaming one: the streamer rebuilds the file from

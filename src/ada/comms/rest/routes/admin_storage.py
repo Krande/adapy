@@ -22,6 +22,7 @@ from ada.config import logger
 
 from .. import auth as auth_module
 from ..auth import User
+from ..overview_requests import ask_for_overviews_of_keys
 from ..scope import Scope
 from ..scope import can_access as scope_can_access
 from ..storage_ops import delete_blob_cascade, derived_source_of, move_keys_to_folder
@@ -115,6 +116,7 @@ async def admin_storage_delete(
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     result = await delete_blob_cascade(ctx.storage, scope_obj, key)
+    ask_for_overviews_of_keys(ctx, scope_obj, result["deleted"])
     await ctx.audit(
         request,
         user,
@@ -217,6 +219,7 @@ async def admin_keys_move_to_folder(
 
     keys, folder = await parse_move_body(request)
     result = await move_keys_to_folder(ctx.storage, scope_obj, keys, folder)
+    ask_for_overviews_of_keys(ctx, scope_obj, (e[k] for e in result["moved"] for k in ("old", "new")))
     for entry in result["moved"]:
         await ctx.audit(
             request,
@@ -242,6 +245,7 @@ async def admin_keys_rename(
     # routes/storage.py's rename_with_status, shared with the user-facing
     # rename route — see that module's docstring.
     result = await rename_with_status(ctx.storage, scope_obj, old_key, new_key)
+    ask_for_overviews_of_keys(ctx, scope_obj, [old_key, new_key])
     await ctx.audit(request, user, scope_obj, "rename", key=old_key, status="ok")
     return JSONResponse(result)
 
