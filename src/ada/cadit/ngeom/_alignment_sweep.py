@@ -22,6 +22,8 @@ import numpy as np
 
 from ada.geom import curves as geo_cu
 from ada.geom import solids as geo_so
+from ada.geom.direction import Direction
+from ada.geom.points import Point
 
 
 def _fresnel(t: float) -> tuple[float, float]:
@@ -354,3 +356,164 @@ def directrix_frames(
     up = np.cross(lateral, T)
     up /= np.linalg.norm(up, axis=1, keepdims=True)
     return pts, up, lateral
+
+
+def _parent_curvature(curve, p: float, seg_length: float) -> float:
+    """Signed curvature (dheading/ds) of a segment's parent curve at arc length ``p``."""
+    if isinstance(curve, geo_cu.Line):
+        return 0.0
+    if isinstance(curve, geo_cu.Circle):
+        return 1.0 / float(curve.radius)
+    if isinstance(curve, geo_cu.Clothoid):
+        A = float(curve.clothoid_constant)
+        return math.copysign(1.0, A) * p / (A * A) if A else 0.0
+    if isinstance(curve, geo_cu.CosineSpiral):
+        L = abs(seg_length)
+        k = 1.0 / float(curve.constant_term) if curve.constant_term else 0.0
+        return k + (math.cos(math.pi * p / L) / float(curve.cosine_term) if L and curve.cosine_term else 0.0)
+    raise NotImplementedError(f"alignment parent curve {type(curve).__name__}")
+
+
+def _seg_curvature(seg: geo_cu.CurveSegment, local_len: float) -> float:
+    """Signed curvature of ``seg`` in its direction of travel, ``local_len`` along it."""
+    length = float(seg.segment_length)
+    sgn = 1.0 if length >= 0 else -1.0
+    # Against the parent's own direction a left turn is a right turn.
+    return sgn * _parent_curvature(seg.parent_curve, float(seg.segment_start) + sgn * local_len, length)
+
+
+def _length_at(vseg: geo_cu.CurveSegment, s: float) -> float:
+    """How far along a vertical segment it stands over the horizontal arc length ``s``."""
+    dx, dy = (float(c) for c in list(vseg.ref_direction)[:2])
+    ll = (s - float(vseg.location[0])) * math.hypot(dx, dy) / dx
+    for _ in range(50):  # Newton
+        p, t = _seg_eval(vseg, ll)
+        step = (s - float(p[0])) / float(t[0])
+        ll += step
+        if abs(step) < 1e-13 * max(1.0, abs(ll)):
+            break
+    return ll
+
+
+def _height(vseg: geo_cu.CurveSegment, s: float) -> tuple[float, float, float]:
+    """Height over the horizontal arc length ``s`` on one vertical segment, with its first and second derivative."""
+    d0, h0 = (float(c) for c in list(vseg.location)[:2])
+    dx, dy = (float(c) for c in list(vseg.ref_direction)[:2])
+    if isinstance(vseg.parent_curve, geo_cu.Line):
+        return h0 + dy / dx * (s - d0), dy / dx, 0.0
+    ll = _length_at(vseg, s)
+    p, t = _seg_eval(vseg, ll)
+    return float(p[1]), float(t[1] / t[0]), _seg_curvature(vseg, ll) / float(t[0]) ** 3
+
+
+def alignment_pieces(curve, start: float | None = None, end: float | None = None) -> list[tuple]:
+    """An alignment curve as the pieces ``ada.geom.sweep_brep`` sweeps along, exact and in order: ``("line", p0,
+    p1)``, ``("arc", p0, pm, p1)`` where it is level and circular, else ``("curve", fn, s0, s1)`` with
+    ``fn(s) -> (points, first, second derivatives)`` over the horizontal arc length ``s``.
+
+    ``start`` and ``end`` restrict it to a range of ``s``."""
+    if isinstance(curve, geo_cu.GradientCurve):
+        hsegs, vsegs = _curve_segments(curve.base_curve), _curve_segments(curve)
+    elif isinstance(curve, geo_cu.CompositeCurve):
+        hsegs, vsegs = _curve_segments(curve), []
+    else:
+        raise NotImplementedError(f"alignment curve {type(curve).__name__}")
+    if not hsegs:
+        raise NotImplementedError("an alignment curve without segments")
+
+    joints = np.concatenate([[0.0], np.cumsum([abs(float(sg.segment_length)) for sg in hsegs])])
+    spans = sorted(
+        ((float(v.location[0]), float(_seg_eval(v, abs(float(v.segment_length)))[0][0]), v) for v in vsegs),
+        key=lambda x: x[0],
+    )
+    lo = 0.0 if start is None else max(0.0, float(start))
+    hi = float(joints[-1]) if end is None else min(float(joints[-1]), float(end))
+    tol = 1e-9 * max(1.0, float(joints[-1]))
+    cuts = [lo, hi, *joints.tolist(), *(d for a, b, _ in spans for d in (a, b))]
+    breaks: list[float] = []
+    for c in sorted(c for c in cuts if lo <= c <= hi):
+        if not breaks or c - breaks[-1] > tol:
+            breaks.append(c)
+
+    def vertical_at(s: float):
+        """The vertical segment over ``s``, or the constant height beyond the first and last one."""
+        for a, b, v in spans:
+            if a <= s <= b:
+                return v, None
+        if not spans:
+            return None, 0.0
+        if s < spans[0][0]:
+            return None, float(spans[0][2].location[1])
+        a, b, v = max((sp for sp in spans if sp[1] < s), key=lambda sp: sp[1])
+        return None, _height(v, b)[0]
+
+    out: list[tuple] = []
+    for s0, s1 in zip(breaks[:-1], breaks[1:]):
+        mid = 0.5 * (s0 + s1)
+        i = int(np.clip(np.searchsorted(joints, mid) - 1, 0, len(hsegs) - 1))
+        hseg, base = hsegs[i], float(joints[i])
+        vseg, constant = vertical_at(mid)
+
+        def fn(ss, hseg=hseg, base=base, vseg=vseg, constant=constant):
+            rows = []
+            for s in np.atleast_1d(np.asarray(ss, dtype=float)):
+                p, t = _seg_eval(hseg, float(s) - base)
+                k = _seg_curvature(hseg, float(s) - base)
+                z, dz, ddz = (constant, 0.0, 0.0) if vseg is None else _height(vseg, float(s))
+                rows.append((p[0], p[1], z, t[0], t[1], dz, -k * t[1], k * t[0], ddz))
+            a = np.asarray(rows, dtype=float)
+            return a[:, 0:3], a[:, 3:6], a[:, 6:9]
+
+        pts, first, _ = fn([s0, mid, s1])
+        straight = vseg is None or isinstance(vseg.parent_curve, geo_cu.Line)
+        level = straight and abs(float(first[1, 2])) < 1e-12
+        if straight and isinstance(hseg.parent_curve, geo_cu.Line):
+            out.append(("line", pts[0], pts[2]))
+        elif level and isinstance(hseg.parent_curve, geo_cu.Circle):
+            out.append(("arc", pts[0], pts[1], pts[2]))
+        else:
+            out.append(("curve", fn, s0, s1))
+    return out
+
+
+def alignment_part(curve, start: float, end: float) -> geo_cu.GradientCurve:
+    """The part of an alignment curve between two distances along its horizontal curve, as a curve of its own that
+    starts at distance 0. A curve without a vertical part becomes a level one."""
+    if isinstance(curve, geo_cu.GradientCurve):
+        hsegs, vsegs = _curve_segments(curve.base_curve), _curve_segments(curve)
+    else:
+        hsegs, vsegs = _curve_segments(curve), []
+
+    def cut(seg: geo_cu.CurveSegment, a: float, b: float, shift: float = 0.0) -> geo_cu.CurveSegment:
+        """``seg`` from ``a`` to ``b`` of its own length."""
+        p, t = _seg_eval(seg, a)
+        sgn = 1.0 if float(seg.segment_length) >= 0 else -1.0
+        first = float(seg.segment_start) + sgn * a
+        at = (float(p[0]) - shift, float(p[1]))
+        return geo_cu.CurveSegment(
+            seg.transition, at, (float(t[0]), float(t[1])), first, sgn * (b - a), seg.parent_curve
+        )
+
+    horizontal, s, tol = [], 0.0, 1e-9 * max(1.0, abs(end))
+    for seg in hsegs:
+        length = abs(float(seg.segment_length))
+        a, b = max(start - s, 0.0), min(end - s, length)
+        if b - a > tol:
+            horizontal.append(seg if (a, b) == (0.0, length) else cut(seg, a, b))
+        s += length
+    if not horizontal or start < -tol or end > s + max(tol, 1e-6 * s):
+        raise NotImplementedError("an alignment curve shorter than what is swept along it")
+
+    vertical = []
+    for seg in vsegs:
+        length = abs(float(seg.segment_length))
+        x0, x1 = float(seg.location[0]), float(_seg_eval(seg, length)[0][0])
+        if min(x1, end) - max(x0, start) <= tol:
+            continue
+        a = 0.0 if start <= x0 else _length_at(seg, start)
+        b = length if end >= x1 else _length_at(seg, end)
+        vertical.append(cut(seg, a, b, shift=start))
+    if not vertical:
+        flat = geo_cu.Line(Point(0.0, 0.0), Direction(1.0, 0.0))
+        vertical = [geo_cu.CurveSegment("CONTINUOUS", (0.0, 0.0), (1.0, 0.0), 0.0, end - start, flat)]
+    return geo_cu.GradientCurve(geo_cu.CompositeCurve(horizontal), vertical)

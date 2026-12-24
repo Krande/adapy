@@ -489,16 +489,22 @@ class IfcWriter:
                         )
                         shape_rep = get_ifc_body_shape_representation(ifc_obj)
                         body = get_ifc_body(ifc_obj)
+                        # A clipping result cuts a swept solid or another clipping result only; any
+                        # other body, such as a B-rep, is cut by the plain boolean result.
+                        clips = any(
+                            body.is_a(name)
+                            for name in ("IfcSweptAreaSolid", "IfcSweptDiskSolid", "IfcBooleanClippingResult")
+                        )
                         updated_item = f.create_entity(
-                            "IFCBOOLEANCLIPPINGRESULT",
+                            "IFCBOOLEANCLIPPINGRESULT" if clips else "IFCBOOLEANRESULT",
                             Operator="DIFFERENCE",
                             FirstOperand=body,
                             SecondOperand=half_space,
                         )
                         shape_rep.Items = [updated_item]
-                        # The type names what the items are: a clipping result is 'Clipping', which
-                        # strict readers enforce (IfcShapeRepresentationTypes) by dropping the body.
-                        shape_rep.RepresentationType = "Clipping"
+                        # The type names what the items are ('Clipping' or 'CSG'), which strict
+                        # readers enforce (IfcShapeRepresentationTypes) by dropping the body.
+                        shape_rep.RepresentationType = "Clipping" if clips else "CSG"
                     else:
                         ifc_opening = generate_ifc_opening(pen)
                         f.create_entity(

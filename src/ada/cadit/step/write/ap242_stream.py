@@ -11,12 +11,19 @@ full in-memory copy (the AP242 entity graph) during ``Transfer`` before writing
 -- the peak holds both at once and OOM-kills the viewer worker on large FEM
 models. See ``Part.to_stp(..., writer="stream")``.
 
-Geometry coverage: plates, straight beams, and straight pipe segments -- anything
-whose ``solid_geom()`` is a plain ``ExtrudedAreaSolid``. Straight segments emit
-``PLANE`` faces; circular arcs / circles (tubular sections) emit true
-``CYLINDRICAL_SURFACE`` faces with seam handling. Hollow sections become inner
-bounds on the end caps. Tapered/swept/revolved members and curved plates are
-skipped (counted in the returned stats).
+Geometry coverage:
+
+* plain extrusions (plates, straight beams, straight pipe segments): ``PLANE`` faces,
+  and true ``CYLINDRICAL_SURFACE`` faces for arcs and circles. Hollow sections become
+  inner bounds on the end caps;
+* revolves, swept disks, fixed-reference sweeps and tapered extrusions: the exact
+  surfaces, or B-splines within a stated tolerance along a path that is neither lines
+  nor arcs (``ada.geom.sweep_brep``);
+* CSG primitives and shapes that are a B-rep already;
+* a solid with boolean operations when a CAD backend is there to evaluate them.
+
+What has none of these forms is skipped, and counted with the reason in the returned
+stats; a solid that could only be written as facets is counted there too.
 """
 
 from __future__ import annotations
@@ -205,6 +212,14 @@ class Ap242StreamWriter:
         self._asm_parent: dict = {}  # rep_id -> parent rep_id (or None = under root)
         self._began = False
         self._ended = False
+        #: Solids written as triangles because no exact or smooth form of them was found.
+        self.faceted_solids = 0
+        #: How many of the objects written are surface models, in which no reader finds a solid.
+        self.surface_models = 0
+        #: Why the last geometry had no exact or smooth form, when there is more to say than its type.
+        self.refusal: str | None = None
+        #: Take the direction of a closed edge (a full circle) from its ORIENTED_EDGE flag: its ends do not tell.
+        self.closed_edge_flags = False
 
     # -- low level ---------------------------------------------------------- #
     def _w(self, body):
@@ -638,7 +653,9 @@ class Ap242StreamWriter:
         return self._ident_axis
 
     # -- direct B-rep emission (imported shapes / pure shells / reader output) --- #
-    def add_brep(self, g, *, name="shape", color=None, translate=(0.0, 0.0, 0.0), transform=None, parent_path=None):
+    def add_brep(
+        self, g, *, name="shape", color=None, translate=(0.0, 0.0, 0.0), transform=None, parent_path=None, voids=()
+    ):
         """Emit an arbitrary adapy B-rep geometry — ConnectedFaceSet / ClosedShell /
         OpenShell / ShellBasedSurfaceModel / AdvancedFace / FaceSurface — as STEP. The
         inverse of the streaming reader; covers imported shapes, thickness-less shells,
@@ -655,7 +672,7 @@ class Ap242StreamWriter:
         ``parent_path`` is the solid's assembly breadcrumb above the leaf — a list
         of ``(rep_id, name)`` levels (root-first) — used to rebuild the nested
         PRODUCT tree in :meth:`end`. ``None`` places the component directly under
-        the root assembly (flat)."""
+        the root assembly (flat). ``voids`` are the shells of closed cavities in ``g``, itself a shell then."""
         if transform is not None:
             self._tf = tuple(float(x) for x in transform)
         elif any(translate):
@@ -683,7 +700,10 @@ class Ap242StreamWriter:
         self._t = (float(translate[0]), float(translate[1]), float(translate[2]))
         nm = (name or "shape").replace("'", "''")
 
-        item = self._emit_brep_geometry(g, nm, color)
+        if voids:
+            item = self._emit_shell_buffered(g, nm, color, voids=voids)
+        else:
+            item = self._emit_brep_geometry(g, nm, color)
         if item is None:
             return None
         if self.assembly:
@@ -703,18 +723,28 @@ class Ap242StreamWriter:
         the response to "not directly a shell":
 
           1. ``g`` is already an analytic shell/face  → emit it directly.
-          2. ``g`` is a CSG primitive                 → pure-Python primitive→B-rep.
-          3.                                           → adacpp-native primitive→B-rep.
-          4. genuinely non-analytic swept solid       → faceted (tessellated) B-rep.
+          2. ``g`` is a swept solid                   → its exact or smooth B-rep.
+          3. ``g`` is a CSG primitive                 → pure-Python primitive→B-rep.
+          4.                                           → adacpp-native primitive→B-rep.
+          5. a sweep tier 2 has no form for           → faceted (tessellated) B-rep.
 
         Every tier is buffered (a fresh ``StringIO`` swapped in, rolled back on
         failure) so a partial write from a tier whose Nth face is unsupported is
         discarded before the next tier runs."""
-        import ada.geom.solids as so
-
+        self.refusal = None
         item = self._emit_shell_buffered(g, nm, color)
         if item is not None:
             return item
+
+        from ada.geom.sweep_brep import SweepUnsupported, swept_solid_to_shell
+
+        try:
+            swept = swept_solid_to_shell(g)
+        except SweepUnsupported as exc:
+            self.refusal = str(exc)
+            return self._emit_faceted_brep(g, nm, color) if _may_be_faceted(g) else None
+        if swept is not None:
+            return self._emit_shell_buffered(swept.outer, nm, color, voids=swept.voids)
 
         # CSG primitive solids (not shells): build their exact analytic B-rep shell —
         # pure-Python first (kernel-free / wasm), then the adacpp-native track — and
@@ -736,16 +766,9 @@ class Ap242StreamWriter:
             if item is not None:
                 return item
 
-        # No analytic AP242 B-rep form at all (e.g. an alignment
-        # IfcFixedReferenceSweptAreaSolid swept over an IfcGradientCurve: the clothoid
-        # + vertical-gradient directrix has no STEP analytic curve). Rather than leave
-        # it behind, tessellate via the validated NGEOM path and emit the triangle
-        # mesh as one faceted MANIFOLD_SOLID_BREP.
-        if isinstance(g, so.FixedReferenceSweptAreaSolid):
-            return self._emit_faceted_brep(g, nm, color)
         return None
 
-    def _emit_shell_buffered(self, g, nm, color):
+    def _emit_shell_buffered(self, g, nm, color, voids=()):
         """Emit ``g`` (a ClosedShell / ConnectedFaceSet / OpenShell /
         ShellBasedSurfaceModel / AdvancedFace / FaceSurface) into a fresh buffer so a
         partial write (a shell whose Nth face uses an unsupported surface writes the
@@ -755,7 +778,7 @@ class Ap242StreamWriter:
         real_fh, saved_id = self.fh, self._id
         self.fh = io.StringIO()
         try:
-            item = self._emit_analytic_shell(g, nm, color)
+            item = self._emit_analytic_shell(g, nm, color, voids)
         except Exception:  # noqa: BLE001 - discard the partial buffer, reclaim ids
             self.fh, self._id = real_fh, saved_id
             raise
@@ -767,7 +790,7 @@ class Ap242StreamWriter:
         real_fh.write(buffered)
         return item
 
-    def _emit_analytic_shell(self, g, nm, color):
+    def _emit_analytic_shell(self, g, nm, color, voids=()):
         """Emit an analytic B-rep shell/face (no primitive conversion, no buffering,
         no faceting) — the raw writer for the shapes ``_brep_surface`` covers. Returns
         the item id, or None if ``g`` is not such a shape or a face is unsupported."""
@@ -783,7 +806,17 @@ class Ap242StreamWriter:
             if faces is None:
                 return None
             shell = self._w(f"CLOSED_SHELL('',{self._refs(faces)})")
-            item = self._w(f"MANIFOLD_SOLID_BREP('{nm}',#{shell})")
+            holes = []
+            for void in voids:
+                faces = self._brep_faces(void.cfs_faces)
+                if faces is None:
+                    return None
+                inner = self._w(f"CLOSED_SHELL('',{self._refs(faces)})")
+                holes.append(self._w(f"ORIENTED_CLOSED_SHELL('',*,#{inner},.T.)"))
+            if holes:
+                item = self._w(f"BREP_WITH_VOIDS('{nm}',#{shell},{self._refs(holes)})")
+            else:
+                item = self._w(f"MANIFOLD_SOLID_BREP('{nm}',#{shell})")
         elif isinstance(g, su.OpenShell):
             faces = self._brep_faces(g.cfs_faces)
             if faces is None:
@@ -810,6 +843,7 @@ class Ap242StreamWriter:
         else:
             return None
 
+        self.surface_models += not isinstance(g, (su.ClosedShell, su.ConnectedFaceSet))
         if color is not None:
             self._emit_color(item, color)
         return item
@@ -912,9 +946,10 @@ class Ap242StreamWriter:
         item = self._w(f"MANIFOLD_SOLID_BREP('{nm}',#{shell})")
         if color is not None:
             self._emit_color(item, color)
+        self.faceted_solids += 1
         return item
 
-    def add_solid_instances(self, g, *, name="shape", color=None, instances=()):
+    def add_solid_instances(self, g, *, name="shape", color=None, instances=(), voids=()):
         """Emit one solid's geometry ONCE in LOCAL coordinates and place it via one
         NAUO per instance — true STEP assembly instancing (the shared product is
         reached N times, each occurrence carrying its own world placement). This is
@@ -923,6 +958,7 @@ class Ap242StreamWriter:
         ``instances`` is a list of ``(transform, parent_path)`` — ``transform`` a
         row-major flat-16 4x4 world placement (or None = identity), ``parent_path``
         the ``(rep_id, name)`` breadcrumb above the leaf (or None = under root).
+        ``voids`` are the shells of closed cavities in ``g``, itself a shell then.
         Returns the number of instances emitted, or 0 if the geometry is unsupported."""
         if not self.assembly:
             raise RuntimeError("add_solid_instances requires assembly=True")
@@ -936,7 +972,10 @@ class Ap242StreamWriter:
         real_fh, saved_id = self.fh, self._id
         self.fh = io.StringIO()
         try:
-            item = self._emit_brep_geometry(g, nm, color)
+            if voids:
+                item = self._emit_shell_buffered(g, nm, color, voids=voids)
+            else:
+                item = self._emit_brep_geometry(g, nm, color)
             if item is None:
                 self.fh, self._id = real_fh, saved_id
                 return 0
@@ -1189,6 +1228,7 @@ class Ap242StreamWriter:
             self._vfor(ec.start),
             self._vfor(ec.end),
             _edge_curve_value_sig(g),
+            _half_turn_axis(ec, g),
             bool(ec.same_sense),
             None if ts is None else (min(ts, te), max(ts, te)),
         )
@@ -1201,9 +1241,10 @@ class Ap242StreamWriter:
             self._vfor(ec.end),
             self._tp(ec.end),  # EDGE_CURVE emit dir
             emit,
+            closed_sense=bool(oe.orientation) if self.closed_edge_flags else True,
         )
 
-    def _shared_oriented(self, key, t0, t1, e0, pe0, e1, pe1, emit):
+    def _shared_oriented(self, key, t0, t1, e0, pe0, e1, pe1, emit, closed_sense=True):
         """Reuse (or emit once) the EDGE_CURVE identified by ``key`` and wrap it in an
         ORIENTED_EDGE. ``(t0, t1)`` is how THIS loop walks the edge; the flag is .T.
         iff that matches the EDGE_CURVE's emitted direction. ``emit(v0,p0,v1,p1)``
@@ -1215,6 +1256,8 @@ class Ap242StreamWriter:
             ev0, ev1 = e0, e1
         else:
             edge_id, ev0, ev1 = cached
+        if ev0 == ev1:
+            return self._oriented(edge_id, closed_sense)
         return self._oriented(edge_id, t0 == ev0 and t1 == ev1)
 
     def _vfor(self, p):
@@ -1648,7 +1691,12 @@ def _primitive_to_extrusion(geom, *, name="obj", color=None, translate=(0.0, 0.0
 
 
 def _units_to_step(part):
-    units = str(getattr(part, "units", "m")).lower()
+    return step_length_unit(getattr(part, "units", "m"))
+
+
+def step_length_unit(units):
+    """The STEP length unit and prefix of an adapy length unit."""
+    units = str(getattr(units, "value", units)).lower()
     if units in ("mm", "millimetre", "millimeter") or units.endswith("mm"):
         return "METRE", "MILLI"
     return "METRE", None
@@ -1750,7 +1798,8 @@ def write_step_stream(
 ):
     """Stream every supported physical object under ``part`` to a STEP file.
 
-    Returns a stats dict: ``{"emitted": int, "skipped": int}``. Kernel-free --
+    Returns the stats of :meth:`StreamTally.stats`: ``{"emitted": int, "skipped": int}``, and
+    what was skipped or faceted when anything was. Kernel-free --
     builds no OCC/adacpp shapes, so it avoids the memory spike that OOMs the OCC
     ``STEPCAFControl_Writer`` path on large FEM models.
 
@@ -1768,8 +1817,7 @@ def write_step_stream(
         objects = part.get_all_physical_objects(pipe_to_segments=True)
     total = _estimate_object_count(part)
     lu, lp = _units_to_step(part)
-    emitted = 0
-    skipped = 0
+    tally = StreamTally()
 
     with open(destination_file, "w") as fh:
         writer = Ap242StreamWriter(
@@ -1782,84 +1830,261 @@ def write_step_stream(
         )
         writer.begin()
         for i, obj in enumerate(objects, start=1):
-            geom, name, color, world = _object_geom_meta(obj)
-            done = False
-            if geom is not None:
-                # Assembly breadcrumb (owning Part chain up to the root) so each
-                # streamed object lands under its real part, not flat under the root.
-                parent_path = _object_parent_path(obj, part)
-                # transforms ride obj.geom (the mapped-item mesh-level instances); solid_geom()
-                # strips them. World order (matching the tessellation path + the ifcopenshell oracle)
-                # is world placement @ transform[k] @ local — so bake the LOCAL geometry
-                # (obj.geom.geometry, pre-placement) under self._tf = W @ transform[k].
-                obj_geom = getattr(obj, "geom", None)
-                transforms = getattr(obj_geom, "transforms", None) if obj_geom is not None else None
-                if transforms:
-                    # Mapped / instanced shape: N world 4x4s from a multi-instance IfcMappedItem. The
-                    # analytic writers place a single solid (dropping N-1 instances). Emit ONE solid
-                    # per instance, ANALYTICALLY where possible — transform the Extrusion (exact
-                    # planar faces + line/arc edges preserved, no tessellation) and emit via
-                    # add_extrusion. Only a transform the analytic form can't carry (oblique/elliptic
-                    # under shear) falls back to a faceted bake — facet-but-present, never dropped.
-                    import numpy as np
-
-                    from ada.geom import Geometry
-
-                    P = np.eye(4) if world is None else world
-                    base_ext = extrusion_from_geometry(Geometry(name, obj_geom.geometry), name=name, color=color)
-                    n_ok = 0
-                    for m in transforms:
-                        W = P @ np.asarray(m, dtype=float)
-                        placed = _transform_extrusion(base_ext, W) if base_ext is not None else None
-                        if placed is not None:
-                            writer.add_extrusion(placed, parent_path=parent_path)
-                            n_ok += 1
-                        elif (
-                            writer.add_baked_instances(
-                                obj_geom.geometry,
-                                name=name,
-                                color=color,
-                                transforms=[tuple(W.ravel())],
-                                parent_path=parent_path,
-                            )
-                            > 0
-                        ):
-                            n_ok += 1
-                    if n_ok > 0:
-                        done = True
-                else:
-                    # The geometry is local to the object: place it in the world by its absolute placement
-                    ext = extrusion_from_geometry(geom, name=name, color=color) or _primitive_to_extrusion(
-                        geom, name=name, color=color
-                    )
-                    placed = ext if ext is None or world is None else _transform_extrusion(ext, world)
-                    transform = None if world is None else tuple(float(x) for x in world.ravel())
-                    if placed is not None:
-                        writer.add_extrusion(placed, parent_path=parent_path)
-                        done = True
-                    elif ext is not None and (
-                        writer.add_baked_instances(
-                            geom.geometry, name=name, color=color, transforms=[transform], parent_path=parent_path
-                        )
-                        > 0
-                    ):
-                        done = True
-                    elif (
-                        writer.add_brep(
-                            geom.geometry, name=name, color=color, transform=transform, parent_path=parent_path
-                        )
-                        is not None
-                    ):
-                        # B-rep fallback: imported shapes, pure shells, analytic faces
-                        done = True
-            emitted += 1 if done else 0
-            skipped += 0 if done else 1
+            surface_models = writer.surface_models
+            tally.add(obj, *write_stream_object(writer, obj, part))
+            if writer.surface_models > surface_models:
+                tally.shells.append(getattr(obj, "name", None) or type(obj).__name__)
             if progress_callback is not None:
                 progress_callback(i, max(total, i))
         writer.end()
 
-    logger.info("write_step_stream: emitted %d, skipped %d of %d", emitted, skipped, total)
-    return {"emitted": emitted, "skipped": skipped}
+    stats = tally.stats()
+    tally.log()
+    logger.info("write_step_stream: emitted %d, skipped %d of %d", stats["emitted"], stats["skipped"], total)
+    return stats
+
+
+#: Object names a warning spells out before it says how many more there are.
+_NAMES_IN_WARNING = 20
+
+
+def name_list(names) -> str:
+    """``names`` for a log line, cut after ``_NAMES_IN_WARNING`` of them."""
+    names = [str(n) for n in names]
+    more = len(names) - _NAMES_IN_WARNING
+    return ", ".join(names[:_NAMES_IN_WARNING]) + (f" and {more} more" if more > 0 else "")
+
+
+@dataclass
+class StreamTally:
+    """What became of the objects of one STEP file: written, written as facets, or left out and why."""
+
+    emitted: int = 0
+    skipped: dict = field(default_factory=dict)  # reason -> names
+    faceted: list = field(default_factory=list)
+    shells: list = field(default_factory=list)
+
+    def add(self, obj, done: bool, faceted: bool = False, reason: str | None = None) -> None:
+        name = getattr(obj, "name", None) or type(obj).__name__
+        if done:
+            self.emitted += 1
+            if faceted:
+                self.faceted.append(name)
+        else:
+            self.skipped.setdefault(reason or "unsupported geometry", []).append(name)
+
+    def stats(self) -> dict:
+        """``{"emitted", "skipped"}``, and only when there is something to say: ``"faceted"`` (how many of the
+        emitted solids are facets where the source is not), ``"shells"`` (how many of the emitted objects are
+        faces that bound no solid), ``"reasons"`` (reason -> count of the skipped) and the names of each."""
+        out = {"emitted": self.emitted, "skipped": sum(len(v) for v in self.skipped.values())}
+        if self.skipped:
+            out["reasons"] = {reason: len(names) for reason, names in self.skipped.items()}
+            out["skipped_names"] = [n for names in self.skipped.values() for n in names]
+        if self.faceted:
+            out["faceted"] = len(self.faceted)
+            out["faceted_names"] = list(self.faceted)
+        if self.shells:
+            out["shells"] = len(self.shells)
+            out["shell_names"] = list(self.shells)
+        return out
+
+    def log(self) -> None:
+        for reason, names in self.skipped.items():
+            logger.warning("STEP: %d object(s) left out, %s: %s", len(names), reason, name_list(names))
+        if self.faceted:
+            logger.warning("STEP: %d solid(s) written as facets: %s", len(self.faceted), name_list(self.faceted))
+        if self.shells:
+            logger.info("STEP: %d object(s) written as shells: %s", len(self.shells), name_list(self.shells))
+
+
+def write_stream_object(writer: Ap242StreamWriter, obj, root) -> tuple[bool, bool, str | None]:
+    """Write one physical object: ``(written, written as facets, why not)``."""
+    geom, name, color, world = _object_geom_meta(obj)
+    if geom is None:
+        return False, False, "no solid geometry"
+    faceted_before = writer.faceted_solids
+    writer.refusal = None
+
+    def outcome(done: bool):
+        why = None if done else f"no STEP form for {_kind(geom)}" + (f": {writer.refusal}" if writer.refusal else "")
+        return done, writer.faceted_solids > faceted_before, why
+
+    # Assembly breadcrumb (owning Part chain up to the root) so each
+    # streamed object lands under its real part, not flat under the root.
+    parent_path = _object_parent_path(obj, root)
+    # transforms ride obj.geom (the mapped-item mesh-level instances); solid_geom()
+    # strips them. World order (matching the tessellation path + the ifcopenshell oracle)
+    # is world placement @ transform[k] @ local — so bake the LOCAL geometry
+    # (obj.geom.geometry, pre-placement) under self._tf = W @ transform[k].
+    obj_geom = getattr(obj, "geom", None)
+    transforms = getattr(obj_geom, "transforms", None) if obj_geom is not None else None
+    if transforms:
+        # Mapped / instanced shape: N world 4x4s from a multi-instance IfcMappedItem. The
+        # analytic writers place a single solid (dropping N-1 instances). Emit ONE solid
+        # per instance, ANALYTICALLY where possible — transform the Extrusion (exact
+        # planar faces + line/arc edges preserved, no tessellation) and emit via
+        # add_extrusion. Only a transform the analytic form can't carry (oblique/elliptic
+        # under shear) falls back to a faceted bake — facet-but-present, never dropped.
+        import numpy as np
+
+        from ada.geom import Geometry
+
+        P = np.eye(4) if world is None else world
+        solids, why_not = _exact_solids(obj_geom)
+        if why_not is not None:
+            return False, False, why_not
+        if solids is not None:
+            placed = [
+                _write_exact_solids(writer, solids, P @ np.asarray(m, dtype=float), name, color, parent_path)
+                for m in transforms
+            ]
+            if any(placed) and not all(placed):
+                left = f"{placed.count(False)} of its {len(placed)} instances have no STEP form: {writer.refusal}"
+                return False, writer.faceted_solids > faceted_before, left
+            return outcome(all(placed))
+        base_ext = extrusion_from_geometry(Geometry(name, obj_geom.geometry), name=name, color=color)
+        n_ok = 0
+        for m in transforms:
+            W = P @ np.asarray(m, dtype=float)
+            placed = _transform_extrusion(base_ext, W) if base_ext is not None else None
+            if placed is not None:
+                writer.add_extrusion(placed, parent_path=parent_path)
+                n_ok += 1
+            elif (
+                writer.add_baked_instances(
+                    obj_geom.geometry,
+                    name=name,
+                    color=color,
+                    transforms=[tuple(W.ravel())],
+                    parent_path=parent_path,
+                )
+                > 0
+            ):
+                n_ok += 1
+        return outcome(n_ok > 0)
+
+    solids, why_not = _exact_solids(geom)
+    if why_not is not None:
+        return False, False, why_not
+    if solids is not None:
+        return outcome(_write_exact_solids(writer, solids, world, name, color, parent_path))
+
+    # The geometry is local to the object: place it in the world by its absolute placement
+    ext = extrusion_from_geometry(geom, name=name, color=color) or _primitive_to_extrusion(geom, name=name, color=color)
+    placed = ext if ext is None or world is None else _transform_extrusion(ext, world)
+    transform = None if world is None else tuple(float(x) for x in world.ravel())
+    if placed is not None:
+        writer.add_extrusion(placed, parent_path=parent_path)
+        return outcome(True)
+    if ext is not None and (
+        writer.add_baked_instances(
+            geom.geometry, name=name, color=color, transforms=[transform], parent_path=parent_path
+        )
+        > 0
+    ):
+        return outcome(True)
+    # B-rep fallback: imported shapes, pure shells, analytic faces
+    from .cut_solids import SHELLS
+
+    g, voids = geom.geometry, []
+    if isinstance(g, SHELLS):
+        import ada.geom.surfaces as su
+        from ada.api.plates import PlateCurved
+
+        from .solid_shells import solids_of
+
+        if isinstance(obj, PlateCurved) and not _bounds_a_solid(g, name):
+            g = su.ShellBasedSurfaceModel([g])
+        else:
+            ((g, voids),), _ = solids_of(g)
+        writer.closed_edge_flags = True  # what a reader made of a solid has them as the file states them
+    try:
+        item = writer.add_brep(g, name=name, color=color, transform=transform, parent_path=parent_path, voids=voids)
+    finally:
+        writer.closed_edge_flags = False
+    return outcome(item is not None)
+
+
+def _bounds_a_solid(shell, name) -> bool:
+    """Whether a CAD kernel finds a valid solid in the closed shell made for the thickness of a face: where the face
+    turns too far it cuts through itself. True when there is no kernel to ask."""
+    from .cut_solids import shell_solid
+
+    try:
+        from ada.cad import active_backend
+
+        backend = active_backend()
+    except Exception:  # noqa: BLE001 - no backend installed
+        return True
+    if shell_solid(shell, backend, thickened=True, as_stated=True) is not None:
+        return True
+    logger.warning("STEP: %r is written as a shell: its faces close, but bound no valid solid", name)
+    return False
+
+
+def _exact_solids(geom) -> tuple[list | None, str | None]:
+    """What to write for a swept solid or one with boolean operations, as geometries of its own frame, or why it
+    cannot be written. ``(None, None)`` for any other geometry."""
+    from ada.geom.sweep_brep import is_swept_solid
+
+    from .cut_solids import CutNotEvaluated, cut_solid_to_shells, has_cuts
+
+    if has_cuts(geom):
+        try:
+            return cut_solid_to_shells(geom), None
+        except CutNotEvaluated as exc:
+            return None, str(exc)
+    return ([geom.geometry], None) if is_swept_solid(geom.geometry) else (None, None)
+
+
+def _write_exact_solids(writer, solids, matrix, name, color, parent_path) -> bool:
+    """Write each of ``solids`` placed by the 4x4 ``matrix`` (None for the identity)."""
+    transform = None
+    if matrix is not None:
+        from ada.geom.scaling import rigid_and_scale
+
+        placed = rigid_and_scale(matrix)
+        if placed is None:
+            return _write_sheared_solids(writer, solids, matrix, name, color, parent_path)
+        scale, transform = placed
+        if scale != 1.0:
+            from ada.geom import Geometry
+            from ada.geom.scaling import scale_geometry
+
+            solids = [scale_geometry(Geometry(name, g), scale).geometry for g in solids]
+    writer.closed_edge_flags = True
+    try:
+        items = [
+            writer.add_brep(g, name=name, color=color, transform=transform, parent_path=parent_path) for g in solids
+        ]
+    finally:
+        writer.closed_edge_flags = False
+    return all(item is not None for item in items)
+
+
+def _write_sheared_solids(writer, solids, matrix, name, color, parent_path) -> bool:
+    """A stretched, sheared or mirrored solid: its circles and planes need another form, so it goes as facets."""
+    if not all(_may_be_faceted(g) for g in solids):
+        writer.refusal = "a placement that stretches, shears or mirrors it"
+        return False
+    transforms = [tuple(float(x) for x in matrix.ravel())]
+    return all(
+        writer.add_baked_instances(g, name=name, color=color, transforms=transforms, parent_path=parent_path)
+        for g in solids
+    )
+
+
+def _may_be_faceted(g) -> bool:
+    """Whether the mesher gives a usable solid for a sweep that has no smooth form. Not for a hollow profile: it
+    meshes that as one closed solid inside another, so the void would add to the volume instead of leaving it."""
+    import ada.geom.solids as so
+
+    return isinstance(g, so.FixedReferenceSweptAreaSolid) and not getattr(g.swept_area, "inner_curves", None)
+
+
+def _kind(geom) -> str:
+    return type(getattr(geom, "geometry", geom)).__name__
 
 
 def _axis_or(d, default):
@@ -1884,6 +2109,19 @@ def _edge_curve_value_sig(g):
     if cps is not None:
         return (tname, tuple(tuple(float(v) for v in p) for p in cps))
     return (tname, loc)
+
+
+def _half_turn_axis(ec, g):
+    """The axis of a circular edge that is half a turn, rounded; None for any other edge. Two ends and a centre fix
+    the plane of an arc unless the three lie on one line: the meridians between a sphere's poles are many edges with
+    the same ends, centre and radius."""
+    if type(g).__name__ not in ("Circle", "Ellipse"):
+        return None
+    pos = g.position
+    size = float(g.radius) if hasattr(g, "radius") else float(g.semi_axis1)
+    if any(abs(float(a) + float(b) - 2.0 * float(c)) > 1e-7 * size for a, b, c in zip(ec.start, ec.end, pos.location)):
+        return None
+    return tuple(round(float(c), 6) + 0.0 for c in _axis_or(pos.axis, (0, 0, 1)))
 
 
 def _object_parent_path(obj, root):

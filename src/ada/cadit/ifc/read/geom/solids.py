@@ -1,11 +1,13 @@
 import ifcopenshell
 
+from ada.config import logger
 from ada.geom import solids as geo_so
 from ada.geom import surfaces as geo_su
-from ada.geom.placement import Axis2Placement3D
+from ada.geom.direction import Direction
+from ada.geom.placement import Axis1Placement, Axis2Placement3D
 from ada.geom.points import Point
 
-from .curves import get_curve
+from .curves import _plane_angle_scale, get_curve
 from .placement import axis1placement, axis2placement, axis3d, ifc_direction
 from .surfaces import closed_shell, get_surface
 
@@ -17,16 +19,23 @@ def _distance_along(placement: ifcopenshell.entity_instance) -> float:
     return float(dist.wrappedValue if hasattr(dist, "wrappedValue") else dist)
 
 
-def sectioned_solid_horizontal(ifc_entity: ifcopenshell.entity_instance) -> geo_su.TriangulatedFaceSet:
+def sectioned_solid_horizontal(
+    ifc_entity: ifcopenshell.entity_instance,
+) -> geo_so.FixedReferenceSweptAreaSolid | geo_su.TriangulatedFaceSet:
     """IfcSectionedSolidHorizontal — a profile swept along a (horizontal alignment) directrix, its
     cross-sections placed at distances along it. For a CONSTANT cross-section (all sections equal)
-    this is a fixed-reference sweep over the directrix range [first, last] cross-section distance;
-    we evaluate it natively to a triangulated shell (no OCC kernel, which otherwise explodes the
+    this is a fixed-reference sweep over the directrix range [first, last] cross-section distance,
+    and along a horizontal alignment, with or without a gradient, it is read as one. Along any other
+    directrix it is evaluated to a triangulated shell (no OCC kernel, which otherwise explodes the
     swept solid into thousands of loose faces). Varying cross-sections aren't handled yet
     (NotImplementedError -> the caller's kernel fallback)."""
     import numpy as np
 
-    from ada.cadit.ngeom._alignment_sweep import sectioned_solid_horizontal_mesh
+    from ada.cadit.ifc.plan.sweeps import profile_with_swapped_axes
+    from ada.cadit.ngeom._alignment_sweep import (
+        alignment_part,
+        sectioned_solid_horizontal_mesh,
+    )
     from ada.geom import curves as geo_cu
 
     cross = list(ifc_entity.CrossSections)
@@ -34,6 +43,20 @@ def sectioned_solid_horizontal(ifc_entity: ifcopenshell.entity_instance) -> geo_
         raise NotImplementedError("IfcSectionedSolidHorizontal with varying cross-sections not yet native")
 
     profile = get_surface(cross[0])
+    directrix = get_curve(ifc_entity.Directrix)
+    dists = [_distance_along(p) for p in ifc_entity.CrossSectionPositions]
+    if isinstance(directrix, geo_cu.GradientCurve) or (
+        isinstance(directrix, geo_cu.CompositeCurve)
+        and all(isinstance(s, geo_cu.CurveSegment) for s in directrix.segments)
+    ):
+        # Across is the section's x axis and up its y; a sweep along an alignment has them the other way round.
+        return geo_so.FixedReferenceSweptAreaSolid(
+            profile_with_swapped_axes(profile),
+            Axis2Placement3D(),
+            alignment_part(directrix, dists[0], dists[-1]),
+            fixed_reference=Direction(0.0, 0.0, 1.0),
+        )
+
     outer = getattr(profile, "outer_curve", None)
     # The 2D profile outline (the swept cross-section). IndexedPolyCurve/PolyLine expose their
     # vertices directly; a bare curve type without a vertex list can't seed a swept polygon.
@@ -46,8 +69,6 @@ def sectioned_solid_horizontal(ifc_entity: ifcopenshell.entity_instance) -> geo_
     if not pts or len(pts) < 3:
         raise NotImplementedError("sectioned-solid profile has no polygon outline")
 
-    directrix = get_curve(ifc_entity.Directrix)
-    dists = [_distance_along(p) for p in ifc_entity.CrossSectionPositions]
     fixed_ref = (0.0, 0.0, 1.0)
     coords, tris = sectioned_solid_horizontal_mesh(
         directrix, np.asarray(pts, dtype=float)[:, :2], dists[0], dists[-1], fixed_ref=fixed_ref
@@ -68,8 +89,10 @@ def faceted_brep(ifc_entity: ifcopenshell.entity_instance) -> geo_so.FacetedBrep
 def swept_disk_solid(ifc_entity: ifcopenshell.entity_instance) -> geo_so.SweptDiskSolid:
     # Covers the IfcSweptDiskSolidPolygonal subtype (which adds a FilletRadius).
     fillet_radius = getattr(ifc_entity, "FilletRadius", None)
+    directrix = get_curve(ifc_entity.Directrix)
+    _warn_of_a_part(ifc_entity, directrix)
     return geo_so.SweptDiskSolid(
-        directrix=get_curve(ifc_entity.Directrix),
+        directrix=directrix,
         radius=ifc_entity.Radius,
         inner_radius=ifc_entity.InnerRadius,
         start_param=ifc_entity.StartParam,
@@ -120,20 +143,91 @@ def fixed_reference_swept_area_solid(
         if getattr(ifc_entity, "FixedReference", None) is not None
         else (0.0, 0.0, 1.0)
     )
-    return adapy_fixed_reference_sweep(
-        get_surface(ifc_entity.SweptArea), position, get_curve(ifc_entity.Directrix), fixed_ref
-    )
+    directrix = get_curve(ifc_entity.Directrix)
+    _warn_of_a_part(ifc_entity, directrix)
+    return adapy_fixed_reference_sweep(get_surface(ifc_entity.SweptArea), position, directrix, fixed_ref)
+
+
+def surface_curve_swept_area_solid(
+    ifc_entity: ifcopenshell.entity_instance,
+) -> geo_so.FixedReferenceSweptAreaSolid:
+    """IfcSurfaceCurveSweptAreaSolid along a curve in a plane. The profile's x axis follows the normal of the
+    reference surface, so on a plane this is the sweep with that normal as its fixed reference. On a curved surface
+    the normal turns along the path, which no fixed reference states (NotImplementedError)."""
+    from ada.cadit.ifc.plan.sweeps import adapy_fixed_reference_sweep
+
+    surface = ifc_entity.ReferenceSurface
+    if not surface.is_a("IfcPlane"):
+        raise NotImplementedError(f"IfcSurfaceCurveSweptAreaSolid on an {surface.is_a()}")
+    directrix = get_curve(ifc_entity.Directrix)
+    if not _covers_curve(directrix, ifc_entity.StartParam, ifc_entity.EndParam):
+        raise NotImplementedError("IfcSurfaceCurveSweptAreaSolid over a part of its directrix")
+    position = axis3d(ifc_entity.Position) if ifc_entity.Position is not None else Axis2Placement3D()
+    normal = tuple(float(c) for c in axis3d(surface.Position).axis)
+    return adapy_fixed_reference_sweep(get_surface(ifc_entity.SweptArea), position, directrix, normal)
+
+
+def _warn_of_a_part(ifc_entity: ifcopenshell.entity_instance, directrix) -> None:
+    """Sweeps carry no range of their directrix here: say so when the file states one that may be a part of it."""
+    if not _covers_curve(directrix, ifc_entity.StartParam, ifc_entity.EndParam):
+        logger.warning(
+            "#%d %s: swept along its whole directrix; StartParam %s and EndParam %s are not applied",
+            ifc_entity.id(),
+            ifc_entity.is_a(),
+            ifc_entity.StartParam,
+            ifc_entity.EndParam,
+        )
+
+
+def _covers_curve(curve, start, end) -> bool:
+    """Whether the parameters ``start`` and ``end`` (or None, not stated) are the ends of the bounded ``curve``."""
+    from ada.geom import curves as geo_cu
+
+    start, end = (None if p is None else float(getattr(p, "wrappedValue", p)) for p in (start, end))
+    if start is None and end is None:
+        return True
+    if isinstance(curve, geo_cu.PolyLine):
+        last = len(curve.points) - 1.0
+    elif isinstance(curve, (geo_cu.IndexedPolyCurve, geo_cu.CompositeCurve)):
+        last = float(len(curve.segments))
+    elif isinstance(curve, geo_cu.BSplineCurveWithKnots):
+        first, last = float(curve.knots[0]), float(curve.knots[-1])
+        return abs((first if start is None else start) - first) < 1e-9 and (end is None or abs(end - last) < 1e-9)
+    else:
+        return False
+    return abs(start or 0.0) < 1e-9 and (end is None or abs(end - last) < 1e-9)
 
 
 def revolved_solid_area(ifc_entity: ifcopenshell.entity_instance) -> geo_so.RevolvedAreaSolid:
-    revolve_axis = axis1placement(ifc_entity.Axis)
+    """IfcRevolvedAreaSolid in the conventions of ``RevolvedAreaSolid``: the inverse of
+    ``write.geom.solids.revolved_area_solid``.
+
+    ``Angle`` is in the plane angle unit of the file and becomes degrees. ``Axis`` is given in the
+    coordinate system of ``Position`` and becomes global."""
+    import math
+
+    import numpy as np
+
     position = axis3d(ifc_entity.Position) if ifc_entity.Position is not None else Axis2Placement3D()
-    swept_area = get_surface(ifc_entity.SweptArea)
+    axis = axis1placement(ifc_entity.Axis)
+
+    zdir = np.asarray(position.axis, dtype=float)
+    zdir = zdir / np.linalg.norm(zdir)
+    xdir = np.asarray(position.ref_direction, dtype=float)
+    if abs(float(xdir @ zdir)) > 1e-12:
+        # IFC projects a RefDirection that is not normal to Axis onto the plane normal to it. State the
+        # projection, so every consumer of the solid takes the axis back to this same frame.
+        xdir = xdir - float(xdir @ zdir) * zdir
+        position = Axis2Placement3D(position.location, position.axis, Direction(*(xdir / np.linalg.norm(xdir))))
+    xdir = xdir / np.linalg.norm(xdir)
+    rot = np.column_stack([xdir, np.cross(zdir, xdir), zdir])
+    axis_location = rot @ np.asarray(axis.location, dtype=float) + np.asarray(position.location, dtype=float)
+
     return geo_so.RevolvedAreaSolid(
-        swept_area=swept_area,
+        swept_area=get_surface(ifc_entity.SweptArea),
         position=position,
-        axis=revolve_axis,
-        angle=ifc_entity.Angle,
+        axis=Axis1Placement(Point(*axis_location), Direction(*(rot @ np.asarray(axis.axis, dtype=float)))),
+        angle=math.degrees(float(ifc_entity.Angle) * _plane_angle_scale(ifc_entity.file)),
     )
 
 

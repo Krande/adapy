@@ -31,6 +31,7 @@ class PrimCone(Shape):
             self.p2 = [x * scale_factor for x in self.p2]
             self.r = self.r * scale_factor
             self._units = value
+            self._convert_booleans(value)
 
     def solid_occ(self) -> ShapeHandle:
         from ada.cad.shape_cache import get_solid_occ
