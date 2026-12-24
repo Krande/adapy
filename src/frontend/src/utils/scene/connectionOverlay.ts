@@ -164,8 +164,8 @@ export function drawJointMarks(
       const bad = w.joins_its_members === false;
       const type = weldTypeName(w.weld_type);
       const text = `${toggles.weldDetails ? `${w.name} · ${type} a=${mm(w.throat)}` : type}${bad ? " · not joined" : ""}`;
-      // The server's symbol where it sent one; an older server's result has none, and the viewer draws the same one.
-      const svg = toggles.weldSymbols ? (w.symbol_svg ?? weldSymbolSvg(w.weld_type, { size: 20 })) : null;
+      // The viewer's own symbol, the same as the server's; the server's for a type the viewer does not know.
+      const svg = toggles.weldSymbols ? (weldSymbolSvg(w.weld_type, { size: 20 }) ?? w.symbol_svg ?? null) : null;
       addLabel(labels, text, world(w.at), bad ? WELD_BAD_COLOUR : WELD_COLOUR, svg, alive);
       marks++;
     }

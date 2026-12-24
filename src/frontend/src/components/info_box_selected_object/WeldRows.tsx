@@ -17,7 +17,8 @@ import {useJointFocusStore} from "@/state/jointFocusStore";
 import {selectInOtherModel} from "@/utils/scene/crossModelSelect";
 // What draws a shown joint's overlays: running before the first joint is shown.
 import "@/utils/scene/jointFocusOverlay";
-import {weldSymbol, weldSymbolSvg} from "@/utils/weldSymbols";
+import WeldSymbolIcon from "@/components/common/WeldSymbolIcon";
+import {weldSymbol} from "@/utils/weldSymbols";
 import {weldTypeName} from "@/utils/weldTypeNames";
 
 import WeldHighlightToggle from "./WeldHighlightToggle";
@@ -37,7 +38,7 @@ export interface WeldMeta {
     length?: number | null;
     /** Halfway along its line, in the model's coordinates. */
     at?: number[] | null;
-    /** Its symbol as an SVG icon in `currentColor`, where a server sent one. */
+    /** Its symbol as SVG markup, where a server sent one. Not drawn here: see `WeldSymbolIcon`. */
     symbol_svg?: string | null;
 }
 
@@ -82,8 +83,6 @@ const WeldRows: React.FC<{meta: WeldMeta; fileName: string | null; weldName: str
     const index = useConnectionGraphStore((s) => s.indexByMember);
     const conn = weldName ? connectionOfWeld(index, fileName, weldName) : null;
     const type = meta.weld_type ?? null;
-    // The server's symbol where it sent one; the viewer draws the same one otherwise.
-    const svg = meta.symbol_svg ?? weldSymbolSvg(type, {size: 18});
     const description = weldSymbol(type)?.description ?? null;
     const shortName = weldTypeName(type);
     const members = (meta.members ?? []).filter((m): m is string => typeof m === "string" && m.length > 0);
@@ -93,10 +92,7 @@ const WeldRows: React.FC<{meta: WeldMeta; fileName: string | null; weldName: str
         <>
             <Row label="Type:">
                 <span className="inline-flex items-center gap-1.5" title={type ?? undefined}>
-                    {svg && (
-                        // The ISO 2553 symbol (ada.api.weld_symbols), inline so it takes the text colour.
-                        <span className="inline-flex shrink-0" aria-hidden="true" dangerouslySetInnerHTML={{__html: svg}} />
-                    )}
+                    <WeldSymbolIcon type={type} size={18} />
                     {/* The type's short name, as the Connections panel's weld rows name it. */}
                     <span>Weld · {shortName}</span>
                 </span>
