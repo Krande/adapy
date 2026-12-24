@@ -53,6 +53,7 @@ class PrimExtrude(Shape):
             self.poly.scale(scale_factor, tol)
             self._extrude_depth = self._extrude_depth * scale_factor
             self._units = value
+            self._convert_booleans(value)
 
     @property
     def poly(self) -> CurvePoly2d:

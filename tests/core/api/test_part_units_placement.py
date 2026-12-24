@@ -71,20 +71,44 @@ def test_view_bounds_follow_units_change():
         assert np.allclose(got[name], ref[name], atol=1e-6), name
 
 
+def _solids_read_back(path) -> list[float]:
+    from ada.cad import active_backend
+
+    backend = active_backend()
+    shapes = backend.read_step_shapes(path.read_bytes(), "M")
+    return sorted(backend.volume(s) for d in shapes for s in backend.solids(d.shape))
+
+
 @pytest.mark.parametrize("writer", ["occ", "native", "stream"])
 def test_step_round_trip_after_units_change(tmp_path, writer):
     """STEP written in metres and after ``units = MM`` reads back (``from_step`` honours the
-    file's unit) to the same metre bounds, solid by solid."""
+    file's unit) to the same metre bounds, solid by solid, and a CAD kernel finds the same solids in both."""
+    m_file, mm_file = tmp_path / "m.stp", tmp_path / "mm.stp"
+    a = _model()
+    a.units = Units.MM
     if writer == "native":
-        from ada.cadit.ngeom.export import native_mesh_writers_available
+        from ada.cadit.ngeom.export import (
+            NativeExportUnsupported,
+            native_mesh_writers_available,
+        )
 
         if not native_mesh_writers_available():
             pytest.skip("adacpp native writer not available")
-    m_file, mm_file = tmp_path / "m.stp", tmp_path / "mm.stp"
-    _model().to_stp(m_file, writer=writer)
-    a = _model()
-    a.units = Units.MM
+        try:
+            _model().to_stp(m_file, writer=writer)
+        except NativeExportUnsupported as exc:
+            # A build whose solids no STEP reader finds: no file then, in either unit, and the reason.
+            assert "STEP readers find no solid" in str(exc) or "do not read back" in str(exc)
+            with pytest.raises(NativeExportUnsupported):
+                a.to_stp(mm_file, writer=writer)
+            assert list(tmp_path.iterdir()) == []
+            return
+    else:
+        _model().to_stp(m_file, writer=writer)
     a.to_stp(mm_file, writer=writer)
+    solids = _solids_read_back(m_file)
+    assert len(solids) == len(list(a.get_all_physical_objects()))
+    assert _solids_read_back(mm_file) == pytest.approx(solids, rel=1e-6)
     ref, got = _object_bounds(ada.from_step(m_file)), _object_bounds(ada.from_step(mm_file))
     assert len(ref) == len(got) > 0
     ref_sorted = sorted(ref.values(), key=lambda b: tuple(np.round(b.ravel(), 3)))

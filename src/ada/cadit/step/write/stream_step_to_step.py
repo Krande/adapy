@@ -56,6 +56,15 @@ def _unsupported_kind(gi) -> str:
     return f"geometry:{type(gi).__name__}"
 
 
+#: Metres per unit -> the SI prefix that states it.
+_SI_PREFIXES = {1.0: "", 1e3: "KILO", 1e-1: "DECI", 1e-2: "CENTI", 1e-3: "MILLI", 1e-6: "MICRO"}
+
+
+def _si_prefix(scale: float) -> str | None:
+    """The SI prefix of a length unit of ``scale`` metres, "" for the metre; None when it has none."""
+    return next((p for s, p in _SI_PREFIXES.items() if abs(scale / s - 1.0) < 1e-9), None)
+
+
 def stream_step_to_step(
     src_path: str | pathlib.Path,
     out_path: str | pathlib.Path,
@@ -72,10 +81,15 @@ def stream_step_to_step(
     (emitted + skipped). The instance counts are the cross-format parity metric, so a
     caller never has to re-parse the output to count it. ``reasons`` maps the first
     unsupported surface/curve type to its skip count.
+
+    The file declares the length unit of the source; one in another unit than an SI one (inches) is
+    written in metres.
     """
     import numpy as np
 
+    from ada.cadit.step.read.stream_reader import detect_step_length_unit_scale
     from ada.cadit.step.write.ap242_stream import Ap242StreamWriter
+    from ada.cadit.step.write.solid_shells import solids_of
     from ada.factories import iter_from_step
 
     prog = on_progress or (lambda *_: None)
@@ -83,14 +97,17 @@ def stream_step_to_step(
     instances = total_instances = 0
     reasons: Counter = Counter()
 
+    prefix = _si_prefix(detect_step_length_unit_scale(src_path))
+
     prog("streaming-step", 0.1)
     with open(out_path, "w") as fh:
-        writer = Ap242StreamWriter(fh, schema=schema, assembly=True)
+        writer = Ap242StreamWriter(fh, schema=schema, assembly=True, length_prefix=prefix or None)
+        writer.closed_edge_flags = True  # the readers keep the direction of a full circle there
         with writer:
             # iter_from_step (reader="auto") prefers the fast native reader and
             # transparently falls back to pure-Python when the native NGEOM hydrate
             # can't decode the file.
-            for geom in iter_from_step(src_path):
+            for geom in iter_from_step(src_path, to_metres=prefix is None):
                 total += 1
                 gi = geom.geometry.geometry if hasattr(geom.geometry, "geometry") else geom.geometry
                 color = geom.color.rgb if geom.color is not None else None
@@ -106,13 +123,17 @@ def stream_step_to_step(
                     pp = list(paths[k][:-1]) if (paths and k < len(paths) and paths[k]) else None
                     inst.append((tf, pp))
                 total_instances += len(inst)
-                n = writer.add_solid_instances(gi, name=base_name, color=color, instances=inst)
-                if n:
+                solids, why_not = solids_of(geom)
+                placed = [
+                    writer.add_solid_instances(g, name=base_name, color=color, instances=inst, voids=voids)
+                    for g, voids in solids
+                ]
+                if placed and all(placed):
                     emitted += 1
-                    instances += n
+                    instances += len(inst)
                 else:
                     skipped += 1
-                    reasons[_unsupported_kind(gi)] += 1
+                    reasons[why_not or _unsupported_kind(gi)] += 1
                 if total % 500 == 0:
                     prog(f"streaming-step {total}", 0.1 + 0.8 * min(0.99, total / 10000.0))
 
