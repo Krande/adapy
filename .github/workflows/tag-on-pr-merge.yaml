@@ -11,7 +11,30 @@ name: Create Tag on PR Merge
 # commit) releases nothing. deputy's own release commit is pushed with the
 # deploy key and so starts this workflow again; deputy recognises it (authored
 # by semantic-release, no merged PR) and does nothing, so there is no loop. Tag
-# pushes do not match `branches`.
+# pushes do not match `branches`. The jobs here skip both bot commits, the
+# release and the rebuilt viewer, before that.
+#
+# The viewer bundle (src/ada/visit/rendering/resources/index.zip and its stamp)
+# is committed on main only, here, and before deputy tags, so that the tag holds
+# the viewer of its sources:
+#   viewer  builds it from main's tip when it is out of date (3 to 4 minutes,
+#           else seconds), from no cached bundle, and checks it. The build runs
+#           third-party npm code, so this job has no key and no write access.
+#   tag     checks the bundle against its own checkout, commits the two files
+#           as `chore: rebuild the viewer bundle`, pushes, then runs deputy.
+# The right used for that commit is the write access of the SOURCE_KEY deploy
+# key, with which deputy pushes the release commit and the tag to main anyway.
+# No other secret or permission is needed: the push is plain git, not the API.
+#
+# If the build or a check fails there is no commit, no tag and no release; the
+# run is red and "Re-run all jobs" does it all again. So it is when main's
+# frontend changed while the viewer was built (scripts/packaging/release_viewer.py).
+#
+# `trial` does the same with read access only: it commits in its own checkout,
+# asks for the next version, and pushes and tags nothing. It runs on a pull
+# request that changes this workflow or its scripts, and on a manual start. A
+# manual start on main without `dry_run` brings main's bundle up to date; it has
+# no merged PR and so releases nothing.
 #
 # Version locations come from deputy.toml's [release] table: pyproject.toml and
 # src/frontend/package.json are bumped together so the python package and the
@@ -36,31 +59,141 @@ name: Create Tag on PR Merge
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/tag-on-pr-merge.yaml
+      - scripts/packaging/release_viewer.py
+      - scripts/packaging/bundle_inputs.py
+      - scripts/packaging/check_bundle_provenance.py
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and check everything, push and tag nothing
+        type: boolean
+        default: true
 
-permissions:
-  id-token: write
-  contents: write
-  pull-requests: read
+permissions: {}
 
 # One release at a time, and never cancel one: a queued run for a later merge
 # must still get its turn (cancel-in-progress once killed the run that actually
 # had a merge to release -- runs 34600575060 and 34588894394). Queue on a fixed
 # key; pushes with nothing to release skip in seconds.
+#
+# `queue: max` keeps every waiting run. By default only the newest one waits and
+# an older one is cancelled: the bot commits a run pushes start runs of their
+# own, and those would throw out a merge that waits, and with it its release.
+# A trial releases nothing and has a group of its own.
 concurrency:
-  group: release-main
+  group: ${{ (github.event_name == 'pull_request' || inputs.dry_run) && format('release-trial-{0}', github.run_id) || 'release-main' }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
+  viewer:
+    name: Viewer for the release
+    # Not on this workflow's own commits; `tag` is then skipped with it.
+    if: >-
+      github.event.head_commit.author.name != 'semantic-release' &&
+      github.event.head_commit.author.name != 'adapy-bundle-bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      built: ${{ steps.needed.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # main's tip, as in `tag`; a trial takes the commit it was started for.
+          ref: ${{ (github.event_name == 'pull_request' || inputs.dry_run) && github.sha || 'main' }}
+          persist-credentials: false
+
+      # A trial always builds.
+      - name: Is main's viewer out of date?
+        id: needed
+        env:
+          TRIAL: ${{ github.event_name == 'pull_request' || inputs.dry_run }}
+        run: |
+          if python3 scripts/packaging/bundle_inputs.py check --built && [ "$TRIAL" != true ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: prefix-dev/setup-pixi@v0.11.3 # https://github.com/prefix-dev/setup-pixi
+        if: steps.needed.outputs.build == 'true'
+        with:
+          pixi-version: v0.84.2
+          environments: frontend
+          cache: true
+          cache-write: false # main saves them: env-caches.yml
+
+      # From the sources alone: the old bundle goes first, and no cached bundle is taken (unlike
+      # ./.github/actions/viewer-build). A lock file rewritten by npm would make this the viewer of
+      # other inputs than main's.
+      - name: Build the bundle
+        if: steps.needed.outputs.build == 'true'
+        run: |
+          rm -f src/ada/visit/rendering/resources/index.zip src/ada/visit/rendering/resources/index.zip.inputs
+          pixi run -e frontend wbuild
+          git diff --exit-code --stat -- src/frontend deploy
+
+      # The inputs and the bundle's own hash; the WebGPU renderer and the origin of every string.
+      - name: Check the bundle
+        if: steps.needed.outputs.build == 'true'
+        run: |
+          python3 scripts/packaging/bundle_inputs.py check --built
+          python3 scripts/packaging/check_bundle_provenance.py -v
+
+      # overwrite: "Re-run all jobs" uploads it again in the same run.
+      - name: Upload the bundle
+        if: steps.needed.outputs.build == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-viewer
+          path: |
+            src/ada/visit/rendering/resources/index.zip
+            src/ada/visit/rendering/resources/index.zip.inputs
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          overwrite: true
+
+      - name: Say what a failure means
+        if: failure()
+        run: echo "::error::The viewer could not be built or checked, so nothing was committed, tagged or released. 'Re-run all jobs' tries again."
+
   tag:
     name: Tag release
+    needs: viewer
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && !inputs.dry_run && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: write
+      pull-requests: read
     steps:
       - name: Checkout main (full history; deploy-key auth so the tag push triggers CI)
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.ref_name }}   # main's tip, so a queued run sits on the last release
+          ref: main   # its tip, so a queued run sits on the last release
           fetch-depth: 0
           ssh-key: ${{ secrets.SOURCE_KEY }}
+
+      - name: Get the viewer built for this release
+        if: needs.viewer.outputs.built == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: release-viewer
+          path: ${{ runner.temp }}/release-viewer
+
+      # Also when none was built: main may have moved on since. HEAD is main's tip afterwards, with the
+      # viewer of its sources, or this fails.
+      - name: Commit the viewer to main if it is out of date
+        run: python3 scripts/packaging/release_viewer.py commit --bundle "$RUNNER_TEMP/release-viewer" --push
 
       - name: Configure git identity for the release commit
         run: |
@@ -72,3 +205,41 @@ jobs:
         with:
           command: tag-on-merge
           github-token: ${{ secrets.GITHUB_TOKEN }}
+
+  trial:
+    name: Trial release (pushes nothing)
+    needs: viewer
+    if: github.event_name == 'pull_request' || inputs.dry_run
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Get the viewer built for this trial
+        uses: actions/download-artifact@v8
+        with:
+          name: release-viewer
+          path: ${{ runner.temp }}/release-viewer
+
+      # The action installs deputy; `--help` is all it runs here.
+      - name: Install deputy
+        uses: Krande/deputy@v0.13.0
+        with:
+          command: tag-on-merge
+          args: --help
+
+      # semantic-release releases from a branch named main only.
+      - name: Commit the viewer here and ask for the next version
+        run: |
+          git checkout -q -B main
+          before="$(python scripts/packaging/release_viewer.py next-version)"
+          python scripts/packaging/release_viewer.py commit --bundle "$RUNNER_TEMP/release-viewer"
+          git show --stat --format='%h %an: %s' HEAD
+          after="$(python scripts/packaging/release_viewer.py next-version)"
+          printf 'Next version without the viewer commit:\n%s\nand with it:\n%s\n' "$before" "$after"
+          [ "$before" = "$after" ] || { echo "::error::the viewer commit changes the release"; exit 1; }
