@@ -16,7 +16,6 @@ os.environ.setdefault("ADA_VIEWER_STORAGE_KIND", "local")
 os.environ.setdefault("ADA_VIEWER_LOCAL_PATH", tempfile.mkdtemp(prefix="ada-test-storage-"))
 
 import pytest  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
 
 from ada.comms.rest import db as dbm  # noqa: E402
 from ada.comms.rest import failure_capture  # noqa: E402
@@ -68,7 +67,7 @@ def _row(**over):
 
 
 @pytest.fixture
-def client_with_row(monkeypatch, tmp_path):
+def client_with_row(monkeypatch, tmp_path, running_client):
     """App whose audit row is synthetic and whose original source is gone."""
 
     def _make(row):
@@ -90,8 +89,7 @@ def client_with_row(monkeypatch, tmp_path):
         monkeypatch.setattr(storage_module.Storage, "open_stream", fake_open_stream)
 
         app = create_app(_settings(tmp_path))
-        client = TestClient(app)
-        client.__enter__()
+        client = running_client(app)
         app.state.db_pool = object()
         return client
 

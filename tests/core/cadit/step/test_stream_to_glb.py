@@ -181,6 +181,15 @@ def _mem_cap_fixture(tmp_path, n: int = 2):
     return src
 
 
+# Sizes for the memory-cap tests below. Two pool workers hold their allocation at the same time, so
+# these add up: they are as small as still tells an allocation from an idle worker, which holds
+# 75 MB (adacpp) to 97 MB (pythonocc) of its own.
+_ALLOC_MB = "180"  # retained per solid
+_SOFT_CAP_MB = "150"  # above an idle worker, below one allocation
+_BALLOON_MB = "300"  # allocated during a solid
+_HARD_CAP_MB = "250"
+
+
 _caps_need_linux = pytest.mark.skipif(
     sys.platform != "linux",
     reason="the worker memory caps read /proc and are documented as inert off Linux",
@@ -199,8 +208,8 @@ def test_stream_pool_soft_mem_cap_recycles_worker(monkeypatch, tmp_path):
     src = _mem_cap_fixture(tmp_path, n=4)
 
     monkeypatch.setenv("ADA_STEP_STREAM_WORKERS", "2")
-    monkeypatch.setenv("ADA_STEP_STREAM_TEST_ALLOC_MB", "400")  # retained per solid
-    monkeypatch.setenv("ADA_STEP_STREAM_WORKER_SOFT_MEM_MB", "350")  # < one allocation
+    monkeypatch.setenv("ADA_STEP_STREAM_TEST_ALLOC_MB", _ALLOC_MB)
+    monkeypatch.setenv("ADA_STEP_STREAM_WORKER_SOFT_MEM_MB", _SOFT_CAP_MB)
     monkeypatch.setenv("ADA_STEP_STREAM_WORKER_HARD_MEM_MB", "0")  # isolate the soft path
 
     scene = SceneConverter(source=StepStreamSource(src, tolerant=True)).build_scene()
@@ -222,11 +231,11 @@ def test_stream_pool_hard_mem_cap_requeues_then_skips(monkeypatch, tmp_path):
 
     monkeypatch.setenv("ADA_STEP_STREAM_WORKERS", "2")
     # The allocation ALONE exceeds the cap so the test is independent of the
-    # backend's import footprint (pythonocc workers idle at ~350 MB, adacpp far less).
-    monkeypatch.setenv("ADA_STEP_STREAM_TEST_ALLOC_MB", "900")  # bloats DURING the task...
+    # backend's import footprint.
+    monkeypatch.setenv("ADA_STEP_STREAM_TEST_ALLOC_MB", _BALLOON_MB)  # bloats DURING the task...
     monkeypatch.setenv("ADA_STEP_STREAM_TEST_HANG_S", "4")  # ...long enough for the 1 s poll
     monkeypatch.setenv("ADA_STEP_STREAM_WORKER_SOFT_MEM_MB", "0")
-    monkeypatch.setenv("ADA_STEP_STREAM_WORKER_HARD_MEM_MB", "700")
+    monkeypatch.setenv("ADA_STEP_STREAM_WORKER_HARD_MEM_MB", _HARD_CAP_MB)
 
     scene = SceneConverter(source=StepStreamSource(src, tolerant=True)).build_scene()
     stats = scene.metadata["ada_stream_stats"]
@@ -246,7 +255,7 @@ def test_stream_pool_mem_caps_disabled_at_zero(monkeypatch, tmp_path):
     src = _mem_cap_fixture(tmp_path, n=2)
 
     monkeypatch.setenv("ADA_STEP_STREAM_WORKERS", "2")
-    monkeypatch.setenv("ADA_STEP_STREAM_TEST_ALLOC_MB", "400")
+    monkeypatch.setenv("ADA_STEP_STREAM_TEST_ALLOC_MB", _ALLOC_MB)
     monkeypatch.setenv("ADA_STEP_STREAM_WORKER_SOFT_MEM_MB", "0")
     monkeypatch.setenv("ADA_STEP_STREAM_WORKER_HARD_MEM_MB", "0")
 

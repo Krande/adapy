@@ -88,10 +88,10 @@ def harness(monkeypatch, tmp_path):
     monkeypatch.setattr(failure_capture, "capture_for_job", fake_capture_for_job)
 
     app = create_app(_settings(tmp_path))
-    client = TestClient(app)
-    client.__enter__()
-    app.state.db_pool = object()
-    return client, captured, written
+    with TestClient(app) as client:
+        app.state.db_pool = object()
+        yield client, captured, written
+        app.state.db_pool = None  # a stand-in: the shutdown has no pool to close
 
 
 # ── in-browser conversions (audit/local) ──────────────────────────────────

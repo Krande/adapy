@@ -234,6 +234,13 @@ def pytest_configure(config):
     # Some tests carry a bare `benchmark` marker (an opt-in memory check, FEM read groups); no
     # timing plugin is installed, so register the name here.
     config.addinivalue_line("markers", "benchmark: opt-in or grouped test, not a timing gate")
+    # Under scripts/testing/run_capped.py: tell it which test runs, so it can name the one that grows.
+    hook = os.environ.get("ADA_RUN_CAPPED_PYTEST_HOOK")
+    if hook:
+        spec = importlib.util.spec_from_file_location("run_capped_pytest", hook)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        config.pluginmanager.register(module, "run_capped_pytest")
 
 
 def pytest_collection_modifyitems(config, items):
