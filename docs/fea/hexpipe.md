@@ -95,6 +95,32 @@ cases (`cell-classify-cases@3`), reads it with `SPEC_V3`. A `SweepRule` lists th
 the two readings differ: how face roles are found (inside probes and normal samples, or one normal
 per face), the line test of the virtual topology, when a closed edge collapses, and the stacked-side
 and open-gap repairs of the mesher.
+
+## Welds
+
+```python
+from ada.fem.hexpipe import run
+from ada.fem.hexpipe.models import WeldSpec
+
+weld = WeldSpec("weld", plate="flange", onto="chord", leg_plate=0.03)   # leg_onto=None: up to the edge
+out = run(plates, solids, welds=[weld])
+```
+
+A weld is named by its two bodies and its legs, never by coordinates. It is built after every
+adjustment and overlap cut, on the faces the two bodies then have, so there is no gap between them.
+It runs the full width of the plate's end and follows the plate's outline there.
+
+The weld body holds the triangle and the strip of the plate under it, up to the toe: a four-sided
+section, swept along the weld. The strip's volume moves from the plate to the weld. Where the
+plate's side edge turns within the weld's width, the weld is cut there over its whole length and
+its parts are named `<name>-1`, `<name>-2`. A turn within 0.5 mm of the section's corner is put on
+the corner; the largest move is in the `weld_built` adjustment. A body the weld runs through (a web
+standing on the plate) gives way to it, recorded as `weld_through`.
+
+A weld that cannot be built this way raises `WeldError`: no common contact plane, a leg past the
+edge of the face, a curved side edge, or a hole or notch under the weld. One whose bodies are not
+both in the run is recorded as skipped. In a JSON specs file, welds go under `"welds"`.
+
 ## Partition rules
 
 ```python
@@ -427,4 +453,34 @@ pub = publish_run(out, DirFeedStore("feed"), tag="panel", validate_step=True)
      `origin_table(rows, bad_points)` sums findings and length per origin and counts the bad
      elements within 30 mm of each.
 4. **CLI (`cli.py`):** `python -m ada.fem.hexpipe.cli --fixture stiffened_panel --feed-dir <dir> --publish`
-   (or `--specs <path.json|pkl>`, `--config <cfg.json>`, `--from-env` via `HexPipeConfig.from_env()`).
+   (or `--specs <path.json|pkl>`, `--step <file.step>`, `--config <cfg.json>`, `--from-env` via `HexPipeConfig.from_env()`).
+
+## Members through STEP and an external CAD program
+
+```
+python -m ada.fem.hexpipe.cli --specs model.json --export-step model.step
+# edit model.step in the CAD program, export it as edited.step
+python -m ada.fem.hexpipe.cli --step edited.step --source model.json --out run
+```
+
+`input.step_model.write_model` writes the members **as given**, not as the partition adjusted them: a
+description builds the given body exactly, and the partition makes its own adjustments again on what comes
+back. Each body is one named product (its solid has the same name) with the property set `ada:member`: type,
+id, volume and centre, thickness, normal and the whole `PlateSpec`, or a solid's sweep direction. A solid with a tolerance above
+`reconstruct.condition_tol_max` is written in the form the partition conditions it to.
+
+`input.step_model.read_model` reads a STEP file in any length unit. Each body is, in this order:
+
+1. the member its properties describe;
+2. the member of `--source` with its name or id, or, when it was renamed, with its geometry. Many CAD programs
+   keep product names and drop properties, so keep the source: the specs file or the exported STEP file;
+3. a plate recognised from its faces (`extract.body.plate_of_solid`): two parallel planar faces, an outline and
+   holes of the body's own lines and circles, and cutters for bevels and notches;
+4. the exact solid, with `sweep_dir` when a constant profile runs along a straight line (`sweep_of_solid`).
+
+A description (1, 2 and 3) is used only when the body it builds is the body in the file: volume, centre of
+mass, bounding box, and every edge of each within 0.01 mm of the other's surface (0.02 mm at most, for a body
+whose own tolerance is that large). A solid is the one its properties describe while its volume and centre are
+unchanged. An edited member therefore keeps its name, type and id and comes in with
+its new shape. The report (`run.step_input.json`) has a row per body with how it was read, which were edited,
+why a body stayed a plain solid, and which members of the source are missing.
