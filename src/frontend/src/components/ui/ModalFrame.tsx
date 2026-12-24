@@ -10,6 +10,15 @@ import React, {useEffect, useId, useRef} from "react";
 
 const FOCUSABLE = "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
 
+const isRadio = (el: Element | null): el is HTMLInputElement => el?.tagName === "INPUT" && (el as HTMLInputElement).type === "radio";
+const sameStop = (a: Element | null, b: Element): boolean =>
+    a === b || (isRadio(a) && isRadio(b) && !!a.name && a.name === b.name && a.form === b.form);
+
+/** The elements Tab stops at: a group of radio buttons is one stop, its checked button. */
+function tabStops(els: readonly HTMLElement[]): HTMLElement[] {
+    return els.filter((el) => !isRadio(el) || el.checked || !els.some((o) => isRadio(o) && o.checked && sameStop(o, el)));
+}
+
 export interface ModalFrameProps {
     title: string;
     onClose: () => void;
@@ -43,14 +52,14 @@ export const ModalFrame: React.FC<ModalFrameProps> = ({title, onClose, header, n
             return;
         }
         if (e.key !== "Tab") return;
-        const els = Array.from(cardRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []);
+        const els = tabStops(Array.from(cardRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []));
         if (els.length === 0) return;
         const first = els[0];
         const last = els[els.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
+        if (e.shiftKey && sameStop(document.activeElement, first)) {
             e.preventDefault();
             last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
+        } else if (!e.shiftKey && sameStop(document.activeElement, last)) {
             e.preventDefault();
             first.focus();
         }
@@ -105,15 +114,21 @@ export const ModalButton: React.FC<{
     primary?: boolean;
     disabled?: boolean;
     title?: string;
+    /** Working: looks disabled and does nothing, but keeps the focus. */
+    busy?: boolean;
+    ref?: React.Ref<HTMLButtonElement>;
     children: React.ReactNode;
-}> = ({onClick, primary, disabled, title, children}) => (
+}> = ({onClick, primary, disabled, title, busy, ref, children}) => (
     <button
+        ref={ref}
         type="button"
-        onClick={onClick}
+        onClick={busy ? undefined : onClick}
         disabled={disabled}
+        aria-disabled={busy || undefined}
         title={title}
         className={
             "px-3 py-1 rounded-sm text-xs disabled:opacity-50 " +
+            (busy ? "opacity-50 " : "") +
             (primary ? "bg-blue-700 hover:bg-blue-600 text-white" : "bg-gray-700 hover:bg-gray-600")
         }
     >

@@ -3,7 +3,7 @@
 
 import {runtime} from "@/runtime/config";
 
-import {authedFetch, jsonOrThrow, readDetail} from "./client";
+import {ApiError, authedFetch, detailText, jsonOrThrow, readDetail} from "./client";
 import {ReportRefused, type ReportConsoleEntry, type TrailStep} from "./issueReports";
 
 export type FeedbackCategory = "bug" | "feature" | "question" | "performance" | "docs";
@@ -97,11 +97,21 @@ export interface FeedbackAdminSettings {
 
 const base = () => runtime.apiBase();
 
+/** What a server without the Feedback routes answers. */
+const NO_ROUTE = [404, 405, 501];
+
+async function refused(r: Response, what: string): Promise<ApiError> {
+    return new ApiError(`${what}: ${r.status}`, r.status, detailText(await readDetail(r)));
+}
+
 export const feedbackApi = {
+    /** Off only when the server says so, or has no such route; any other failure throws. */
     async config(): Promise<FeedbackConfig> {
         const r = await authedFetch(`${base()}/feedback/config`);
-        if (!r.ok) return {enabled: false};
-        return r.json();
+        if (NO_ROUTE.includes(r.status)) return {enabled: false};
+        // A server of static files answers an unknown address with its page.
+        if (r.ok && r.headers.get("Content-Type")?.includes("text/html")) return {enabled: false};
+        return jsonOrThrow(r, "feedback settings");
     },
 
     async file(body: FeedbackBody): Promise<{id: string; created_at: string}> {
@@ -111,10 +121,16 @@ export const feedbackApi = {
             body: JSON.stringify(body),
         });
         if (r.status === 422) {
-            const data = (await r.json().catch(() => ({}))) as {detail?: string; missing?: string[]};
-            throw new ReportRefused(data.detail ?? "the feedback is missing information", data.missing ?? []);
+            const body = await readDetail(r);
+            let missing: unknown;
+            try {
+                missing = (JSON.parse(body) as {missing?: unknown} | null)?.missing;
+            } catch {
+                // not JSON: no fields are named
+            }
+            throw new ReportRefused(detailText(body), Array.isArray(missing) ? missing.map(String) : []);
         }
-        if (!r.ok) throw new Error(`feedback not sent: ${await readDetail(r)}`);
+        if (!r.ok) throw await refused(r, "feedback not sent");
         return r.json();
     },
 
@@ -126,7 +142,7 @@ export const feedbackApi = {
     /** An attachment of one's own item (or any, for an admin). */
     async asset(id: string, name: string): Promise<Blob> {
         const r = await authedFetch(`${base()}/feedback/${encodeURIComponent(id)}/assets/${encodeURIComponent(name)}`);
-        if (!r.ok) throw new Error(`attachment not read: ${await readDetail(r)}`);
+        if (!r.ok) throw await refused(r, "attachment not read");
         return r.blob();
     },
 

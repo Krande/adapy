@@ -57,7 +57,7 @@ export const FEEDBACK_FIELD_HINT: Readonly<Record<ReportField, string>> = {
 
 export type StatusTone = "good" | "info" | "warn" | "bad" | "muted";
 
-/** How a status chip is coloured. */
+/** How a status is coloured. */
 export const STATUS_TONE: Readonly<Record<StatusCode, StatusTone>> = {
     sending: "muted",
     stored: "muted",
@@ -73,13 +73,25 @@ export const STATUS_TONE: Readonly<Record<StatusCode, StatusTone>> = {
     closed: "muted",
 };
 
+/** Opaque, so the text keeps its contrast whatever the card under it is. */
 export const TONE_CLASS: Readonly<Record<StatusTone, string>> = {
-    good: "bg-emerald-900/60 text-emerald-200",
-    info: "bg-sky-900/60 text-sky-200",
-    warn: "bg-amber-900/60 text-amber-200",
-    bad: "bg-red-900/60 text-red-200",
-    muted: "bg-gray-700 text-gray-300",
+    good: "bg-emerald-900 text-emerald-100",
+    info: "bg-sky-900 text-sky-100",
+    warn: "bg-amber-900 text-amber-100",
+    bad: "bg-red-900 text-red-100",
+    muted: "bg-gray-700 text-gray-200",
 };
+
+/** The status without the releases the server repeats in it ("... (viewer-1.2.0)"): they have a place of their own. */
+export function statusWords(status: {label: string; release: readonly string[]}): string {
+    const tail = ` (${status.release.join(", ")})`;
+    return status.release.length && status.label.endsWith(tail) ? status.label.slice(0, -tail.length) : status.label;
+}
+
+/** Whether the written steps of a bug are needed: nothing else shows how to get there. */
+export function stepsNeeded(d: {category: FeedbackCategory; includeTrail: boolean; trailSteps: number; hasRecording: boolean}): boolean {
+    return d.category === "bug" && !(d.includeTrail && d.trailSteps > 0) && !d.hasRecording;
+}
 
 /** Decoded size of a base64 data URL (or bare base64), without decoding it. */
 export function base64Bytes(value: string): number {
@@ -109,6 +121,7 @@ export function imageProblem(file: {type: string; size: number}, count: number, 
 
 /** Why the attachments together cannot be sent, or null. */
 export function attachmentsProblem(sizes: {images: number[]; trace: number; video: number}, limits: FeedbackLimits = DEFAULT_LIMITS): string | null {
+    if (sizes.images.length > limits.images) return `At most ${limits.images} images: remove ${sizes.images.length - limits.images}.`;
     if (sizes.trace > limits.trace_bytes) return `The recording's trace is over ${mb(limits.trace_bytes)}: record a shorter one.`;
     if (sizes.video > limits.video_bytes) return `The screen recording is over ${mb(limits.video_bytes)}.`;
     const total = sizes.images.reduce((a, b) => a + b, 0) + sizes.trace + sizes.video;
