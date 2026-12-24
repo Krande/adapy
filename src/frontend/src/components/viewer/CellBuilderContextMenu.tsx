@@ -150,14 +150,14 @@ const CellBuilderContextMenu: React.FC = () => {
       : []),
     // Shift+D: duplicate the pick in place (cells whole, a loft member with every bay, or a
     // ref through its own plugin) and arm the move gizmo on the copies, exactly as the key
-    // does — unlike Move/Resize/Rotate above, this is offered for a loft band too.
+    // does, the Duplicate panel included — unlike Move/Resize/Rotate above, this is offered for a loft band too.
     {
       key: "duplicate",
       label: "Duplicate",
       shortcut: "Shift+D",
       onClick: () => {
         pick();
-        st().duplicateSelection();
+        st().startDuplicate();
       },
     },
     {

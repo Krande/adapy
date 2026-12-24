@@ -55,26 +55,24 @@ export function isKindVisible(kindVisibility: Readonly<Record<string, boolean>>,
   return key === null || kindVisibility[key] !== false;
 }
 
-/** Every kind toggle the builder's own cells and refs actually call for right now, in a stable
- *  order (Spaces, Equipment, Openings, then each ref provider's own, in the order its refs were
- *  first seen) -- "include each only if the builder draws that kind": a model with no equipment
- *  placed at all offers no "Equipment" toggle, and a Docked UI with no Loads registered offers no
- *  "Loads" toggle either, even though the KEY would otherwise be known. De-duplicated by key (two
- *  providers sharing one key, or Spaces/Equipment/Openings showing only once each regardless of
- *  how many cells of that kind there are). */
-export function kindToggles(cells: Readonly<Record<string, BuilderCell>>, refs: readonly BuilderRef[]): KindToggle[] {
-  const seen = new Set<string>();
-  const out: KindToggle[] = [];
-  const add = (key: string | null, label: string | undefined) => {
-    if (key === null || seen.has(key) || !label) return;
-    seen.add(key);
-    out.push({key, label});
+/** Every kind toggle the builder offers, in a stable order: Spaces, Equipment and Openings always,
+ *  then the kind of every registered ref provider (`registered`: `registeredVisibilityKinds()`,
+ *  handed in so that this module stays free of the store), then any other kind the refs carry. Each
+ *  key once, the first label given for it. None depends on the model having an item of the kind, so
+ *  a kind can be switched off before there is anything of it: what is added then is hidden, and its
+ *  toggle is there to say so. (`cells` plays no part any more; it stays for callers of the two-argument
+ *  form.) */
+export function kindToggles(
+  _cells: Readonly<Record<string, BuilderCell>>,
+  refs: readonly BuilderRef[],
+  registered: readonly KindToggle[] = [],
+): KindToggle[] {
+  const out = new Map<string, KindToggle>();
+  const add = (kind: KindToggle | undefined) => {
+    if (kind?.key && kind.label && !out.has(kind.key)) out.set(kind.key, {key: kind.key, label: kind.label});
   };
-  // Spaces/Equipment/Openings first, in that fixed order, each only once (CELL_KIND_LABELS'
-  // own key order -- Object.keys on a literal object is insertion order, which is this one).
-  for (const key of Object.keys(CELL_KIND_LABELS) as (keyof typeof CELL_KIND_LABELS)[]) {
-    if (Object.values(cells).some((c) => cellKindKey(c) === key)) add(key, CELL_KIND_LABELS[key]);
-  }
-  for (const ref of refs) add(refKindKey(ref), ref.visibilityKind?.label);
-  return out;
+  for (const [key, label] of Object.entries(CELL_KIND_LABELS)) add({key, label});
+  for (const kind of registered) add(kind);
+  for (const ref of refs) add(ref.visibilityKind);
+  return [...out.values()];
 }

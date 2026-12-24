@@ -14,35 +14,29 @@ import type {
   BuilderMirrorRider,
   BuilderMirrorRiderContext,
 } from "./registryTypes/scene";
+import { createRiderRegistry } from "./riderRegistry";
 
 export type { BuilderMirrorRider, BuilderMirrorRiderContext };
 
-const riders = new Map<string, BuilderMirrorRider>();
+const registry = createRiderRegistry<BuilderMirrorRider>("builder mirror");
 
 /** Offer `rider`'s rows on the builder's Mirror panel; returns the unregister. Registering the
  *  same id again replaces the earlier rider. */
 export function registerBuilderMirrorRiders(rider: BuilderMirrorRider): () => void {
-  if (!rider.id) {
-    console.warn("[builder mirror] rider registered without an id -- ignored");
-    return () => {};
-  }
-  riders.set(rider.id, rider);
-  return () => {
-    if (riders.get(rider.id) === rider) riders.delete(rider.id);
-  };
+  return registry.register(rider);
 }
 
 /** Unregister the mirror rider of `id`, if any. */
 export function releaseBuilderMirrorRiders(id: string): void {
-  riders.delete(id);
+  registry.release(id);
 }
 
 /** Every registered rider, for the Mirror panel/mirrorSlice to query. */
 export function builderMirrorRiders(): BuilderMirrorRider[] {
-  return [...riders.values()];
+  return registry.all();
 }
 
 /** Clear every registered rider -- for unit tests only. */
 export function resetBuilderMirrorRiders(): void {
-  riders.clear();
+  registry.reset();
 }

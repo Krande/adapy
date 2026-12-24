@@ -895,7 +895,16 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //   1.51.0 Kept in step with VIEWER_CORE_API_VERSION: on `@/viewer-core/scene`, the default of
 //          `SceneAnnotationLine.labelPixelHeight` is now 20 px, was 12. A plugin that sets it sees
 //          no change; set 12 to keep the old size.
-export const PLUGIN_API_VERSION = "1.51.0";
+//   1.52.0 Additive: a plugin's own rows on the builder's Duplicate panel,
+//          `registerBuilderDuplicateRiders(rider)` / `releaseBuilderDuplicateRiders(id)`
+//          (`BuilderDuplicateRider` = `{id, label, count(ctx), apply(ctx)}`,
+//          `BuilderDuplicateRiderContext` = `{spaceNameMap, structure, docExtras}`), registered as the
+//          mirror riders are; with spaces of several structures selected, both are called once per
+//          structure. `BuilderRefProvider.duplicate` gets an optional second argument,
+//          `{spaceNameMap?}`: the spaces copied along, original name -> copy's name. `kindToggles`
+//          always lists Spaces, Equipment and Openings, and takes the registered providers' kinds as
+//          an optional third argument.
+export const PLUGIN_API_VERSION = "1.52.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(
