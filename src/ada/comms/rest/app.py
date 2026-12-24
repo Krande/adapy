@@ -13,8 +13,9 @@ from ada.config import logger
 from . import auth as auth_module
 from . import background_tasks
 from . import db as db_module
-from . import local_shutdown
+from . import failures, local_shutdown, server_runs
 from .config import Settings, load_settings
+from .failure_store import failure_store
 from .job_grants import GrantService, KvGrantBindings, MemoryGrantBindings
 from .job_transport import build_transport
 from .metadata_stores import MetadataStores
@@ -27,6 +28,7 @@ from .routes.admin_corpora import router as admin_corpora_router
 from .routes.admin_db import retention_loop as db_retention_loop
 from .routes.admin_db import router as admin_db_router
 from .routes.admin_execution_policy import router as admin_execution_policy_router
+from .routes.admin_failures import router as admin_failures_router
 from .routes.admin_plugin_jobs import router as admin_plugin_jobs_router
 from .routes.admin_projects import router as admin_projects_router
 from .routes.admin_provider_grants import router as admin_provider_grants_router
@@ -221,6 +223,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             logger.exception("db: pool init failed; running shared-only")
             app.state.db_pool = None
 
+        # The server's own failures: written by one task (failures.py), to the database or a file.
+        app.state.failure_store = failure_store(app.state.db_pool, storage)
+        app.state.failures.plugins = failures.plugin_packages()
+        app.state.failure_writer_task = asyncio.create_task(
+            app.state.failures.write_loop(app.state.failure_store), name="failure-writer"
+        )
+        # This run's record, and the watch over the other runs: which server died (server_runs.py).
+        app.state.server_run = server_runs.ServerRun(
+            server_runs.run_store(app.state.db_pool, storage, app.state.failure_store),
+            instance=server_runs.instance_name(settings.port),
+            recorder=app.state.failures,
+            in_flight=app.state.in_flight,
+        )
+        app.state.server_run.watch_signals()
+        app.state.server_run_task = asyncio.create_task(app.state.server_run.loop(), name="server-run")
+
         # Connect to NATS in the background, retrying until it is up: a bus that is not there
         # yet when the API starts must not leave it without a queue until the next restart. A
         # missing URL just disables the queue. /readyz answers 503 meanwhile.
@@ -391,6 +409,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "worker_registry_task",
             "job_cleanup_task",
             "assoc_sweeper_task",
+            "failure_writer_task",
+            "server_run_task",
         ):
             task = getattr(app.state, attr, None)
             if task is not None and not task.done():
@@ -402,6 +422,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     # other exception we want to see in the logs but
                     # not block the rest of teardown.
                     logger.debug("background task %s cancelled", attr)
+        try:
+            await asyncio.wait_for(app.state.failures.flush(app.state.failure_store), timeout=5)
+        except Exception as exc:  # noqa: BLE001 - the store is away; the server stops anyway
+            logger.warning("failures: the last ones could not be written (%s)", type(exc).__name__)
+        await app.state.server_run.ended()
         if app.state.job_grants is not None:
             await app.state.job_grants.stop()
         if queue.enabled:
@@ -752,6 +777,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     admin.include_router(admin_audit_schedules_router)
 
     admin.include_router(admin_audit_perf_router)
+    # The server's own failures (failures.py), Admin > Issues: ``/failures``.
+    admin.include_router(admin_failures_router)
 
     admin.include_router(admin_projects_router)
 
@@ -774,6 +801,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else:
             _wire_spa_fallback(app, static_dir)
 
+    # Around everything but the local viewer's guard: requests that end in an error are recorded.
+    failures.install(app)
     # Last, so it is the outermost layer: a local viewer refuses foreign hosts, origins and (with
     # an access token) clients before anything else runs (local_access.py).
     install_local_access(app, settings)

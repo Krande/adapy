@@ -4,6 +4,7 @@ closures and root-cause text. Every message here is synthetic; the forge is a fa
 from __future__ import annotations
 
 import asyncio
+import itertools
 import os
 import tempfile
 
@@ -142,11 +143,15 @@ class _Forge:
         self.issues[number].labels.extend(labels)
 
 
+#: Every sync is one of its own: the same id again would be the same sync, repeated.
+_RUNS = itertools.count(1)
+
+
 def _sync(forge, jobs, **kw):
     return asyncio.run(
         ai.sync_run_issues(
             forge,
-            run={"id": "run-1", "started_at": "2026-01-02T03:04:05Z"},
+            run={"id": f"run-{next(_RUNS)}", "started_at": "2026-01-02T03:04:05Z"},
             failed_jobs=jobs,
             claims=ai.LocalIssueClaims(),
             **kw,

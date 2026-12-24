@@ -120,5 +120,9 @@ def install(app: FastAPI, settings: Settings) -> None:
                 detail="this server was not started by `python -m ada.comms.rest`; stop it where it runs",
             )
         logger.info("local viewer: shutdown requested from the page")
+        run = getattr(request.app.state, "server_run", None)
+        if run is not None:
+            # No signal tells of this stop, and it may not wait for the app's own shutdown.
+            await run.stopping()
         # After the reply has gone: stopping first would cut it off.
         return JSONResponse({"stopping": True}, status_code=202, background=BackgroundTask(hook))

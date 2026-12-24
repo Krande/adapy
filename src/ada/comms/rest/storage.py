@@ -553,6 +553,37 @@ class Storage:
             entries.extend(self._entry(scope, meta) for meta in page)
         return entries
 
+    # ── The server's own state ──────────────────────────────────────
+    # Small files beside the scopes' folders, for a server without a database. Every file route
+    # goes through a Scope, whose prefix never is ``_server``, so none of them can name one.
+
+    def _server_key(self, name: str) -> str:
+        return "/".join(p for p in (self._prefix, "_server", check_key(name)) if p)
+
+    async def get_server_state(self, name: str) -> bytes | None:
+        try:
+            result = await self._store.get_async(self._server_key(name))
+        except (_ObstoreNotFound, FileNotFoundError):
+            return None
+        return bytes(await result.bytes_async())
+
+    async def put_server_state(self, name: str, data: bytes) -> None:
+        await obs.put_async(self._store, self._server_key(name), data)
+
+    async def delete_server_state(self, name: str) -> None:
+        try:
+            await self._store.delete_async(self._server_key(name))
+        except (_ObstoreNotFound, FileNotFoundError):
+            pass
+
+    async def list_server_state(self, folder: str) -> list[str]:
+        """The names of the state files in ``folder``, as :meth:`get_server_state` takes them."""
+        full = self._server_key(folder)
+        out: list[str] = []
+        async for page in obs.list(self._store, prefix=full):
+            out += [f"{folder}/{str(meta['path']).rsplit('/', 1)[-1]}" for meta in page]
+        return out
+
     async def delete(self, scope: Scope, key: str) -> None:
         """Remove a single object. Raises FileNotFoundError when the
         backend reports the object doesn't exist; other backend errors

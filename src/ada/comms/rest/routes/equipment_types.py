@@ -222,8 +222,8 @@ async def api_equipment_types_cad_from_scope(
         raise HTTPException(status_code=415, detail=f"unsupported CAD type {ext!r}")
     try:
         data = await ctx.storage.get_bytes(scope_obj, source)
-    except Exception:
-        raise HTTPException(status_code=404, detail=f"source not found in scope: {source}")
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail=f"source not found in scope: {source}") from None
     key = equipment_cad_key(type_id, ext)
     await ctx.storage.put_bytes(scope_obj, key, data)
     await store.set_equipment_cad(scope_obj, type_id, key)

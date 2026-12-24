@@ -31,7 +31,7 @@ import re
 from contextlib import asynccontextmanager
 from typing import AsyncContextManager, AsyncIterator, Awaitable, Callable, Protocol
 
-from .issue_client import IssueClientError
+from .issue_client import IssueClientError, worth_retrying
 from .issue_report import redact
 
 # Volatile substring patterns. Each pattern is applied with a fixed
@@ -516,6 +516,25 @@ def with_occurrence(body: str | None, what: str, when: str | None) -> str:
     return body.rstrip() + "\n\n" + block
 
 
+#: Which syncs are counted in the list, right behind it. A sync that is repeated (its server died,
+#: or the forge's answer was lost) finds itself here and counts nothing twice.
+_COUNTED = re.compile(r"\n<!-- ada-counted:((?: [\w:.-]+)*) -->")
+COUNTED_MAX = 20
+
+
+def counted_syncs(body: str | None) -> list[str]:
+    m = _COUNTED.search(body or "")
+    return m[1].split() if m else []
+
+
+def with_counted_sync(body: str, sync: str) -> str:
+    """``body`` with ``sync`` among the syncs its occurrence list has counted."""
+    kept = [s for s in counted_syncs(body) if s != sync][-(COUNTED_MAX - 1) :] + [sync]
+    body = _COUNTED.sub("", body)
+    head, end, rest = body.partition(_OCC_END)
+    return head + end + f"\n<!-- ada-counted: {' '.join(kept)} -->" + rest
+
+
 def comment_body(
     *,
     fp: str,
@@ -632,6 +651,8 @@ _AUDIT_LABEL = "audit"
 _DASHBOARD_LABEL = "audit-dashboard"
 
 
+#: On the issue of a failure of the server itself, in the place of a conversion's ``target:<format>``.
+SERVER_LABEL = "target:server"
 _FP_LABEL_PREFIX = "audit-fp:"
 
 
@@ -905,6 +926,7 @@ async def sync_run_issues(
     reopened = 0
     suppressed = 0
     errors: list[str] = []
+    retry = False
     #: Failures not posted (environment / input), by class: the admin audit panel lists them.
     held_back: dict[str, int] = {}
     # Deduplicate by fingerprint within the run so multiple cells
@@ -970,6 +992,7 @@ async def sync_run_issues(
                             bundle_errors.append(f"bundle {fp}: {exc}")
         except Exception as exc:  # IssueClientError, transport, or the claim store
             errors.append(f"sync {fp}: {exc}")
+            retry = retry or worth_retrying(exc)
             continue
         if outcome == "opened":
             opened += 1
@@ -987,16 +1010,52 @@ async def sync_run_issues(
         "suppressed": suppressed,
         "held_back": held_back,
         "errors": errors,
+        # Whether an error is one another try may not meet (``issue_client.worth_retrying``).
+        "retry": retry,
         "unique_failures": len(seen_fps),
         "bundles": bundles,
         "bundle_errors": bundle_errors,
     }
 
 
-def _count_occurrences(ctx: dict, when: str | None, body: str) -> str:
+def _first_occurrences(ctx: dict, run: dict, body: str) -> str:
     for what in ctx.get("occurrences") or []:
-        body = with_occurrence(body, what, when)
-    return body
+        body = with_occurrence(body, what, run.get("started_at"))
+    return with_counted_sync(body, f"{run['id']}:{ctx['fp'][:8]}")
+
+
+def _new_audit_issue(ctx: dict, run: dict, source_label: str, admin_link: str | None) -> dict:
+    """Title, body and labels of the issue a failed conversion opens."""
+    return dict(
+        title=issue_title(
+            source_ext=ctx["source_ext"],
+            target_format=ctx["target_format"],
+            fp=ctx["fp"],
+        ),
+        body=_first_occurrences(
+            ctx,
+            run,
+            issue_body(
+                fp=ctx["fp"],
+                source_ext=ctx["source_ext"],
+                target_format=ctx["target_format"],
+                sanitized_source=ctx["sanitized_source"],
+                error_msg=ctx["error"],
+                traceback=ctx["traceback"],
+                run_id=run["id"],
+                run_started_at=run.get("started_at"),
+                source_label=source_label,
+                admin_link=admin_link,
+                root_cause=ctx.get("root_cause"),
+                log_link=ctx.get("log_link"),
+                worker_image=ctx.get("worker_image"),
+            ),
+        ),
+        labels=[
+            _AUDIT_LABEL,
+            f"target:{ctx['target_format']}",
+        ],
+    )
 
 
 async def _sync_one(
@@ -1035,6 +1094,11 @@ async def _sync_one(
 
     if issue is not None:
         await held.record(issue.number)
+        ctx["issue"] = issue
+        update_body = ctx.get("update_body")
+        sync = f"{run['id']}:{fp[:8]}"
+        if update_body is None and sync in counted_syncs(issue.body):
+            return "commented"
         when = run.get("started_at")
         if (issue.state or "open") != "open":
             if (getattr(issue, "state_reason", None) or "") == "not_planned":
@@ -1044,7 +1108,8 @@ async def _sync_one(
             await client.set_issue_state(issue.number, state="open")
             await client.comment_issue(
                 issue.number,
-                body="**Reopened: this fingerprint failed again after the issue was closed.**\n\n"
+                body=ctx.get("reopened")
+                or "**Reopened: this fingerprint failed again after the issue was closed.**\n\n"
                 + comment_body(
                     fp=fp,
                     run_id=run["id"],
@@ -1058,42 +1123,18 @@ async def _sync_one(
         else:
             outcome = "commented"
         body = with_fingerprint(issue.body, fp, replaces=legacy)
+        if update_body is not None:
+            body = update_body(body)
+            if body != issue.body:
+                await client.update_issue_body(issue.number, body=body)
+            return outcome
         for what in ctx.get("occurrences") or [ctx["sanitized_source"]]:
             body = with_occurrence(body, what, when)
-        if body != (issue.body or ""):
-            await client.update_issue_body(issue.number, body=body)
+        await client.update_issue_body(issue.number, body=with_counted_sync(body, sync))
         return outcome
 
-    created = await client.create_issue(
-        title=issue_title(
-            source_ext=ctx["source_ext"],
-            target_format=ctx["target_format"],
-            fp=fp,
-        ),
-        body=_count_occurrences(
-            ctx,
-            run.get("started_at"),
-            issue_body(
-                fp=fp,
-                source_ext=ctx["source_ext"],
-                target_format=ctx["target_format"],
-                sanitized_source=ctx["sanitized_source"],
-                error_msg=ctx["error"],
-                traceback=ctx["traceback"],
-                run_id=run["id"],
-                run_started_at=run.get("started_at"),
-                source_label=source_label,
-                admin_link=admin_link,
-                root_cause=ctx.get("root_cause"),
-                log_link=ctx.get("log_link"),
-                worker_image=ctx.get("worker_image"),
-            ),
-        ),
-        labels=[
-            _AUDIT_LABEL,
-            f"target:{ctx['target_format']}",
-        ],
-    )
+    created = await client.create_issue(**(ctx.get("new") or _new_audit_issue(ctx, run, source_label, admin_link)))
+    ctx["issue"] = created
     keep = created.number
     if not store.durable:
         # The lock only covered this process: another one may have opened the same
@@ -1104,6 +1145,33 @@ async def _sync_one(
             await _close_duplicates(client, now_open, keep)
     await held.record(keep)
     return "opened"
+
+
+async def sync_failure_issue(
+    client,
+    *,
+    fp: str,
+    title: str,
+    body: str,
+    update_body: Callable[[str], str],
+    reopened: str,
+    labels: list[str],
+    claims: IssueClaims | None = None,
+) -> tuple[str, object]:
+    """Open, bring up to date or reopen the one issue of a failure that is no conversion, by the
+    same rules and claims as :func:`sync_run_issues`. Returns what was done (:func:`_sync_one`)
+    and the issue. ``update_body`` gives an open issue's body its new numbers: a repeated sync
+    writes the same again. Raises what the forge raises."""
+    ctx = {
+        "fp": fp,
+        "new": {"title": title, "body": body, "labels": [_AUDIT_LABEL, *labels]},
+        "update_body": update_body,
+        "reopened": reopened,
+    }
+    store = claims if claims is not None else _LOCAL_CLAIMS
+    async with store.hold(fp) as held:
+        outcome = await _sync_one(client, held, store, AuditIssues(client), fp, ctx, {"id": fp}, "server")
+    return outcome, ctx["issue"]
 
 
 async def rebuild_dashboard_issue(
@@ -1125,7 +1193,7 @@ async def rebuild_dashboard_issue(
     try:
         labelled = await client.list_issues_by_label(_AUDIT_LABEL, state="open")
     except Exception as exc:
-        return {"updated": False, "error": f"label lookup failed: {exc}"}
+        return {"updated": False, "error": f"label lookup failed: {exc}", "retry": worth_retrying(exc)}
 
     open_fps: list[dict] = []
     for issue in labelled:
@@ -1155,7 +1223,7 @@ async def rebuild_dashboard_issue(
     try:
         existing = await client.find_issue_by_title(title)
     except Exception as exc:
-        return {"updated": False, "error": f"dashboard lookup failed: {exc}"}
+        return {"updated": False, "error": f"dashboard lookup failed: {exc}", "retry": worth_retrying(exc)}
 
     try:
         if existing is not None:
@@ -1168,7 +1236,7 @@ async def rebuild_dashboard_issue(
         )
         return {"updated": True, "created": True, "tracked": len(open_fps)}
     except Exception as exc:
-        return {"updated": False, "error": f"dashboard write failed: {exc}"}
+        return {"updated": False, "error": f"dashboard write failed: {exc}", "retry": worth_retrying(exc)}
 
 
 # ── Issue recheck ──────────────────────────────────────────────────
@@ -1357,6 +1425,7 @@ async def publish_recheck_verdicts(
     run: dict,
     rechecks: list[dict],
     run_jobs: list[dict],
+    again: bool = False,
 ) -> list[dict]:
     """Judge every fingerprint a finished recheck run was checking, comment the verdict on
     its open issue, and close the issue when the verdict is ``fixed``.
@@ -1364,7 +1433,10 @@ async def publish_recheck_verdicts(
     Returns ``[{"id", "verdict", "detail"}]`` per recheck row for the caller to persist. A
     forge error on one fingerprint is recorded as verdict ``error`` (with the verdict it
     would have had in ``detail``) and does not stop the others. A fingerprint with no open
-    issue -- closed by hand meanwhile -- still gets its verdict recorded."""
+    issue -- closed by hand meanwhile -- still gets its verdict recorded.
+
+    ``again``: an earlier try may have got as far as the comment, so the issue's comments are read
+    first and the verdict is not said twice. An error another try may not meet has ``retry``."""
     tags = sorted({j["worker_image_tag"] for j in run_jobs if j.get("worker_image_tag")})
     out: list[dict] = []
     listed = AuditIssues(client)
@@ -1376,14 +1448,17 @@ async def publish_recheck_verdicts(
             issues = await listed.tracking(fp, state="open")
             if issues:
                 number = min(i.number for i in issues)
-                await client.comment_issue(
-                    number,
-                    body=recheck_comment(fp=fp, run_id=run["id"], result=result, worker_image_tags=tags),
-                )
+                said = f"Recheck run: `{run['id']}`"
+                if not (again and any(said in c for c in await client.issue_comments(number))):
+                    await client.comment_issue(
+                        number,
+                        body=recheck_comment(fp=fp, run_id=run["id"], result=result, worker_image_tags=tags),
+                    )
                 if result["verdict"] == "fixed":
                     await client.set_issue_state(number, state="closed")
         except Exception as exc:
-            out.append({"id": rc["id"], "verdict": "error", "detail": f"{result['verdict']} ({detail}); forge: {exc}"})
+            detail = f"{result['verdict']} ({detail}); forge: {exc}"
+            out.append({"id": rc["id"], "verdict": "error", "detail": detail, "retry": worth_retrying(exc)})
             continue
         out.append({"id": rc["id"], "verdict": result["verdict"], "detail": detail})
     return out
