@@ -25,11 +25,13 @@ from .geom.facade import Kernel
 from .input.build import DefeatureOptions, OutlineOptions, build_bodies
 from .input.reconstruct import ReconstructResult, reconstruct_input
 from .input.snaps import default_defeature_options, short_name
+from .input.welds import build_welds
 from .mesh.mesher import HexMesh, mesh_cells
 from .models import (
     Adjustment,
     AdjustmentStatus,
     Body,
+    BodyKind,
     Cell,
     Interface,
     PlateCells,
@@ -37,6 +39,7 @@ from .models import (
     RefineRound,
     RunResult,
     SolidSpec,
+    WeldSpec,
 )
 from .partition.rules.mirror import find_mirror_pairs
 from .partition.scheduler import PartitionRun, _Pool, default_procs, partition
@@ -64,6 +67,7 @@ class PipelineOutput:
     refine_history: list[dict[str, Any]] = field(default_factory=list)
     vcrevices: dict[str, Any] | None = None
     geom_ops_done: dict[str, Any] | None = None
+    specs: dict[str, PlateSpec | SolidSpec] = field(default_factory=dict)
 
 
 def _base_name(name: str) -> str:
@@ -313,6 +317,9 @@ def _body_accounting(
     spec_info = {p.name: ("plate", float(p.thickness)) for p in all_plates}
     spec_info.update({s.name: (str((s.metadata or {}).get("type", "solid")), None) for s in all_solids})
     all_names = [p.name for p in all_plates] + [s.name for s in all_solids]
+    weld_names = [n for n in built_breps if n not in spec_info]  # built in the run: no input volume
+    spec_info.update({n: ("weld", None) for n in weld_names})
+    all_names += weld_names
 
     vp: dict[str, float] = {}
     vm: dict[str, float] = {}
@@ -333,7 +340,7 @@ def _body_accounting(
 
     rows: list[dict[str, Any]] = []
     for name in all_names:
-        v0 = _volume_of_brep(kernel, raw_breps.get(name)) or None
+        v0 = _volume_of_brep(kernel, (built_breps if name in weld_names else raw_breps).get(name)) or None
         stages = {
             "built": _volume_of_brep(kernel, built_breps.get(name)),
             "fused": _volume_of_brep(kernel, fused_breps.get(name)),
@@ -388,12 +395,14 @@ def run(
     mesh: bool = True,
     inp_path: str | Path | None = None,
     procs: int | None = None,
+    welds: Sequence[WeldSpec] = (),
 ) -> PipelineOutput:
     """Run the full hexpipe pipeline on ``plates`` and ``solids``:
 
     1. Filter ``excludes`` and optional ``subset``; build raw input bodies for volume accounting.
     2. Reconstruct (``cfg.reconstruct.input == "reconstructed"``) or build as-given bodies (with
-       optional geometry ops, V-crevice fill, and coplanar face snap).
+       optional geometry ops, V-crevice fill, and coplanar face snap); ``welds`` are built on the
+       adjusted bodies. One whose two bodies are not both in the run is left out and recorded.
     3. Partition every body into sweepable conformal cells (:func:`.partition.scheduler.partition`).
     4. Mesh the cells (:func:`.mesh.mesher.mesh_cells`), then iterate up to ``cfg.refine.rounds``
        refinement passes using the mesher's refusal cut proposals, keeping the best meshed volume
@@ -421,6 +430,9 @@ def run(
     active_plates = [p for p in all_plates if p.name not in excluded]
     active_solids = [s for s in all_solids if s.name not in excluded]
 
+    in_run = {b.name for b in (*active_plates, *active_solids)}
+    active_welds = [w for w in welds if w.plate in in_run and w.onto in in_run]
+
     plan, journal_run_id = _resolve_journal(journal)
 
     # Raw (un-defeatured) input build for accounting and input_all exports
@@ -443,9 +455,19 @@ def run(
     geom_ops_done: dict[str, Any] | None = None
     vcrevice_stats: dict[str, Any] | None = None
     build_reasons: dict[str, str] = {}
+    for w in welds:
+        if w not in active_welds:
+            skipped = {
+                "kind": "weld_built",
+                "status": "skipped",
+                "bodies": [w.name, short_name(w.plate), short_name(w.onto)],
+                "why": "not both of its bodies are in this run",
+            }
+            raw_adjustments.append(skipped)
+            typed_adjustments.append(_dict_to_adjustment(skipped, default_stage="reconstruct"))
 
     if cfg.reconstruct.input == "reconstructed":
-        rc_res = reconstruct_input(active_plates, active_solids, k, cfg, plan=plan)
+        rc_res = reconstruct_input(active_plates, active_solids, k, cfg, plan=plan, welds=active_welds)
         bodies_map = {b.name: b for b in rc_res.bodies}
         built_breps = dict(rc_res.body_breps)
         start_cells = dict(rc_res.cell_breps)
@@ -484,6 +506,14 @@ def run(
             for adj in cop.adjustments:
                 typed_adjustments.append(adj)
                 raw_adjustments.append(adj.to_dict())
+        if active_welds:
+            built_welds, built_breps = build_welds(k, active_welds, active_plates, built_breps)
+            for bw in built_welds:
+                for nm in bw.parts:
+                    bodies_map[nm] = Body(name=nm, kind=BodyKind.SOLID, sweep_dir=bw.direction)
+                for rec in bw.records:
+                    raw_adjustments.append(rec)
+                    typed_adjustments.append(_dict_to_adjustment(rec, default_stage="reconstruct"))
         bodies_map = {n: bodies_map[n].replace(shape_brep=built_breps[n]) for n in built_breps if n in bodies_map}
         start_cells = {
             n: k.cells_to_brep(k.backend.solids(k.from_brep([brep])[0]) or k.from_brep([brep]))
@@ -798,6 +828,7 @@ def run(
         result=result,
         bodies=bodies_map,
         raw_bodies=raw_breps,
+        specs={s.name: s for s in (*plates, *solids)},
         body_records=body_records,
         partition=best_part,
         mesh=best_mesh,

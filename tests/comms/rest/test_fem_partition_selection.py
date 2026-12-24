@@ -269,6 +269,25 @@ def test_a_flat_plate_is_given_as_a_plate_with_its_fillets_and_cutters():
     assert lo[0] == pytest.approx(9.0, abs=1e-5) and lo[1] == pytest.approx(5.0, abs=1e-5)
 
 
+def test_a_body_that_is_geometry_only_is_a_plate_when_its_faces_say_so(tmp_path):
+    import ada
+    from ada.comms.rest.formats.selection_specs import specs_from_model
+
+    plate = ada.Plate("pl", [(0, 0), (2, 0), (2, 0.6), (1.5, 1), (0, 1)], 0.02, origin=(0, 0, 1))
+    model = ada.Assembly("a") / (ada.Part("p") / [plate, ada.Beam("bm", (0, 0, 3), (2, 0, 3), "IPE200")])
+    model.to_stp(tmp_path / "model.step")
+    specs, warnings = specs_from_model(ada.from_step(tmp_path / "model.step"))
+    assert warnings == []
+    (spec,) = json.loads(json.dumps(specs["plates"]))
+    assert spec["thickness"] == pytest.approx(0.02, abs=1e-9)
+    assert len(spec["corners"]) == 5
+    kernel, shape = _built(spec)
+    assert kernel.backend.volume(shape) == pytest.approx(0.02 * 1.9, rel=1e-9)
+    (beam,) = specs["solids"]
+    assert [abs(x) for x in beam["sweep_dir"]] == pytest.approx([1.0, 0.0, 0.0], abs=1e-9)
+    assert beam["metadata"]["not_a_plate"]
+
+
 def test_a_plate_that_its_outline_does_not_describe_is_given_as_its_solid(monkeypatch):
     import ada
     from ada.comms.rest.formats import selection_specs
@@ -278,6 +297,30 @@ def test_a_plate_that_its_outline_does_not_describe_is_given_as_its_solid(monkey
     specs, warnings = selection_specs.specs_from_model(model)
     assert [s["name"] for s in specs["solids"]] == ["pl"]
     assert specs["plates"] == [] and warnings == []
+
+
+@pytest.mark.parametrize("check", ["a plate's own description", "the faces of a body"])
+def test_a_plate_check_that_fails_is_a_warning_with_the_body_and_the_reason(monkeypatch, tmp_path, check):
+    import ada
+    from ada.comms.rest.formats import selection_specs
+    from ada.fem.hexpipe.extract import body
+
+    def broken(*_):
+        raise RuntimeError("no section")
+
+    model = ada.Assembly("a") / (ada.Part("p") / ada.Plate("pl", [(0, 0), (2, 0), (2, 1), (0, 1)], 0.02))
+    if check == "the faces of a body":
+        model.to_stp(tmp_path / "model.step")
+        model = ada.from_step(tmp_path / "model.step")
+        monkeypatch.setattr(body, "plate_of_solid", broken)
+    else:
+        monkeypatch.setattr(selection_specs, "outline_corners", broken)
+    logged = []
+    monkeypatch.setattr(selection_specs.logger, "warning", lambda msg, *args, **_: logged.append(msg % args))
+    specs, warnings = selection_specs.specs_from_model(model)
+    assert [s["name"] for s in specs["solids"]] == ["pl"] and specs["plates"] == []
+    assert warnings == ["pl: given as a plain solid, the plate check failed (RuntimeError: no section)"]
+    assert [m for m in logged if warnings[0] in m]
 
 
 def _arc_plate(points):
@@ -419,16 +462,18 @@ def test_several_elements_across_a_provider_and_an_imported_step_are_one_run(
         ],
     }
     out = _run(client, {"group": group})
-    names = sorted(s["name"] for s in _specs(scope_dir, out)["solids"])
-    assert names == ["box_a", "plinth"]
+    specs = _specs(scope_dir, out)
+    # The STEP body is geometry only: its faces say it is a (thick) plate.
+    assert [[s["name"] for s in specs[kind]] for kind in ("solids", "plates")] == [["box_a"], ["plinth"]]
     assert (scope_dir / out["run_prefix"] / "DONE").is_file()
 
 
 def test_an_imported_step_alone_is_partitioned(client_and_scope, step_source_key):
-    """A STEP body read back is a closed shell: it is sewn into the solid it bounds."""
+    """A STEP body read back is a closed shell: it is sewn into the solid it bounds, and read as the plate it is."""
     client, scope_dir = client_and_scope
     out = _run(client, {"source_key": step_source_key, "label": "plinth"})
-    assert [s["name"] for s in _specs(scope_dir, out)["solids"]] == ["plinth"]
+    specs = _specs(scope_dir, out)
+    assert [s["name"] for s in specs["plates"]] == ["plinth"] and specs["solids"] == []
 
 
 @pytest.mark.parametrize("ext", [".ifc", ".step", ".xml"])
@@ -450,8 +495,8 @@ def test_beams_and_plates_of_an_imported_file_become_bodies(client_and_scope, tm
     assert (scope_dir / out["specs_key"]).is_file(), status
     specs = _specs(scope_dir, out)
     assert sorted(s["name"] for s in (*specs["plates"], *specs["solids"])) == ["bm1", "pl1"]
-    # STEP carries no plate, only its body.
-    assert [s["name"] for s in specs["plates"]] == ([] if ext == ".step" else ["pl1"])
+    # STEP carries no plate, only its body, whose faces say that it is one.
+    assert [s["name"] for s in specs["plates"]] == ["pl1"]
 
 
 # â”€â”€ refused before anything is queued â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€

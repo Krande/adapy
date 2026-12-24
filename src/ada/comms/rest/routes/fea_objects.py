@@ -159,6 +159,7 @@ async def api_fea_object_download(
             pt.partition_step_key,
             pt.excludes_key,
             pt.journal_key,
+            pt.specs_key,
             pt.report_key,
             pt.topo_key,
         ):

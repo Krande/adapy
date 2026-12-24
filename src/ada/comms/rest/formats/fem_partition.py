@@ -6,8 +6,8 @@ families. A queue-less server runs these very handlers in a job process (``local
 user's own computer needs neither a worker pool nor the browser's runtimes for them.
 
 ``fem_partition``
-    The source is a specs document in the scope's storage (``{"plates": [...], "solids": [...]}``,
-    JSON only, as ``hexpipe --specs`` reads it). ``conversion_options``: ``mesh`` (bool; the
+    The source is a specs document in the scope's storage (``{"plates": [...], "solids": [...],
+    "welds": [...]}``, JSON only, as ``hexpipe --specs`` reads it). ``conversion_options``: ``mesh`` (bool; the
     ``fem_mesh`` feature submits it true, ``fem_partition`` false), ``config`` (a
     ``HexPipeConfig`` overlay), ``subset`` (body names), ``excludes`` (an ``excludes@1``
     document), ``tag``, ``write_step`` / ``write_glb``. :mod:`ada.fem.hexpipe` partitions (and
@@ -94,11 +94,13 @@ def run_partition(
     from ada.fem.hexpipe import HexPipeConfig, run
     from ada.fem.hexpipe.cli import _coerce_plate, _coerce_solid
     from ada.fem.hexpipe.geom.facade import Kernel
+    from ada.fem.hexpipe.models import WeldSpec
     from ada.fem.hexpipe.report.publish import publish_run
 
     progress = on_progress or (lambda stage, frac: None)
     plates = [_coerce_plate(dict(x)) for x in specs.get("plates") or ()]
     solids = [_coerce_solid(dict(x)) for x in specs.get("solids") or ()]
+    welds = [WeldSpec.from_dict(dict(x)) for x in specs.get("welds") or ()]
     if not plates and not solids:
         raise ValueError("the specs document has no plates and no solids")
     cfg = HexPipeConfig.from_dict(dict(options["config"])) if options.get("config") else HexPipeConfig()
@@ -115,6 +117,7 @@ def run_partition(
         excludes=options.get("excludes") or None,
         subset=subset,
         mesh=mesh,
+        welds=welds,
     )
     progress("publish", 0.8)
     store = _ScopeRunStore(put, run_prefix)

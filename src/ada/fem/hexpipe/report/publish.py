@@ -20,8 +20,11 @@ from typing import Any, Mapping
 from ada.cadit.topo_glb import PARTITION_SCHEMA, assign_input_ids, write_topo_glb
 
 from ..classify.cell_classify import classify_cell, topology_cell
+from ..config import HexPipeConfig
 from ..geom.facade import Kernel
+from ..input.condition import condition_solid
 from ..input.snaps import short_name
+from ..models import SolidSpec
 from ..pipeline import PipelineOutput
 from ..store import FeedStore
 from .glb import (
@@ -549,16 +552,36 @@ def publish_run(
     if write_step:
         all_names = list(output.bodies) + list(output.raw_bodies)
         bases = product_bases(all_names, step_names)
+        specs = output.specs
+        cfg = HexPipeConfig.from_dict(output.result.config)
+
+        def _given(name: str, brep: str) -> str:
+            """The body as given; a solid with a bad tolerance as the run conditioned it, because a STEP
+            reader rebuilds such a body as another one and the whole file would be refused for it."""
+            if not isinstance(specs.get(name), SolidSpec):
+                return brep
+            try:
+                return condition_solid(k, name, brep, cfg)[0]
+            except Exception:  # noqa: BLE001 - the writer below says what is wrong with the body
+                return brep
 
         # input.step (active input bodies)
         active_src = {
-            n: (output.raw_bodies.get(n) or b.shape_brep)
+            n: _given(n, output.raw_bodies.get(n) or b.shape_brep)
             for n, b in sorted(output.bodies.items())
             if (output.raw_bodies.get(n) or b.shape_brep)
         }
         if active_src:
             try:
-                data, rec = bodies_step_bytes(k, active_src, unit=step_unit, names_mode=step_names, bases=bases)
+                data, rec = bodies_step_bytes(
+                    k,
+                    active_src,
+                    unit=step_unit,
+                    names_mode=step_names,
+                    bases=bases,
+                    members=specs,
+                    full_members=not reg_breps,
+                )
                 if data is not None:
                     _put("input.step", data)
                     step_bytes_map["input.step"] = data
@@ -576,6 +599,8 @@ def publish_run(
                     names_mode=step_names,
                     bases=bases,
                     solids_only=True,
+                    members=specs,
+                    full_members=False,
                 )
                 if data is not None:
                     _put("input_regularised.step", data)
@@ -622,7 +647,7 @@ def publish_run(
         # input_all.step + input_all.json
         if output.raw_bodies:
             ex_map = {str(r["name"]): (r.get("status") == "excluded") for r in output.body_records}
-            present = {n: br for n, br in output.raw_bodies.items() if br}
+            present = {n: _given(n, br) for n, br in output.raw_bodies.items() if br}
             missing = [
                 {
                     "name": str(r["name"]),
@@ -635,7 +660,13 @@ def publish_run(
             if present:
                 try:
                     data, rec = bodies_step_bytes(
-                        k, present, unit=step_unit, names_mode=step_names, bases=bases, solids_only=True
+                        k,
+                        present,
+                        unit=step_unit,
+                        names_mode=step_names,
+                        bases=bases,
+                        solids_only=True,
+                        members=specs,
                     )
                     if data is not None:
                         _put("input_all.step", data)

@@ -12,6 +12,7 @@ import { filesApi } from "@/services/api/files";
 import { feaObjectRuns, getFeaObject, resultArtefacts, type FeaObject } from "@/services/simulations/feaObject";
 import { useFeaSetupStore } from "@/state/feaSetup/feaSetupStore";
 import { usePartitionStore } from "@/state/partition/partitionStore";
+import { enterPartitionMode } from "@/utils/feaSetup/partitionMode";
 import { parseFeaSetupDoc } from "@/utils/feaSetup/types";
 
 /** Pick the storage key of the newest completed solver result attached to `obj`, if any. */
@@ -97,6 +98,12 @@ export async function openFeaObjectInStudio(
       inFlightStudioOpens.delete(dedupeKey);
     }
   }
+}
+
+/** Open an `.adafea` object in FEM > Partition, from whichever UI is up. */
+export async function openFeaObjectInPartition(scope: ScopeUrl, key: string): Promise<FeaObject> {
+  await enterPartitionMode();
+  return openFeaObjectInStudio(scope, key);
 }
 
 /** Open an `.adafea` object from Storage Explorer, always showing its latest FEA results when

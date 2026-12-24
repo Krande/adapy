@@ -34,6 +34,8 @@ export interface FeaPartitionRef {
   readonly report_key?: string;
   readonly excludes_key?: string;
   readonly journal_key?: string;
+  /** The bodies and welds the run was given, to run it again. */
+  readonly specs_key?: string;
   readonly build?: string;
   readonly coverage?: number;
   readonly cell_count?: number;

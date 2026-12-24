@@ -3,6 +3,7 @@ import {overlay_file_in_scene} from "@/utils/scene/handlers/overlay_file_in_scen
 import {load_fea_with_defaults} from "@/utils/scene/handlers/load_fea_streaming";
 import {canLoadIntoSceneLegacy, isStreamingFEAResult} from "@/utils/scene/fileKinds";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
+import {isFeaObjectKey} from "@/services/simulations/feaObject";
 import {isUserCancel} from "@/services/compute/browserJobs";
 
 // Sequential scene-load queue. overlay_file_in_scene shares loader
@@ -76,6 +77,10 @@ async function runNext(): Promise<void> {
             // documented behavior of loading such a file; queued
             // overlays after it land on the fresh scene.
             await load_fea_with_defaults(next.name);
+        } else if (isFeaObjectKey(next.name)) {
+            // Not a scene model: its partition, mesh and setup open in FEA Studio.
+            const {openFeaObjectInPartition} = await import("@/utils/feaSetup/openFeaObject");
+            await openFeaObjectInPartition(scopeUrlPart(useScopeStore.getState().current), next.name);
         } else if (canLoadIntoSceneLegacy(next.name)) {
             await overlay_file_in_scene(next.name);
         } else if (await openWithPlugin(next.name)) {

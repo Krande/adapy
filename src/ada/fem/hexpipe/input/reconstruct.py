@@ -19,10 +19,10 @@ from ..adjust.journal import GEOM_OP_KINDS, PROJECTION_KINDS, JournalPlan
 from ..adjust.vcrevice import fill_vcrevices
 from ..config import HexPipeConfig
 from ..geom.facade import Kernel
-from ..models import Body, PlateSpec, SolidSpec
+from ..models import Body, BodyKind, PlateSpec, SolidSpec, WeldSpec
 from .assemble import single_part
 from .build import build_bodies
-from .condition import condition_inputs, join_split
+from .condition import condition_solid, join_split
 from .contacts import contact_check
 from .overlaps import kink_trim
 from .projections import (
@@ -55,6 +55,7 @@ from .solid_align import (
     trim_plates_against_solids,
     trim_tangent_micro_facets,
 )
+from .welds import build_welds
 
 
 @dataclass
@@ -165,6 +166,7 @@ def reconstruct_input(
     geom_ops: Sequence = (),
     vetoes: Sequence[tuple[str, ...]] = (),
     snap_vetoed: Sequence = (),
+    welds: Sequence[WeldSpec] = (),
 ) -> ReconstructResult:
     """Full input reconstruction: specs -> built bodies -> refit/condition/journal -> one-part fuse -> contact check."""
     cfg = cfg or HexPipeConfig()
@@ -224,53 +226,17 @@ def reconstruct_input(
         for sp in solids:
             if sp.name not in solid_breps:
                 continue
-            h0 = bk.deserialize_brep(solid_breps[sp.name])
-            if float(bk.max_tolerance(h0)) <= rc.condition_tol_max:
-                continue
-            if state.is_vetoed("solid_conditioned", sp.name):
-                cond.append(
-                    {
-                        "kind": "solid_conditioned",
-                        "status": "vetoed",
-                        "bodies": [short_name(sp.name)],
-                        "max_move": 0.0,
-                        "volume_delta": 0.0,
-                        "locator": None,
-                        "why": "vetoed by the user (not applied): conditioning of the solid",
-                    }
-                )
-                continue
-            try:
-                nb_map, recs_ = condition_inputs(kernel, {sp.name: solid_breps[sp.name]}, cfg, vetoed=state.snap_vetoed)
-                h1 = bk.deserialize_brep(nb_map[sp.name])
-                dv_ = float(bk.volume(h1)) - float(bk.volume(h0))
-                ok_ = (
-                    bk.is_valid(h1)
-                    and abs(dv_) <= 5e-3 * float(bk.volume(h0))
-                    and float(bk.max_tolerance(h1)) < float(bk.max_tolerance(h0))
-                )
-            except Exception as exc:  # noqa: BLE001
-                ok_, dv_, recs_, h1 = False, 0.0, [{"kind": "error", "why": f"{type(exc).__name__}: {exc}"[:120]}], h0
-                nb_map = {sp.name: solid_breps[sp.name]}
-            steps_s = ", ".join(
-                sorted({str(r_.get("kind")) + ("/" + str(r_["status"]) if r_.get("status") else "") for r_ in recs_})
+            new, rec = condition_solid(
+                kernel,
+                sp.name,
+                solid_breps[sp.name],
+                cfg,
+                vetoed=state.snap_vetoed,
+                refused=state.is_vetoed("solid_conditioned", sp.name),
             )
-            cond.append(
-                {
-                    "kind": "solid_conditioned",
-                    **({} if ok_ else {"status": "failed"}),
-                    "bodies": [short_name(sp.name)],
-                    "max_move": 0.0,
-                    "volume_delta": dv_ if ok_ else 0.0,
-                    "locator": list(map(float, bk.center_of_mass(h0))),
-                    "why": (
-                        f"tolerance {bk.max_tolerance(h0):.2e} -> {bk.max_tolerance(h1):.2e}, "
-                        f"faces {len(bk.faces(h0))} -> {len(bk.faces(h1))}, dV {dv_ * 1e6:+.3f} cm3; steps: {steps_s}"
-                    ),
-                }
-            )
-            if ok_:
-                solid_breps[sp.name] = nb_map[sp.name]
+            if rec is not None:
+                cond.append({**rec, "bodies": [short_name(sp.name)]})
+            solid_breps[sp.name] = new
 
     solid_trim_pairs: list[tuple[str, str]] = []
     if solid_breps:
@@ -371,6 +337,21 @@ def reconstruct_input(
     _cells, _by, cellbreps, chk, ovcut = single_part(
         kernel, bodies_map, cfg, meta=meta, state=state, resolve=rc.resolve_overlaps, resolved_out=resolved_breps
     )
+    if welds:
+        # Welds go on the finished model: every snap, trim and overlap cut above has been made, so a weld
+        # face is the plate's own face, and nothing moves the plate away from it afterwards.
+        done = {n: resolved_breps.get(n, br) for n, br in bodies_map.items()}
+        built, welded = build_welds(kernel, welds, new_plates, done)
+        for bw in built:
+            b1_bodies += [
+                Body(name=nm, kind=BodyKind.SOLID, sweep_dir=bw.direction, shape_brep=br) for nm, br in bw.parts.items()
+            ]
+            cond.extend(bw.records)
+        cuts = chk["overlap_cuts"]
+        _cells, _by, cellbreps, chk, _ = single_part(kernel, welded, cfg, meta=meta, state=state, resolve=False)
+        chk["overlap_cuts"] = cuts
+        bodies_map.update({n: br for n, br in welded.items() if br != done.get(n)})
+        resolved_breps = welded
     chk["input_single_part"] = chk0
 
     for a_ in state.adj:

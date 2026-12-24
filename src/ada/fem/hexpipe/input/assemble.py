@@ -109,12 +109,11 @@ def single_part(
         if changed:
             # Unify coplanar/coaxial split faces left behind by overlap boolean cuts so phantom
             # seam edges (e.g. an 8 um split seam adjacent to another body) do not enter partitioning.
-            unify_fn = getattr(bk, "unify_coplanar_faces", None)
-            if unify_fn is not None:
+            if hasattr(bk, "unify_coplanar_faces"):
                 for i_u, s_u in enumerate(shp):
                     try:
                         n_f0 = len(bk.faces(s_u))
-                        su = unify_fn(s_u)
+                        su = kernel.unified_faces(s_u)
                         if (
                             len(bk.faces(su)) < n_f0
                             and bk.is_valid(su)
