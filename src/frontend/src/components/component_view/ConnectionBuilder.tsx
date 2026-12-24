@@ -11,6 +11,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 
 import CollapsibleSection from "@/components/common/CollapsibleSection";
+import WeldSymbolIcon from "@/components/common/WeldSymbolIcon";
 import type { ComponentSpecRoleSchema } from "@/services/api/components";
 import type { ConnectionInputs, DevBuildResult, DevConnectionSpec } from "@/services/api/devConnections";
 import { connectionsBackend } from "@/services/api/devConnections";
@@ -710,7 +711,7 @@ const MembersList: React.FC<{ result: DevBuildResult }> = ({ result }) => (
   </div>
 );
 
-const WeldsList: React.FC<{ result: DevBuildResult }> = ({ result }) => {
+export const WeldsList: React.FC<{ result: DevBuildResult }> = ({ result }) => {
   const welds = result.properties.welds;
   if (welds.length === 0) return <div className="text-[var(--ada-panel-text-muted)]">The builder made no welds.</div>;
   return (
@@ -724,14 +725,7 @@ const WeldsList: React.FC<{ result: DevBuildResult }> = ({ result }) => {
           title="Select in the scene"
         >
           <span className="text-[var(--ada-panel-text)] flex items-center gap-1.5">
-            {w.symbol_svg && (
-              // The core-generated symbol (ada.api.weld_symbols), inline so it takes the text colour.
-              <span
-                className="inline-flex shrink-0 text-[var(--ada-panel-text)]"
-                aria-hidden="true"
-                dangerouslySetInnerHTML={{ __html: w.symbol_svg }}
-              />
-            )}
+            <WeldSymbolIcon type={w.weld_type} size={20} />
             {w.name}
             <span className="text-[var(--ada-panel-text-muted)]" title={w.weld_type ?? undefined}>
               · {weldTypeName(w.weld_type)}
