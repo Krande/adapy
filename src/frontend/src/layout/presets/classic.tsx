@@ -113,7 +113,7 @@ const mounts = classicMounts;
 // ---------------------------------------------------------------------------
 
 /** The selected-object box restarts after a crash when the selection changes. */
-const ObjectInfoBoundary: React.FC<{children: React.ReactNode}> = ({children}) => {
+export const ObjectInfoBoundary: React.FC<{children: React.ReactNode}> = ({children}) => {
   const infoName = useObjectInfoStore((s) => s.name);
   const cbSelectionKey = useCellBuilderStore((s) => s.selection?.cellId ?? null);
   return (
@@ -220,13 +220,17 @@ export const CLASSIC_MENU_CLASS =
 export const CLASSIC_COLUMN_CLASS =
   "px-2 gap-2 flex flex-col min-h-0 overflow-y-auto overscroll-contain pointer-events-auto max-w-[100vw]";
 
-function ClassicColumn({proceduralActive}: {proceduralActive: boolean}) {
+const NO_PANELS: readonly PanelId[] = [];
+
+/** The panel column: the column panels that are open, stacked (also a composed preset's sheet).
+ *  `except`: panels a composed preset draws in a frame of its own. */
+export function ClassicColumn({proceduralActive, except = NO_PANELS}: {proceduralActive: boolean; except?: readonly PanelId[]}) {
   const {preset, env} = useLayout();
   const customisable = useCustomisablePanels();
   const doc = useClassicDoc();
   const narrow = useIsNarrow();
   // Core's panels; the plugin `top-panel` region host draws the plugins' at their slot.
-  const panels = zonePanels(preset, CLASSIC_ZONES.menuColumn).filter((p) => p.owner === CORE_PANEL_OWNER);
+  const panels = zonePanels(preset, CLASSIC_ZONES.menuColumn).filter((p) => p.owner === CORE_PANEL_OWNER && !except.includes(p.id));
   const states = usePanelStates(panels, env);
   const render = (p: RegisteredPanel) => (
     <React.Fragment key={p.id}>
@@ -304,7 +308,8 @@ function ClassicMenu({viewport}: {viewport: Rect | null}) {
 // Zones around the viewport.
 // ---------------------------------------------------------------------------
 
-function TreeZone() {
+/** The selection tree's zone: its drawer, over the left edge of the frame. */
+export function TreeZone() {
   const {preset, env} = useLayout();
   const customisable = useCustomisablePanels();
   const doc = useClassicDoc();
@@ -406,8 +411,22 @@ function ViewportCover({panelId}: {panelId: PanelId}) {
   );
 }
 
+/**
+ * What a preset composed from the classic frame draws in place of its chrome. Left out (the
+ * classic preset), the frame is exactly the classic UI.
+ */
+export interface ClassicFrameSlots {
+  /** Drawn in place of the tree zone and the top bar with its panel column; `viewport` is where the
+   *  split grid put the 3D view (null when it is not split). */
+  chrome?: (viewport: Rect | null) => React.ReactNode;
+  /** Drawn over the 3D view, above the canvas (the view's box is then positioned). */
+  overViewport?: React.ReactNode;
+  /** Panels the preset draws itself wherever the user had put them: they get no floating window. */
+  unfloated?: readonly PanelId[];
+}
+
 /** The classic frame: tree, top bar and column, viewport and windows, its zones filled from the registry. */
-function ClassicFrame() {
+export function ClassicFrame({slots}: {slots?: ClassicFrameSlots; children?: React.ReactNode} = {}) {
   const {preset, env} = useLayout();
   const mount = useMountRule();
   const customisable = useCustomisablePanels();
@@ -502,19 +521,28 @@ function ClassicFrame() {
   const floatable = [
     ...[...zonePanels(preset, CLASSIC_ZONES.menuColumn), ...zonePanels(preset, CLASSIC_ZONES.tree)].filter((p) => p.owner === CORE_PANEL_OWNER),
     ...listPanels().filter((p) => p.owner !== CORE_PANEL_OWNER && canFloat(p)),
-  ].filter(offeredInMode);
+  ].filter((p) => offeredInMode(p) && !slots?.unfloated?.includes(p.id));
   return (
     <div ref={frameRef} className={"relative flex flex-row h-full w-full bg-gray-900"}>
-      {/* Tree View Section */}
-      <div className={"relative h-full"}>
-        <TreeZone />
-      </div>
-      {/* The Scene's right-click menu, for tree rows and 3D picks alike; portals to the body. */}
-      <SceneMenuHost />
+      {slots?.chrome ? (
+        <>
+          {slots.chrome(placed)}
+          <SceneMenuHost />
+        </>
+      ) : (
+        <>
+          {/* Tree View Section */}
+          <div className={"relative h-full"}>
+            <TreeZone />
+          </div>
+          {/* The Scene's right-click menu, for tree rows and 3D picks alike; portals to the body. */}
+          <SceneMenuHost />
 
-      <div className={"relative top-0 left-0"}>
-        <ClassicMenu viewport={placed} />
-      </div>
+          <div className={"relative top-0 left-0"}>
+            <ClassicMenu viewport={placed} />
+          </div>
+        </>
+      )}
 
       {split && (
         <GridView grid={grid!} doc={doc} contents={CORE_PRESET_CONTENTS} frame={frameRef} onViewportRect={onViewportRect} leftInset={treeInset} />
@@ -529,7 +557,7 @@ function ClassicFrame() {
         style={
           placed
             ? {position: "absolute", left: placed.left, top: placed.top, width: placed.width, height: placed.height}
-            : cover || overlays
+            : cover || overlays || slots?.overViewport
               ? {position: "relative"}
               : undefined
         }
@@ -541,6 +569,7 @@ function ClassicFrame() {
         )}
         {/* A mode's page over the view; the canvas stays mounted under it. */}
         {cover && <ViewportCover panelId={cover} />}
+        {slots?.overViewport}
       </div>
 
       {/* Windows: the attribute search in its own portal. */}

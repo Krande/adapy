@@ -318,6 +318,21 @@ export function createThreeViewport(h: ThreeViewportHandles): ViewportApi {
             });
             return found;
         },
+        // Each object once: by the model it is in and its draw range, however many meshes draw it
+        // (a model's solids and its lines). No Scene tree needed: a model opened from disk has none.
+        hiddenCount: () => {
+            const scene = getViewerRuntime().scene.current;
+            if (!scene) return 0;
+            const hidden = new Set<string>();
+            scene.traverse((obj) => {
+                if (!isBatched(obj)) return;
+                const ranges = obj.getHiddenRanges();
+                if (!ranges.size) return;
+                const model = modelKeyOf(obj) ?? obj.uuid;
+                for (const id of ranges) hidden.add(`${model}\u0000${id}`);
+            });
+            return hidden.size;
+        },
         fitAll: () =>
             void cameraHandlers().then((m) => {
                 m.fitAllView(h.scene, h.camera, h.controls);
