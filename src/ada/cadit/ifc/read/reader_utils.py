@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pathlib
+from functools import partial
 from io import StringIO
 from typing import TYPE_CHECKING, Tuple, Union
 
@@ -157,14 +158,18 @@ def get_org(f, org_id):
 
 
 def add_to_assembly(assembly: Assembly, obj, ifc_parent, elements2part):
-    from ada import Pipe
+    from ada import Pipe, PipeSegElbow, PipeSegStraight
+
+    # A pipe segment goes into a Pipe wherever it ends up; anything else goes to the root as it is
+    is_segment = isinstance(obj, (PipeSegStraight, PipeSegElbow))
+    add_to_root = partial(add_to_parent, assembly) if is_segment else assembly.add_shape
 
     if ifc_parent is None:
         # IFC4x3 alignment-hosted products (e.g. a signal on an
         # IfcLinearPlacement) may have no spatial containment relation
         # at all — attach to the assembly root instead of crashing.
         logger.info(f'No spatial parent for {type(obj)} "{obj.name}". Adding to Assembly root')
-        assembly.add_shape(obj)
+        add_to_root(obj)
         return
 
     pp_name = ifc_parent.Name
@@ -193,7 +198,7 @@ def add_to_assembly(assembly: Assembly, obj, ifc_parent, elements2part):
 
     if imported is False:
         logger.info(f'Unable to find parent "{pp_name}" for {type(obj)} "{obj.name}". Adding to Assembly')
-        assembly.add_shape(obj)
+        add_to_root(obj)
 
 
 def add_to_parent(parent: Part | Pipe, obj):
@@ -221,13 +226,10 @@ def add_to_parent(parent: Part | Pipe, obj):
     elif issubclass(type(obj), Shape) and isinstance(parent, Part):
         parent.add_shape(obj)
     elif isinstance(obj, (PipeSegStraight, PipeSegElbow)) and isinstance(parent, Part):
-        pipe = Pipe.from_segments(parent.name, [obj])
-        parent.parent.add_pipe(pipe)
-        parent.parent.parts.pop(parent.name)
-    elif isinstance(obj, (PipeSegStraight, PipeSegElbow)) and isinstance(parent, Pipe):
-        # Todo: PipeSegments should not really be resolved here.
-        obj.parent = parent
-        parent.segments.append(obj)
+        # A segment nothing groups with others is a pipe of its own. The part holds other elements too.
+        from .read_pipe import pipe_from_segments
+
+        parent.add_pipe(pipe_from_segments(obj.name, [obj], obj.units))
     elif isinstance(obj, Pipe):
         parent.add_pipe(obj)
     else:
@@ -331,13 +333,3 @@ def get_beam_body(
     if split is None:
         raise UnableToConvertBoolResToBeamException(f"Unable to convert {product} to beam")
     return split
-
-
-def get_swept_area(product: ifcopenshell.entity_instance) -> ifcopenshell.entity_instance:
-    from .exceptions import UnableToConvertBoolResToBeamException
-
-    body = get_ifc_body(product)
-    if body.is_a("IfcBooleanResult"):
-        raise UnableToConvertBoolResToBeamException(f"Unable to convert {product} to beam")
-
-    return body.SweptArea

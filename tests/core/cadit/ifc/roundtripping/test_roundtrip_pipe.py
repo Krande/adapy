@@ -1,4 +1,8 @@
+import numpy as np
+import pytest
+
 import ada
+from ada.cad import active_backend
 
 
 def test_roundtrip_pipe_straight(tmp_path):
@@ -42,3 +46,93 @@ def test_roundtrip_pipe_with_bends(tmp_path):
         assert s.section.type == ada.Section.TYPES.TUBULAR
         assert s.section.r == 0.10
         assert s.section.wt == 5e-3
+
+
+_STRAIGHT = [(0, 0, 0), (1.5, 0, 0)]
+_ONE_BEND = [(0, 0, 0), (1, 0, 0), (1, 1, 0)]
+_BENDS_IN_SPACE = [(0, 0, 0), (2, 0, 0), (2, 2, 0), (2, 2, 1.5), (4, 2, 1.5)]
+
+
+def _turned():
+    return ada.Placement((10, 20, 30), xdir=(0, 0.6, 0.8), zdir=(1, 0, 0))
+
+
+def _centreline(seg) -> np.ndarray:
+    """What a segment is drawn along, in the world: its ends, and of an elbow the midpoint, centre and corner"""
+    if isinstance(seg, ada.PipeSegElbow):
+        arc = seg.arc_seg
+        assert np.allclose(seg.p1.p, arc.p1) and np.allclose(seg.p3.p, arc.p2)
+        points = [arc.p1, arc.p2, arc.midpoint, arc.center, arc.intersection]
+    else:
+        points = [seg.p1.p, seg.p2.p]
+    matrix = seg.world_matrix()
+    points = np.asarray(points, dtype=float)
+    return points if matrix is None else points @ matrix[:3, :3].T + matrix[:3, 3]
+
+
+def _body(seg) -> tuple[np.ndarray, float]:
+    """Bounds in the world and volume. Built here: ``solid_occ`` keeps bodies by guid, which a file preserves."""
+    be = active_backend()
+    shape = be.build(seg.solid_geom())
+    matrix = seg.world_matrix()
+    if matrix is not None:
+        shape = be.transform(shape, matrix, copy=True)
+    return np.asarray(be.bbox(shape), dtype=float), be.volume(shape)
+
+
+@pytest.mark.parametrize("model_unit", ["m", "mm"])
+@pytest.mark.parametrize("file_unit", ["m", "mm"])
+@pytest.mark.parametrize("writer", ["native", "ifcopenshell"])
+@pytest.mark.parametrize(
+    "points, placement",
+    [(_STRAIGHT, None), (_ONE_BEND, None), (_BENDS_IN_SPACE, None), (_BENDS_IN_SPACE, _turned)],
+    ids=["straight", "one_bend", "bends_in_space", "placed_and_turned"],
+)
+def test_pipe_survives_a_written_file(tmp_path, points, placement, writer, file_unit, model_unit):
+    pipe = ada.Pipe("pi", points, ada.Section("PSec", "PIPE", r=0.05, wt=0.005))
+    part = ada.Part("P", placement=placement() if placement else None)
+    a = ada.Assembly("A") / (part / pipe)
+    a.units = file_unit
+    expected = list(pipe.segments)
+    assert sum(isinstance(s, ada.PipeSegElbow) for s in expected) == len(points) - 2
+
+    path = tmp_path / "pipe.ifc"
+    a.to_ifc(path, writer=writer)
+    read_pipe = ada.from_ifc(path, units=model_unit).get_by_name("pi")
+
+    assert isinstance(read_pipe, ada.Pipe)
+    assert read_pipe.parent.name == "P"
+    assert read_pipe.units == ada.Units.from_str(model_unit)
+    assert [(type(s), s.name, s.guid) for s in read_pipe.segments] == [(type(s), s.name, s.guid) for s in expected]
+
+    scale = ada.Units.get_scale_factor(file_unit, model_unit)
+    # The coordinates of a pipe are rounded to 1e-6 of its unit when its bends are made, so the ends of its arcs are
+    # a little off the circle
+    tol = {"m": 3e-6, "mm": 1e-4}[file_unit] * scale
+    for seg, exp in zip(read_pipe.segments, expected):
+        np.testing.assert_allclose(_centreline(seg), _centreline(exp) * scale, rtol=0, atol=tol)
+        if isinstance(exp, ada.PipeSegElbow):
+            assert seg.bend_radius == pytest.approx(exp.bend_radius * scale, rel=1e-6)
+            assert seg.arc_seg.radius == seg.bend_radius
+        assert seg.section.type == exp.section.type == ada.Section.TYPES.TUBULAR
+        # A section keeps the lengths of the file, so what it decides is compared where the unit is the same
+        if file_unit == model_unit:
+            assert (seg.section.r, seg.section.wt) == pytest.approx((exp.section.r, exp.section.wt))
+            (bounds, volume), (exp_bounds, exp_volume) = _body(seg), _body(exp)
+            np.testing.assert_allclose(bounds, exp_bounds, rtol=0, atol=tol)
+            assert volume == pytest.approx(exp_volume, rel=2e-5)
+
+
+@pytest.mark.parametrize("writer", ["native", "ifcopenshell"])
+def test_pipe_with_its_own_placement_survives_a_second_round_trip(tmp_path, writer):
+    pipe = ada.Pipe("pi", _ONE_BEND, ada.Section("PSec", "PIPE", r=0.05, wt=0.005), place=_turned())
+    expected = [_centreline(s) for s in pipe.segments]
+    a = ada.Assembly("A") / (ada.Part("P") / pipe)
+    for i in range(2):
+        path = tmp_path / f"pipe{i}.ifc"
+        a.to_ifc(path, writer=writer)
+        a = ada.from_ifc(path)
+        pipe = a.get_by_name("pi")
+        assert len(pipe.segments) == len(expected)
+        for seg, exp in zip(pipe.segments, expected):
+            np.testing.assert_allclose(_centreline(seg), exp, rtol=0, atol=3e-6)
