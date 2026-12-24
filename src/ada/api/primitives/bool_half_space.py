@@ -4,7 +4,9 @@ from typing import Iterable
 
 from ada.api.curves import CurvePoly2d
 from ada.api.primitives.base import Shape
+from ada.base.units import Units
 from ada.cad import ShapeHandle
+from ada.config import Config
 from ada.core.utils import Counter
 from ada.geom import Geometry
 from ada.geom.direction import Direction
@@ -37,6 +39,22 @@ class BoolHalfSpace(Shape):
             origin=origin,
             parent=self,
         )
+
+    @property
+    def units(self):
+        return self._units
+
+    @units.setter
+    def units(self, value):
+        if isinstance(value, str):
+            value = Units.from_str(value)
+        if value != self._units:
+            scale_factor = Units.get_scale_factor(self._units, value)
+            self.placement = self.placement.with_scaled_origin(scale_factor)
+            tol = Config().general_mmtol if value == "mm" else Config().general_mtol
+            self.poly.scale(scale_factor, tol)
+            self._units = value
+            self._convert_booleans(value)
 
     @property
     def poly(self) -> CurvePoly2d:

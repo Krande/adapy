@@ -48,6 +48,7 @@ class PrimRevolve(Shape):
             tol = Config().general_mmtol if value == "mm" else Config().general_mtol
             self.poly.scale(scale_factor, tol)
             self._units = value
+            self._convert_booleans(value)
 
     @property
     def poly(self) -> CurvePoly2d:

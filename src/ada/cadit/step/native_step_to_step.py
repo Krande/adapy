@@ -4,14 +4,19 @@ Wraps ``adacpp.cad.stream_step_to_step`` (the parallel per-solid native AP242 wr
 reader the GLB/IFC paths use resolves each solid's analytic B-rep and re-emits it as a
 MANIFOLD_SOLID_BREP part (analytic surfaces incl. native CONICAL_SURFACE + rational B-splines;
 instances baked). Round-trip-lossless (re-reading the output recovers the same geometry). The
-per-solid Python ``Ap242StreamWriter`` stays as the fallback when adacpp lacks the verb.
+per-solid Python ``Ap242StreamWriter`` stays as the fallback when adacpp lacks the verb, or writes
+solids no CAD kernel reads back (``_native_audit.native_step_to_step_fault``).
 """
 
 from __future__ import annotations
 
 import pathlib
 
-from ada.cadit.step._native_audit import require_complete_native_output
+from ada.cadit.step._native_audit import (
+    ifc_entity_in_step,
+    native_step_to_step_fault,
+    require_complete_native_output,
+)
 from ada.config import logger
 
 
@@ -34,8 +39,12 @@ def native_step_to_step(
 ) -> dict:
     """Re-export ``step_path`` to AP242 STEP at ``out_path`` with the native adacpp writer.
     ``num_threads`` 0 = the cgroup-aware allotment. Returns the losslessness audit dict; raises if
-    adacpp is unavailable, no solid converted, or the output is incomplete (dropped faces/solids)."""
+    adacpp is unavailable, the installed build writes solids that do not read back, no solid converted, or the
+    output is incomplete (dropped faces/solids)."""
     import adacpp
+
+    if fault := native_step_to_step_fault():
+        raise RuntimeError(f"the installed adacpp's own STEP to STEP writer cannot be used: {fault}")
 
     if deflection is None or angular_deg is None:
         from ada.cad.registry import stream_tess_defaults
@@ -58,6 +67,10 @@ def native_step_to_step(
     if not stats or stats.get("solids_out", 0) <= 0:
         raise RuntimeError(f"adacpp native stream_step_to_step produced no solids for {step_path}: {stats}")
     require_complete_native_output(stats, "STEP->STEP", step_path)
+    if entity := ifc_entity_in_step(out_path):
+        raise RuntimeError(
+            f"native STEP->STEP wrote IFC's {entity} for {step_path}: STEP readers find no solid in that"
+        )
     logger.info(
         "adacpp-native STEP->STEP: solids %s/%s -> %s", stats.get("solids_out"), stats.get("solids_in"), out_path
     )

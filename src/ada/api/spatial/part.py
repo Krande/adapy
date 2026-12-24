@@ -1872,6 +1872,8 @@ class Part(BackendGeom):
         fuse_fem: bool = True,
         merge_strategy=None,
     ):
+        """Write a STEP file. Returns the writer's stats: ``emitted`` and ``skipped`` objects and, when there are
+        any, why they were skipped and how many solids are ``faceted``."""
         # ``schema`` ("AP214" / "AP242") is the application protocol the file declares; None is each
         # writer's own default -- AP214 for the B-rep ("occ") writer, AP242 for "stream". The
         # "native" writer emits AP242 only.
@@ -1889,8 +1891,8 @@ class Part(BackendGeom):
         # The "stream" writer authors AP242 B-rep text directly from parametric
         # geometry without building any OCC/adacpp shapes — constant memory, so
         # it does not OOM on large FEM models the way the OCC XCAF path does. It
-        # covers extruded solids only (plates, straight beams, straight pipe
-        # segments); other geometry is skipped. ``fuse_fem`` streams Beam/Plate
+        # covers extrusions, revolves, sweeps, tapers, primitives and B-reps; what
+        # it has no form for is skipped and counted. ``fuse_fem`` streams Beam/Plate
         # straight from the FEM mesh when they aren't built (no concept-object
         # peak); ``merge_strategy`` folds shells via the shared object-free face
         # engine. See cadit.step.write.ap242_stream.
@@ -1908,6 +1910,7 @@ class Part(BackendGeom):
         if writer != "occ":
             raise ValueError(f"unknown writer {writer!r}; expected 'occ', 'stream' or 'native'")
 
+        from ada.cad import active_backend
         from ada.cad.doc import active_doc_backend
         from ada.cad.shape_cache import invalidate
         from ada.occ.store import OCCStore
@@ -1917,11 +1920,31 @@ class Part(BackendGeom):
         # model as) ``step_writer.units``, which defaults to metres -- a millimetre model would
         # otherwise be written as millimetre numbers under a METRE unit (1000x on re-read).
         step_writer.units = self.units
+        step_writer.work_dir = pathlib.Path(destination_file).parent
+
+        from ada.cadit.step.write.unbuilt_solids import (
+            SolidsFirst,
+            add_unbuilt_solids,
+            is_shell,
+        )
 
         num_shapes = len(list(self.get_all_physical_objects()))
-        shape_iter = OCCStore.shape_iterator(self, geom_repr=geom_repr, render_override=geom_repr_override)
+        unbuilt: list = []
+        first = SolidsFirst()
+        solids = not geom_repr_override and str(getattr(geom_repr, "value", geom_repr)).lower() == "solid"
+        shells: list[str] = []
+        backend = active_backend()
+        num_written = 0
+        last = None
+        shape_iter = OCCStore.shape_iterator(
+            self, geom_repr=geom_repr, render_override=geom_repr_override, skipped=unbuilt, solid_of=first.solid_of
+        )
         for i, (obj, shape) in enumerate(shape_iter, start=1):
             step_writer.add_shape(shape, obj.name, rgb_color=obj.color.rgb)
+            if solids and obj is not last and is_shell(shape, backend):
+                shells.append(obj.name)
+            num_written += obj is not last  # an object with several instances comes once for each
+            last = obj
             # Drop this object's cached (untransformed) OCC solid now that the
             # writer holds its own transformed copy. Otherwise the process-global
             # occ_solid_cache retains every built solid for the whole export — on
@@ -1935,7 +1958,11 @@ class Part(BackendGeom):
             if progress_callback is not None:
                 progress_callback(i, num_shapes)
 
+        # What the backend could not build, the kernel-free writer may still have a B-rep for: it goes
+        # into this same file, so one such object does not cost the others their exact form.
+        stats = add_unbuilt_solids(step_writer, unbuilt, num_written, self.units, solids, first.faceted, shells)
         step_writer.export(destination_file)
+        return stats
 
     def to_aveva_mac(
         self,

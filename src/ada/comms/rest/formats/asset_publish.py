@@ -28,6 +28,11 @@ SO ARE THE PATCHES of an apply-changes answer (docs/design/apply-changes.md): th
 file, and ``hierarchy-patch.json`` is stored as an overlay over the published spines. A patch for a
 set that does not exist yet is refused with a warning and does not block the other roles; every
 role's outcome is in the summary's ``patches`` (:func:`apply_patch_roles`).
+
+THE OVERVIEW COMES LAST: once every file is written, what the source list and the geometry marks need
+of the collection is made and stored (``collection_overview``), so that no reader has to read its
+trees. Soon after another one it is put off, and made once for all that were published meanwhile. Its
+failure is a warning in the summary, never the publish's.
 """
 
 from __future__ import annotations
@@ -50,6 +55,7 @@ from ada.assets.publish import (
 from ada.assets.publishers import AssetPublisherError, asset_publisher
 from ada.config import logger
 
+from ..collection_overview import collections_of_keys
 from ..db.attribute_index import (
     ATTRIBUTE_INDEX_PATCH_ROLE,
     ATTRIBUTE_INDEX_ROLE,
@@ -79,6 +85,7 @@ from ..db.reference_data import (
 from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, Job, JobQueue
 from ..storage import Storage
 from ..worker.audit import _audit_done
+from ..worker.overviews import overview_maker
 from ..worker.source_nodes import _SyncStorageFacade
 from .registry import JobContext, SyntheticFormatHandler
 
@@ -265,6 +272,8 @@ async def _run_asset_publish(
     # collection (routes/asset_sweeps.py), and "the publish was slow" is otherwise unanswerable.
     timings: dict[str, int] = {}
     warnings: list[str] = []
+    #: The collections this publish writes files of.
+    touched_collections: set[str] = set()
 
     if plan_staged:
         try:
@@ -356,6 +365,8 @@ async def _run_asset_publish(
         timings["write_ms"] = round((time.perf_counter() - t0) * 1000)
         timings["writes"] = len(plan.writes)
         summary = outcome.to_dict()
+        if not dry_run:
+            touched_collections = collections_of_keys(w.key for w in plan.writes)
     else:
         summary = None
 
@@ -555,6 +566,20 @@ async def _run_asset_publish(
                 "patch_ms", 0
             )
 
+    stored_patch = patches.get(HIERARCHY_PATCH_ROLE) or {}
+    if stored_patch.get("status") == "applied":
+        touched_collections.add(stored_patch["collection"])
+    overviews: dict[str, str] = {}
+    if touched_collections:
+        await queue.update(job_id, stage="overview", progress=0.94)
+        t0 = time.perf_counter()
+        for name in sorted(touched_collections):
+            made = await overview_maker(storage).written(scope, name)
+            overviews[name] = made["status"]
+            if made.get("warning"):
+                warnings.append(made["warning"])
+        timings["overview_ms"] = round((time.perf_counter() - t0) * 1000)
+
     if summary is None:
         # Attributes-, bounds-, relations- or patches-only: the outcome a caller (and a sweep) reads
         # names the collection and revision the header gave.
@@ -590,6 +615,8 @@ async def _run_asset_publish(
         summary["reference"] = reference
     if patches:
         summary["patches"] = patches
+    if overviews:
+        summary["overviews"] = overviews
     if warnings:
         summary["warnings"] = warnings
 

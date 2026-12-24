@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Iterable, Literal, TypeAlias, Union
 
 import numpy as np
@@ -347,6 +348,9 @@ class Plate(BackendGeom):
                 pen.units = value
             self.material.units = value
             self._units = value
+            from ada.cad.shape_cache import invalidate
+
+            invalidate(self.guid)  # a body built in the old units
             # Todo: incorporate change_type
             # self.change_type = ChangeAction.MODIFIED
 
@@ -600,11 +604,13 @@ class PlateCurved(BackendGeom):
         """The plate's SOLID geometry: a thickness-``t`` analytic ClosedShell (built
         kernel-free by :func:`ada.geom.primitive_brep.face_to_thick_shell`, honouring
         ``Config().geom_thickness_anchor``) when ``Config().geom_thicken_curved_shells``
-        is on and the face is thickenable — else the bare face Geometry as before."""
-        thick = self._thick_shell_geom()
-        if thick is not None:
-            return thick
-        return self.geom
+        is on and the face is thickenable — else the bare face Geometry as before. With the
+        plate's booleans, as the geometry of a flat :class:`Plate` has them."""
+        geom = self._thick_shell_geom() or self.geom
+        if geom is None or not self.booleans:
+            return geom
+        # A copy: the shell is cached, and the face is the plate's own.
+        return replace(geom, bool_operations=[*geom.bool_operations, *(x.operation(self) for x in self.booleans)])
 
     def _face_occ(self) -> ShapeHandle:
         """Bare curved face shape (override if present, else built from geom)."""
@@ -632,6 +638,12 @@ class PlateCurved(BackendGeom):
             except Exception as e:  # noqa: BLE001 - backend can't build this shell
                 self._fall_back_to_face(f"thick-shell build failed ({type(e).__name__}: {e})")
         return self._face_occ()
+
+    @property
+    def has_own_body(self) -> bool:
+        """Whether the solid of this plate is a body of the CAD backend, the face given from outside or the face
+        extruded, and not built from :meth:`solid_geom`."""
+        return self._occ_face_override is not None or bool(self._extrude_as_solid and self.t)
 
     @property
     def thickness_fallback(self) -> str | None:
