@@ -123,8 +123,8 @@ def test_bare_curve_offset_no_container():
 def test_inverted_t_beam_section_lands_with_web_tip_on_wire():
     # Audit #5256 stiffener layout: wire at the wall plate, section
     # extends behind the wall with web tip flush on the plate. The
-    # combination of the up-vector flip and the negated-Cgz add_local
-    # has to land the section so web_tip.x == wire.x. Earlier we had
+    # offset is in the file's axes, not in the flipped ones of the beam,
+    # and has to land the section so web_tip.x == wire.x. Earlier we had
     # the FLANGE landing on the wire instead — section visually
     # off-by-h/2 in the wrong direction.
     from ada import Material, Part
