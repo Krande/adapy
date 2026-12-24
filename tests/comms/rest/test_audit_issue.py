@@ -465,6 +465,7 @@ def test_sync_run_issues_handles_no_failures():
         "suppressed": 0,
         "held_back": {},
         "errors": [],
+        "retry": False,
         "unique_failures": 0,
         "bundles": 0,
         "bundle_errors": [],
@@ -672,7 +673,7 @@ def test_a_claimed_closed_issue_is_reopened():
     async def go():
         await _sync(client, _job("a.step", "glb"), claims=claims)
         await client.set_issue_state(claims.numbers[fp], state="closed")  # a recheck closed it
-        return await _sync(client, _job("a.step", "glb"), claims=claims)
+        return await _sync(client, _job("a.step", "glb"), claims=claims, run_id="r-later")
 
     summary = asyncio.run(go())
     assert summary["reopened"] == 1 and len(client.created) == 1

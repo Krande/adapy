@@ -14,9 +14,11 @@ Extracted from ``create_app``; see ``routes/__init__`` for the pattern.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import secrets
+from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -241,7 +243,38 @@ def _issue_claims(pool, cfg: dict):
     return db_module.PgIssueClaims(pool, target=f"{cfg['kind']}:{base}:{cfg['repo']}")
 
 
+@asynccontextmanager
+async def claim_kept(pool, table: str, row_id):
+    """Renew the bot's claim on a row while its sync runs, so nobody takes a long one over."""
+
+    async def renew() -> None:
+        while True:
+            await asyncio.sleep(db_module.ISSUE_CLAIM_S / 3)
+            try:
+                await db_module.renew_issue_bot_claim(pool, table, row_id)
+            except Exception:  # noqa: BLE001 - the claim lasts for two more tries
+                logger.warning("issue-bot: could not renew the claim on %s %s", table, row_id)
+
+    task = asyncio.create_task(renew())
+    try:
+        yield
+    finally:
+        task.cancel()
+
+
 async def run_issue_bot_for(pool, run: dict, storage=None, jobs=None) -> None:
+    """:func:`_sync_audit_run`, keeping its claim on the run meanwhile."""
+    async with claim_kept(pool, "audit_runs", run["id"]):
+        await _sync_audit_run(pool, run, storage, jobs)
+
+
+async def run_issue_bot_for_conversion(pool, row: dict, storage=None, jobs=None) -> None:
+    """:func:`_sync_conversion`, keeping its claim on the row meanwhile."""
+    async with claim_kept(pool, "audit_log", int(row["id"])):
+        await _sync_conversion(pool, row, storage, jobs)
+
+
+async def _sync_audit_run(pool, run: dict, storage=None, jobs=None) -> None:
     """Sync one finished audit run against the configured forge. ``storage`` lets the bot quote a
     job log's tail where a failure's message names no reason; ``jobs`` (the job transport) is where
     a debug bundle job is submitted when bundles are on (:func:`bundle_attacher`).
@@ -281,6 +314,7 @@ async def run_issue_bot_for(pool, run: dict, storage=None, jobs=None) -> None:
             run_id,
             status="failed",
             error=f"db read failed: {exc}",
+            retry=issue_client.worth_retrying(exc),
         )
         return
     await _attach_log_text(storage, failed)
@@ -326,31 +360,42 @@ async def run_issue_bot_for(pool, run: dict, storage=None, jobs=None) -> None:
                 run_id,
                 status="failed",
                 error=f"sync failed: {exc}",
+                retry=issue_client.worth_retrying(exc),
             )
             return
     else:
-        summary = {"opened": 0, "commented": 0, "reopened": 0, "errors": [], "unique_failures": 0}
+        summary = {"opened": 0, "commented": 0, "reopened": 0, "errors": [], "retry": False, "unique_failures": 0}
 
     # Verdicts before the dashboard, so an issue a recheck just closed drops off it.
-    if rechecks:
+    # A verdict given by an earlier try of this sync stays.
+    judge = [rc for rc in rechecks if rc["verdict"] in (None, "error")]
+    if judge:
         try:
             jobs = await db_module.list_audit_run_jobs(pool, run_id)
             detail_by_id = {f["id"]: f for f in failed}
             run_jobs = [{**j, **detail_by_id.get(j["id"], {})} for j in jobs]
-            verdicts = await audit_issue.publish_recheck_verdicts(client, run=run, rechecks=rechecks, run_jobs=run_jobs)
+            verdicts = await audit_issue.publish_recheck_verdicts(
+                client,
+                run=run,
+                rechecks=judge,
+                run_jobs=run_jobs,
+                again=run.get("issue_bot_attempts", 1) > 1 or any(rc["verdict"] for rc in judge),
+            )
         except Exception as exc:
             logger.exception("issue-bot: recheck verdicts failed for run %s", run_id)
-            verdicts = [{"id": rc["id"], "verdict": "error", "detail": str(exc)} for rc in rechecks]
+            again = issue_client.worth_retrying(exc)
+            verdicts = [{"id": rc["id"], "verdict": "error", "detail": str(exc), "retry": again} for rc in judge]
         for v in verdicts:
             await db_module.set_issue_recheck_verdict(pool, v["id"], verdict=v["verdict"], detail=v["detail"])
             if v["verdict"] == "error":
                 summary["errors"].append(f"recheck {v['id']}: {v['detail']}")
+                summary["retry"] = summary["retry"] or v.get("retry", False)
 
     try:
         dash = await audit_issue.rebuild_dashboard_issue(client, last_run=run)
     except Exception as exc:
         logger.exception("issue-bot: rebuild_dashboard_issue failed")
-        dash = {"updated": False, "error": str(exc)}
+        dash = {"updated": False, "error": str(exc), "retry": issue_client.worth_retrying(exc)}
 
     if summary["errors"] or not dash.get("updated", False):
         note_parts: list[str] = []
@@ -363,6 +408,7 @@ async def run_issue_bot_for(pool, run: dict, storage=None, jobs=None) -> None:
             run_id,
             status="failed",
             error=" | ".join(note_parts) or "unknown",
+            retry=summary["retry"] or dash.get("retry", False),
         )
         return
 
@@ -382,7 +428,7 @@ async def run_issue_bot_for(pool, run: dict, storage=None, jobs=None) -> None:
     logger.info("issue-bot: synced run %s — %s", run_id, note)
 
 
-async def run_issue_bot_for_conversion(pool, row: dict, storage=None, jobs=None) -> None:
+async def _sync_conversion(pool, row: dict, storage=None, jobs=None) -> None:
     """Sync ONE user-driven failed conversion against the forge.
 
     Reuses :func:`sync_run_issues` with a 1-job list and a
@@ -457,6 +503,7 @@ async def run_issue_bot_for_conversion(pool, row: dict, storage=None, jobs=None)
             audit_id,
             status="failed",
             error=f"sync failed: {exc}",
+            retry=issue_client.worth_retrying(exc),
         )
         return
 
@@ -466,6 +513,7 @@ async def run_issue_bot_for_conversion(pool, row: dict, storage=None, jobs=None)
             audit_id,
             status="failed",
             error="; ".join(summary["errors"][:3]),
+            retry=summary["retry"],
         )
         return
 
@@ -765,10 +813,12 @@ def _forge_client(cfg: dict):
 
 
 async def _open_issue_fps(cfg: dict) -> list[tuple[str, object]]:
-    """``(fingerprint, issue)`` for every open issue on the forge that tracks a failure."""
+    """``(fingerprint, issue)`` for every open issue on the forge that tracks a failed conversion.
+    A failure of the server itself has no cell to run again; Admin > Issues lists those apart."""
     from .. import audit_issue
 
     issues = await _forge_client(cfg).list_issues_by_label("audit", state="open")
+    issues = [i for i in issues if audit_issue.SERVER_LABEL not in (i.labels or [])]
     return [(fps[0], issue) for issue in issues if (fps := audit_issue.issue_fps(issue))]
 
 
