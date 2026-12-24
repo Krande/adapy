@@ -156,3 +156,19 @@ def test_sesam_writer_refuses_to_leave_a_step_out(mesh, tmp_path):
         write_input_files_only=True,
         metadata={"sesam_omit_steps": True},
     )
+
+
+def test_adafea_bundle_carries_the_bodies_and_welds_of_the_run():
+    from ada.simulation.fea_object import (
+        FeaAnalysis,
+        FeaPartitionRef,
+        build_adafea_bundle,
+        unpack_adafea_bundle,
+    )
+
+    specs = b'{"plates": [], "solids": [], "welds": [{"name": "W"}]}'
+    blobs = {"m/mesh.vol.bin": b"mesh", "p/specs.json": specs}
+    obj = FeaAnalysis.new("joint", "m/mesh.vol.bin", {}, blobs["m/mesh.vol.bin"])
+    obj.partition = FeaPartitionRef(specs_key="p/specs.json")
+    back, files = unpack_adafea_bundle(build_adafea_bundle(obj, lambda k, _scope: blobs.get(k)), "joint.adafea")
+    assert files[back.partition.specs_key] == specs
