@@ -6,6 +6,9 @@ snaps / projections / kink trim -> one-part fuse). Typical use is a round trip t
 CAD editor: the one-part solid goes out as STEP, comes back edited, and ``extract_plates`` turns it into
 PlateSpecs again -- with ``guide=`` the original PlateSpecs so unchanged plates keep their identity.
 
+:mod:`.body` is the other half of that: it reads ONE body that is still a separate solid, and gives a plate's
+description only when it builds the same body again (:func:`~ada.fem.hexpipe.input.step_model.read_model` uses it).
+
 Entry point: :func:`extract_plates` -> :class:`ExtractionResult` (plates with provenance, remainder
 solids, fill ratio, excess volume, warnings). All geometry goes through the :mod:`ada.cad`
 CadBackend (via :class:`~ada.fem.hexpipe.geom.facade.Kernel`); 2D work is shapely on a fixed grid.

@@ -1,7 +1,9 @@
-import React, {useEffect, useRef, useState} from "react";
+import React, {useEffect, useImperativeHandle, useRef, useState} from "react";
 
 // Mark up a capture of the 3D view before attaching it to feedback: a red pen or a red box over the
-// image, undo, clear. Lean on purpose: what is wrong is circled, the words go in the notes.
+// image, undo, clear. Lean on purpose: what is wrong is circled, the words go in the notes. Its host
+// draws the buttons that attach the picture or go back, and holds the strokes, so it knows what
+// going back would lose.
 
 export type MarkupTool = "pen" | "box";
 
@@ -31,11 +33,20 @@ export function drawStrokes(ctx: CanvasRenderingContext2D, strokes: readonly Str
     }
 }
 
-export const MarkupEditor: React.FC<{src: string; onAttach: (dataUrl: string) => void; onCancel: () => void}> = ({src, onAttach, onCancel}) => {
+export interface MarkupHandle {
+    /** The capture with what was drawn on it, as a PNG data URL. */
+    picture: () => string;
+}
+
+export const MarkupEditor: React.FC<{
+    src: string;
+    strokes: readonly Stroke[];
+    onStrokes: (next: readonly Stroke[]) => void;
+    ref?: React.Ref<MarkupHandle>;
+}> = ({src, strokes, onStrokes, ref}) => {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const [img, setImg] = useState<HTMLImageElement | null>(null);
     const [tool, setTool] = useState<MarkupTool>("box");
-    const [strokes, setStrokes] = useState<Stroke[]>([]);
     const drawing = useRef<Stroke | null>(null);
 
     useEffect(() => {
@@ -55,6 +66,15 @@ export const MarkupEditor: React.FC<{src: string; onAttach: (dataUrl: string) =>
     // eslint-disable-next-line react-hooks/exhaustive-deps
     useEffect(() => paint(), [img, strokes]);
 
+    useImperativeHandle(ref, () => ({
+        picture: () => {
+            // Nothing drawn, or the capture not on the canvas yet: the capture as it is.
+            if (!strokes.length || !img || !canvasRef.current) return src;
+            paint();
+            return canvasRef.current.toDataURL("image/png");
+        },
+    }));
+
     const at = (e: React.PointerEvent<HTMLCanvasElement>) => {
         const r = e.currentTarget.getBoundingClientRect();
         const c = e.currentTarget;
@@ -63,30 +83,35 @@ export const MarkupEditor: React.FC<{src: string; onAttach: (dataUrl: string) =>
 
     return (
         <div className="space-y-2" data-markup-editor="">
-            <div className="flex items-center gap-2 text-xs">
-                <span className="text-gray-400">Mark what is wrong:</span>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-gray-300">Mark what is wrong:</span>
                 {(["box", "pen"] as const).map((t) => (
                     <button
                         key={t}
                         type="button"
                         onClick={() => setTool(t)}
+                        aria-pressed={tool === t}
+                        data-markup-tool={t}
                         className={`rounded-sm px-2 py-0.5 ${tool === t ? "bg-red-700 text-white" : "bg-gray-700 text-gray-200"}`}
                     >
                         {t === "box" ? "Box" : "Pen"}
                     </button>
                 ))}
-                <button type="button" className="rounded-sm bg-gray-700 px-2 py-0.5 text-gray-200 disabled:opacity-50" disabled={!strokes.length} onClick={() => setStrokes((s) => s.slice(0, -1))}>
+                <button type="button" className="rounded-sm bg-gray-700 px-2 py-0.5 text-gray-200 disabled:opacity-50" disabled={!strokes.length} onClick={() => onStrokes(strokes.slice(0, -1))}>
                     Undo
                 </button>
-                <button type="button" className="rounded-sm bg-gray-700 px-2 py-0.5 text-gray-200 disabled:opacity-50" disabled={!strokes.length} onClick={() => setStrokes([])}>
+                <button type="button" className="rounded-sm bg-gray-700 px-2 py-0.5 text-gray-200 disabled:opacity-50" disabled={!strokes.length} onClick={() => onStrokes([])}>
                     Clear
                 </button>
             </div>
             <canvas
                 ref={canvasRef}
+                // Takes the focus on a press, so Escape still reaches the dialog after drawing.
+                tabIndex={-1}
+                aria-label="The captured view: draw on it with the pointer"
                 width={img?.naturalWidth ?? 960}
                 height={img?.naturalHeight ?? 540}
-                className="w-full cursor-crosshair touch-none rounded-sm border border-gray-600"
+                className="w-full cursor-crosshair outline-hidden touch-none rounded-sm border border-gray-600"
                 onPointerDown={(e) => {
                     e.currentTarget.setPointerCapture(e.pointerId);
                     drawing.current = {tool, points: [at(e)]};
@@ -101,25 +126,9 @@ export const MarkupEditor: React.FC<{src: string; onAttach: (dataUrl: string) =>
                 onPointerUp={() => {
                     const d = drawing.current;
                     drawing.current = null;
-                    if (d && d.points.length > 1) setStrokes((s) => [...s, d]);
+                    if (d && d.points.length > 1) onStrokes([...strokes, d]);
                 }}
             />
-            <div className="flex justify-end gap-2 text-xs">
-                <button type="button" className="rounded-sm px-2 py-1 text-gray-300 hover:bg-white/10" onClick={onCancel}>
-                    Discard
-                </button>
-                <button
-                    type="button"
-                    className="rounded-sm bg-blue-700 px-2 py-1 text-white hover:bg-blue-600"
-                    onClick={() => {
-                        paint();
-                        const c = canvasRef.current;
-                        if (c) onAttach(c.toDataURL("image/png"));
-                    }}
-                >
-                    Attach image
-                </button>
-            </div>
         </div>
     );
 };

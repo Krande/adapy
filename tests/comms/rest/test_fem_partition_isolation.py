@@ -290,3 +290,31 @@ async def test_a_cancel_kills_the_computation_and_its_own_processes(rig, monkeyp
             return
         await asyncio.sleep(0.1)
     raise AssertionError("the computation's own process is still running")
+
+
+def test_a_specs_document_s_welds_reach_the_run(monkeypatch):
+    import ada.fem.hexpipe as hexpipe
+    from ada.comms.rest.formats.fem_partition import run_partition
+
+    class Stop(Exception):
+        pass
+
+    seen = {}
+
+    def fake_run(*_args, **kwargs):
+        seen.update(kwargs)
+        raise Stop
+
+    monkeypatch.setattr(hexpipe, "run", fake_run)
+    plate = {
+        "name": "P",
+        "origin": [0, 0, 0],
+        "xdir": [1, 0, 0],
+        "normal": [0, 0, 1],
+        "corners": [[0, 0], [1, 0], [1, 1], [0, 1]],
+        "thickness": 0.02,
+    }
+    weld = {"name": "W", "plate": "P", "onto": "Q", "leg_plate": 0.03}
+    with pytest.raises(Stop):
+        run_partition({"plates": [plate], "welds": [weld]}, {}, put=lambda *_: None, run_prefix="r/x")
+    assert [(x.name, x.plate, x.onto, x.leg_plate) for x in seen["welds"]] == [("W", "P", "Q", 0.03)]
