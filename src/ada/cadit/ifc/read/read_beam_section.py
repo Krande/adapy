@@ -4,7 +4,7 @@ from ada.sections import Section
 from ada.sections.categories import BaseTypes
 
 
-def import_section_from_ifc(profile_def, units=Units.M) -> Section:
+def import_section_from_ifc(profile_def, units=Units.M, default_name: str | None = None) -> Section:
     """Takes any subclass of ProfileDef and returns an adapy Section.
 
     Resolution order:
@@ -12,6 +12,8 @@ def import_section_from_ifc(profile_def, units=Units.M) -> Section:
       2. Native parametric IFC profile defs (I/T/circle-hollow).
       3. Polyline/arbitrary geometry -> recognise parametric or keep as POLY.
       4. Last resort: parse the profile name string.
+
+    ``default_name`` is the name of the section when the profile has none.
     """
     from ada.cadit.ifc.sections_props import (
         read_profile_section_params,
@@ -19,7 +21,7 @@ def import_section_from_ifc(profile_def, units=Units.M) -> Section:
     )
     from ada.sections.string_to_section import interpret_section_str
 
-    name = getattr(profile_def, "ProfileName", None)
+    name = getattr(profile_def, "ProfileName", None) or default_name
 
     # 1. Exact round-trip via the adapy parameter bag (works for every type). A POLY section's bag
     # holds only the scalars its curves cannot state; its shape is still read from the curves.
