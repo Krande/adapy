@@ -1217,6 +1217,7 @@ function FeaObjectBar() {
       let partStepKey = activeObj?.partition?.partition_step_key;
       let excludesKey = activeObj?.partition?.excludes_key;
       let reportKey = activeObj?.partition?.report_key;
+      const specsKey = activeObj?.partition?.specs_key;
       let coverage = activeObj?.partition?.coverage;
       let cellCount = activeObj?.partition?.cell_count;
       let build = activeObj?.partition?.build ?? usePartitionStore.getState().index?.model.build ?? undefined;
@@ -1325,6 +1326,7 @@ function FeaObjectBar() {
               ...(partKey ? { topo_key: partKey } : {}),
               ...(reportKey ? { report_key: reportKey } : {}),
               ...(excludesKey ? { excludes_key: excludesKey } : {}),
+              ...(specsKey ? { specs_key: specsKey } : {}),
               ...(build ? { build } : {}),
               ...(coverage !== undefined ? { coverage } : {}),
               ...(cellCount !== undefined ? { cell_count: cellCount } : {}),
