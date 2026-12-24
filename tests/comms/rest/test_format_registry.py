@@ -29,6 +29,7 @@ CHAIN_KINDS = [
     ("component_build", True),
     ("asset_build", True),
     ("asset_publish", True),
+    ("asset_overview", True),
     ("procedural_build", True),
     ("plugin_job", True),
     ("procedural_detail", True),
@@ -122,9 +123,18 @@ def test_every_chain_kind_resolves_to_its_own_handler(kind, synthetic):
     # The cache-exempt kinds: equipment_bbox's output is a DB side-effect, not the blob, a
     # clash_contacts annotate job's derived key is the run it rewrites, and a simulation_run's is
     # the run record, which exists before the run starts; an issue bundle's output is a forge upload;
-    # an FEA object's export is asked for again when the object changes under the same key.
+    # an FEA object's export is asked for again when the object changes under the same key; what an
+    # asset_overview makes is named by the collection's listing.
     assert handler.skip_cached_short_circuit is (
-        kind in ("equipment_bbox", "clash_contacts", "simulation_run", "issue_bundle", "fea_object_export")
+        kind
+        in (
+            "equipment_bbox",
+            "clash_contacts",
+            "simulation_run",
+            "issue_bundle",
+            "fea_object_export",
+            "asset_overview",
+        )
     )
 
 
