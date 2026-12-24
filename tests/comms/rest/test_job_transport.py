@@ -156,6 +156,7 @@ def test_every_feature_has_a_message_and_only_plugin_jobs_runs_locally():
     assert LOCAL_FEATURES == frozenset(
         {
             "asset_build",
+            "asset_overview",
             "asset_publish",
             "bake",
             "bbox_inference",

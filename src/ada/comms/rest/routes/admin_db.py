@@ -83,6 +83,7 @@ from ..db import attr_precedence as ap
 from ..db import db_purge as dp
 from ..db import storage_insight as si
 from ..db import table_rows as tr
+from ..overview_requests import ask_for_overviews
 from ..scope import Scope
 from .deps import RestContext, require_pool, rest_context
 
@@ -493,6 +494,9 @@ async def admin_db_purge(
         result = await dp.confirm(pool, ctx.storage, spec, token, user=user.sub, vacuum=body.get("vacuum") is not False)
     except (dp.PurgeConflict, si.PruneBusy) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    for purged in result.get("collections") or []:
+        if purged["kind"] == "asset_revisions":
+            ask_for_overviews(ctx, Scope.from_prefix(purged["scope"]), [purged["collection"]])
     return JSONResponse(result)
 
 
