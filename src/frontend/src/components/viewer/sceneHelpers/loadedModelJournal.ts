@@ -15,8 +15,8 @@ let entries: LoadModelSource[] = [];
 /** A load into the viewport on screen finished. */
 export function recordModelLoad(source: LoadModelSource): void {
     const {placement = "replace", sourceName} = source;
-    // A replay records no admin load metrics.
-    const kept: LoadModelSource = {...source, metrics: false};
+    // A replay records no admin load metrics, and cancelling what made the load no longer reaches it.
+    const {signal: _done, ...kept}: LoadModelSource = {...source, metrics: false};
     if (placement === "replace") entries = [kept];
     else entries = [...entries.filter((e) => !sourceName || e.sourceName !== sourceName), kept];
 }
