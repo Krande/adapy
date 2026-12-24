@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
-# Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
+# `pixi run wbuild` rebuilds the bundle and rewrites this. Only main's release workflow commits the two.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 0e8897c94c022b9080f52db318f5a309e4d4d0a68d0414851544009d90a25364
-bundle-sha256 38becdfdfaa9f9cca52f6b432e048d04f6ab0b78a9215c6eb91a1576714070cf
+inputs-sha256 9899ed43578a4e588f8588ae38c702f416ef12f5ac01a801df795f1567577a39
+bundle-sha256 622c4039e47a59df8be6b44a9de38d86bb00a6280dc21d1fba67a130672f81ce
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.62.0
 pin:ADACPP_RENDER_REF 03138da43239c5176d8bfee4492d4f98dc3cc4ed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -34,7 +34,7 @@ src/frontend/src/assets/choicesJobs.ts 6cb2b07155bf0819e570bf99ebe968ac429d1e38
 src/frontend/src/assets/collectionChoices.ts 20536f08b4e9f35bba8a854c26d3dc3c1356ace3
 src/frontend/src/assets/collectionRequest.ts b8782dcb43d05631ae34d5ec7521f828904bf403
 src/frontend/src/assets/coverage.ts 5bb3e6d2c1b4ed1a59e0b0566d0fb02a7eb4099b
-src/frontend/src/assets/delivery.ts 18a75f2e0846679cd5d14635962af16a39c425d8
+src/frontend/src/assets/delivery.ts 0fc2a8873750b707e8fe5577cdd9eb4be37344cc
 src/frontend/src/assets/floatingWindow.ts f196749921aa28f672277ce0a6c392408104fc4c
 src/frontend/src/assets/freshness.ts 88feea8d5c7aabddb2049b9460aa540ee4619ead
 src/frontend/src/assets/geometryMarks.ts d256e52ecce85d3569798ef5418af306eb0ea977
@@ -208,9 +208,9 @@ src/frontend/src/components/asset_browser/assetsTab/LoadControls.tsx 70bfff12dd9
 src/frontend/src/components/asset_browser/assetsTab/RequestControls.tsx eaf5ca9ff41931179ecdf4c90380c74f9f25424d
 src/frontend/src/components/asset_browser/assetsTab/bulkLoad.ts 0090569211e38d07cb66b5b43c1c3a7b7ed4147c
 src/frontend/src/components/asset_browser/assetsTab/chrome.tsx be5ac1869a73817b350ce233a291c2b7ecc5cbc4
-src/frontend/src/components/asset_browser/assetsTab/delivery.ts c3d095f48c8b32e42c55990f9374d8f1a5bd6343
+src/frontend/src/components/asset_browser/assetsTab/delivery.ts 34cd291143770bc4df84a0435606650806fc4403
 src/frontend/src/components/asset_browser/assetsTab/loadAll.ts 09244b4b29159661ac53767ca53e7326675090cc
-src/frontend/src/components/asset_browser/assetsTab/loads.ts 1c0800161d89cb1ca07185ff4f0bba157954f2ba
+src/frontend/src/components/asset_browser/assetsTab/loads.ts 07793256d48cf28e7cd96037fef9a932c083bde0
 src/frontend/src/components/asset_browser/assetsTab/useJointsCheck.ts 5fb536648d4455a97c02686898f7a108d46b68e1
 src/frontend/src/components/asset_browser/assetsTab/useNodeRequests.ts 3014a1b6a79d2c6c0b7fa85ded02fb52bd383210
 src/frontend/src/components/asset_browser/assetsTab/useSavedTreeView.ts e214fb51519e1cd126a7bfa5f1a6ea7d068efdb3
@@ -621,8 +621,8 @@ src/frontend/src/components/viewer/sceneHelpers/cameraHomeOnEmpty.ts 26148489a68
 src/frontend/src/components/viewer/sceneHelpers/cameraKeys.ts b8d6d7f937db8e104ab6cf30153be29c00ed3da9
 src/frontend/src/components/viewer/sceneHelpers/dracoDecoder.ts 4c011a33de10240e91f79d158fd3aad3b1f3ec8b
 src/frontend/src/components/viewer/sceneHelpers/dracoDecoderFiles.ts fed1e168940a3a289620d1d273ee8131ef7ee3dc
-src/frontend/src/components/viewer/sceneHelpers/loadModel.ts bd49abcccbedf049c02cf89d20eb231a0673d9d5
-src/frontend/src/components/viewer/sceneHelpers/loadedModelJournal.ts 84aede875f20e911fce0447fa627095b264a32da
+src/frontend/src/components/viewer/sceneHelpers/loadModel.ts a07f8212e379452620f2ec46ad445f042df9c117
+src/frontend/src/components/viewer/sceneHelpers/loadedModelJournal.ts b4c618f81baff5cbcc7d3a09e5ff6cabe04253f7
 src/frontend/src/components/viewer/sceneHelpers/namedViews.ts 4802cb1101adc3d3e1dcc6ae1f06576ccf3a65de
 src/frontend/src/components/viewer/sceneHelpers/prepareLoadedModel.ts e821dc4546cccb7bbf414edf2655c261f49277db
 src/frontend/src/components/viewer/sceneHelpers/setupCamera.ts ed5b9ee1a5e99af8d04fe809993f2ce3fa5ff5aa
@@ -828,7 +828,7 @@ src/frontend/src/plugins/UiShellSwitcher.tsx 103f509bdb28b6ce16325b96fef3878f599
 src/frontend/src/plugins/builderCellMenuItems.ts a20adf5e27b62f644b11c95a89be1e24b575fb28
 src/frontend/src/plugins/builderMirrorRiders.ts 219c3e8b605207e44715f464ca3a0dc0a5c1c2b9
 src/frontend/src/plugins/builderRefs.ts a1d15e3edd9b8f46681241723988aa3c275ba85c
-src/frontend/src/plugins/context.ts d333119c5754156d036d16e8b75f10b68303066e
+src/frontend/src/plugins/context.ts c92084636a24a0b11a8883e9364d0a1754c5babf
 src/frontend/src/plugins/coreFeaSimulation.tsx 1fc5c0331ab33d8bc84d3072e2363606dbb53371
 src/frontend/src/plugins/coreUiShell.ts 93f37aeabfb9476f55c277813ffdf5dc41337080
 src/frontend/src/plugins/dialogs.ts 48de39f699ddd09595ca8b286976b9f8a7fc8da7
@@ -1481,7 +1481,7 @@ src/frontend/src/utils/scene/connectionWeldTint.ts 64022df4b31cb69b0d512132f50e9
 src/frontend/src/utils/scene/convert_to_custom_batch_mesh.ts b0e88c1e0a395a3e7242474b215235fe9ecf366d
 src/frontend/src/utils/scene/crossModelSelect.ts 23d9490453a5f3b63e67ae6093756603451cf4ca
 src/frontend/src/utils/scene/defaultBlackColor.ts 26fe7d616d948a81b99a5ba910f73e3139432e16
-src/frontend/src/utils/scene/directStoreProbe.ts f318309ae10cda7876d03937506d0f2c5b94db01
+src/frontend/src/utils/scene/directStoreProbe.ts c423e1c523af2bb7906db15417f0703e52258381
 src/frontend/src/utils/scene/dispose_object.ts 0760138f81a0ad7a448ee5c81c653eb7395655e1
 src/frontend/src/utils/scene/ensureIndexed.ts 9aac9b6de997e2f8547c35d5fe0caebdcd391778
 src/frontend/src/utils/scene/fea/animationExport/exportAnimation.ts af76c6f9494d7e990ca935e6abffcd1e37d7c38b
@@ -1641,7 +1641,7 @@ src/frontend/src/utils/scene/massSelection.ts 55f89a40237ac3058fe21b681287b3c8d1
 src/frontend/src/utils/scene/massTakeoff.ts d0bfb33a97f37cb07fd377ede66b3b060a263b0c
 src/frontend/src/utils/scene/meshLookup.ts 60d53d8f1a85f7358ae213cdb6a0b33a3c5fce75
 src/frontend/src/utils/scene/modelHistory.ts 305630c1ae4ee72e06fa52e28172c4282e9ce96a
-src/frontend/src/utils/scene/modelPrefetch.ts 3d5cf3f3b3d74281a5c3012dde42ce60b464b479
+src/frontend/src/utils/scene/modelPrefetch.ts a2099250d8c3352e6527e65a451c57929d613b64
 src/frontend/src/utils/scene/modelViews.ts a679b8678850661bedfa25f82a3b76d953efc22d
 src/frontend/src/utils/scene/objectColorActions.ts 3793ebb685d8563ee562f44d09b07d99ee87d7c4
 src/frontend/src/utils/scene/openProject.ts f5cac94d39fe8b8440de53d41631460ce29d46df
@@ -1665,6 +1665,7 @@ src/frontend/src/utils/scene/section_caps.ts 8b7eae95cdec4f5bb0c5aac7662ab94fc64
 src/frontend/src/utils/scene/section_clipping.ts 7103db65d787a3b5450fa576b310c2e30d9b164c
 src/frontend/src/utils/scene/selectionCommands.ts fb7f1e4f6c17d231ff85f6ad857860f81ff0401d
 src/frontend/src/utils/scene/sourceUpAxis.ts 7950266ae8227e7dacdc00019654913abf1fc335
+src/frontend/src/utils/scene/storedBlob.ts 5fd27cc009093cf6bf91ed0c6ed29bb353b94eeb
 src/frontend/src/utils/scene/threeAppearance.ts 6552c93f67cfd327308889d6ce79e66f35b6ddf6
 src/frontend/src/utils/scene/threeObjectColors.ts a6ccb209277461e12641b7784baf07f110d57ce9
 src/frontend/src/utils/scene/threeObjectFade.ts 035a103e10a052cf0f539ef8b401471c070b10ae
@@ -1786,7 +1787,7 @@ src/frontend/src/viewport/native/glbPrepare.worker.ts 5d7efe0a370aa344314c7d51eb
 src/frontend/src/viewport/native/nativeBillboards.ts 989915176318570ab4c0b9dd67a03c9e0a815fd1
 src/frontend/src/viewport/native/nativeBoxSelection.ts a1ae736a54aaeb3b976c6d12ae77445ea1a03169
 src/frontend/src/viewport/native/nativeImages.ts 56dd94125cf9034aa41504da4cdcc8430cea6a5e
-src/frontend/src/viewport/native/nativeModel.ts 45b81896c81df98c655e6147923293cddcc805b6
+src/frontend/src/viewport/native/nativeModel.ts 24ed24bf688afcfff0086309891761fc43e7c9ab
 src/frontend/src/viewport/native/nativeOverlays.ts eaf1a7315421c79f70fab0f4f7743c06222b4e14
 src/frontend/src/viewport/native/nativeResultLayer.ts 6441477f74b4c002399713c47af48add745e4112
 src/frontend/src/viewport/native/nativeScene.ts f84b73c9a2e298d9ebfb7e28401bb54edfce4961

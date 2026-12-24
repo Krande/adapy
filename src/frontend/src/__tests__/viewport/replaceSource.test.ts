@@ -331,7 +331,7 @@ test("loadModel.ts / nativeModel.ts: the native-viewport path checks the ticket 
 
   const native = read("viewport/native/nativeModel.ts");
   const body = native.slice(native.indexOf("export async function showInNativeViewport("));
-  const fetchAt = body.indexOf("await fetch(");
+  const fetchAt = body.indexOf("await fetchModelBytes(");
   const checkAt = body.indexOf("isAbandoned?.()");
   const swapAt = body.indexOf("useNativeViewport.setState(");
   assert.ok(fetchAt >= 0 && checkAt > fetchAt, "checked again after the fetch, not only on entry");

@@ -243,7 +243,9 @@ storage:
     bucket: viewer
     endpoint: ""    # e.g. http://garage:3900 — required for non-AWS
     ## Optional public-facing endpoint used ONLY for presigned URL minting
-    ## (large-file browser uploads). Set this when the API talks to the
+    ## (large-file browser uploads, and models read straight from the store). The
+    ## bucket needs a CORS rule for the viewer's origin, for reading and for uploads:
+    ## docs/architecture/platform.md, "The object store and the browser". Set this when the API talks to the
     ## object store over an in-cluster hostname (e.g. http://s3.example.internal:3900)
     ## but the browser must reach the same store
     ## over a public HTTPS URL — leaving it empty signs URLs against the

@@ -3,8 +3,8 @@
 //
 // Pins:
 //   - a `mesh` claim loads through the scene loader with the right source
-//     name / up-axis / headers, and a storage-key url resolves through the
-//     blob route while an already-absolute url does not.
+//     name / up-axis / headers, and a storage-key url is loaded by its key
+//     while an already-absolute url is fetched as given.
 //   - a `build` claim answered `cached: true` reads the summary WITHOUT
 //     enqueueing (no `jobStatus` call).
 //   - a `build` claim answered with a job polls `jobStatus` to `done`, then
@@ -51,11 +51,12 @@ function noWait(_ms: number): Promise<void> {
  *  method is overridable per test via the `over` bag. */
 function fakeDeps(over: Partial<DeliveryApi> = {}): {
   deps: LoadNodeDeps;
-  calls: { loadModelFromUrl: [string, string, unknown][]; buildAssetNode: unknown[]; getBuildSummary: string[]; jobStatus: string[] };
+  calls: { loadModelFromUrl: [string, string, unknown][]; loadStoredModel: [string, string, unknown][]; buildAssetNode: unknown[]; getBuildSummary: string[]; jobStatus: string[] };
   loadedNames: Set<string>;
 } {
   const calls = {
     loadModelFromUrl: [] as [string, string, unknown][],
+    loadStoredModel: [] as [string, string, unknown][],
     buildAssetNode: [] as unknown[],
     getBuildSummary: [] as string[],
     jobStatus: [] as string[],
@@ -81,6 +82,10 @@ function fakeDeps(over: Partial<DeliveryApi> = {}): {
     async loadModelFromUrl(owner, url, opts) {
       calls.loadModelFromUrl.push([owner, url, opts]);
       loadedNames.add((opts as { sourceName?: string } | undefined)?.sourceName ?? "");
+    },
+    async loadStoredModel(scope, key, opts) {
+      calls.loadStoredModel.push([scope, key, opts]);
+      loadedNames.add(opts.sourceName);
     },
     isLoaded: (name) => loadedNames.has(name),
     blobUrl: (scope, key) => `blob://${scope}/${key}`,
@@ -150,13 +155,13 @@ test("a build can be prepared without touching the scene, and loaded from that p
   const claim = parseDeliveryClaim({ kind: "build", capability: "asset-build-fixture", revision: REF.revision, provider: "fixture-lines" } as WireDeliveryClaim);
   const prepared = prepareNode(deps, SCOPE, REF, claim);
   const p = await prepared;
-  assert.equal(calls.loadModelFromUrl.length, 0, "preparing loads nothing");
+  assert.equal(calls.loadModelFromUrl.length + calls.loadStoredModel.length, 0, "preparing loads nothing");
   assert.equal(p.url, `blob://${SCOPE}/${summaryDoc().glb_key}`);
   const asset = await loadPrepared(deps, REF, prepared, "Area One");
   assert.equal(calls.buildAssetNode.length, 1, "the build is not asked for again");
-  assert.equal(calls.loadModelFromUrl.length, 1);
-  assert.equal(calls.loadModelFromUrl[0][1], p.url);
-  assert.equal((calls.loadModelFromUrl[0][2] as { displayName?: string }).displayName, "Area One");
+  assert.equal(calls.loadStoredModel.length, 1);
+  assert.deepEqual(calls.loadStoredModel[0].slice(0, 2), [p.stored!.scope, p.stored!.key]);
+  assert.equal((calls.loadStoredModel[0][2] as { displayName?: string }).displayName, "Area One");
   assert.equal(asset.glbKey, summaryDoc().glb_key);
 });
 
@@ -194,7 +199,7 @@ test("a load cancelled while its build runs stops waiting on it and loads nothin
   assert.deepEqual(tracked, ["job-1"], "the job is handed over, so its owner can cancel it");
   assert.equal(calls.jobStatus.length, 1, "no poll after the cancel");
   assert.equal(calls.getBuildSummary.length, 0);
-  assert.equal(calls.loadModelFromUrl.length, 0);
+  assert.equal(calls.loadModelFromUrl.length + calls.loadStoredModel.length, 0);
 });
 
 test("a build that finishes after the cancel stays out of the scene", async () => {
@@ -207,14 +212,14 @@ test("a build that finishes after the cancel stays out of the scene", async () =
   ctl.abort();
   finish({ url: "blob://x", revision: REF.revision, provider: REF.provider });
   await assert.rejects(loading, LoadCancelled);
-  assert.equal(calls.loadModelFromUrl.length, 0);
+  assert.equal(calls.loadModelFromUrl.length + calls.loadStoredModel.length, 0);
 });
 
 test("a prepared node already in the scene is not loaded again", async () => {
   const { deps, calls, loadedNames } = fakeDeps();
   loadedNames.add(assetSourceName(REF));
   await loadPrepared(deps, REF, Promise.resolve({ url: "blob://x", revision: REF.revision, provider: REF.provider }));
-  assert.equal(calls.loadModelFromUrl.length, 0);
+  assert.equal(calls.loadModelFromUrl.length + calls.loadStoredModel.length, 0);
 });
 
 // --- mesh ----------------------------------------------------------------------
@@ -243,60 +248,46 @@ test("a mesh claim loads through the scene loader with source name / up-axis / h
   assert.equal(asset.glbKey, undefined);
 });
 
-test("a mesh claim whose url is a storage KEY (the published provider) resolves through the blob route", async () => {
+test("a mesh claim whose url is a storage KEY (the published provider) is loaded by its key", async () => {
   const { deps, calls } = fakeDeps();
+  const ctrl = new AbortController();
+  deps.signal = ctrl.signal;
+  // As the server answers it: with an empty `headers`, which are nobody's authorization.
   const claim: WireDeliveryClaim = {
     kind: "mesh",
     url: "assets/plant-a/area-1/20260901T100000Z/mesh.glb",
+    headers: {},
     source_up_axis: "z",
     revision: "20260901T100000Z",
     provider: "published",
   };
-  await loadNode(deps, SCOPE, REF, parseDeliveryClaim(claim));
-  const [, url] = calls.loadModelFromUrl[0];
-  assert.equal(url, `blob://${SCOPE}/assets/plant-a/area-1/20260901T100000Z/mesh.glb`);
+  const prepared = await prepareNode(deps, SCOPE, REF, parseDeliveryClaim(claim));
+  assert.equal(prepared.url, `blob://${SCOPE}/${claim.url}`, "what its bytes are kept under when downloaded ahead");
+  await loadPrepared(deps, REF, Promise.resolve(prepared), "Area One");
+  assert.equal(calls.loadModelFromUrl.length, 0);
+  assert.deepEqual(calls.loadStoredModel, [
+    [SCOPE, claim.url, { sourceName: assetSourceName(REF), displayName: "Area One", sourceUpAxis: "z", signal: ctrl.signal }],
+  ]);
 });
 
-// --- auth on the blob route ------------------------------------------------------
-
-test("a storage-key mesh is loaded with the blob route's headers (the authed GET is a 401 without them)", async () => {
-  const { deps, calls } = fakeDeps();
-  deps.blobHeaders = () => ({ Authorization: "Bearer user-tok" });
-  const claim: WireDeliveryClaim = {
-    kind: "mesh",
-    url: "assets/plant-a/area-1/20260901T100000Z/mesh.glb",
-    source_up_axis: "z",
-    revision: "20260901T100000Z",
-    provider: "published",
+test("a stored model's load that a cancel ended is a cancelled load, any other error is itself", async () => {
+  const { deps } = fakeDeps();
+  const claim = parseDeliveryClaim({ kind: "mesh", url: "a/b.glb", source_up_axis: "z", revision: REF.revision, provider: "published" } as WireDeliveryClaim);
+  deps.loadStoredModel = async () => {
+    throw new Error("404");
   };
-  await loadNode(deps, SCOPE, REF, parseDeliveryClaim(claim));
-  const opts = calls.loadModelFromUrl[0][2] as { headers?: Record<string, string> };
-  assert.deepEqual(opts.headers, { Authorization: "Bearer user-tok" });
+  await assert.rejects(loadNode(deps, SCOPE, REF, claim), /404/);
+  const ctrl = new AbortController();
+  deps.signal = ctrl.signal;
+  deps.loadStoredModel = async () => {
+    ctrl.abort();
+    throw ctrl.signal.reason;
+  };
+  await assert.rejects(loadNode(deps, SCOPE, REF, claim), LoadCancelled);
 });
 
-test("a build's GLB is loaded with the blob route's headers, read at LOAD time rather than prepare time", async () => {
-  const { deps, calls } = fakeDeps({
-    async buildAssetNode() {
-      return buildResponse();
-    },
-    async getBuildSummary() {
-      return summaryDoc();
-    },
-  });
-  let token = "stale";
-  deps.blobHeaders = () => ({ Authorization: `Bearer ${token}` });
-  const claim = parseDeliveryClaim({ kind: "build", capability: "asset-build-fixture", revision: REF.revision, provider: "fixture-lines" } as WireDeliveryClaim);
-  const prepared = prepareNode(deps, SCOPE, REF, claim);
-  await prepared;
-  token = "refreshed";
-  await loadPrepared(deps, REF, prepared);
-  const opts = calls.loadModelFromUrl[0][2] as { headers?: Record<string, string> };
-  assert.deepEqual(opts.headers, { Authorization: "Bearer refreshed" });
-});
-
-test("an absolute provider URL never gets the blob route's headers (a bearer token must not leak to a CDN)", async () => {
+test("an absolute provider URL is fetched as given, with no headers but the provider's own", async () => {
   const { deps, calls } = fakeDeps();
-  deps.blobHeaders = () => ({ Authorization: "Bearer user-tok" });
   const claim: WireDeliveryClaim = {
     kind: "mesh",
     url: "https://cdn.example/models/area-1.glb?sig=abc",
@@ -305,21 +296,8 @@ test("an absolute provider URL never gets the blob route's headers (a bearer tok
     provider: "fixture-lines",
   };
   await loadNode(deps, SCOPE, REF, parseDeliveryClaim(claim));
-  const opts = calls.loadModelFromUrl[0][2] as { headers?: Record<string, string> };
-  assert.equal(opts.headers, undefined);
-});
-
-test("with auth off (no headers to send) the load carries no headers field at all", async () => {
-  const { deps, calls } = fakeDeps();
-  deps.blobHeaders = () => ({});
-  const claim: WireDeliveryClaim = {
-    kind: "mesh",
-    url: "assets/plant-a/area-1/20260901T100000Z/mesh.glb",
-    source_up_axis: "z",
-    revision: "20260901T100000Z",
-    provider: "published",
-  };
-  await loadNode(deps, SCOPE, REF, parseDeliveryClaim(claim));
+  assert.equal(calls.loadStoredModel.length, 0);
+  assert.equal(calls.loadModelFromUrl[0][1], claim.url);
   assert.equal("headers" in (calls.loadModelFromUrl[0][2] as object), false);
 });
 
@@ -346,9 +324,8 @@ test("a cached build reads the summary WITHOUT enqueueing (no jobStatus call)", 
   assert.equal(calls.jobStatus.length, 0, "cached must not poll a job");
   assert.equal(calls.getBuildSummary.length, 1);
   assert.equal(calls.getBuildSummary[0], buildResponse().derived_key);
-  assert.equal(calls.loadModelFromUrl.length, 1);
-  const [, url] = calls.loadModelFromUrl[0];
-  assert.equal(url, `blob://${SCOPE}/${summaryDoc().glb_key}`);
+  assert.equal(calls.loadStoredModel.length, 1);
+  assert.deepEqual(calls.loadStoredModel[0].slice(0, 2), [SCOPE, summaryDoc().glb_key]);
   assert.equal(asset.glbKey, summaryDoc().glb_key);
   assert.deepEqual(asset.counts, { drawn_members: 3 });
 });
@@ -363,7 +340,7 @@ test("a cached answer that brings its summary is loaded without asking for the s
   const asset = await loadNode(deps, SCOPE, REF, BUILD_CLAIM());
   assert.equal(calls.getBuildSummary.length, 0, "the summary came with the answer");
   assert.equal(calls.jobStatus.length, 0);
-  assert.equal(calls.loadModelFromUrl[0][1], `blob://${SCOPE}/${summaryDoc().glb_key}`);
+  assert.deepEqual(calls.loadStoredModel[0].slice(0, 2), [SCOPE, summaryDoc().glb_key]);
   assert.deepEqual(asset.counts, { drawn_members: 3 });
 });
 
@@ -376,7 +353,7 @@ test("a summary that came with the answer is checked like one fetched: a wrong o
     },
   });
   await assert.rejects(() => loadNode(deps, SCOPE, REF, BUILD_CLAIM()), /fingerprint/);
-  assert.equal(calls.loadModelFromUrl.length, 0);
+  assert.equal(calls.loadModelFromUrl.length + calls.loadStoredModel.length, 0);
 });
 
 test("a summary riding on an answer that is not cached is not trusted: the stored one is read", async () => {
@@ -395,7 +372,7 @@ test("a summary riding on an answer that is not cached is not trusted: the store
   });
   await loadNode(deps, SCOPE, REF, BUILD_CLAIM());
   assert.equal(calls.getBuildSummary.length, 1);
-  assert.equal(calls.loadModelFromUrl[0][1], `blob://${SCOPE}/${summaryDoc().glb_key}`);
+  assert.deepEqual(calls.loadStoredModel[0].slice(0, 2), [SCOPE, summaryDoc().glb_key]);
 });
 
 // --- build: job --------------------------------------------------------------------
@@ -432,7 +409,7 @@ test("an uncached build polls the job to done, then reads the summary and loads 
   assert.equal(calls.jobStatus.length, 3, "polled queued -> running -> done");
   assert.ok(calls.jobStatus.every((id) => id === "job-1"));
   assert.equal(trackedJob !== null && (trackedJob as { jobId: string }).jobId, "job-1");
-  assert.equal(calls.loadModelFromUrl.length, 1);
+  assert.equal(calls.loadStoredModel.length, 1);
   assert.equal(asset.glbKey, summaryDoc().glb_key);
 });
 
@@ -457,7 +434,7 @@ test("a job that ends in error is refused, and nothing is loaded", async () => {
       }),
     (e: unknown) => e instanceof DeliveryError && /worker blew up/.test((e as Error).message),
   );
-  assert.equal(calls.loadModelFromUrl.length, 0);
+  assert.equal(calls.loadModelFromUrl.length + calls.loadStoredModel.length, 0);
 });
 
 // --- build: summary refusals -------------------------------------------------------
@@ -490,7 +467,7 @@ test("a summary whose provenance.revision disagrees is refused, the field named,
       /20260101T000000Z/.test((e as Error).message) &&
       /20260901T100000Z/.test((e as Error).message),
   );
-  assert.equal(calls.loadModelFromUrl.length, 0);
+  assert.equal(calls.loadModelFromUrl.length + calls.loadStoredModel.length, 0);
 });
 
 test("a summary whose provenance.fingerprint disagrees is refused, the field named", async () => {
@@ -506,7 +483,7 @@ test("a summary whose provenance.fingerprint disagrees is refused, the field nam
     () => loadNode(deps, SCOPE, REF, CLAIM_BUILD),
     (e: unknown) => e instanceof DeliveryError && /provenance\.fingerprint/.test((e as Error).message),
   );
-  assert.equal(calls.loadModelFromUrl.length, 0);
+  assert.equal(calls.loadModelFromUrl.length + calls.loadStoredModel.length, 0);
 });
 
 test("a glb_key outside the derived prefix is refused, and nothing is loaded", async () => {
@@ -522,7 +499,7 @@ test("a glb_key outside the derived prefix is refused, and nothing is loaded", a
     () => loadNode(deps, SCOPE, REF, CLAIM_BUILD),
     (e: unknown) => e instanceof DeliveryError && /outside the prefix/.test((e as Error).message),
   );
-  assert.equal(calls.loadModelFromUrl.length, 0);
+  assert.equal(calls.loadModelFromUrl.length + calls.loadStoredModel.length, 0);
 });
 
 // --- covered (ghost/below) loads: node scopes the build, subject names the ancestor ------
@@ -561,7 +538,7 @@ test("a covered load posts {node: <row>, subject: <ancestor>}, and the summary's
     revision: "20260901T100000Z",
   });
   assert.equal(asset.sourceName, "assets:fixture-lines/plant-a/area-1@20260901T100000Z#member-3");
-  assert.equal(calls.loadModelFromUrl.length, 1);
+  assert.equal(calls.loadStoredModel.length, 1);
 });
 
 test("a covered build whose summary's provenance.node names the ancestor instead of the clicked row is refused", async () => {
@@ -581,7 +558,7 @@ test("a covered build whose summary's provenance.node names the ancestor instead
     () => loadNode(deps, SCOPE, covered, CLAIM_BUILD),
     (e: unknown) => e instanceof DeliveryError && /provenance\.node/.test((e as Error).message),
   );
-  assert.equal(calls.loadModelFromUrl.length, 0);
+  assert.equal(calls.loadModelFromUrl.length + calls.loadStoredModel.length, 0);
 });
 
 test("an unknown summary schema is refused outright", () => {
@@ -638,7 +615,7 @@ test("a second load of an already-loaded source name does not re-fetch", async (
   loadedNames.add(assetSourceName(REF));
   const asset = await loadNode(deps, SCOPE, REF, CLAIM_BUILD);
   assert.equal(calls.buildAssetNode.length, 0);
-  assert.equal(calls.loadModelFromUrl.length, 0);
+  assert.equal(calls.loadModelFromUrl.length + calls.loadStoredModel.length, 0);
   assert.equal(asset.sourceName, assetSourceName(REF));
 });
 
@@ -653,7 +630,7 @@ test("a second mesh load of an already-loaded source name does not call the scen
     provider: REF.provider,
   };
   await loadNode(deps, SCOPE, REF, parseDeliveryClaim(claim));
-  assert.equal(calls.loadModelFromUrl.length, 0);
+  assert.equal(calls.loadModelFromUrl.length + calls.loadStoredModel.length, 0);
 });
 
 test("a build that never reaches a terminal state is given up on, naming the capability", async () => {
@@ -686,5 +663,5 @@ test("a build that never reaches a terminal state is given up on, naming the cap
     },
   );
   assert.equal(calls.getBuildSummary.length, 0, "the summary must never be read for a job that never finished");
-  assert.equal(calls.loadModelFromUrl.length, 0);
+  assert.equal(calls.loadModelFromUrl.length + calls.loadStoredModel.length, 0);
 });
