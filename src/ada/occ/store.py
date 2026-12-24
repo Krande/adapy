@@ -43,6 +43,30 @@ def _apply_world_placement(occ_geom, obj_, name_ref):
         raise UnableToTransformOCCShape(err_msg)
 
 
+def _instance_matrices(obj_) -> list | None:
+    """The world matrices that take the placed body of ``obj_`` to each of its instances, flat, or None when it has
+    only the one. A matrix is None where the instance is not a rigid, uniformly scaled copy."""
+    transforms = getattr(getattr(obj_, "geom", None), "transforms", None)
+    if not transforms:
+        return None
+    import numpy as np
+
+    from ada.geom.scaling import rigid_and_scale
+
+    world = obj_.world_matrix()
+    world = np.eye(4) if world is None else np.asarray(world, dtype=float)
+    # The instance's matrix comes before the object's own placement, which the body has already.
+    back = np.linalg.inv(world)
+    moves = [world @ np.asarray(m, dtype=float) @ back for m in transforms]
+    return [m.ravel().tolist() if rigid_and_scale(m) is not None else None for m in moves]
+
+
+def _array(flat):
+    import numpy as np
+
+    return np.asarray(flat, dtype=float).reshape(4, 4)
+
+
 class OCCStore:
     @staticmethod
     def get_step_writer(schema: str | None = None) -> StepWriter:
@@ -63,7 +87,20 @@ class OCCStore:
         part: ada.Part | BackendGeom | StepStore,
         geom_repr: GeomRepr = GeomRepr.SOLID,
         render_override: dict[str, GeomRepr] = None,
+        skipped: list | None = None,
+        solid_of=None,
     ) -> tuple[BackendGeom, TopoDS_Shape]:
+        """The backend shape of every physical object of ``part``, placed in the world.
+
+        An object the backend cannot build is passed over with a warning. ``skipped``, a list, collects them as
+        ``(object, reason)``, for a caller that writes them another way or counts them, and an object with
+        several instances (``Geometry.transforms``) then gives one shape for each. ``solid_of(object)`` may
+        give another body than the backend's own, in the local system of the object, or None to leave it at that.
+        """
+
+        def skip(obj_, reason) -> None:
+            if skipped is not None:
+                skipped.append((obj_, str(reason)))
 
         # StepStore lives behind the OCC kernel; under a pure-adacpp env (no
         # pythonocc) it is unimportable. It is only needed for the
@@ -97,14 +134,18 @@ class OCCStore:
                         occ_geom = active_backend().build(_g)
                     except (NotImplementedError, ImportError) as e:
                         logger.warning(f"Skipping {getattr(obj_, 'name', obj_)!r} in STEP export: {e}")
+                        skip(obj_, e)
                         return None
                     return _apply_world_placement(occ_geom, obj_, name_ref)
                 try:
-                    occ_geom = obj_.solid_occ()
+                    occ_geom = solid_of(obj_) if solid_of is not None else None
+                    if occ_geom is None:
+                        occ_geom = obj_.solid_occ()
                 except NotImplementedError as e:
                     # No renderable geometry on this shape — skip it rather than abort the
                     # whole export (a geometry-less object should never be fatal).
                     logger.warning(f"Skipping {getattr(obj_, 'name', obj_)!r} in STEP export: {e}")
+                    skip(obj_, e)
                     return None
                 except (RuntimeError, BaseException) as e:
                     exc = traceback.format_exc()
@@ -113,6 +154,7 @@ class OCCStore:
                     err_msg = f'Failed to add shape {getattr(obj_, "name", obj_)} due to "{e}" from {name_ref} in {exc}'
                     if Config().general_occ_silent_fail:
                         logger.warning(err_msg)
+                        skip(obj_, e)
                         return None
                     raise UnableToCreateSolidOCCGeom(err_msg)
             elif geo_repr == GeomRepr.SHELL:
@@ -120,6 +162,7 @@ class OCCStore:
                     occ_geom = obj_.shell_occ()
                 except NotImplementedError as e:
                     logger.warning(f"Skipping {getattr(obj_, 'name', obj_)!r} in STEP export: {e}")
+                    skip(obj_, e)
                     return None
                 except (RuntimeError, BaseException) as e:
                     exc = traceback.format_exc()
@@ -129,6 +172,7 @@ class OCCStore:
                     )
                     if Config().general_occ_silent_fail:
                         logger.warning(err_msg)
+                        skip(obj_, e)
                         return None
                     raise UnableToCreateSurfaceOCCGeom(err_msg)
             else:
@@ -153,12 +197,22 @@ class OCCStore:
                     geom = safe_geom(obj, part.name)
                 else:
                     logger.error(f"Geometry type {type(obj)} not yet implemented")
+                    skip(obj, f"{type(obj).__name__} is not implemented")
                     geom = None
 
                 if geom is None:
                     continue
 
-                yield obj, geom
+                matrices = _instance_matrices(obj) if skipped is not None else None
+                if matrices is None:
+                    yield obj, geom
+                elif None in matrices:
+                    skip(obj, "a placement that stretches, shears or mirrors it")
+                else:
+                    from ada.cad import active_backend
+
+                    for matrix in matrices:
+                        yield obj, active_backend().transform(geom, _array(matrix), True)
 
         else:
             yield part, safe_geom(part)

@@ -1,0 +1,173 @@
+"""Objects the CAD backend cannot build, or not well, in its STEP document all the same.
+
+The B-rep writer (``Part.to_stp``) builds every object with the CAD backend and hands the shapes to
+one document. An object the backend has no builder for was left out of the file. The kernel-free
+AP242 writer has a B-rep for some of those (a sweep along an alignment curve): that B-rep is written
+to memory, read back as a backend shape and added to the same document, so the objects the backend
+did build keep the form it gave them.
+
+Sweeps never go to the backend first (:class:`SolidsFirst`): along any path but lines and arcs it lofts
+facets, along an alignment curve it can lose most of the solid, and a swept disk comes out beside its path.
+Neither do the shells a reader makes of the solids of a STEP file: the backend sews their faces into a shell,
+in which no reader finds a solid.
+"""
+
+from __future__ import annotations
+
+import io
+
+from ada.api.beams import BeamCurved, BeamSweep
+from ada.api.plates import PlateCurved
+from ada.api.primitives import PrimSweep
+from ada.config import logger
+from ada.geom.sweep_brep import SweepUnsupported
+
+from .ap242_stream import (
+    Ap242StreamWriter,
+    StreamTally,
+    name_list,
+    step_length_unit,
+    write_stream_object,
+)
+
+#: The objects without a stated geometry whose solid can be a sweep along a path.
+_MAY_BE_SWEPT = (BeamCurved, BeamSweep, PrimSweep)
+
+
+class SolidsFirst:
+    """Builds the sweeps of one file from their exact or smooth B-rep; ``faceted`` names those that have none and
+    that the backend therefore lofts. Closed shells become solids, where they bound one."""
+
+    def __init__(self):
+        self.faceted: list[str] = []
+
+    def solid_of(self, obj):
+        """The backend shape of a swept object or of a closed shell, in its local system, or None for the backend
+        to build it."""
+        import ada.geom.solids as so
+        from ada.cad import active_backend
+
+        from .cut_solids import SHELLS, built_solid
+
+        if isinstance(obj, PlateCurved):
+            return self._solid_of_curved_plate(obj)
+        geom = getattr(obj, "geom", None)
+        if getattr(obj, "_occ_cache", None) is not None:
+            return None
+        if geom is not None and isinstance(geom.geometry, SHELLS):
+            return self._solid_of_shell(obj.solid_geom(), obj.name)
+        swept = (so.FixedReferenceSweptAreaSolid, so.SweptDiskSolid)
+        # No need to derive the geometry of an object that is no sweep: the backend does so again.
+        if not isinstance(geom.geometry, swept) if geom is not None else not isinstance(obj, _MAY_BE_SWEPT):
+            return None
+        try:
+            solid = obj.solid_geom()
+        except Exception:  # noqa: BLE001 - the backend route reports what is wrong with it
+            return None
+        if not isinstance(solid.geometry, swept):
+            return None
+        try:
+            return built_solid(solid, active_backend())
+        except SweepUnsupported as exc:
+            if isinstance(solid.geometry, so.SweptDiskSolid):
+                raise NotImplementedError(f"no STEP form for SweptDiskSolid: {exc}") from exc
+            logger.warning("STEP: %r is lofted, as it has no smooth form: %s", obj.name, exc)
+            self.faceted.append(obj.name)
+            return None
+
+    def _solid_of_curved_plate(self, plate):
+        """The thickness of a curved plate is stated as a closed shell. Its own body goes before that: one given from
+        outside, or the face extruded by the backend."""
+        from ada.cad import active_backend
+
+        from .cut_solids import SHELLS, with_cuts
+
+        geom = None if plate.has_own_body else plate.solid_geom()
+        if geom is not None and isinstance(geom.geometry, SHELLS):
+            solid = self._solid_of_shell(geom, plate.name, thickened=True)
+            if solid is not None:
+                return solid
+        if not plate.booleans:
+            return None
+        return with_cuts(plate.solid_occ(), [b.operation(plate) for b in plate.booleans], active_backend())
+
+    @staticmethod
+    def _solid_of_shell(geom, name, thickened=False):
+        import ada.geom.surfaces as su
+        from ada.cad import active_backend
+
+        from .cut_solids import shell_solid, with_cuts
+
+        backend = active_backend()
+        solid = shell_solid(geom.geometry, backend, thickened)
+        if solid is None:
+            if isinstance(geom.geometry, su.ClosedShell):
+                logger.warning("STEP: %r is written as a shell: its faces close, but bound no valid solid", name)
+            return None
+        return with_cuts(solid, geom.bool_operations, backend)
+
+
+def is_shell(shape, backend) -> bool:
+    """Whether ``shape`` is faces that bound no solid: a CAD kernel finds none in what is written of it."""
+    return not backend.solids(shape) and bool(backend.faces(shape))
+
+
+def add_unbuilt_solids(
+    step_writer,
+    unbuilt: list,
+    num_written: int,
+    units,
+    as_solids: bool = True,
+    faceted: list | None = None,
+    shells: list | None = None,
+) -> dict:
+    """Add the ``(object, reason)`` of ``unbuilt`` to ``step_writer`` and return the stats of the whole file
+    (:meth:`StreamTally.stats`), ``num_written`` objects of it being there already, those named in ``faceted`` as facets
+    and those in ``shells`` as shells. ``as_solids`` False (a file of shells) only counts them."""
+    from ada.cad import active_backend
+
+    tally = StreamTally(emitted=num_written, faceted=list(faceted or []), shells=list(shells or []))
+    added = []
+    backend = active_backend() if unbuilt else None
+    for obj, reason in unbuilt:
+        shapes, as_facets = _stream_shapes(obj, units) if as_solids else ([], False)
+        for shape in shapes:
+            step_writer.add_shape(shape, obj.name, rgb_color=obj.color.rgb)
+        if shapes:
+            added.append(obj.name)
+            if is_shell(shapes[0], backend):
+                tally.shells.append(obj.name)
+        tally.add(obj, bool(shapes), as_facets, reason)
+    if added:
+        logger.warning(
+            "STEP: %d object(s) the CAD backend cannot build are written with the kernel-free writer: %s",
+            len(added),
+            name_list(added),
+        )
+    tally.log()
+    return tally.stats()
+
+
+def _stream_shapes(obj, units) -> tuple[list, bool]:
+    """The backend shapes of what the kernel-free writer makes of ``obj``, and whether that is facets."""
+    from ada.cad import active_backend
+
+    length_unit, length_prefix = step_length_unit(units)
+    fh = io.StringIO()
+    try:
+        # No assembly tree: a shape read from one carries its occurrence's location, and the document
+        # writer then writes the shape a second time, for that location.
+        writer = Ap242StreamWriter(fh, length_unit=length_unit, length_prefix=length_prefix, assembly=False)
+        with writer:
+            done, faceted, _ = write_stream_object(writer, obj, None)
+        if not done:
+            return [], False
+        backend = active_backend()
+        read = backend.read_step_shapes(fh.getvalue().encode(), str(getattr(units, "value", units)).upper())
+    except Exception as exc:  # noqa: BLE001 - the object is counted as skipped, with its first reason
+        logger.warning("STEP: the kernel-free writer cannot add %r either: %s", getattr(obj, "name", obj), exc)
+        return [], False
+    # Several solids of one object come as one compound, and then each once more.
+    shapes = [d.shape for d in read]
+    compound = [shape for shape in shapes if len(backend.solids(shape)) > 1]
+    return compound[:1] or shapes, faceted
