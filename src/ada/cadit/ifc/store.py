@@ -57,6 +57,8 @@ class IfcStore:
     #: One length unit of the file at ``ifc_file_path`` in the unit of ``f``: 1.0 unless ``f`` was
     #: converted to the assembly's unit on load. What is read from the file on disk is scaled by it.
     source_unit_scale: float = 1.0
+    # The first section read under each name that was not that of its profile
+    unnamed_sections: dict = field(default_factory=dict)
 
     def __getstate__(self):
         # ifcopenshell.file, ifcopenshell.geom.settings and entity_instance

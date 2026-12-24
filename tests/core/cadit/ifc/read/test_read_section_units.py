@@ -168,3 +168,65 @@ def test_every_general_property_has_a_dimension():
     names = {f.name for f in fields(GeneralProperties)} - {"parent"}
     assert set(GENERAL_PROP_LENGTH_POWERS) == names == set(GENERAL_PROP_FIELDS)
     assert GENERAL_PROP_LENGTH_POWERS == {name: power for name, (_, power) in GENERAL.items()}
+
+
+def _swept_beam(shape: str, section: str, unit: str):
+    k = PER_METRE[unit]
+    sec = _section(section, unit)
+    if shape == "straight":
+        return ada.Beam("bm", (1 * k, 2 * k, 3 * k), (2 * k, 2 * k, 3 * k), sec, units=unit)
+    # a quarter turn about +X
+    curve = ada.CurveRevolve(
+        (1 * k, 1.5 * k, 0), (1 * k, 0, 1.5 * k), radius=1.5 * k, rot_axis=(1, 0, 0), rot_origin=(1 * k, 0, 0), angle=90
+    )
+    return ada.BeamRevolve("bm", curve, sec, units=unit)
+
+
+NAME_IS_METRES = pytest.mark.xfail(
+    strict=True, reason="a revolved tube's circles are not recognised, and its profile name is parsed in metres"
+)
+TUBE_IS_POLY = pytest.mark.xfail(
+    strict=True, reason="the native writer facets a revolved tube's circles: read back as a POLY section"
+)
+
+
+@pytest.mark.parametrize(
+    "shape,section,writer,file_unit,model_unit",
+    [
+        pytest.param(
+            *case,
+            marks={
+                ("revolved", "TUB100x10", "ifcopenshell", "m"): NAME_IS_METRES,
+                ("revolved", "TUB100x10", "native", "m"): TUBE_IS_POLY,
+                ("revolved", "TUB100x10", "native", "mm"): TUBE_IS_POLY,
+            }.get(case[:4], ()),
+        )
+        for case in [
+            (shape, section, writer, *units)
+            for shape in ("straight", "revolved")
+            for section in ("IPE300", "TUB100x10")
+            for writer in ("ifcopenshell", "native")
+            for units in (("mm", "m"), ("m", "mm"))
+        ]
+    ],
+)
+def test_straight_and_revolved_beams_of_both_writers(shape, section, writer, file_unit, model_unit, tmp_path):
+    if writer == "native":
+        from ada.cadit.ifc.write.native_ifc_writer import native_ifc_writer_available
+
+        if not native_ifc_writer_available():
+            pytest.skip("the installed adacpp has no native IFC writer")
+    model = ada.Assembly() / (ada.Part("P") / _swept_beam(shape, section, "m"))
+    # set afterwards: the ifcopenshell writer states metres for an assembly made in millimetres
+    model.units = file_unit
+    model.to_ifc(tmp_path / "beam.ifc", writer=writer)
+    assert (".MILLI." in (tmp_path / "beam.ifc").read_text()) == (file_unit == "mm")
+
+    (beam,) = ada.from_ifc(tmp_path / "beam.ifc", units=model_unit, reader="ifcopenshell").get_all_physical_objects()
+
+    original = _swept_beam(shape, section, model_unit)
+    assert type(beam) is type(original)
+    _assert_same(_measure(beam), _measure(original))
+    if shape == "revolved":
+        assert beam.curve.radius == pytest.approx(original.curve.radius)
+        assert beam.curve.angle == pytest.approx(original.curve.angle)
