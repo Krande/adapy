@@ -5,48 +5,20 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 const dom = await import("../../fixtures/miniDom");
+const { handlers } = await import("../../fixtures/miniFocus");
 
 const React = (await import("react")).default;
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { renderToStaticMarkup } = await import("react-dom/server");
-const { ModalFrame } = await import("@/components/ui/ModalFrame");
+const { ModalFrame, ModalButton } = await import("@/components/ui/ModalFrame");
 
 type El = InstanceType<typeof dom.MiniElement>;
 
-// miniDom knows neither focus nor selector lists: the frame needs both, for tags with `[attr]` and
-// `:not([attr])` / `:not([attr='value'])` parts.
-const proto = dom.MiniElement.prototype;
-const matches = (el: El, sel: string): boolean => {
-  const tag = /^[a-z]+/.exec(sel)?.[0];
-  if (tag && el.tagName !== tag.toUpperCase()) return false;
-  return [...sel.matchAll(/(:not\()?\[([a-z-]+)(?:='([^']*)')?\]/g)].every(([, not, attr, value]) => {
-    const has = el.hasAttribute(attr) && (value === undefined || el.getAttribute(attr) === value);
-    return not ? !has : has;
-  });
-};
-proto.querySelectorAll = function (this: El, list: string): El[] {
-  const out: El[] = [];
-  const walk = (n: { childNodes: unknown[] }) => {
-    for (const c of n.childNodes) {
-      if (!(c instanceof dom.MiniElement)) continue;
-      if (list.split(", ").some((s) => matches(c, s))) out.push(c);
-      walk(c);
-    }
-  };
-  walk(this);
-  return out;
-};
-proto.focus = function (this: El) {
-  dom.miniDocument.activeElement = this;
-};
-
 /** Press Tab in the dialog; true when the frame moved the focus itself. */
 function tab(card: El, shiftKey = false): boolean {
-  const key = Object.keys(card).find((k) => k.startsWith("__reactProps$"))!;
-  const props = (card as unknown as Record<string, { onKeyDown: (e: unknown) => void }>)[key];
   let prevented = false;
-  props.onKeyDown({ key: "Tab", shiftKey, preventDefault: () => (prevented = true), stopPropagation() {} });
+  handlers(card).onKeyDown!({ key: "Tab", shiftKey, preventDefault: () => (prevented = true), stopPropagation() {} });
   return prevented;
 }
 
@@ -91,6 +63,51 @@ test("a dialog that starts with a text area starts there, and Shift+Tab goes to 
       assert.equal(focused(), "ok");
     },
   );
+});
+
+const Radios = ({ name, checked }: { name: string; checked: number | null }) => (
+  <>
+    {[0, 1, 2].map((i) => (
+      <input key={i} id={`${name}${i}`} type="radio" name={name} checked={checked === i} onChange={() => {}} />
+    ))}
+  </>
+);
+
+test("a group of radio buttons at either end is one stop: its checked button", async () => {
+  await mounted(
+    <ModalFrame title="T" onClose={() => {}} footer={<Radios name="b" checked={0} />}>
+      <Radios name="a" checked={1} />
+      <input id="mid" />
+    </ModalFrame>,
+    (card) => {
+      const at = (id: string) => card.querySelector(`[id="${id}"]`)!.focus();
+      at("a1");
+      assert.equal(tab(card, true), true, "from the first group's checked button back to the end");
+      assert.equal(focused(), "b0");
+      assert.equal(tab(card), true, "from the last group's checked button on to the start");
+      assert.equal(focused(), "a1");
+      at("mid");
+      assert.equal(tab(card), false);
+    },
+  );
+});
+
+test("a group without a checked button is left from any of its buttons", async () => {
+  await mounted(
+    <ModalFrame title="T" onClose={() => {}} footer={<Radios name="c" checked={null} />}>
+      <input id="first" />
+    </ModalFrame>,
+    (card) => {
+      card.querySelector('[id="c0"]')!.focus();
+      assert.equal(tab(card), true);
+      assert.equal(focused(), "first");
+    },
+  );
+});
+
+test("a busy button keeps the focus and does nothing", () => {
+  const html = renderToStaticMarkup(<ModalButton onClick={() => {}} busy>Sending</ModalButton>);
+  assert.ok(html.includes('aria-disabled="true"') && !html.includes(' disabled=""'));
 });
 
 test("a frame without the optional rows renders none; with them they sit around the one scrolling body", () => {

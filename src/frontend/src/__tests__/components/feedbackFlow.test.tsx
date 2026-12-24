@@ -1,0 +1,476 @@
+// The Feedback panel at work, mounted with react-dom/client over fixtures/miniDom and a stand-in
+// server: where the focus goes, what Send does and sends, how a failure and a closed panel are
+// handled, the ways an image comes in, marking up a capture, and My feedback's states.
+
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, test } from "node:test";
+
+const dom = await import("../fixtures/miniDom");
+await import("../fixtures/panelRealm");
+const { fire, settle } = await import("../fixtures/miniFocus");
+
+const React = (await import("react")).default;
+const { act } = await import("react");
+const { createRoot } = await import("react-dom/client");
+const { default: FeedbackPanel } = await import("@/components/feedback/FeedbackPanel");
+const { setDialogHost } = await import("@/plugins/dialogs");
+const { useMeStore } = await import("@/state/meStore");
+const { useViewerHistoryStore } = await import("@/state/viewerHistoryStore");
+const { getViewerRuntime } = await import("@/state/viewerRuntime");
+const { useFeedbackConfig, useFeedbackDraft } = await import("@/utils/feedback/draftStore");
+const { useFeedbackSend } = await import("@/utils/feedback/sendFeedback");
+type El = InstanceType<typeof dom.MiniElement>;
+
+const g = globalThis as Record<string, unknown>;
+(globalThis.window as unknown as { COMMS_MODE?: string }).COMMS_MODE = "rest";
+g.FileReader = class {
+  result: string | null = null;
+  onload: (() => void) | null = null;
+  readAsDataURL(b: Blob) {
+    void b.arrayBuffer().then((a) => {
+      this.result = `data:${b.type};base64,${Buffer.from(a).toString("base64")}`;
+      this.onload?.();
+    });
+  }
+};
+
+// ── A stand-in server ──
+
+type Answer = { status: number; body: unknown };
+let posts: Record<string, unknown>[] = [];
+let configAnswer: () => Promise<Answer>;
+let sendAnswer: () => Promise<Answer>;
+let logAnswer: () => Promise<Answer>;
+const ok = (body: unknown): Answer => ({ status: 200, body });
+globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+  const u = String(url);
+  let a: Answer = { status: 404, body: { detail: "gone" } };
+  if (u.endsWith("/feedback/config")) a = await configAnswer();
+  else if (u.includes("/feedback/mine")) a = await logAnswer();
+  else if (u.endsWith("/feedback")) {
+    posts.push(JSON.parse(String(init?.body)));
+    a = await sendAnswer();
+  }
+  return new Response(JSON.stringify(a.body), { status: a.status, headers: { "Content-Type": "application/json" } });
+}) as typeof fetch;
+
+// ── The panel ──
+
+let root: ReturnType<typeof createRoot> | null = null;
+let closed = 0;
+let asked: string[] = [];
+let accept = true;
+
+const all = (sel: string) => dom.miniDocument.body.querySelectorAll(sel);
+const one = (sel: string): El => {
+  const el = all(sel)[0];
+  assert.ok(el, `no ${sel}`);
+  return el;
+};
+const button = (label: string): El => {
+  const el = all("button").find((b) => b.textContent.trim() === label);
+  assert.ok(el, `no button ${label}: ${all("button").map((b) => b.textContent).join(" | ")}`);
+  return el;
+};
+const has = (label: string) => all("button").some((b) => b.textContent.trim() === label);
+const field = (id: string) => one(`[data-field="${id}"]`);
+const focused = () => dom.miniDocument.activeElement!;
+const draft = () => useFeedbackDraft.getState();
+const press = (label: string) => fire(button(label), "onClick");
+const frame = () => one('[role="dialog"]');
+const escape = () => fire(frame(), "onKeyDown", { key: "Escape" });
+
+async function openPanel(props: { tab?: "send" | "log" } = {}) {
+  const el = <FeedbackPanel onClose={() => { closed++; unmount(); }} {...props} />;
+  root = createRoot(dom.container() as unknown as Element);
+  await act(async () => root!.render(el));
+  await settle();
+}
+function unmount() {
+  const r = root;
+  root = null;
+  r?.unmount();
+}
+
+const BUG = { category: "bug" as const, summary: "A made-up title", notes: "Something is drawn in the wrong place.", expected: "The right place", steps: "Open, then close" };
+const fill = (patch: Partial<Parameters<ReturnType<typeof draft>["set"]>[0]> = {}) => act(async () => draft().set({ ...BUG, ...patch }));
+const TRACE = { format: "ada.viewer/feedback-trace@1" as const, started_at: "", duration_ms: 1000, truncated: false, scene: null, env: {}, device: {}, events: [] };
+const png = (name = "a.png") => new File([new Uint8Array([1, 2, 3])], name, { type: "image/png" });
+
+/** A fake answer that waits until it is let go. */
+function held(a: Answer) {
+  let go = () => {};
+  const gate = new Promise<void>((r) => (go = r));
+  return { answer: () => gate.then(() => a), go: async () => { go(); await settle(); } };
+}
+
+beforeEach(() => {
+  posts = [];
+  closed = 0;
+  asked = [];
+  accept = true;
+  configAnswer = async () => ok({ enabled: true, notes_to_tracker: false });
+  sendAnswer = async () => ({ status: 201, body: { id: "0123abcd-ffff" } });
+  logAnswer = async () => ok({ items: [], all: false, configured: true });
+  setDialogHost({ confirm: async (o) => { asked.push(o.title); return accept; } });
+  dom.miniDocument.activeElement = dom.miniDocument.body;
+  useFeedbackConfig.setState({ config: { enabled: true, notes_to_tracker: false }, failed: false });
+  useFeedbackSend.setState({ state: { phase: "idle" } });
+  draft().reset();
+});
+afterEach(async () => {
+  await act(async () => unmount());
+  setDialogHost(null);
+});
+
+test("opening puts the focus on the title, also when the settings arrive later", async () => {
+  await openPanel();
+  assert.equal(focused(), field("summary"));
+  await act(async () => unmount());
+  const slow = held(ok({ enabled: true }));
+  configAnswer = slow.answer;
+  useFeedbackConfig.setState({ config: null });
+  await openPanel();
+  assert.ok(frame().contains(focused()));
+  assert.equal(all("[data-feedback-form]").length, 0);
+  await slow.go();
+  assert.equal(focused(), field("summary"));
+});
+
+test("Send with something missing says what, at the fields, and goes to the first", async () => {
+  await openPanel();
+  await fill({ notes: "short", expected: "" });
+  assert.equal(button("Send").hasAttribute("disabled"), false);
+  await press("Send");
+  assert.equal(posts.length, 0);
+  assert.equal(focused(), field("what_happened"));
+  assert.deepEqual(all("[data-missing]").map((e) => e.getAttribute("data-missing")), ["what_happened", "expected"]);
+  assert.equal(field("expected").getAttribute("aria-invalid"), "true");
+  await fill();
+  assert.equal(all("[data-missing]").length, 0);
+});
+
+test("a sent bug carries everything; then the draft is cleared and the thank-you page has the focus", async () => {
+  await openPanel();
+  await fill({ images: [{ dataUrl: "data:image/png;base64,AAAA", name: "a.png", bytes: 3 }], trace: TRACE, video: new Blob(["v"], { type: "video/webm" }) });
+  await press("Send");
+  assert.equal(posts.length, 1);
+  const p = posts[0];
+  assert.deepEqual([p.category, p.summary, p.expected, (p.images as string[]).length], ["bug", BUG.summary, BUG.expected, 1]);
+  assert.ok(String(p.trace).includes("feedback-trace@1") && String(p.video).startsWith("data:video/webm;base64,"));
+  assert.equal(focused(), one("[data-feedback-sent]"));
+  assert.ok(frame().textContent.includes("0123abcd"));
+  assert.deepEqual([draft().summary, draft().images.length, draft().trace, draft().video], ["", 0, null, null]);
+  await press("Send more");
+  assert.equal(focused(), field("summary"));
+});
+
+test("images go with any category; a recording does not, and is still there afterwards", async () => {
+  await openPanel();
+  await fill({ category: "question", images: [{ dataUrl: "data:image/png;base64,AAAA", name: "a.png", bytes: 3 }], trace: TRACE, video: new Blob(["v"]) });
+  assert.ok(one("[data-feedback-recording]").textContent.includes("The recording is only sent with a bug."));
+  await press("Send");
+  assert.equal((posts[0].images as string[]).length, 1);
+  assert.ok(!("trace" in posts[0]) && !("video" in posts[0]));
+  assert.deepEqual([draft().summary, draft().images.length], ["", 0]);
+  assert.ok(draft().trace && draft().video);
+});
+
+test("changing the category drops nothing", async () => {
+  await openPanel();
+  await fill({ images: [{ dataUrl: "data:image/png;base64,AAAA", name: "a.png", bytes: 3 }], trace: TRACE });
+  const pick = (value: string) => fire(one(`input[value="${value}"]`), "onChange");
+  await pick("docs");
+  assert.equal(draft().category, "docs");
+  assert.equal(one("[data-feedback-images]").getAttribute("data-feedback-images"), "1");
+  await pick("bug");
+  assert.ok(draft().trace && draft().images.length === 1 && draft().expected === BUG.expected);
+});
+
+test("while it sends everything is locked; the panel may close, and shows how it went when it opens", async () => {
+  await openPanel();
+  await fill();
+  const slow = held({ status: 500, body: { detail: "secret trace" } });
+  sendAnswer = slow.answer;
+  await press("Send");
+  assert.equal(focused(), button("Sending…"));
+  assert.ok(one("[data-feedback-form]").hasAttribute("disabled"));
+  await press("Sending…");
+  assert.equal(posts.length, 1, "a second press sends nothing");
+  // An image dropped now would miss the send, and be cleared after it.
+  await fire(one("[data-ada-panel-body]"), "onDrop", { dataTransfer: { types: ["Files"], files: [png()] } });
+  assert.equal(draft().images.length, 0);
+  await escape();
+  assert.equal(closed, 1);
+  await openPanel();
+  assert.ok(has("Sending…"));
+  await escape();
+  await slow.go();
+  await openPanel();
+  assert.ok(has("Retry"));
+  assert.equal(focused(), field("summary"));
+  assert.equal(draft().summary, BUG.summary);
+});
+
+test("a failed send says so in plain words, keeps all, and Retry has the focus", async () => {
+  await openPanel();
+  await fill();
+  sendAnswer = async () => ({ status: 500, body: { detail: "raw server text" } });
+  await press("Send");
+  const alert = one("[data-feedback-failed]");
+  assert.equal(alert.getAttribute("role"), "alert");
+  assert.equal(alert.textContent, "Not sent. The server answered with an error (500). Everything you wrote and attached is kept.");
+  assert.equal(focused(), button("Retry"));
+  assert.equal(draft().notes, BUG.notes);
+  // Above the privacy note, in the row that stays in view.
+  const notice = one("[data-modal-notice]");
+  assert.ok(notice.contains(alert) && notice.textContent.indexOf("Not sent.") < notice.textContent.indexOf("issue tracker"));
+  sendAnswer = async () => ({ status: 201, body: { id: "0123abcd-ffff" } });
+  await press("Retry");
+  assert.equal(all("[data-feedback-failed]").length, 0);
+  assert.equal(draft().notes, "");
+});
+
+test("steps the server asks for although a recording is there: the field opens and says so", async () => {
+  await openPanel();
+  await fill({ steps: "", trace: TRACE });
+  assert.equal(all('[data-field="steps"]').length, 0);
+  sendAnswer = async () => ({ status: 422, body: { detail: "the report is missing: steps", missing: ["steps"] } });
+  await press("Send");
+  assert.equal(field("steps").getAttribute("aria-invalid"), "true");
+  assert.ok(one('[data-missing="steps"]').textContent.includes("in words"));
+});
+
+test("Clear asks first, then empties the draft and goes to the title", async () => {
+  await openPanel();
+  assert.equal(all("[data-feedback-draft]").length, 0, "no draft, no line");
+  await fill();
+  accept = false;
+  await press("Clear");
+  assert.equal(draft().summary, BUG.summary);
+  accept = true;
+  await press("Clear");
+  assert.deepEqual(asked, ["Clear this draft?", "Clear this draft?"]);
+  assert.equal(draft().summary, "");
+  assert.equal(focused(), field("summary"));
+});
+
+test("the footer claims the browser keeps the draft only when it does", async () => {
+  await openPanel();
+  await fill();
+  for (const [keeping, said] of [["pending", false], ["browser", true], ["memory", false]] as const) {
+    await act(async () => useFeedbackDraft.setState({ keeping }));
+    assert.equal(one("[data-feedback-draft]").textContent.includes("kept in this browser"), said, keeping);
+  }
+});
+
+// ── Images ──
+
+const paste = async (target: unknown, files: File[], types: string[]) => {
+  let prevented = false;
+  await act(async () => {
+    (globalThis.window as unknown as { dispatchEvent: (e: unknown) => void }).dispatchEvent({ type: "paste", target, clipboardData: { files, types }, preventDefault: () => (prevented = true) });
+  });
+  await settle();
+  return prevented;
+};
+
+test("pasted images are added; text pasted into a field is left alone", async () => {
+  await openPanel();
+  assert.equal(await paste(field("summary"), [], ["text/plain"]), false);
+  assert.equal(await paste(field("summary"), [png()], ["text/plain", "Files"]), false);
+  assert.equal(draft().images.length, 0);
+  assert.equal(await paste(field("summary"), [png()], ["Files"]), true);
+  assert.equal(await paste(dom.miniDocument.body, [png()], ["Files"]), true);
+  assert.equal(draft().images.length, 2);
+  assert.equal(await paste(dom.container(), [png()], ["Files"]), false, "outside the dialog");
+});
+
+test("a drop is the dialog's: added within the limits, refused with the reason, never the viewer's", async () => {
+  await openPanel();
+  const zone = one("[data-ada-panel-body]");
+  const drag = (name: string, files: File[], types = ["Files"]) => fire(zone, name, { dataTransfer: { types, files, dropEffect: "" } });
+  for (const name of ["onDragEnter", "onDragOver", "onDrop"]) {
+    const e = await drag(name, name === "onDrop" ? [png(), new File(["x"], "m.ifc")] : []);
+    assert.ok(e.prevented && e.stopped, name);
+  }
+  assert.equal(draft().images.length, 1);
+  assert.equal(one("[data-feedback-problem]").textContent, "m.ifc: Attach a PNG, JPEG or WebP image.");
+  assert.equal(one("[data-feedback-problem]").getAttribute("role"), "alert");
+  await drag("onDrop", [png("1.png"), png("2.png"), png("3.png"), png("4.png")]);
+  assert.equal(draft().images.length, 4);
+  assert.equal(one("[data-feedback-problem]").textContent, "4.png: At most 4 images.");
+  // Dragged text is a field's own business.
+  const text = await drag("onDrop", [], ["text/plain"]);
+  assert.ok(!text.prevented && !text.stopped);
+  // My feedback takes no images, and the browser must not open the file either.
+  await press("My feedback");
+  const log = await drag("onDrop", [png()]);
+  assert.ok(log.prevented && log.stopped);
+  assert.equal(draft().images.length, 4);
+});
+
+// ── Marking up ──
+
+/** A view to capture: a renderer that draws nothing, and canvases that give a small picture. */
+function withView() {
+  const rt = getViewerRuntime() as unknown as Record<string, { current: unknown }>;
+  const size = { x: 10, y: 10 };
+  rt.renderer.current = { getRenderTarget: () => null, getSize: () => size, setSize() {}, setRenderTarget() {}, render() {}, readRenderTargetPixels() {} };
+  rt.scene.current = {};
+  rt.camera.current = {};
+  const ctx = new Proxy({}, { get: (_t, k) => (k === "createImageData" ? () => ({ data: new Uint8ClampedArray(960 * 540 * 4) }) : () => {}), set: () => true });
+  Object.assign(dom.MiniElement.prototype, { getContext: () => ctx, toDataURL: () => "data:image/png;base64,AAAA", setPointerCapture() {} });
+  g.Image = class {
+    naturalWidth = 960;
+    naturalHeight = 540;
+    onload: (() => void) | null = null;
+    set src(_: string) {
+      queueMicrotask(() => this.onload?.());
+    }
+  };
+}
+const canvas = () => one("[data-markup-editor]").querySelectorAll("canvas")[0];
+async function drawBox() {
+  const at = (x: number) => ({ clientX: x, clientY: x, pointerId: 1 });
+  await fire(canvas(), "onPointerDown", at(1));
+  await fire(canvas(), "onPointerMove", at(50));
+  await fire(canvas(), "onPointerUp", at(50));
+}
+const capture = async () => {
+  await press("Capture view");
+  await settle(20);
+  one("[data-markup-editor]");
+};
+
+test("leaving a capture: at once with nothing drawn, after a question otherwise, never closing the dialog", async () => {
+  withView();
+  await openPanel();
+  await fill();
+  await capture();
+  assert.ok(!has("Send") && has("Back") && has("Attach picture"));
+  assert.ok(frame().contains(focused()));
+  await escape();
+  assert.deepEqual(asked, []);
+  assert.equal(focused(), one("[data-feedback-capture]"));
+
+  const outside = () => {
+    const overlay = frame().parentNode as El;
+    return fire(overlay, "onMouseDown");
+  };
+  const ways: [string, () => Promise<unknown>][] = [["Escape", escape], ["a click outside", outside], ["Back", () => press("Back")], ["the other tab", () => press("My feedback")]];
+  await capture();
+  await drawBox();
+  accept = false;
+  for (const [name, leave] of ways) {
+    asked = [];
+    await leave();
+    assert.deepEqual(asked, ["Throw your drawing away?"], name);
+    assert.equal(all("[data-markup-editor]").length, 1, name);
+  }
+  accept = true;
+  for (const [name, leave] of ways) {
+    await leave();
+    assert.equal(all("[data-markup-editor]").length, 0, name);
+    if (name === "the other tab") break;
+    assert.equal(all("[data-feedback-form]").length, 1, name);
+    await capture();
+    await drawBox();
+  }
+  assert.equal(one('[data-feedback-tab="log"]').getAttribute("aria-selected"), "true");
+  assert.equal(closed, 0);
+  assert.equal(draft().summary, BUG.summary);
+});
+
+test("an attached picture is in the draft; at the limit capturing says so instead", async () => {
+  withView();
+  await openPanel();
+  await capture();
+  await drawBox();
+  await press("Attach picture");
+  assert.deepEqual(asked, []);
+  assert.equal(draft().images.length, 1);
+  assert.equal(focused(), one("[data-feedback-capture]"));
+  const one4 = draft().images[0];
+  await act(async () => draft().set({ images: [one4, one4, one4, one4] }));
+  await press("Capture view");
+  await settle(20);
+  assert.equal(all("[data-markup-editor]").length, 0);
+  assert.equal(one("[data-feedback-problem]").textContent, "At most 4 images.");
+});
+
+// ── The settings, and My feedback ──
+
+test("a failed read of the settings offers Retry and is no 'not switched on'", async () => {
+  configAnswer = async () => ({ status: 500, body: {} });
+  useFeedbackConfig.setState({ config: null });
+  await openPanel();
+  assert.ok(frame().textContent.includes("could not be loaded") && !frame().textContent.includes("not switched on"));
+  configAnswer = async () => ok({ enabled: false });
+  await press("Retry");
+  assert.ok(frame().textContent.includes("Feedback is not switched on for this server."));
+  assert.ok(frame().contains(focused()));
+});
+
+const ITEM = { kind: "feedback", at: "2026-01-01T00:00:00Z", category: "bug", user: "User Two", issue: null, status: { code: "open", label: "Open", release: [], tags: [] } };
+
+test("My feedback: loading, could not load with Retry, empty with a way to send", async () => {
+  const slow = held({ status: 500, body: { detail: "raw" } });
+  logAnswer = slow.answer;
+  await openPanel({ tab: "log" });
+  assert.ok(frame().textContent.includes("Loading…"));
+  await slow.go();
+  assert.ok(one("[data-feedback-log-error]").textContent.includes("could not be loaded") && !frame().textContent.includes("raw"));
+  logAnswer = async () => ok({ items: [], all: false, configured: true });
+  await press("Retry");
+  assert.ok(one("[data-feedback-log-empty]").textContent.includes("Nothing here yet."));
+  assert.ok(frame().contains(focused()));
+  await fire(one("[data-feedback-log-empty]").querySelectorAll("button")[0], "onClick");
+  assert.equal(focused(), field("summary"));
+});
+
+test("an attachment that will not open says so in its own row", async () => {
+  logAnswer = async () => ok({ items: [{ ...ITEM, id: "a", title: "First", attachments: ["image-1.png"] }, { ...ITEM, id: "b", title: "Second", attachments: ["trace.json"] }], all: false, configured: true });
+  await openPanel({ tab: "log" });
+  await press("trace.json");
+  const rows = all("li");
+  assert.equal(rows[0].querySelectorAll("[data-asset-problem]").length, 0);
+  assert.ok(rows[1].querySelectorAll("[data-asset-problem]")[0].textContent.startsWith("trace.json could not be opened."));
+});
+
+test("an admin's switch asks for everyone's items and names the senders", async () => {
+  await act(async () => useMeStore.setState({ isAdmin: true }));
+  const urls: string[] = [];
+  const inner = globalThis.fetch;
+  globalThis.fetch = ((u: string, i?: RequestInit) => (urls.push(String(u)), inner(u, i))) as typeof fetch;
+  try {
+    logAnswer = async () => ok({ items: [{ ...ITEM, id: "a", title: "First" }], all: true, configured: true });
+    await openPanel({ tab: "log" });
+    assert.ok(!frame().textContent.includes("by User Two"));
+    await fire(one('input[type="checkbox"]'), "onChange", { target: { checked: true } });
+    assert.ok(urls.at(-1)!.endsWith("/feedback/mine?all=1"));
+    assert.ok(frame().textContent.includes("by User Two"));
+  } finally {
+    globalThis.fetch = inner;
+    await act(async () => useMeStore.setState({ isAdmin: false }));
+  }
+});
+
+test("the trail's line counts the viewer's steps, and unticking it asks for written ones", async () => {
+  const before = useViewerHistoryStore.getState().past;
+  useViewerHistoryStore.setState({ past: [{ label: "hide 1 object" }, { label: "show all" }] as never });
+  try {
+    await openPanel();
+    await fill({ steps: "" });
+    assert.ok(one("[data-feedback-trail]").textContent.includes("Send my last 2 steps in the viewer along"));
+    await press("Send");
+    assert.equal((posts[0].trail as unknown[]).length, 2);
+    await press("Send more");
+    await fill({ steps: "", includeTrail: false });
+    await press("Send");
+    assert.equal(posts.length, 1);
+    assert.equal(focused(), field("steps"));
+  } finally {
+    useViewerHistoryStore.setState({ past: before });
+  }
+});
