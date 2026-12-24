@@ -5,6 +5,7 @@ import { useOptionsStore } from '@/state/optionsStore';
 
 import type { EdgeBuildApi } from './edgeBuild.worker';
 import { computeEdgeArrays } from './edgeCore';
+import { selectionEdgeColor } from '../default_materials';
 
 // Above this many indices in one mesh, force the feature-edge threshold (30°)
 // even when the user hasn't enabled "hide tessellation edges": at 1° a curved
@@ -131,7 +132,9 @@ export function makeEdgeShaderMaterial(
   const uniforms = {
     uVisibleTex: { value: tex },
     uTexSize:    { value: new THREE.Vector2(w,h) },
-    uHighlighted:{ value: -1 }
+    uHighlighted:{ value: -1 },
+    // The selection's edge colour object itself (utils/default_materials): it follows the setting.
+    uHighlightColor: { value: selectionEdgeColor() },
   };
 
   // Clipping chunks let section planes cut the edge overlay too (needs
@@ -167,6 +170,7 @@ export function makeEdgeShaderMaterial(
     uniform sampler2D uVisibleTex;
     uniform vec2 uTexSize;
     uniform int uHighlighted;
+    uniform vec3 uHighlightColor;
     #include <clipping_planes_pars_fragment>
     void main(){
       #include <clipping_planes_fragment>
@@ -176,8 +180,10 @@ export function makeEdgeShaderMaterial(
       vec2 uv = (vec2(float(x),float(y)) + 0.5) / uTexSize;
       float vis = texture2D(uVisibleTex,uv).r;
       if(vis < 0.5) discard;
-      if(rid == uHighlighted) gl_FragColor = vec4(0,0,1,1);
+      if(rid == uHighlighted) gl_FragColor = vec4(uHighlightColor, 1.0);
       else             gl_FragColor = vec4(0,0,0,1);
+      // The colour is linear (as three.js holds it): encoded for the canvas, or for the target.
+      #include <colorspace_fragment>
     }
   `;
 
