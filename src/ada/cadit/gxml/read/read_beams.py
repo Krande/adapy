@@ -54,6 +54,23 @@ def el_to_beam(bm_el: ET.Element, parent: Part, edge_curve_resolver=None, hinges
     return segs
 
 
+def _stored_turned(sec) -> bool:
+    """Whether the section is stored turned round from the file: a T with its flange down. It is stored flange up
+    (``read_sections.unsymm_isec``), and its beams get the file's local z negated as their up, so their local y
+    is negated too."""
+    return bool(sec is not None and sec.metadata and sec.metadata.get("gxml_flange_down"))
+
+
+def _file_axes_to_beam_axes(v, sec) -> np.ndarray:
+    """Local components ``(x, y, z)`` in the file's axes of a beam -> in the axes of the beam read from it, and the
+    other way: the same half turn about x where the section is stored turned round, no change elsewhere.
+
+    The file's local axes are the beam's own ``local_system``, whichever way the flange of its section points. An
+    offset in them is the place of the section's centroid."""
+    v = np.asarray(v, dtype=float)
+    return v * (1.0, -1.0, -1.0) if _stored_turned(sec) else v
+
+
 def segments_along_beam(bm_el: ET.Element) -> list[ET.Element]:
     """The beam's straight and curved segments in their order along the beam, which is their ``index``. A file
     that does not number them all gives them in document order."""
@@ -222,7 +239,7 @@ def apply_offsets_and_alignments(
             # adapy's flange-up storage that edge sits at -h/2, i.e.
             # FLUSH_BOTTOM. Swap the justification so OffsetHelper
             # produces the right eccentricity vector.
-            flange_down = bool(seg.section.metadata and seg.section.metadata.get("gxml_flange_down"))
+            flange_down = _stored_turned(seg.section)
             effective = alignment_str
             if flange_down:
                 if alignment_str == "flush_top":
@@ -333,16 +350,8 @@ def _curve_offset_add_local(bm: "Beam") -> np.ndarray:
         # OffsetHelper uses: dz = Cgz - h/2
         cgz = float(getattr(p, "Cgz", 0.0) or 0.0)
         h = float(sec.h)
-        # Genie-inverted T (flange-down) was re-encoded to adapy's
-        # flange-up storage by the section reader; that flips the
-        # sign of Cgz_from_mid relative to what Genie's exporter saw
-        # when it computed ``offset = Cgz - h/2``. Negating ``cgz``
-        # here recovers Genie's original ``add`` term so the eccen-
-        # tricity falls out correct — section lands with its web
-        # tip on the wall plate instead of half-a-beam-height past
-        # it (audit #5256 stiffeners).
-        if sec.metadata and sec.metadata.get("gxml_flange_down"):
-            cgz = -cgz
+        # Also for a T stored turned round: this is in the beam's
+        # axes, which are turned with the section.
         dz = cgz - h / 2.0
 
     return np.array([0.0, dy, dz], dtype=float)
@@ -359,15 +368,19 @@ def curve_offset_to_eccentricity_global(
     Therefore:
         e_local = add_local - offset_local
 
-    If use_local=True: offset is in beam local coordinates (x,y,z components).
+    If use_local=True: offset is in the local axes of the file (x,y,z components), which are the beam's own except
+    where its section is stored turned round (``_file_axes_to_beam_axes``).
     If use_local=False: offset is already a global vector and must be treated in global coordinates.
-    ``axes`` are the local axes (x, y, up) the offset is in where they are not the beam's own: at an end of a
-    curved segment.
+    ``axes`` are the beam's axes (x, y, up) at the place of the offset where they are not those of ``bm`` itself:
+    at an end of a curved segment.
     """
     from ada import Direction
 
     offset = np.asarray(offset, dtype=float)
     add_local = _curve_offset_add_local(bm)
+
+    if use_local:
+        offset = _file_axes_to_beam_axes(offset, bm.section)
 
     if use_local and axes is not None:
         offset = axes[0] * offset[0] + axes[1] * offset[1] + axes[2] * offset[2]
@@ -510,7 +523,7 @@ def seg_to_beam(name: str, seg: ET.Element, parent: Part, prev_bm: Beam, zv, edg
     # the rendered flange ends up at the bottom again, matching the
     # original Genie geometry.
     up = zv
-    if sec is not None and sec.metadata and sec.metadata.get("gxml_flange_down"):
+    if _stored_turned(sec):
         up = tuple(-v for v in zv)
 
     # A curved segment references the ACIS edge its axis swept. When that edge

@@ -1,5 +1,6 @@
 import ifcopenshell
 
+from ada.cadit.ifc.utils import plane_angle_scale
 from ada.config import logger
 from ada.geom import solids as geo_so
 from ada.geom import surfaces as geo_su
@@ -7,7 +8,7 @@ from ada.geom.direction import Direction
 from ada.geom.placement import Axis1Placement, Axis2Placement3D
 from ada.geom.points import Point
 
-from .curves import _plane_angle_scale, get_curve
+from .curves import get_curve
 from .placement import axis1placement, axis2placement, axis3d, ifc_direction
 from .surfaces import closed_shell, get_surface
 
@@ -200,7 +201,15 @@ def _covers_curve(curve, start, end) -> bool:
 
 def revolved_solid_area(ifc_entity: ifcopenshell.entity_instance) -> geo_so.RevolvedAreaSolid:
     """IfcRevolvedAreaSolid in the conventions of ``RevolvedAreaSolid``: the inverse of
-    ``write.geom.solids.revolved_area_solid``.
+    ``write.geom.solids.revolved_area_solid``."""
+    position, axis, angle = revolved_solid_frame(ifc_entity)
+    return geo_so.RevolvedAreaSolid(
+        swept_area=get_surface(ifc_entity.SweptArea), position=position, axis=axis, angle=angle
+    )
+
+
+def revolved_solid_frame(ifc_entity: ifcopenshell.entity_instance) -> tuple[Axis2Placement3D, Axis1Placement, float]:
+    """The position, axis and angle of an IfcRevolvedAreaSolid in the conventions of ``RevolvedAreaSolid``.
 
     ``Angle`` is in the plane angle unit of the file and becomes degrees. ``Axis`` is given in the
     coordinate system of ``Position`` and becomes global."""
@@ -223,11 +232,10 @@ def revolved_solid_area(ifc_entity: ifcopenshell.entity_instance) -> geo_so.Revo
     rot = np.column_stack([xdir, np.cross(zdir, xdir), zdir])
     axis_location = rot @ np.asarray(axis.location, dtype=float) + np.asarray(position.location, dtype=float)
 
-    return geo_so.RevolvedAreaSolid(
-        swept_area=get_surface(ifc_entity.SweptArea),
-        position=position,
-        axis=Axis1Placement(Point(*axis_location), Direction(*(rot @ np.asarray(axis.axis, dtype=float)))),
-        angle=math.degrees(float(ifc_entity.Angle) * _plane_angle_scale(ifc_entity.file)),
+    return (
+        position,
+        Axis1Placement(Point(*axis_location), Direction(*(rot @ np.asarray(axis.axis, dtype=float)))),
+        math.degrees(float(ifc_entity.Angle) * plane_angle_scale(ifc_entity.file)),
     )
 
 
