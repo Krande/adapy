@@ -31,7 +31,7 @@ def _is_extruded_arbitrary(geometry) -> bool:
 def _object_placement(ifc_elem):
     """The world placement of ``ifc_elem`` (its whole ObjectPlacement chain), or None when it has none. The body is
     in the local system of the element, like for beams."""
-    from ifcopenshell.util.placement import get_local_placement
+    from ada.cadit.ifc.read.geom.placement import get_local_placement
 
     from .geom.placement import placement_from_ifc_4x4
 

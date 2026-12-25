@@ -1483,13 +1483,13 @@ class Part(BackendGeom):
         :param margins: Add margins to the volume box (equal in all directions). Input is in meters. Can be negative.
         :return: A map generator for the list of beams and resulting intersecting beams
         """
-        from ada.core.clash_check import basic_intersect
+        from ada.core.clash_check import basic_intersect_all
 
         all_parts = self.get_all_subparts() + [self]
         all_beams = [bm for p in all_parts for bm in p.beams]
         all_bm_containers = [p.beams for p in all_parts]
 
-        return filter(None, [basic_intersect(bm, margins, all_bm_containers) for bm in all_beams])
+        return iter(basic_intersect_all(all_beams, margins, all_bm_containers))
 
     def move_all_mats_and_sec_here_from_subparts(self):
         for p in self.get_all_subparts():
