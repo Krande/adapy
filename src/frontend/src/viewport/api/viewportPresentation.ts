@@ -11,7 +11,7 @@
 
 /** The sea. Every field is optional; the default is in brackets. */
 export interface PresentationOcean {
-    /** The still water's level, z in the scene's coordinates, metres [0]. */
+    /** The still water's level, z in the model's own coordinates (what a drawing gives), metres [0]. */
     levelZ?: number;
     /** Mean wind speed 10 m above the sea, m/s, 0..40 [8]. */
     windSpeed?: number;
@@ -63,7 +63,7 @@ export interface PresentationAppearance {
     jitterStrength?: number;
     weatheringStrength?: number;
     orangePeelStrength?: number;
-    /** Where steel weathers as at a waterline, z in the scene's coordinates, metres [the sea's level]. */
+    /** Where steel weathers as at a waterline, z in the model's own coordinates, metres [the sea's level]. */
     waterlineZ?: number;
 }
 

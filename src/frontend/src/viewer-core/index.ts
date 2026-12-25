@@ -941,7 +941,9 @@
 //          always lists Spaces, Equipment and Openings, and takes the registered providers' kinds as
 //          an optional third argument.
 //   1.53.0 Kept in step with PLUGIN_API_VERSION 1.53.0. Additive: `ctx.presentation` (the model with a
-//          sea, a sun with shadows and painted steel, on the native viewport).
+//          sea, a sun with shadows and painted steel, on the native viewport), and in `/scene`:
+//          `listLoadedStructures`, `subscribeLoadedStructures`, `structureGeometry`,
+//          `currentCameraPose`.
 export const VIEWER_CORE_API_VERSION = "1.53.0";
 
 // ---------------------------------------------------------------------------

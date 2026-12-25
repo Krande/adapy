@@ -31,7 +31,7 @@ import type {ObjectColorState} from "@/viewport/api/objectColors";
 import {FADE_COLOR} from "@/viewport/api/objectFade";
 import {type Box6, type Vec3} from "@/viewport/api/sceneFrame";
 import {placeInSceneFrame, sceneOffset, useSceneFrameStore} from "@/state/sceneFrameStore";
-import {glbObjectReader, type GlbObjectReader} from "@/utils/glb/glbObjectTriangles";
+import {glbObjectReader, type GlbObjectReader, type ObjectTriangles} from "@/utils/glb/glbObjectTriangles";
 import {computeEdgeArrays} from "@/utils/mesh_select/edgeCore";
 import {boundingSphere, clipRangeFor, DEFAULT_VIEW, framePose, namedViewPose, ORTHO_FIT_BOX_MARGIN, ORTHO_FIT_MARGIN, orthoFramePose, selectionFramePose} from "@/viewport/api/cameraFrame";
 import {followProjection} from "@/state/projectionStore";
@@ -1789,6 +1789,14 @@ export class NativeScene {
         const model = at?.model;
         if (!at || !model?.file || model.animations || model.pose) return null;
         return this.objectReader(model)?.vertices(model.table.ids[at.index], this.offset) ?? null;
+    }
+
+    /** The triangles of the object `key` names, in the world, read and null as `objectVertices`. */
+    objectTriangles(key: string): ObjectTriangles | null {
+        const at = this.where.get(key);
+        const model = at?.model;
+        if (!at || !model?.file || model.animations || model.pose) return null;
+        return this.objectReader(model)?.triangles(model.table.ids[at.index], this.offset) ?? null;
     }
 
     /** The reader of `model`'s file, made on first use; null when the file cannot be read. */

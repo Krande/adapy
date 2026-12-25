@@ -598,7 +598,8 @@ It is off until a plugin asks for it, and the plain view costs nothing extra.
 
 - `apply(spec)` shows a `PresentationDescription`: `ocean`, `appearance` (sun and steel), `materials` (paints),
   `objects` (which model or objects have which paint) and `look` (tone mapping, exposure, bloom). Every setting is
-  optional and has the renderer's name and unit. Heights are in the scene's coordinates.
+  optional and has the renderer's name and unit. Heights are in the model's own coordinates, so a sea level holds
+  wherever the scene's offset puts the model.
 - `clear()` is back to the plain view. With several plugins the one that came last is shown.
 - `drawn()` and `subscribe()` say whether the viewport on screen can show it, so a plugin can offer to change to
   this one.

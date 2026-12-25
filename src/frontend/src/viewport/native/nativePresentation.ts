@@ -7,7 +7,7 @@ import {MAX_PRESENTATION_MATERIALS, type PresentationDescription} from "@/viewpo
 /** What a presentation needs of the scene it is shown in. */
 export interface PresentationHost {
     readonly renderer: WebRendererApi;
-    /** What to add to a z in the scene's coordinates for the renderer's world. */
+    /** The scene's offset: what to add to a z in the model's own coordinates for the renderer's world. */
     offsetZ(): number;
     /** Changes when a replacing load has emptied the renderer. */
     epoch(): number;

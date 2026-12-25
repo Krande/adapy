@@ -289,6 +289,9 @@ export interface ViewportApi {
      *  what the three.js viewport's mesh of it holds (an equipment's port snaps to them). Null when
      *  the viewport cannot say. */
     objectVertices?(ref: ObjectRef): Float32Array | null;
+    /** One object's triangles in the world: xyz per vertex, and three indices per triangle. Null when it
+     *  draws none or the viewport cannot say. */
+    objectTriangles?(ref: ObjectRef): {positions: Float32Array; indices: Uint32Array} | null;
     /** Draw the model loaded from `sourceName` moved by `shift` in the world from where it was
      *  placed ([0, 0, 0] puts it back), and return its box as placed (min xyz, max xyz, without the
      *  shift); null when no such model is on screen. What shows a compiled model beside the cell
