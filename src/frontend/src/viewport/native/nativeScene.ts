@@ -23,7 +23,7 @@ import {linearColor} from "@/utils/scene/sceneColor";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useGroundGridStore} from "@/state/groundGridStore";
 import {EDGE_HIDDEN_FACE_PX, usePerfStore} from "@/state/perfStore";
-import {LOOK_SETTINGS, defaultColorLinear, hexChannels, lightIntensities, nativeLook, useAppearanceStore} from "@/state/appearanceStore";
+import {LOOK_SETTINGS, defaultColorLinear, hexChannels, hexLinear, lightIntensities, nativeLook, selectionEdgeColor, useAppearanceStore} from "@/state/appearanceStore";
 import {glbUncoloured, UNCOLOURED_BLACK} from "@/utils/glb/glbUncoloured";
 import type {ObjectColorState} from "@/viewport/api/objectColors";
 import {FADE_COLOR} from "@/viewport/api/objectFade";
@@ -36,10 +36,10 @@ import {followProjection} from "@/state/projectionStore";
 import {loadClock, loadPhase} from "@/utils/scene/loadTimeline";
 import {FEATURE_EDGE_ANGLE_DEG, glbReadOptions, nativeFeatureEdgeAngle, type PreparedGlb} from "./glbPrepare";
 import {GROUND_GRID, groundGridLines} from "@/viewport/api/groundGrid";
-import {InstanceFlag, SegmentFlag, Topology, type AdacppModule, type AdacppStats, type CameraPoseInfo, type GpuDeviceLike, type LoadedGlb, type LoadedGlbObjects, type RawPick, type WebRendererApi} from "@/viewport/adacpp/types";
+import {mergeOutlineGeometry, NativeSelectionOutline, type OutlineGeometry, type OutlinePlane} from "./nativeSelectionOutline";
+import type {GpuDrawDevice} from "@/viewport/adacpp/gpuTypes";
+import {InstanceFlag, SegmentFlag, Topology, type AdacppModule, type AdacppStats, type CameraPoseInfo, type GpuDeviceLike, type GpuLike, type LoadedGlb, type LoadedGlbObjects, type RawPick, type WebRendererApi} from "@/viewport/adacpp/types";
 
-/** The selection colour, as the three.js viewport has it. */
-const SELECTED = (0 | (0 << 8) | (255 << 16) | (255 << 24)) >>> 0;
 /** A press released within this many pixels of where it went down is a click, not a drag. */
 const TAP_SLOP_PX = 6;
 /** Two clicks this close in time and place are a double-click: as on the three.js viewport. */
@@ -119,6 +119,11 @@ export function splitObjectKey(key: string): {model: string; id: string} {
     return at < 0 ? {model: "", id: key} : {model: key.slice(0, at), id: key.slice(at + 1)};
 }
 
+/** `part` moved by `shift`; `part` itself is left as it is. */
+function movedBy(part: OutlineGeometry, shift: Vec3): OutlineGeometry {
+    return {positions: part.positions.map((v, i) => v + shift[i % 3]), indices: part.indices};
+}
+
 /** One loaded GLB: what the reader said it holds, and what it added to the renderer. */
 interface LoadedModel {
     key: string;
@@ -168,6 +173,8 @@ interface LoadedModel {
     /** While it is drawn moved from where it was placed (`shiftSource`): each instance's matrix
      *  as placed, in the order of `instances`. */
     unshifted?: Float32Array[];
+    /** How far it is drawn from where it was placed, in the world; absent when it is not moved. */
+    shift?: Vec3;
     /** The renderer's effect set holding the file's visual effects ("ada_effects"), when it has any. */
     effects?: number;
     /** Per object (its index in `table`), the indices of the objects right below it: made the first
@@ -252,7 +259,8 @@ const sameFrameQueue = new Set<NativeScene>();
 
 export class NativeScene {
     /** Per instance, the object index of each of its segments (-1: none); `outline`: the feature edges
-     *  of the objects, which are hidden with them and never take the selection's colour. */
+     *  of the objects, which are hidden with them and, while they are selected, drawn in a darker shade
+     *  of the selection's colour. */
     private segments = new Map<number, {model: LoadedModel; objects: Int32Array; outline?: boolean}>();
     /** The models on screen, by their key. */
     private readonly models = new Map<string, LoadedModel>();
@@ -328,6 +336,10 @@ export class NativeScene {
     failure: string | null = null;
     /** The default colour as a segment's colour: what objects without a colour of their own are drawn in. */
     private defaultSegmentColor = 0;
+    /** The selection's colour setting as a segment's colour (the same colour as on the three.js viewport). */
+    private selectedSegmentColor = 0;
+    /** The colour of a selected object's own edges (`selectionEdgeColor`) as a segment's colour. */
+    private selectedEdgeSegmentColor = 0;
     /** The grey a file gives such an object: where the default colour is that, nothing is overridden. */
     private static readonly FILE_GREY = packSegmentColor(204 / 255, 204 / 255, 204 / 255);
     /** Changes whenever a colour the user gave an object does; the last state handed to the history. */
@@ -383,6 +395,8 @@ export class NativeScene {
         lights();
         look();
         this.defaultSegmentColor = packSegmentColor(...defaultColorLinear());
+        this.selectedSegmentColor = packSegmentColor(...hexLinear(useAppearanceStore.getState().selectionColor));
+        this.selectedEdgeSegmentColor = packSegmentColor(...hexLinear(selectionEdgeColor()));
         this.cleanups.push(useAppearanceStore.subscribe((now, before) => {
             if (now.background !== before.background) background();
             if (LOOK_SETTINGS.some((k) => now[k] !== before[k])) look();
@@ -398,6 +412,12 @@ export class NativeScene {
                 this.defaultSegmentColor = packSegmentColor(...defaultColorLinear());
                 this.markStatesDirty();
             }
+            if (now.selectionColor !== before.selectionColor) {
+                this.selectedSegmentColor = packSegmentColor(...hexLinear(now.selectionColor));
+                this.selectedEdgeSegmentColor = packSegmentColor(...hexLinear(selectionEdgeColor(now)));
+                this.markStatesDirty();
+            }
+            // A new outline colour is drawn by the outline's own key (`drawOutline`) in the frame asked for here.
             this.invalidate();
         }));
         renderer.setCameraControlled(true);
@@ -1066,6 +1086,8 @@ export class NativeScene {
             this.renderer.setInstanceMatrix(instance, p);
         });
         if (!moved) model.unshifted = undefined;
+        model.shift = moved ? [shift[0], shift[1], shift[2]] : undefined;
+        this.outlineFor = null; // the outline goes with it, in the frame asked for here
         this.invalidate();
         return [...model.bounds];
     }
@@ -1474,6 +1496,7 @@ export class NativeScene {
             this.renderer.render();
             // The frame just drawn is the canvas' picture until this task ends.
             ctx.drawImage(this.canvas, 0, 0);
+            if (this.drawOutline(width, height, true)) ctx.drawImage(this.outline!.canvas, 0, 0);
         } catch (err) {
             console.warn("[adacpp-native] capture failed:", err);
             return null;
@@ -1537,6 +1560,7 @@ export class NativeScene {
             this.flushStates();
             this.renderer.render();
             ctx.drawImage(this.canvas, 0, 0, this.canvas.width, this.canvas.height, 0, 0, width, height);
+            if (this.drawOutline(this.canvas.width, this.canvas.height, true)) ctx.drawImage(this.outline!.canvas, 0, 0, this.canvas.width, this.canvas.height, 0, 0, width, height);
             return true;
         } catch (err) {
             console.warn("[adacpp-native] capture failed:", err);
@@ -1649,6 +1673,7 @@ export class NativeScene {
             heap[base + i * 4 + 3] = plane.constant;
         }
         this.renderer.setClipPlanes(p, used.length);
+        this.outlinePlanes = used.map((plane) => ({normal: [plane.normal[0], plane.normal[1], plane.normal[2]], constant: plane.constant}));
         this.invalidate();
     }
 
@@ -1700,6 +1725,83 @@ export class NativeScene {
         const model = at?.model;
         if (!at || !model?.file || model.animations || model.pose) return null;
         return this.objectReader(model)?.vertices(model.table.ids[at.index], this.offset) ?? null;
+    }
+
+    // The selection outline (nativeSelectionOutline.ts): a WebGPU canvas over this one, drawn after
+    // each frame while something shown is selected.
+
+    /** The outline's canvas and passes: undefined until first needed, null where it cannot be made. */
+    private outline: NativeSelectionOutline | null | undefined = undefined;
+    /** The selection (`selectionVersion`) the outline's triangles are of; null when they have to be
+     *  put together again for the same selection (a model was moved, `shiftSource`). */
+    private outlineFor: object | null = null;
+    /** The section planes, as the mask is cut by them. */
+    private outlinePlanes: OutlinePlane[] = [];
+    /** Each selected object's triangles as read for the outline, with the model they were read from. */
+    private readonly outlineParts = new Map<string, {model: LoadedModel; offset: Vec3; part: OutlineGeometry | null}>();
+
+    /**
+     * Draw the selection outline at `width` x `height` (the drawing buffer's size by default), as
+     * wide against it as OUTLINE_CSS_PX against the view. False, and nothing drawn, while nothing
+     * shown is selected or the outline cannot be drawn here. `force`: draw it now, to be copied in
+     * this task (a capture).
+     */
+    private drawOutline(width = this.canvas.width, height = this.canvas.height, force = false): boolean {
+        if (this.selected.size === 0) {
+            if (this.outline?.active) this.outline.setGeometry(null);
+            this.outlineFor = this.selectionVersion;
+            this.outlineParts.clear();
+            return false;
+        }
+        if (this.outline === undefined) {
+            try {
+                const {gpu} = navigator as Navigator & {gpu: GpuLike};
+                this.outline = new NativeSelectionOutline(this.device as unknown as GpuDrawDevice, gpu.getPreferredCanvasFormat());
+                this.canvas.after(this.outline.canvas);
+            } catch (err) {
+                console.warn("[adacpp-native] no selection outline:", err);
+                this.outline = null;
+            }
+        }
+        const outline = this.outline;
+        if (!outline) return false;
+        if (this.outlineFor !== this.selectionVersion) {
+            outline.setGeometry(this.outlineGeometry());
+            this.outlineFor = this.selectionVersion;
+        }
+        if (!outline.active) return false;
+        const {view, proj} = this.renderer.cameraMatrices();
+        const color = hexChannels(useAppearanceStore.getState().selectionOutlineColor); // the canvas takes sRGB
+        return outline.draw(view, proj, this.outlinePlanes, width, height, width / Math.max(1, this.cssWidth), color, force);
+    }
+
+    /** The triangles of the selected objects that are shown, where they are drawn (`shiftSource`
+     *  included), as one geometry; null for none. Read from each model's file as `objectFeatureEdges`
+     *  reads them, which gives them where the model was placed (and missing in the same cases: result
+     *  models, models whose parts move). */
+    private outlineGeometry(): OutlineGeometry | null {
+        const parts: OutlineGeometry[] = [];
+        for (const key of [...this.outlineParts.keys()]) if (!this.selected.has(key)) this.outlineParts.delete(key);
+        for (const key of this.selected) {
+            if (this.hidden.has(key)) continue;
+            const at = this.where.get(key);
+            const model = at?.model;
+            if (!at || !model?.file || model.animations || model.pose) continue;
+            let cached = this.outlineParts.get(key);
+            const offset = this.offset;
+            if (!cached || cached.model !== model || cached.offset.some((v, i) => v !== offset[i])) {
+                let part: OutlineGeometry | null = null;
+                try {
+                    part = this.objectReader(model)?.triangles(model.table.ids[at.index], this.offset) ?? null;
+                } catch (err) {
+                    console.warn("[adacpp-native] reading an object's triangles for the outline:", err);
+                }
+                cached = {model, offset: [offset[0], offset[1], offset[2]], part};
+                this.outlineParts.set(key, cached);
+            }
+            if (cached.part && cached.part.indices.length) parts.push(model.shift ? movedBy(cached.part, model.shift) : cached.part);
+        }
+        return parts.length ? mergeOutlineGeometry(parts) : null;
     }
 
     /** The reader of `model`'s file, made on first use; null when the file cannot be read. */
@@ -2168,6 +2270,7 @@ export class NativeScene {
         const fallback = this.defaultSegmentColor;
         const greyToo = fallback !== NativeScene.FILE_GREY;
         const anyHidden = this.hidden.size > 0, anySelected = this.selected.size > 0, anyMarked = this.marks.size > 0;
+        const selectedColor = this.selectedSegmentColor, selectedEdge = this.selectedEdgeSegmentColor;
         const fade = this.fade;
         const transparent = this.transparentView;
         for (const [instance, {model, objects: segments, outline}] of this.segments) {
@@ -2225,7 +2328,7 @@ export class NativeScene {
                             tGhost[i * 2] = this.marks.get(id)!;
                             tGhost[i * 2 + 1] = SegmentFlag.Matte;
                         } else if (anySelected && this.selected.has(id)) {
-                            tGhost[i * 2] = SELECTED;
+                            tGhost[i * 2] = selectedColor;
                             tGhost[i * 2 + 1] = SegmentFlag.Matte;
                         } else if (colors && colors[object]) {
                             tGhost[i * 2] = colors[object];
@@ -2235,12 +2338,15 @@ export class NativeScene {
                         }
                         tGhosted++;
                     }
-                } else if (outline) continue;
+                } else if (outline) {
+                    // Edges are unlit lines: the colour is drawn as it is. Left at 0 they have their own.
+                    if (anySelected && this.selected.has(id)) states[i * 2] = selectedEdge;
+                }
                 else if (anyMarked && this.marks.has(id)) {
                     states[i * 2] = this.marks.get(id)!;
                     states[i * 2 + 1] = SegmentFlag.Matte;
                 } else if (anySelected && this.selected.has(id)) {
-                    states[i * 2] = SELECTED;
+                    states[i * 2] = selectedColor;
                     states[i * 2 + 1] = SegmentFlag.Matte;
                 } else if (colors && colors[object]) states[i * 2] = colors[object];
                 else if (uncoloured && uncoloured[object] && (greyToo || uncoloured[object] === UNCOLOURED_BLACK)) states[i * 2] = fallback;
@@ -2659,6 +2765,7 @@ export class NativeScene {
             this.applySampleCount(now);
             const t2 = recorder ? performance.now() : 0;
             this.renderer.render();
+            this.drawOutline();
             const t3 = recorder ? performance.now() : 0;
             this.trackInFlight();
             this.frameCounters.drawn++;
@@ -3197,6 +3304,8 @@ export class NativeScene {
         } catch (err) {
             console.warn("[adacpp-native] dispose:", err);
         }
+        this.outline?.dispose();
+        this.outline = null;
         this.canvas.remove();
     }
 }

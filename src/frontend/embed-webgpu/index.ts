@@ -16,10 +16,11 @@ import {listDisplacementFields} from "../src/utils/scene/fea/feaModePick";
 import {translationOffsets, warpValue} from "../src/utils/scene/fea/warpComponents";
 import {InstanceFlag, SegmentFlag, Topology} from "../src/viewport/adacpp/types";
 import type {RawPick} from "../src/viewport/adacpp/types";
+import {DEFAULT_SELECTION_COLOR} from "../src/viewport/api/selectionColors";
 import type {FeaManifest, FeaManifestField} from "../src/services/viewerApi";
 import {glbJson, matchGeometries, objectPath, replayBatches} from "./glbObjects";
 import {fmtNum, hint, ICONS, infoTable, Toolbar} from "./toolbar";
-import {showFallback, Viewer} from "./viewer";
+import {showFallback, srgbToLinear, Viewer} from "./viewer";
 
 export {FALLBACK_CLASS} from "./viewer";
 
@@ -109,8 +110,9 @@ export function mountViewer(element: HTMLElement, opts: MountViewerOptions): Mou
     });
 }
 
-/** Ada Studio's selection colour (blue), packed RGBA8. */
-const SELECTED = (0 | (0 << 8) | (255 << 16) | (255 << 24)) >>> 0;
+/** Ada Studio's default selection colour as a segment's colour: linear RGBA8, r in the low byte. */
+const SELECTED = srgbToLinear([1, 3, 5].map((at) => parseInt(DEFAULT_SELECTION_COLOR.slice(at, at + 2), 16) / 255))
+    .reduce((packed, c, i) => (packed | (Math.round(c * 255) << (8 * i))) >>> 0, 0xff000000);
 
 /** Object info (tap an object: its name, its parents, the point) and scene info for a CAD figure. */
 function addCadToolbar(viewer: Viewer, bytes: Uint8Array, loaded: ReturnType<Viewer["loadGlb"]>) {
