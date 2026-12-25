@@ -207,6 +207,17 @@ class Torus:
 SECTION_TOL = 1e-12
 
 
+def reject_unmatched_holes(n_start: int, n_end: int) -> None:
+    """Refuse a tapered solid whose two sections do not have the same number of holes: each hole runs from its
+    outline in the one section to its outline in the other. A backend that left the odd one out would build a
+    solid with another volume, without a word."""
+    if n_start != n_end:
+        raise NotImplementedError(
+            f"ExtrudedAreaSolidTapered: swept_area has {n_start} hole(s) and end_swept_area {n_end}; "
+            f"a hole needs an outline in both sections"
+        )
+
+
 def reject_degenerate_section(profile, field: str) -> None:
     """Refuse a swept section with no area, naming the solid that does model it.
 

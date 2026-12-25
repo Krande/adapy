@@ -562,6 +562,14 @@ class BSplineCurveWithKnots:
         can be carried unsampled everywhere upstream and discretized only here. Raises ``ValueError``
         on a malformed spec (degree/knot/control-point-count mismatch or a zero rational weight).
         """
+        return [tuple(p) for p in self._evaluate(lambda lo, hi: np.linspace(lo, hi, n)).tolist()]
+
+    def points_at(self, params) -> np.ndarray:
+        """The curve's points at ``params``, held to its knot span. Raises as :meth:`sample` does."""
+        return self._evaluate(lambda lo, hi: np.clip(np.asarray(params, dtype=float), lo, hi))
+
+    def _evaluate(self, params_in) -> np.ndarray:
+        """The points at the parameters ``params_in(lo, hi)`` picks from the knot span."""
         cp = np.asarray([list(p)[:3] for p in self.control_points_list], dtype=float)
         # SAT/IFC store knots + multiplicities separately; de Boor wants them expanded.
         knots = np.repeat(np.asarray(self.knots, dtype=float), np.asarray(self.knot_multiplicities, dtype=int))
@@ -575,7 +583,7 @@ class BSplineCurveWithKnots:
         lo, hi = float(knots[deg]), float(knots[len(knots) - deg - 1])
         if not np.isfinite([lo, hi]).all() or hi <= lo:
             raise ValueError("degenerate B-spline knot span")
-        xs = np.linspace(lo, hi, n)
+        xs = params_in(lo, hi)
         ks = np.clip(np.searchsorted(knots, xs, side="right") - 1, deg, len(cp) - 1)
         d = [cp[j + ks - deg] for j in range(deg + 1)]  # d[j][i] = j-th active ctrl pt for sample i
         for r in range(1, deg + 1):
@@ -593,7 +601,7 @@ class BSplineCurveWithKnots:
             pts = pts[:, :3] / w_last[:, None]
         if not np.isfinite(pts).all():
             raise ValueError("non-finite point in B-spline evaluation")
-        return [tuple(p) for p in pts.tolist()]
+        return pts
 
 
 @dataclass(slots=True)
