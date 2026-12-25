@@ -2,9 +2,9 @@
 audit #5256:
 
 * ``reparameterized_beam_curve_offset`` is a Genie wrapper around
-  ``linear_varying_curve_offset`` that the reader used to ignore for
-  axial-strip purposes — 280 stiffener T-beams ended up extended 1 m
-  past their landing wall.
+  ``linear_varying_curve_offset``. 280 stiffener T-beams ended up extended
+  1 m past their landing wall: their local x runs from end 2 to end 1, so
+  the 1 m along it shortens them, as GeniE draws it.
 * Inverted T-sections (Genie's ``unsymmetrical_i_section`` with a
   degenerate top flange) get re-encoded into adapy's flange-up
   TPROFILE convention; the beam reader has to flip the local-z to
@@ -19,7 +19,8 @@ import xml.etree.ElementTree as ET
 import numpy as np
 import pytest
 
-from ada.cadit.gxml.read.read_beams import get_offsets
+from ada import Material, Part, Section
+from ada.cadit.gxml.read.read_beams import el_to_beam, get_offsets
 
 
 def _make_beam_el(curve_offset_xml: str) -> ET.Element:
@@ -54,11 +55,11 @@ def _make_beam_el(curve_offset_xml: str) -> ET.Element:
     )
 
 
-def test_reparameterized_offset_axial_stripped():
+def test_reparameterized_offset_axial_shortens_the_beam():
     # Mirrors audit #5256: linear_varying_curve_offset nested under
     # reparameterized_beam_curve_offset, with a -1 m axial (local-x)
-    # component. The reader must drop the axial part so the beam
-    # doesn't extend past its endpoint.
+    # component, and a local x against the beam. The end moves 1 m into
+    # the beam, so the beam doesn't extend past its endpoint.
     bm_el = _make_beam_el(
         """
         <curve_offset>
@@ -76,11 +77,16 @@ def test_reparameterized_offset_axial_stripped():
     o1, o2, use_local, container = get_offsets(bm_el)
     assert container == "reparameterized_beam_curve_offset"
     assert use_local is True
-    # The reader returns the raw offset; the axial strip happens in
-    # apply_offsets_and_alignments. Just confirm the parser sees the
-    # right values + container.
     assert o1[0] == pytest.approx(-1.0)
     assert o2[0] == pytest.approx(0.0)
+
+    parent = Part("p")
+    sec = parent.add_section(Section.from_str("IPE300"))
+    parent.add_material(Material("S355"))
+    bm_el.find(".//straight_segment").attrib.update(section_ref=sec.name, material_ref="S355")
+    (bm,) = el_to_beam(bm_el, parent)
+    start, end = (n.p + o for n, o in zip((bm.n1, bm.n2), bm.offset_helper.curve_offset_global()))
+    np.testing.assert_allclose([start, end], [(0, -1, -0.65), (0, -1.5, -0.65)], atol=1e-9)
 
 
 def test_curve_end_offset_container_recognized():
@@ -127,8 +133,6 @@ def test_inverted_t_beam_section_lands_with_web_tip_on_wire():
     # and has to land the section so web_tip.x == wire.x. Earlier we had
     # the FLANGE landing on the wire instead — section visually
     # off-by-h/2 in the wrong direction.
-    from ada import Material, Part
-    from ada.cadit.gxml.read.read_beams import el_to_beam
     from ada.cadit.gxml.read.read_sections import unsymm_isec
 
     sec_attrib = dict(h="1.0", bfbot="0.4", bftop="0.025", tw="0.025", tftop="0.0001", tfbot="0.03")
@@ -142,7 +146,7 @@ def test_inverted_t_beam_section_lands_with_web_tip_on_wire():
     # original: zvector=(1,0,0). After our flange-down flip bm.up
     # ends up (-1,0,0). Offset is the audit-#5256 shape with the
     # reparameterized_beam_curve_offset wrapper + non-zero axial
-    # component that must be stripped.
+    # component, which does not move it sideways.
     bm_xml = textwrap.dedent(
         """\
         <straight_beam name="bm">
@@ -209,8 +213,6 @@ def test_inverted_t_beam_flips_up_vector():
     # snippet, and confirm the resulting beam carries a flipped
     # local-z. Going via ``from_genie_xml`` would also need a SAT
     # sidecar — overkill for a unit test of the reader contract.
-    from ada import Material, Part
-    from ada.cadit.gxml.read.read_beams import el_to_beam
     from ada.cadit.gxml.read.read_sections import unsymm_isec
 
     sec_attrib = dict(h="1.0", bfbot="0.4", bftop="0.025", tw="0.025", tftop="0.0001", tfbot="0.03")
