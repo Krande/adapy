@@ -63,11 +63,10 @@ def _settings(tmp_path, mode: str) -> Settings:
     )
 
 
-def _http(tmp_path, monkeypatch, mode: str = "opt-in") -> TestClient:
+def _http(running_client, tmp_path, monkeypatch, mode: str = "opt-in") -> TestClient:
     store = tmp_path / "store"
     (store / "users/local-dev").mkdir(parents=True)
-    client = TestClient(create_app(_settings(store, mode)))
-    client.__enter__()
+    client = running_client(create_app(_settings(store, mode)))
     monkeypatch.setattr(cli_viewer, "HTTP_FACTORY", lambda: client)
     return client
 
@@ -93,6 +92,27 @@ class _Tab:
                 payload = payload_of(msg)
                 self.received.append(payload)
                 ws.send_bytes(answer_message(msg.request_id, self.answer(payload)))
+
+    def close(self):
+        """Leave the socket: one last command wakes the thread from its wait for a message."""
+        self.stop.set()
+        self.http.post("/api/viewer/commands", json={"command": {"action": "clear_selection"}, "wait_s": 5})
+        self.thread.join(10)
+        assert not self.thread.is_alive(), "the tab's thread still waits on its socket"
+
+
+@pytest.fixture
+def open_tab(running_client):
+    """``open_tab(http, answer)``: a :class:`_Tab`, closed after the test and before its server stops."""
+    tabs = []
+
+    def start(http, answer):
+        tabs.append(_Tab(http, answer))
+        return tabs[-1]
+
+    yield start
+    for tab in tabs:
+        tab.close()
 
 
 def _ok(payload):
@@ -155,9 +175,9 @@ def test_auto_picks_remote_when_a_url_is_configured(monkeypatch):
 # ── remote ───────────────────────────────────────────────────────────────────────────────────────
 
 
-def test_a_command_reaches_the_tab_and_the_summary_says_done(tmp_path, monkeypatch, capsys):
-    http = _http(tmp_path, monkeypatch)
-    tab = _Tab(http, _ok)
+def test_a_command_reaches_the_tab_and_the_summary_says_done(running_client, open_tab, tmp_path, monkeypatch, capsys):
+    http = _http(running_client, tmp_path, monkeypatch)
+    tab = open_tab(http, _ok)
     assert main(_remote("focus-joint", JOINT, "--run-key", "_clash/0/r.json")) == 0
     assert tab.received[-1] == {
         "command": {
@@ -181,9 +201,9 @@ def test_a_command_reaches_the_tab_and_the_summary_says_done(tmp_path, monkeypat
     assert "selection: 2" in capsys.readouterr().out
 
 
-def test_a_batch_from_a_file_and_its_steps(tmp_path, monkeypatch, capsys):
-    http = _http(tmp_path, monkeypatch)
-    _Tab(http, _ok)
+def test_a_batch_from_a_file_and_its_steps(running_client, open_tab, tmp_path, monkeypatch, capsys):
+    http = _http(running_client, tmp_path, monkeypatch)
+    open_tab(http, _ok)
     batch = tmp_path / "batch.json"
     batch.write_text(
         json.dumps(
@@ -202,27 +222,27 @@ def test_a_batch_from_a_file_and_its_steps(tmp_path, monkeypatch, capsys):
     assert main(_remote("run", str(bad))) == 2
 
 
-def test_a_tab_that_answers_an_error_is_exit_1(tmp_path, monkeypatch, capsys):
-    http = _http(tmp_path, monkeypatch)
-    _Tab(http, lambda payload: {"ok": False, "error": "this viewer has no 3D view open", "state": {}})
+def test_a_tab_that_answers_an_error_is_exit_1(running_client, open_tab, tmp_path, monkeypatch, capsys):
+    http = _http(running_client, tmp_path, monkeypatch)
+    open_tab(http, lambda payload: {"ok": False, "error": "this viewer has no 3D view open", "state": {}})
     assert main(_remote("clear-selection")) == 1
     assert "error  this viewer has no 3D view open" in capsys.readouterr().out
 
 
-def test_no_viewer_open_is_exit_1(tmp_path, monkeypatch, capsys):
-    _http(tmp_path, monkeypatch)
+def test_no_viewer_open_is_exit_1(running_client, tmp_path, monkeypatch, capsys):
+    _http(running_client, tmp_path, monkeypatch)
     assert main(_remote("find", "column_1")) == 1
     assert "no viewer open" in capsys.readouterr().err
 
 
-def test_a_server_with_viewer_control_off_is_exit_1_with_its_hint(tmp_path, monkeypatch, capsys):
-    _http(tmp_path, monkeypatch, mode="off")
+def test_a_server_with_viewer_control_off_is_exit_1_with_its_hint(running_client, tmp_path, monkeypatch, capsys):
+    _http(running_client, tmp_path, monkeypatch, mode="off")
     assert main(_remote("sessions")) == 1
     assert "ADA_VIEWER_CONTROL" in capsys.readouterr().err
 
 
-def test_the_schema_and_the_clash_read_outs(tmp_path, monkeypatch, capsys):
-    http = _http(tmp_path, monkeypatch)
+def test_the_schema_and_the_clash_read_outs(running_client, tmp_path, monkeypatch, capsys):
+    http = _http(running_client, tmp_path, monkeypatch)
     assert main(["viewer", "schema", "--via", "remote", "--url", URL]) == 0
     assert "focus_joint" in capsys.readouterr().out
 
@@ -259,8 +279,8 @@ def test_the_schema_and_the_clash_read_outs(tmp_path, monkeypatch, capsys):
     assert main(["viewer", "detail", "20990101T000000000Z-ffffffff", "--via", "remote", "--url", URL]) == 1
 
 
-def test_saved_groups_listed_and_loaded_by_name_or_id(tmp_path, monkeypatch, capsys):
-    http = _http(tmp_path, monkeypatch)
+def test_saved_groups_listed_and_loaded_by_name_or_id(running_client, open_tab, tmp_path, monkeypatch, capsys):
+    http = _http(running_client, tmp_path, monkeypatch)
     groups_dir = tmp_path / "store" / "users" / "local-dev" / "_groups"
     groups_dir.mkdir(parents=True)
     doc = {
@@ -278,7 +298,7 @@ def test_saved_groups_listed_and_loaded_by_name_or_id(tmp_path, monkeypatch, cap
     assert main(["viewer", "groups", "--via", "remote", "--url", URL]) == 0
     assert "g1  Frame A  1 members  in models/frame.ifc" in capsys.readouterr().out
 
-    tab = _Tab(http, _ok)
+    tab = open_tab(http, _ok)
     assert main(_remote("load-group", "frame a", "--frame")) == 0
     assert tab.received[-1]["command"] == {
         "action": "load_saved_group",
@@ -300,7 +320,7 @@ LOCAL_TOKEN = "local-t0k"
 LOCAL_BASE = "http://127.0.0.1:38999"
 
 
-def _local_http(tmp_path, monkeypatch, found=(38999, LOCAL_TOKEN)) -> TestClient:
+def _local_http(running_client, tmp_path, monkeypatch, found=(38999, LOCAL_TOKEN)) -> TestClient:
     """A local viewer as `show()` starts one: the guard on, with an access token."""
     import dataclasses
 
@@ -311,15 +331,14 @@ def _local_http(tmp_path, monkeypatch, found=(38999, LOCAL_TOKEN)) -> TestClient
     settings = dataclasses.replace(
         _settings(store, "auto"), local_access=LocalAccess(enabled=True, token=LOCAL_TOKEN), port=38999
     )
-    client = TestClient(create_app(settings), base_url=LOCAL_BASE)
-    client.__enter__()
+    client = running_client(create_app(settings), base_url=LOCAL_BASE)
     monkeypatch.setattr(cli_viewer, "HTTP_FACTORY", lambda: client)
     monkeypatch.setattr(cli_viewer, "LOCAL_VIEWER_FINDER", lambda port: found)
     return client
 
 
-def test_the_local_viewer_is_driven_over_rest_with_the_users_token(tmp_path, monkeypatch, capsys):
-    http = _local_http(tmp_path, monkeypatch)
+def test_the_local_viewer_is_driven_over_rest_with_the_users_token(running_client, tmp_path, monkeypatch, capsys):
+    http = _local_http(running_client, tmp_path, monkeypatch)
     headers = {"X-Ada-Local-Token": LOCAL_TOKEN}
     received: list = []
     ready = threading.Event()
@@ -343,17 +362,17 @@ def test_the_local_viewer_is_driven_over_rest_with_the_users_token(tmp_path, mon
     assert http.get("/api/viewer/sessions").status_code == 401
 
 
-def test_auto_is_the_local_viewer_without_a_url(tmp_path, monkeypatch, capsys):
-    _local_http(tmp_path, monkeypatch)
+def test_auto_is_the_local_viewer_without_a_url(running_client, tmp_path, monkeypatch, capsys):
+    _local_http(running_client, tmp_path, monkeypatch)
     assert main(["viewer", "sessions"]) == 0
 
 
-def test_stored_clash_data_is_read_from_the_local_viewer_too(tmp_path, monkeypatch, capsys):
-    _local_http(tmp_path, monkeypatch)
+def test_stored_clash_data_is_read_from_the_local_viewer_too(running_client, tmp_path, monkeypatch, capsys):
+    _local_http(running_client, tmp_path, monkeypatch)
     assert main(["viewer", "groups", "--via", "local"]) == 0
 
 
-def test_no_local_viewer_running_is_exit_1(tmp_path, monkeypatch, capsys):
-    _local_http(tmp_path, monkeypatch, found=None)
+def test_no_local_viewer_running_is_exit_1(running_client, tmp_path, monkeypatch, capsys):
+    _local_http(running_client, tmp_path, monkeypatch, found=None)
     assert main(["viewer", "sessions", "--via", "local"]) == 1
     assert "no local viewer of yours is running" in capsys.readouterr().err
