@@ -2,6 +2,7 @@ import {create} from "zustand";
 import {createJSONStorage, persist} from "zustand/middleware";
 
 import {linearChannel} from "@/utils/scene/sceneColor";
+import {DEFAULT_SELECTION_COLOR, DEFAULT_SELECTION_OUTLINE_COLOR} from "@/viewport/api/selectionColors";
 
 // How the model looks, whichever viewport draws it: the three.js one or the three.js-free one
 // (adacpp WebGPU). One store, read by both, so a setting means the same picture on each. Persisted like the performance options.
@@ -49,6 +50,11 @@ export interface AppearanceSettings {
     environment: boolean;
     /** How strongly the environment lights the model. */
     environmentIntensity: number;
+    /** The fill of what is selected (sRGB, "#rrggbb"): the selected parts, faces, points and result
+     *  lines, on either viewport. */
+    selectionColor: string;
+    /** The outline drawn around what is selected, over everything in front of it (sRGB, "#rrggbb"). */
+    selectionOutlineColor: string;
     /** What the "realistic" preset replaced (`applyPreset`), for "default" to put back; null while no
      *  preset is on. No control of its own. */
     presetRestore: PresetLook | null;
@@ -97,6 +103,8 @@ export const APPEARANCE_DEFAULTS: Readonly<AppearanceSettings> = {
     bloom: false,
     environment: false,
     environmentIntensity: 1,
+    selectionColor: DEFAULT_SELECTION_COLOR,
+    selectionOutlineColor: DEFAULT_SELECTION_OUTLINE_COLOR,
     presetRestore: null,
 };
 
@@ -112,6 +120,11 @@ export const ENVIRONMENT_INTENSITY_RANGE = {min: 0, max: 3, step: 0.05} as const
 
 /** The element-edge settings: what their own "Default" puts back. */
 export const EDGE_SETTINGS = ["edgeColor", "edgeBrightness"] as const satisfies readonly (keyof AppearanceSettings)[];
+/** The selection's colours: what their own "Default" puts back. */
+export const SELECTION_SETTINGS = ["selectionColor", "selectionOutlineColor"] as const satisfies readonly (keyof AppearanceSettings)[];
+
+/** The version of the stored settings (`migrateAppearance`). */
+export const APPEARANCE_VERSION = 4;
 
 export interface AppearanceState extends AppearanceSettings {
     setDefaultColor: (hex: string) => void;
@@ -121,6 +134,8 @@ export interface AppearanceState extends AppearanceSettings {
     setShadeResults: (on: boolean) => void;
     setEdgeColor: (hex: string) => void;
     setEdgeBrightness: (value: number) => void;
+    setSelectionColor: (hex: string) => void;
+    setSelectionOutlineColor: (hex: string) => void;
     setToneMapping: (mode: ToneMappingSetting) => void;
     setExposure: (value: number) => void;
     setBloom: (on: boolean) => void;
@@ -133,6 +148,8 @@ export interface AppearanceState extends AppearanceSettings {
     reset: () => void;
     /** The element-edge settings back to their defaults, the rest as they are. */
     resetEdges: () => void;
+    /** The selection's colours back to their defaults, the rest as they are. */
+    resetSelectionColors: () => void;
 }
 
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -161,6 +178,8 @@ export function sanitizeAppearance(stored: unknown): AppearanceSettings {
             ENVIRONMENT_INTENSITY_RANGE.max,
             APPEARANCE_DEFAULTS.environmentIntensity,
         ),
+        selectionColor: hexOr(s.selectionColor, APPEARANCE_DEFAULTS.selectionColor),
+        selectionOutlineColor: hexOr(s.selectionOutlineColor, APPEARANCE_DEFAULTS.selectionOutlineColor),
         presetRestore: sanitizeRestore(s.presetRestore),
     };
 }
@@ -179,9 +198,12 @@ function sanitizeRestore(stored: unknown): PresetLook | null {
  * "chosen": a version-1 value that IS the version-1 default is taken as never chosen and given the new
  * default, and any other value is the user's and kept. (Choosing exactly brightness 1.00 or unshaded
  * results under version 1 was choosing what was already there.)
+ *
+ * Version 4 added the selection's fill and outline colours: stored settings of an older version get
+ * the defaults for both.
  */
 export function migrateAppearance(stored: unknown, version: number): unknown {
-    if (version >= 3 || !stored || typeof stored !== "object") return stored;
+    if (version >= APPEARANCE_VERSION || !stored || typeof stored !== "object") return stored;
     const s = {...(stored as Record<string, unknown>)};
     if (version < 2) {
         if (s.brightness === V1_DEFAULTS.brightness) s.brightness = APPEARANCE_DEFAULTS.brightness;
@@ -194,6 +216,10 @@ export function migrateAppearance(stored: unknown, version: number): unknown {
         if (s.edgeBrightness === V2_DEFAULTS.edgeBrightness) {
             s.edgeBrightness = APPEARANCE_DEFAULTS.edgeBrightness;
         }
+    }
+    if (version < 4) {
+        s.selectionColor = APPEARANCE_DEFAULTS.selectionColor;
+        s.selectionOutlineColor = APPEARANCE_DEFAULTS.selectionOutlineColor;
     }
     return s;
 }
@@ -217,6 +243,8 @@ export const useAppearanceStore = create<AppearanceState>()(
             setEdgeColor: (hex) => set((s) => ({edgeColor: hexOr(hex, s.edgeColor)})),
             setEdgeBrightness: (value) =>
                 set((s) => ({edgeBrightness: clamp(value, EDGE_BRIGHTNESS_RANGE.min, EDGE_BRIGHTNESS_RANGE.max, s.edgeBrightness)})),
+            setSelectionColor: (hex) => set((s) => ({selectionColor: hexOr(hex, s.selectionColor)})),
+            setSelectionOutlineColor: (hex) => set((s) => ({selectionOutlineColor: hexOr(hex, s.selectionOutlineColor)})),
             setToneMapping: (mode) => set((s) => ({toneMapping: TONE_MAPPINGS.includes(mode) ? mode : s.toneMapping})),
             setExposure: (value) => set((s) => ({exposure: clamp(value, EXPOSURE_RANGE.min, EXPOSURE_RANGE.max, s.exposure)})),
             setBloom: (on) => set({bloom: !!on}),
@@ -241,10 +269,12 @@ export const useAppearanceStore = create<AppearanceState>()(
                 }),
             reset: () => set({...APPEARANCE_DEFAULTS}),
             resetEdges: () => set({edgeColor: APPEARANCE_DEFAULTS.edgeColor, edgeBrightness: APPEARANCE_DEFAULTS.edgeBrightness}),
+            resetSelectionColors: () =>
+                set({selectionColor: APPEARANCE_DEFAULTS.selectionColor, selectionOutlineColor: APPEARANCE_DEFAULTS.selectionOutlineColor}),
         }),
         {
             name: "ada-appearance",
-            version: 3,
+            version: APPEARANCE_VERSION,
             migrate: (stored, version) => migrateAppearance(stored, version) as AppearanceState,
             // Where there is no browser storage (a worker, a test) the settings live for the page.
             storage: createJSONStorage(() => (typeof localStorage === "undefined" ? pageStorage : localStorage)),
@@ -257,6 +287,11 @@ export const useAppearanceStore = create<AppearanceState>()(
 /** Whether every setting is at its default: what "Reset" would change nothing of. */
 export function appearanceIsDefault(s: AppearanceSettings = useAppearanceStore.getState()): boolean {
     return (Object.keys(APPEARANCE_DEFAULTS) as (keyof AppearanceSettings)[]).every((k) => s[k] === APPEARANCE_DEFAULTS[k]);
+}
+
+/** Whether the selection's colours are at their defaults. */
+export function selectionColorsAreDefault(s: AppearanceSettings = useAppearanceStore.getState()): boolean {
+    return SELECTION_SETTINGS.every((k) => s[k] === APPEARANCE_DEFAULTS[k]);
 }
 
 /** Whether the element-edge settings are at their defaults. */
@@ -279,6 +314,18 @@ export function lightIntensities(s: Pick<AppearanceSettings, "brightness" | "amb
 export function hexLinear(hex: string): [number, number, number] {
     const n = parseInt(hex.slice(1), 16);
     return [linearChannel(((n >> 16) & 255) / 255), linearChannel(((n >> 8) & 255) / 255), linearChannel((n & 255) / 255)];
+}
+
+/** How much darker than the selection's fill the selected part's own edges are drawn (sRGB scale). */
+export const SELECTION_EDGE_SHADE = 0.55;
+
+/** The colour of the selected part's own edges (sRGB, "#rrggbb"): a darker shade of the selection
+ *  colour, so they read as the selection's, show the part's shape against its fill, and are never
+ *  taken for the outline around it. */
+export function selectionEdgeColor(s: Pick<AppearanceSettings, "selectionColor"> = useAppearanceStore.getState()): string {
+    const shade = (c: number) => Math.round(c * 255 * SELECTION_EDGE_SHADE).toString(16).padStart(2, "0");
+    const [r, g, b] = hexChannels(s.selectionColor);
+    return `#${shade(r)}${shade(g)}${shade(b)}`;
 }
 
 /** "#rrggbb" as its three channels in 0..1, as written (sRGB). */
