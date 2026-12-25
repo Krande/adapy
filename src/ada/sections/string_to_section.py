@@ -25,7 +25,7 @@ class UnableToConvertSectionError(Exception):
 def profile_db_collect(sec_type: str, dim: str, units: Units = Units.M):
     """Return a section object based on values in a profile db json document. Source JSON is in units 'm' meters."""
 
-    scale_factor = Units.get_scale_factor(units, Units.M)
+    scale_factor = Units.get_scale_factor(Units.M, units)
 
     if scale_factor is None:
         raise UnsupportedUnits(f'Units "{units}" is not supported')

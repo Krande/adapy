@@ -19,11 +19,14 @@ shapes) and one for shell bodies (Plate / Beam where a thin-shell
 representation is sometimes preferred).
 
 Invalidation: keyed by ``guid`` which never changes for the life
-of an object. Mutating an object's parametric attributes does NOT
-evict the cached body — call :func:`invalidate` explicitly after a
-mutation if the change should propagate. For audit / convert
-flows the objects are constructed fresh per job so the issue
-doesn't surface in practice.
+of an object. The geometry setters of an object call its
+``_geometry_changed()``, which drops its bodies here with
+:func:`invalidate`. What a body is built from but the object shares
+with others (the position of a node, the dimensions of a section)
+changes without a setter of the object: ``_shared_inputs()`` lists
+it, and a body built from other values is dropped when it is asked
+for. The distances between two bodies are kept beside them and
+dropped with either.
 
 The body is built through the active CAD backend
 (``ada.cad.active_backend().build(...)``) rather than calling the
@@ -49,10 +52,40 @@ if TYPE_CHECKING:
 # — module-level dicts so the objects stay alive —
 occ_solid_cache: Dict[str, TopoDS_Shape] = {}
 occ_shell_cache: Dict[str, TopoDS_Shape] = {}
+# guid -> the object's ``_shared_inputs()`` when its bodies were built
+_built_from: dict[str, tuple] = {}
+# solid key -> {solid key: distance}, each pair under both of its keys
+_distances: dict[str, dict[str, float]] = {}
+# Every backend name a key was made with, so one object's keys are found without a scan of the caches
+_backend_names: set[str] = set()
 
 
 def _key(occ_object: "BackendGeom") -> str:
-    return f"{active_backend().name}:{occ_object.guid}"
+    name = active_backend().name
+    _backend_names.add(name)
+    return f"{name}:{occ_object.guid}"
+
+
+def _current_key(occ_object: "BackendGeom") -> str:
+    """The key of ``occ_object``, after dropping bodies built from shared inputs that have changed since."""
+    guid = occ_object.guid
+    inputs = occ_object._shared_inputs()
+    if _built_from.get(guid, inputs) != inputs:
+        invalidate(guid)
+    _built_from[guid] = inputs
+    return _key(occ_object)
+
+
+def _store_solid(key: str, shape: TopoDS_Shape) -> TopoDS_Shape:
+    _drop_distances(key)
+    occ_solid_cache[key] = shape
+    return shape
+
+
+def _drop_distances(key: str) -> None:
+    for other in _distances.pop(key, ()):
+        if other != key:
+            _distances[other].pop(key, None)
 
 
 def get_solid_occ(occ_object: "BackendGeom") -> TopoDS_Shape:
@@ -62,10 +95,23 @@ def get_solid_occ(occ_object: "BackendGeom") -> TopoDS_Shape:
     ``PrimCone``, ``PrimExtrude``, ``PrimRevolve``, ``PrimSweep``,
     ``Wall``, ``Pipe*`` all implement it.
     """
-    key = _key(occ_object)
+    key = _current_key(occ_object)
     if key not in occ_solid_cache:
-        occ_solid_cache[key] = active_backend().build(occ_object.solid_geom())
+        _store_solid(key, active_backend().build(occ_object.solid_geom()))
     return occ_solid_cache[key]
+
+
+def get_solid_distance(object1: "BackendGeom", object2: "BackendGeom") -> float:
+    """Return (and cache) the smallest distance between the solid bodies of two objects, each in its own local
+    system. The distance is kept as long as both bodies are."""
+    solids = {_key(o): get_solid_occ(o) for o in (object1, object2)}
+    key1, key2 = min(solids), max(solids)
+    dist = _distances.get(key1, {}).get(key2)
+    if dist is None:
+        dist = active_backend().distance(solids[key1], solids[key2])
+        _distances.setdefault(key1, {})[key2] = dist
+        _distances.setdefault(key2, {})[key1] = dist
+    return dist
 
 
 def prebuild_solids(objects: "Iterable[BackendGeom]", threads: int = 0) -> "list[str | None]":
@@ -90,7 +136,7 @@ def prebuild_solids(objects: "Iterable[BackendGeom]", threads: int = 0) -> "list
     todo: dict[str, list[int]] = {}  # cache key -> the objects sharing it (same guid)
     geometries = []
     for i, obj in enumerate(objects):
-        key = _key(obj)
+        key = _current_key(obj)
         if key in occ_solid_cache:
             continue
         if key in todo:
@@ -107,7 +153,7 @@ def prebuild_solids(objects: "Iterable[BackendGeom]", threads: int = 0) -> "list
     shapes, build_errors = build_solids(geometries, threads=threads)
     for (key, idx), shape, err in zip(todo.items(), shapes, build_errors):
         if shape is not None:
-            occ_solid_cache[key] = shape
+            _store_solid(key, shape)
         else:
             for i in idx:
                 errors[i] = err
@@ -118,7 +164,7 @@ def cached_solid_by_guid(guid: str) -> TopoDS_Shape:
     """Look up an already-built solid body by raw object ``guid`` for the
     active backend. Raises ``KeyError`` if it has not been built yet (call
     :func:`get_solid_occ` first). Keeps the backend-namespaced key format
-    encapsulated for callers that only hold a guid (e.g. the clash LRU)."""
+    encapsulated for callers that only hold a guid."""
     return occ_solid_cache[f"{active_backend().name}:{guid}"]
 
 
@@ -126,21 +172,24 @@ def get_shell_occ(occ_object: "BackendGeom") -> TopoDS_Shape:
     """Same for shell geometry. Requires the object to implement
     ``shell_geom()`` — currently ``Plate``, ``Beam``, ``Pipe*``,
     ``Wall``."""
-    key = _key(occ_object)
+    key = _current_key(occ_object)
     if key not in occ_shell_cache:
         occ_shell_cache[key] = active_backend().build(occ_object.shell_geom())
     return occ_shell_cache[key]
 
 
 def invalidate(guid: str) -> None:
-    """Drop the cached solid + shell for one object across all backends.
-    Callers that mutate a Beam / Plate / Prim* parametric description after
-    the body has been built use this to force a rebuild on the next
-    ``solid_occ()`` / ``shell_occ()`` call."""
-    suffix = f":{guid}"
-    for cache in (occ_solid_cache, occ_shell_cache):
-        for k in [k for k in cache if k.endswith(suffix)]:
-            cache.pop(k, None)
+    """Drop the cached solid + shell for one object across all backends, and
+    the distances measured from the solid, to force a rebuild on the next
+    ``solid_occ()`` / ``shell_occ()`` call. The geometry setters do this
+    through ``_geometry_changed()``."""
+    if _built_from.pop(guid, None) is None:
+        return  # nothing was built for it
+    for name in _backend_names:
+        key = f"{name}:{guid}"
+        occ_solid_cache.pop(key, None)
+        occ_shell_cache.pop(key, None)
+        _drop_distances(key)
 
 
 def clear_all() -> None:
@@ -148,3 +197,5 @@ def clear_all() -> None:
     pruning."""
     occ_solid_cache.clear()
     occ_shell_cache.clear()
+    _built_from.clear()
+    _distances.clear()
