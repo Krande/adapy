@@ -10,6 +10,7 @@ import {
     type ToneMappingSetting,
     appearanceIsDefault,
     edgeLookIsDefault,
+    selectionColorsAreDefault,
     useAppearanceStore,
 } from "@/state/appearanceStore";
 
@@ -28,6 +29,7 @@ const swatch = "h-6 w-10 cursor-pointer rounded-sm border border-gray-600 bg-tra
 const AppearanceOptions: React.FC = () => {
     const s = useAppearanceStore();
     const {setDefaultColor, setBrightness, setAmbientShare, setBackground, setShadeResults, setEdgeColor, setEdgeBrightness, reset, resetEdges} = s;
+    const {setSelectionColor, setSelectionOutlineColor, resetSelectionColors} = s;
     const {setToneMapping, setExposure, setBloom, setEnvironment, setEnvironmentIntensity} = s;
     const percent = Math.round(s.ambientShare * 100);
     return (
@@ -65,6 +67,30 @@ const AppearanceOptions: React.FC = () => {
                     className="w-28 cursor-pointer no-drag"
                 />
             </Row>
+            <Row label="Selection colour" title="The fill of what is selected: parts, faces, points and result lines">
+                <input type="color" data-option="selection-colour" value={s.selectionColor} onChange={(e) => setSelectionColor(e.target.value)} className={swatch}/>
+            </Row>
+            <Row label="Selection outline" title="The outline around what is selected, drawn over whatever is in front of it">
+                <input
+                    type="color"
+                    data-option="selection-outline-colour"
+                    value={s.selectionOutlineColor}
+                    onChange={(e) => setSelectionOutlineColor(e.target.value)}
+                    className={swatch}
+                />
+            </Row>
+            <div className="flex justify-end">
+                <button
+                    type="button"
+                    data-option="selection-colours-reset"
+                    onClick={resetSelectionColors}
+                    disabled={selectionColorsAreDefault(s)}
+                    className="text-xs text-blue-400 hover:text-blue-300 cursor-pointer disabled:opacity-50 disabled:cursor-default"
+                    title={`Selection back to ${APPEARANCE_DEFAULTS.selectionColor}, outline ${APPEARANCE_DEFAULTS.selectionOutlineColor}`}
+                >
+                    Default selection colours
+                </button>
+            </div>
             <label
                 className="flex items-center space-x-2"
                 title="Off: a result colour is drawn exactly as the legend shows it, whichever way its face is turned. On: the result is lit like the model, which shows its shape and darkens its colours."
@@ -162,7 +188,7 @@ const AppearanceOptions: React.FC = () => {
                     onClick={reset}
                     disabled={appearanceIsDefault(s)}
                     className="text-blue-400 hover:text-blue-300 cursor-pointer disabled:opacity-50 disabled:cursor-default"
-                    title={`Default colour ${APPEARANCE_DEFAULTS.defaultColor}, background ${APPEARANCE_DEFAULTS.background}, brightness ${APPEARANCE_DEFAULTS.brightness.toFixed(2)}, results shaded, FEA edges ${APPEARANCE_DEFAULTS.edgeColor}`}
+                    title={`Default colour ${APPEARANCE_DEFAULTS.defaultColor}, background ${APPEARANCE_DEFAULTS.background}, brightness ${APPEARANCE_DEFAULTS.brightness.toFixed(2)}, results shaded, FEA edges ${APPEARANCE_DEFAULTS.edgeColor}, selection ${APPEARANCE_DEFAULTS.selectionColor} outlined ${APPEARANCE_DEFAULTS.selectionOutlineColor}`}
                 >
                     Reset
                 </button>
