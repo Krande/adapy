@@ -165,7 +165,6 @@ async def test_a_selection_box_is_one_step_and_survives_a_reload(local_viewer, b
             image = await _pixels(page)
             kept = _box_edges(image)
             assert kept > 100, f"{backend}: the box did not survive the reload ({kept} box-coloured pixels)"
-            # (the three.js viewport's move gizmo on the active box has an arrow in the selection's blue)
             assert _count(image, _is_selected) < 0.3 * one, f"{backend}: restoring a box selected something by itself"
 
             await _command(page, "Reselect with selection box")
