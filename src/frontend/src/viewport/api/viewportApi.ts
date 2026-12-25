@@ -19,6 +19,7 @@ import type {ViewportObjectFade} from "./objectFade";
 import type {ViewportTransparentView} from "./transparentView";
 import type {ModelNodePoser} from "./modelPose";
 import type {ApplyEffectsOptions, EffectsDescription, ViewportEffects} from "./viewportEffects";
+import type {PresentationDescription, ViewportPresentation} from "./viewportPresentation";
 
 export type ViewportKind = "three" | "native";
 
@@ -224,6 +225,11 @@ export interface ViewportApi {
     /** Hold `spec`'s effects until removed (./viewportEffects.ts); null when this viewport draws none.
      *  Callers hold them through `ctx.effects`, which applies them again on a viewport that comes on screen. */
     applyEffects?(spec: EffectsDescription, options?: ApplyEffectsOptions): ViewportEffects | null;
+    /** Whether this viewport can show a presentation (./viewportPresentation.ts). Absent: it cannot. */
+    drawsPresentation?(): boolean;
+    /** Show `spec` until removed, in place of the presentation shown before; null when this viewport cannot.
+     *  Callers show one through `ctx.presentation`, which shows it again on a viewport that comes on screen. */
+    applyPresentation?(spec: PresentationDescription): ViewportPresentation | null;
     /** Orbit about `point` from now on (what a double-click on the model does). */
     setOrbitPivot(point: Point3): void;
     /** Frame the camera on a box in the world (min xyz, max xyz), keeping the direction it looks
@@ -283,6 +289,9 @@ export interface ViewportApi {
      *  what the three.js viewport's mesh of it holds (an equipment's port snaps to them). Null when
      *  the viewport cannot say. */
     objectVertices?(ref: ObjectRef): Float32Array | null;
+    /** One object's triangles in the world: xyz per vertex, and three indices per triangle. Null when it
+     *  draws none or the viewport cannot say. */
+    objectTriangles?(ref: ObjectRef): {positions: Float32Array; indices: Uint32Array} | null;
     /** Draw the model loaded from `sourceName` moved by `shift` in the world from where it was
      *  placed ([0, 0, 0] puts it back), and return its box as placed (min xyz, max xyz, without the
      *  shift); null when no such model is on screen. What shows a compiled model beside the cell

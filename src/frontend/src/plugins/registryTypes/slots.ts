@@ -10,6 +10,7 @@ import type { ModeBehaviour, ModeGroupId, ModeId } from "@/layout/modes";
 import type { PluginModes } from "../pluginModes";
 import type { PluginAppearance } from "../pluginAppearance";
 import type { PluginEffects } from "../pluginEffects";
+import type { PluginPresentation } from "../pluginPresentation";
 import type { PluginTimeline } from "../pluginTimeline";
 import type { PluginAccess, PluginAccessSpec } from "../pluginAccess";
 import type { SimulationProviderInfo, SimulationRun } from "@/services/api/simulations";
@@ -246,6 +247,13 @@ export interface AdaPluginContext {
    * the viewport on screen draws them). Absent on an older core, so a plugin asks first.
    */
   effects?: PluginEffects;
+  /**
+   * The model shown as a picture (1.53.0): `apply(spec)` / `clear()` -- a sea with its sky, a sun with
+   * shadows, weathered and painted steel, kept across loads and viewport switches -- and `drawn()` /
+   * `subscribe` (whether the viewport on screen can: the native one). Absent on an older core, so a
+   * plugin asks first.
+   */
+  presentation?: PluginPresentation;
   /**
    * Whether this plugin is turned on where the user is (1.41.0): `gate`, `enabled()`, `loaded()`,
    * `subscribe(cb)` and `refresh()`. Always on for a plugin that does not opt in (`PluginSpec.access`).

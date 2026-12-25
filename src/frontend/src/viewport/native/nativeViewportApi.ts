@@ -172,6 +172,9 @@ export function createNativeViewportApi(scene: NativeScene): ViewportApi {
         // Lights, emitters and emissive ramps applied from outside a model's file (NativeScene.applyEffects).
         drawsEffects: () => scene.drawsEffects,
         applyEffects: (spec, options) => scene.applyEffects(spec, options),
+        // A sea, a sun with shadows and painted steel (NativeScene.applyPresentation).
+        drawsPresentation: () => scene.drawsPresentation,
+        applyPresentation: (spec) => scene.applyPresentation(spec),
         setOrbitPivot: (point) => scene.setOrbitPivot(point),
         fitBox: (min, max) => scene.fitBox([min[0], min[1], min[2], max[0], max[1], max[2]]),
         // Box selection, decided on each object's box (./nativeBoxSelection.ts says where that is coarser).
@@ -218,6 +221,7 @@ export function createNativeViewportApi(scene: NativeScene): ViewportApi {
         objectsNamed: (name) =>
             scene.objectsNamed(name).map(({key, box}) => ({ref: splitObjectKey(key), min: [box[0], box[1], box[2]], max: [box[3], box[4], box[5]]})),
         objectVertices: (ref) => scene.objectVertices(objectKey(ref.model, ref.id)),
+        objectTriangles: (ref) => scene.objectTriangles(objectKey(ref.model, ref.id)),
         shiftSource: (sourceName, shift) => scene.shiftSource(sourceName, shift),
     });
 }
