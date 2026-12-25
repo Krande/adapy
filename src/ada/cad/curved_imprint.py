@@ -9,6 +9,7 @@ apart on any of it.
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 from typing import Callable
 
 import numpy as np
@@ -154,17 +155,25 @@ def _as_authored(parent, piece):
 
 def _run(oe, turned: bool, keep_pcurve: bool):
     """The edge as its loop runs it, or the other way: from ``t_start`` to ``t_end`` on its curve,
-    which its EdgeCurve runs with the parameter ascending whichever way the loop goes."""
+    which its EdgeCurve runs with the parameter ascending whichever way the loop goes.
+
+    A kernel's pcurve runs with that curve too. Where the loop runs the edge against it the pcurve
+    is stated reversed, as in GeniE's own bodies: stated forward it covers ``[t0, t1]`` where the
+    edge's use needs ``[-t1, -t0]``, and the body fails GeniE's geometry check.
+    """
     ends = [(oe.start, oe.t_start), (oe.end, oe.t_end)]
     (start, t_start), (end, t_end) = ends[::-1] if turned else ends
     along = t_start <= t_end
     curve = oe.edge_element.edge_geometry
+    pcurve = oe.pcurve if keep_pcurve else None
+    if pcurve is not None and not along:
+        pcurve = replace(pcurve, same_sense=not pcurve.same_sense)
     return geo_cu.OrientedEdge(
         start=start,
         end=end,
         edge_element=geo_cu.EdgeCurve(*((start, end) if along else (end, start)), curve, same_sense=True),
         orientation=along,
-        pcurve=oe.pcurve if keep_pcurve else None,
+        pcurve=pcurve,
         t_start=t_start,
         t_end=t_end,
     )
