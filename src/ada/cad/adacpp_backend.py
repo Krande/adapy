@@ -242,17 +242,23 @@ class AdacppBackend:
                     f"AdacppBackend.build: ExtrudedAreaSolidTapered swept_area "
                     f"{type(area).__name__!r}/{type(end_area).__name__!r} not yet ported to adacpp."
                 )
+            so.reject_unmatched_holes(len(area.inner_curves), len(end_area.inner_curves))
             p = g.position
-            args = [
-                self._encode_curve(area.outer_curve),
-                self._encode_curve(end_area.outer_curve),
+            place = [
                 self._xyz(p.location),
                 _axis(p.axis, (0, 0, 1)),
                 _axis(p.ref_direction, (1, 0, 0)),
                 g.depth,
             ]
+
+            def loft(start, end, *direction):
+                return self._cad.build_extruded_area_solid_tapered(
+                    self._encode_curve(start), self._encode_curve(end), *place, *direction
+                )
+
+            direction = ([float(c) for c in unit],)
             try:
-                shape = self._cad.build_extruded_area_solid_tapered(*args, [float(c) for c in unit])
+                shape = loft(area.outer_curve, end_area.outer_curve, *direction)
             except TypeError:
                 # AN OLDER adacpp, whose builder translates the end profile
                 # along +Z and takes no direction. That is the RIGHT frustum and
@@ -266,7 +272,13 @@ class AdacppBackend:
                         f"ExtrudedAreaSolidTapered along {tuple(unit)} cannot be built. Upgrade "
                         f"ada-cpp, or select the OCC backend."
                     ) from None
-                shape = self._cad.build_extruded_area_solid_tapered(*args)
+                direction = ()
+                shape = loft(area.outer_curve, end_area.outer_curve)
+            from ada.geom.booleans import BoolOpEnum
+
+            # The builder lofts one outline; a hole is the loft between its own two outlines, taken out.
+            for start, end in zip(area.inner_curves, end_area.inner_curves):
+                shape = self.boolean(BoolOpEnum.DIFFERENCE, shape, loft(start, end, *direction))
         elif isinstance(g, so.Torus):
             # STEP AP242 `torus`; no IFC CSG equivalent. An Axis1Placement fixes
             # the axis but not a start direction in the plane normal to it, and

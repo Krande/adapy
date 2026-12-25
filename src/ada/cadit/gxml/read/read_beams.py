@@ -4,11 +4,13 @@ from typing import Iterable, List, Tuple
 
 import numpy as np
 
-from ada import Beam, BeamRevolve, Direction, Node, Part
+from ada import Beam, BeamRevolve, BeamTapered, Direction, Node, Part, Section
 from ada.api.beams import BeamCurved
+from ada.api.beams.curved_axis import curved_axis_points, curved_end_axes
 from ada.api.beams.justification import Justification
 from ada.api.containers import Beams
 from ada.cadit.gxml.read.read_materials import concept_material
+from ada.cadit.gxml.read.read_sections import CONE_METADATA
 from ada.config import logger
 from ada.core.exceptions import VectorNormalizeError
 from ada.sections.categories import BaseTypes
@@ -33,8 +35,9 @@ def el_to_beam(bm_el: ET.Element, parent: Part, edge_curve_resolver=None, hinges
     lengths = []  # of every segment in the file, also one that gives no beam: it is still a stretch of the axis
     kept = []
     prev_bm = None
+    cones = cone_ends(name, seg_els, parent)
     for i, seg in enumerate(seg_els):
-        cur_bm = seg_to_beam(name, seg, parent, prev_bm, zv, edge_curve_resolver=edge_curve_resolver)
+        cur_bm = seg_to_beam(name, seg, parent, prev_bm, zv, edge_curve_resolver=edge_curve_resolver, cone=cones.get(i))
         if cur_bm is None:
             lengths.append(_guide_length(seg))
             continue
@@ -61,14 +64,17 @@ def _stored_turned(sec) -> bool:
     return bool(sec is not None and sec.metadata and sec.metadata.get("gxml_flange_down"))
 
 
-def _file_axes_to_beam_axes(v, sec) -> np.ndarray:
+def _file_axes_to_beam_axes(v, sec, x_backwards: bool = False) -> np.ndarray:
     """Local components ``(x, y, z)`` in the file's axes of a beam -> in the axes of the beam read from it, and the
-    other way: the same half turn about x where the section is stored turned round, no change elsewhere.
+    other way: a half turn about x where the section is stored turned round, a half turn about z where the file's
+    local x runs from the beam's end 2 to its end 1 (``x_backwards``), no change elsewhere.
 
     The file's local axes are the beam's own ``local_system``, whichever way the flange of its section points. An
     offset in them is the place of the section's centroid."""
     v = np.asarray(v, dtype=float)
-    return v * (1.0, -1.0, -1.0) if _stored_turned(sec) else v
+    if _stored_turned(sec):
+        v = v * (1.0, -1.0, -1.0)
+    return v * (-1.0, -1.0, 1.0) if x_backwards else v
 
 
 def segments_along_beam(bm_el: ET.Element) -> list[ET.Element]:
@@ -81,31 +87,31 @@ def segments_along_beam(bm_el: ET.Element) -> list[ET.Element]:
         return segs
 
 
-def _guide_length(seg: ET.Element) -> float:
+def _guide_ends(seg: ET.Element) -> tuple[np.ndarray, np.ndarray]:
     pos = {p.attrib["end"]: np.asarray(xyz_to_floats(p), dtype=float) for p in seg.findall(".//position")}
-    return float(np.linalg.norm(pos["2"] - pos["1"]))
+    return pos["1"], pos["2"]
 
 
-def _curved_axis_points(bm: Beam) -> np.ndarray | None:
-    """The axis of a :class:`BeamCurved` as points from its first node to its second, or None where its curve
-    does not run between them (a segment on several edges carries the first edge's curve only)."""
-    try:
-        pts = np.asarray(bm.curve3d.sample(1001), dtype=float)
-    except ValueError:
-        return None
-    d1, d2 = (np.linalg.norm(pts - np.asarray(n.p, dtype=float), axis=1) for n in (bm.n1, bm.n2))
-    i1, i2 = int(np.argmin(d1)), int(np.argmin(d2))
-    chord = float(np.linalg.norm(np.asarray(bm.n2.p, dtype=float) - np.asarray(bm.n1.p, dtype=float)))
-    if abs(i2 - i1) < 2 or max(d1[i1], d2[i2]) > 1e-2 * chord:
-        return None
-    return pts[i1 : i2 + 1] if i1 < i2 else pts[i2 : i1 + 1][::-1]
+def _guide_length(seg: ET.Element) -> float:
+    p1, p2 = _guide_ends(seg)
+    return float(np.linalg.norm(p2 - p1))
+
+
+def _on_one_line(points: list[np.ndarray]) -> bool:
+    """Whether the points between the first and the last lie on the line between those two."""
+    line = points[-1] - points[0]
+    length = float(np.linalg.norm(line))
+    if length <= 0.0:
+        return False
+    off_line = np.cross(np.asarray(points) - points[0], line / length)
+    return float(np.linalg.norm(off_line, axis=1).max()) < 1e-4 * length
 
 
 def _axis_length(bm: Beam) -> float:
     """The length of a segment's axis: along the curve where it has one."""
     if isinstance(bm, BeamRevolve):
         return float(bm.curve.radius) * float(np.deg2rad(bm.curve.angle))
-    pts = _curved_axis_points(bm) if isinstance(bm, BeamCurved) else None
+    pts = curved_axis_points(bm)
     if pts is not None:
         return float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum())
     return float(np.linalg.norm(np.asarray(bm.n2.p, dtype=float) - np.asarray(bm.n1.p, dtype=float)))
@@ -119,27 +125,6 @@ def _spans(lengths: list[float], kept: Iterable[int]) -> list[tuple[float, float
     ends = [0.0, *np.cumsum(lengths) / total]
     ends[-1] = 1.0
     return [(float(ends[i]), float(ends[i + 1])) for i in kept]
-
-
-def _end_axes(bm: Beam) -> tuple[tuple | None, tuple | None]:
-    """The local axes ``(x, y, up)`` at each end of a curved segment, x along the curve there. None is the
-    beam's own axes: a straight segment, or a curve whose direction is not known."""
-    if isinstance(bm, BeamRevolve):
-        axis, origin = (np.asarray(v, dtype=float) for v in (bm.curve.rot_axis, bm.curve.rot_origin))
-        tangents = [np.cross(axis, np.asarray(p, dtype=float) - origin) for p in (bm.curve.p1, bm.curve.p2)]
-    elif isinstance(bm, BeamCurved) and (pts := _curved_axis_points(bm)) is not None:
-        # one-sided second-order differences
-        tangents = [4 * pts[1] - 3 * pts[0] - pts[2], 3 * pts[-1] - 4 * pts[-2] + pts[-3]]
-    else:
-        return None, None
-
-    out = []
-    for t in tangents:
-        x = t / np.linalg.norm(t)
-        y = np.cross(np.asarray(bm.up, dtype=float), x)
-        n = np.linalg.norm(y)
-        out.append((x, y / n, np.cross(x, y / n)) if n > 1e-6 else None)
-    return out[0], out[1]
 
 
 def _square_up(bm: Beam) -> None:
@@ -185,20 +170,25 @@ def apply_offsets_and_alignments(
     Import rule:
       - aligned_curve_offset: semantic only (justification), no numeric e1/e2
       - constant/linear curve_offset: numeric -> materialize into e1/e2 (eccentricity)
-      - curve_end_offset.keep_axial_eccentricity_at_end1/end2:
-          controls whether the AXIAL component of the numeric offset is applied at that end.
 
     ``segs`` are the beam's segments in their order along it, ``spans`` where each starts and ends as fractions
     of the whole length (by default from the segments' own lengths). The offsets are stated at the two ends of the
-    whole beam and vary linearly with the length between them, so each segment gets the values at its own ends:
+    whole beam and vary linearly with the length between them. That is the offset curve, and the offset at a
+    segment's end is a point on it (all as in GeniE's meshes):
 
-      - segments on one line lie where the same beam in one piece lies. The axial component is dropped at the
-        beam's ends before interpolating; where an end keeps it, the points between shift along the axis in
-        proportion, as every point of the one piece does.
+      - bare: the point at the same fraction of the length. Where the offsets have a component along the beam, every
+        point between shifts along it in proportion.
+      - in a wrapper (``reparameterized_beam_curve_offset``, ``curve_end_offset``): the point square off the
+        offset curve from the joint, so nothing shifts along the curve between the ends. The ends of the whole beam
+        have the stated offset with its component along the beam; only a ``curve_end_offset`` that does not keep it
+        (``keep_axial_eccentricity_at_end1``/``end2``) has the point square off the curve there too.
+      - segments on one line thus lie on the line of the same beam in one piece, whatever the wrapper.
+      - in a wrapper on a beam that bends, a point is taken square off the beam and not off the offset curve. It
+        is an approximation: GeniE's joints at an arc lie up to some centimetres from it.
       - local offsets are in the axes of the segment at that end, x along its curve if it is curved. GeniE's
         meshes of curved beams have the offset square to the curve at every node. Segments that meet without a
         kink thus meet with their offsets too; at a kink each keeps its own side.
-      - a beam of one curved segment is read in the axes of its chord.
+      - the file's local x may run against the beam, from its end 2 to its end 1; x and y of a local offset do then too.
     """
 
     def _parse_bool(attr_val: str | None) -> bool:
@@ -206,25 +196,6 @@ def apply_offsets_and_alignments(
             return False
         v = attr_val.strip().lower()
         return v in ("true", "1", "yes")
-
-    def _remove_axial_component(offset: np.ndarray, xvec, use_local: bool) -> np.ndarray:
-        """
-        Remove the component along the beam axis (local x).
-        - if use_local: just zero the local-x component
-        - if global: subtract projection onto the axis (xvec)
-        """
-        o = np.asarray(offset, dtype=float).copy()
-
-        if use_local:
-            o[0] = 0.0
-            return o
-
-        x = np.asarray(xvec, dtype=float)
-        n = np.linalg.norm(x)
-        if n <= 0.0:
-            return o
-        xhat = x / n
-        return o - np.dot(o, xhat) * xhat
 
     # ---- aligned (flush) ----
     aligned_el = bm_el.find("curve_offset/aligned_curve_offset")
@@ -280,47 +251,47 @@ def apply_offsets_and_alignments(
     if o2 is None and o1 is not None:
         o2 = np.asarray(o1, dtype=float)
 
-    # ---- Axial-component handling ----
-    # Two Genie containers wrap numeric curve offsets:
-    #   * ``curve_end_offset`` — carries explicit
-    #     ``keep_axial_eccentricity_at_end{1,2}`` flags (Bm3/Bm4
-    #     fixture). Default flag value is False = strip axial.
-    #   * ``reparameterized_beam_curve_offset`` — re-parameterises
-    #     the rendered wire; the axial component is NOT supposed to
-    #     stretch the beam through e1/e2. Audit #5256 carries 280
-    #     stiffener beams (T-sections) with non-zero axial offsets
-    #     that previously extended them past their landing wall.
-    #     No keep-axial flags here, so always strip.
-    #
-    # When the offsets land bare under ``<curve_offset>`` (no wrapper),
-    # keep the axial component — that's the legacy direct-eccentricity
-    # case the original implementation already handled.
-    keep1 = True
-    keep2 = True
-    ceo = bm_el.find("curve_offset/curve_end_offset")
-    if ceo is not None:
+    # The offset with its part along the beam holds at both ends, but where a ``curve_end_offset`` says not to keep it.
+    keep1 = keep2 = True
+    if container == "curve_end_offset":
+        ceo = bm_el.find("curve_offset/curve_end_offset")
         keep1 = _parse_bool(ceo.attrib.get("keep_axial_eccentricity_at_end1"))
         keep2 = _parse_bool(ceo.attrib.get("keep_axial_eccentricity_at_end2"))
-    elif container == "reparameterized_beam_curve_offset":
-        keep1 = False
-        keep2 = False
 
-    in_one_piece = len(segments_along_beam(bm_el)) == 1
+    seg_els = segments_along_beam(bm_el)
     if spans is None:
         spans = _spans([_axis_length(seg) for seg in segs], range(len(segs)))
 
+    points = [_guide_ends(seg_els[0])[0], *(_guide_ends(el)[1] for el in seg_els)]
+    start, end = points[0], points[-1]
+    straight = not any(isinstance(seg, (BeamRevolve, BeamCurved)) for seg in segs) and _on_one_line(points)
+    x_file = get_curve_orientation(bm_el)[0]
+    x_backwards = x_file is not None and float(np.dot(x_file, end - start)) < 0.0
+
+    def _to_global(offset: np.ndarray, seg: "Beam", axes: tuple | None) -> np.ndarray:
+        if not use_local:
+            return np.asarray(offset, dtype=float)
+        o = _file_axes_to_beam_axes(offset, seg.section, x_backwards)
+        x, y, up = (np.asarray(v, dtype=float) for v in axes or (seg.xvec, seg.yvec, seg.up))
+        return x * o[0] + y * o[1] + up * o[2]
+
     def _eccentricity_at(s: float, seg: "Beam", axes: tuple | None) -> Direction:
-        xvec = seg.xvec if axes is None else axes[0]
-        end1 = o1 if keep1 else _remove_axial_component(o1, xvec, use_local)
-        end2 = o2 if keep2 else _remove_axial_component(o2, xvec, use_local)
-        # Convert curve_offset -> eccentricity e (inverse of exporter convention)
-        return curve_offset_to_eccentricity_global((1.0 - s) * end1 + s * end2, seg, use_local, axes)
+        end1, end2 = _to_global(o1, seg, axes), _to_global(o2, seg, axes)
+        offset = (1.0 - s) * end1 + s * end2
+        as_stated = container is None or (s == 0.0 and keep1) or (s == 1.0 and keep2)
+        if not as_stated:
+            # the direction of the offset curve, or of the beam itself where it bends
+            along = end + end2 - start - end1 if straight else np.asarray(axes[0] if axes else seg.xvec, dtype=float)
+            length = float(np.linalg.norm(along))
+            if length > 0.0:
+                along = along / length
+                offset = offset - np.dot(offset, along) * along
+        return curve_offset_to_eccentricity_global(offset, seg)
 
     for seg, (s1, s2) in zip(segs, spans):
-        axes1 = axes2 = None
-        if not in_one_piece:
+        if len(seg_els) > 1:
             _square_up(seg)
-            axes1, axes2 = _end_axes(seg)
+        axes1, axes2 = curved_end_axes(seg)
         seg.e1 = _eccentricity_at(s1, seg, axes1)
         seg.e2 = _eccentricity_at(s2, seg, axes2)
         seg.justification = Justification.CUSTOM
@@ -357,46 +328,20 @@ def _curve_offset_add_local(bm: "Beam") -> np.ndarray:
     return np.array([0.0, dy, dz], dtype=float)
 
 
-def curve_offset_to_eccentricity_global(
-    offset: np.ndarray, bm: "Beam", use_local: bool, axes: tuple | None = None
-) -> "Direction":
+def curve_offset_to_eccentricity_global(offset: np.ndarray, bm: "Beam") -> "Direction":
     """
-    Convert Genie XML curve_offset (constant_offset / offset_end1) to beam eccentricity e (global vector).
+    Convert Genie XML curve_offset (constant_offset / offset_end1), as a global vector, to beam eccentricity e
+    (global vector too).
 
     In exporter / OffsetHelper.curve_offset_local():
         offset_local = -e_local + add_local
     Therefore:
         e_local = add_local - offset_local
-
-    If use_local=True: offset is in the local axes of the file (x,y,z components), which are the beam's own except
-    where its section is stored turned round (``_file_axes_to_beam_axes``).
-    If use_local=False: offset is already a global vector and must be treated in global coordinates.
-    ``axes`` are the beam's axes (x, y, up) at the place of the offset where they are not those of ``bm`` itself:
-    at an end of a curved segment.
     """
     from ada import Direction
 
-    offset = np.asarray(offset, dtype=float)
-    add_local = _curve_offset_add_local(bm)
-
-    if use_local:
-        offset = _file_axes_to_beam_axes(offset, bm.section)
-
-    if use_local and axes is not None:
-        offset = axes[0] * offset[0] + axes[1] * offset[1] + axes[2] * offset[2]
-        use_local = False
-
-    if use_local:
-        # offset is local components
-        e_local = add_local - offset
-        e_global = convert_offset_to_global_csys(e_local, bm)  # uses bm.xvec/yvec/up
-        return Direction(*e_global)
-
-    # offset is already global
-    # convert add_local to global, then subtract
-    add_global = convert_offset_to_global_csys(add_local, bm)
-    e_global = add_global - offset
-    return Direction(*e_global)
+    add_global = convert_offset_to_global_csys(_curve_offset_add_local(bm), bm)
+    return Direction(*(add_global - np.asarray(offset, dtype=float)))
 
 
 def get_offsets(
@@ -414,8 +359,8 @@ def get_offsets(
     that wraps the numeric offset nodes (``curve_end_offset``,
     ``reparameterized_beam_curve_offset``) — or None when the numeric
     offsets sit bare under ``<curve_offset>``. Callers use ``container``
-    to decide whether to default-strip the axial component before
-    converting to eccentricity.
+    to decide where on the offset curve the points between the beam's
+    ends lie.
     """
 
     def _parse_bool(attr_val: str | None) -> bool:
@@ -495,7 +440,52 @@ def convert_offset_to_global_csys(o: np.ndarray, bm: Beam):
     return xv * o[0] + yv * o[1] + zv * o[2]
 
 
-def seg_to_beam(name: str, seg: ET.Element, parent: Part, prev_bm: Beam, zv, edge_curve_resolver=None):
+def _is_cone(sec: Section) -> bool:
+    return CONE_METADATA in (sec.metadata or {})
+
+
+def cone_ends(name: str, seg_els: list[ET.Element], parent: Part) -> dict[int, tuple[Section, Section]]:
+    """The pipe sections at the two ends of every segment with a cone section, by the segment's place in
+    ``seg_els``.
+
+    GeniE states no size for a cone (all here as in its meshes): the outer diameter runs linearly from that of
+    the pipe before it to that of the pipe after it, also over several cones in a row, and the wall is the same
+    all along, ``w * thicker + (1 - w) * thinner`` of the two pipes' walls with ``w`` the cone's ``th_parameter``.
+    A cone without a pipe on both sides has no entry."""
+    secs = [parent.sections.get_by_name(seg.attrib["section_ref"]) for seg in seg_els]
+    tubes = (Section.TYPES.TUBULAR, Section.TYPES.CIRCULAR)
+    ends = {}
+    i = 0
+    while i < len(secs):
+        if not _is_cone(secs[i]):
+            i += 1
+            continue
+        first = i
+        while i < len(secs) and _is_cone(secs[i]):
+            i += 1
+        if first == 0 or i == len(secs) or secs[first - 1].type not in tubes or secs[i].type not in tubes:
+            logger.warning(f"Beam '{name}': a cone without a pipe on both sides of it has no size")
+            continue
+        before, after = secs[first - 1], secs[i]
+        walls = sorted(sec.r if sec.type == Section.TYPES.CIRCULAR else sec.wt for sec in (before, after))
+        along = np.cumsum([0.0, *(_guide_length(seg) for seg in seg_els[first:i])])
+        radii = before.r + (after.r - before.r) * along / along[-1] if along[-1] > 0.0 else [before.r] * len(along)
+        for k in range(first, i):
+            w = float(secs[k].metadata[CONE_METADATA].get("th_parameter", 1.0))
+            wall = w * walls[1] + (1.0 - w) * walls[0]
+            ends[k] = tuple(_pipe(parent, float(r), wall) for r in radii[k - first : k - first + 2])
+    return ends
+
+
+def _pipe(parent: Part, r: float, wt: float) -> Section:
+    """The part's pipe section of these dimensions, named by them: one for all the cones that end in it."""
+    name = f"TUB{r * 1000:.6g}x{wt * 1000:.6g}"
+    sec = parent.sections.name_map.get(name)
+    return sec or parent.sections.add(Section(name, Section.TYPES.TUBULAR, sec_str=name, r=r, wt=wt, parent=parent))
+
+
+def seg_to_beam(name: str, seg: ET.Element, parent: Part, prev_bm: Beam, zv, edge_curve_resolver=None, cone=None):
+    """``cone``: the sections at the two ends of a segment with a cone section (:func:`cone_ends`)."""
     metadata = dict()
 
     index = seg.attrib["index"]
@@ -513,8 +503,10 @@ def seg_to_beam(name: str, seg: ET.Element, parent: Part, prev_bm: Beam, zv, edg
 
     if index != "1":
         name += f"_E{index}"
-        if "cone" in seg.attrib["section_ref"].lower():
+        if _is_cone(sec) and prev_bm is not None:
             sec = prev_bm.section
+    if cone is not None:
+        sec = cone[0]
 
     # Genie expresses inverted T-sections (flange-down) as
     # ``unsymmetrical_i_section`` with a degenerate top flange. The
@@ -543,7 +535,11 @@ def seg_to_beam(name: str, seg: ET.Element, parent: Part, prev_bm: Beam, zv, edg
     n2 = parent.nodes.add(Node(pos_to_floats(pos["2"])))
 
     try:
-        bm = Beam(name, n1, n2, sec=sec, mat=mat, parent=parent, metadata=metadata, up=up)
+        if cone is not None and cone[0] is not cone[1]:
+            bm = BeamTapered(name, n1, n2, sec=sec, tap=cone[1], mat=mat, parent=parent, metadata=metadata, up=up)
+            cone[1].parent = parent  # the section is the part's, shared by every cone that ends in it
+        else:
+            bm = Beam(name, n1, n2, sec=sec, mat=mat, parent=parent, metadata=metadata, up=up)
     except VectorNormalizeError:
         logger.warning(f"Beam '{name}' has coincident nodes. Will skip for now")
         return None
