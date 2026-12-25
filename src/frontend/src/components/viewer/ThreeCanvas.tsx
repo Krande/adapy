@@ -40,6 +40,7 @@ import {bindModelAnimationTrack} from "@/state/modelAnimationTrack";
 import {ensureViewportInput} from "@/viewport/input";
 import {controlsTarget, installOrthographicView} from "@/utils/scene/orthographicProjection";
 import {useGroundGridStore} from "@/state/groundGridStore";
+import {drawSelectionOutline} from "@/utils/scene/selectionOutline";
 
 
 const ThreeCanvas: React.FC = () => {
@@ -325,6 +326,8 @@ const ThreeCanvas: React.FC = () => {
                 // (one store read) unless collectRenderMetrics + admin.
                 renderProfiler.beforeRender();
                 renderer.render(scene, camera);
+                // The white outline around the selection, over everything (no-op while nothing is selected).
+                drawSelectionOutline(renderer, scene, camera, undefined, animActive || feaPlaying);
                 renderProfiler.afterRender();
 
                 // 4) update custom panels from renderer.info — only

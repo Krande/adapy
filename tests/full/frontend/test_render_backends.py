@@ -74,8 +74,9 @@ def _count(image: Image.Image, predicate) -> int:
     return sum(n for n, colour in image.getcolors(maxcolors=image.width * image.height) if predicate(colour))
 
 
-def _is_selected(px) -> bool:  # the selection colour: pure blue (the toolbar's blue has green in it)
-    return px[2] > 200 and px[0] < 45 and px[1] < 45
+def _is_selected(px) -> bool:  # the selection's fill, #2f80ff in any light: told from the page's other blues by hue
+    r, g, b = px
+    return b > 150 and 0.16 * b < r < 0.25 * b and 0.45 * b < g < 0.55 * b
 
 
 def _is_background(px) -> bool:  # the viewport's dark grey
@@ -345,6 +346,7 @@ async def test_three_free_viewport_draws_without_webgl(local_viewer):
             ), "the three.js-free viewport created a WebGL context"
             await _click(page, *CENTRE)
             assert _count(await _pixels(page), _is_selected) > 3000
+            assert await page.evaluate("window.__webglContexts") == 0, "drawing the selection made a WebGL context"
         finally:
             await browser.close()
 
