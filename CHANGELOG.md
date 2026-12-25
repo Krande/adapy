@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.216.3 (2026-12-25)
+
+### Bug Fixes
+
+- **gxml**: Keep beam offsets, ring frames, fillets and cones as GeniE has them
+  ([#775](https://github.com/Krande/adapy/pull/775),
+  [`6392138`](https://github.com/Krande/adapy/commit/639213832a561908c9e8a247ca9805bf04cac2c8))
+
+
 ## v0.216.2 (2026-12-25)
 
 ### Bug Fixes
