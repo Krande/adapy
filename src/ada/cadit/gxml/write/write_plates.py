@@ -25,6 +25,12 @@ def thickness_name(t: float) -> str:
     return f"thk{thick_mm_str}"
 
 
+def _attributes(name: str, thck_name: str | None, material_name: str) -> dict[str, str]:
+    """GeniE states no ``thickness_ref`` for a plate with no thickness assigned, and neither do we."""
+    thickness = {} if thck_name is None else {"thickness_ref": thck_name}
+    return {"name": name, **thickness, "material_ref": material_name}
+
+
 def add_plate_sat(plate: Plate, thck_name: str, structures_elem, sw: SatWriter):
     # A plate resolves to several faces once the imprint pass splits it at the
     # T-junctions with its neighbours, so every name in the map gets an element
@@ -37,9 +43,7 @@ def add_plate_sat(plate: Plate, thck_name: str, structures_elem, sw: SatWriter):
 def add_flat_plate_sat_data(name: str, thck_name: str, material_name: str, normal, face_refs, structures_elem):
     """A ``<flat_plate>`` stating its normal and naming its SAT faces."""
     structure = ET.SubElement(structures_elem, "structure")
-    flat_plate = ET.SubElement(
-        structure, "flat_plate", {"name": name, "thickness_ref": thck_name, "material_ref": material_name}
-    )
+    flat_plate = ET.SubElement(structure, "flat_plate", _attributes(name, thck_name, material_name))
     local_sys = ET.SubElement(flat_plate, "local_system")
     ET.SubElement(
         local_sys,
@@ -92,9 +96,7 @@ def add_plate_polygon_data(
     element shape as :func:`add_plate_polygon` (whose object path round-trips its
     local poly back to these same global positions)."""
     structure = ET.SubElement(structures_elem, "structure")
-    flat_plate = ET.SubElement(
-        structure, "flat_plate", {"name": name, "thickness_ref": thck_name, "material_ref": material_name}
-    )
+    flat_plate = ET.SubElement(structure, "flat_plate", _attributes(name, thck_name, material_name))
     local_sys = ET.SubElement(flat_plate, "local_system")
     ET.SubElement(local_sys, "vector", {"x": str(normal[0]), "y": str(normal[1]), "z": str(normal[2]), "dir": "z"})
     ET.SubElement(flat_plate, "front")
@@ -117,9 +119,7 @@ def add_curved_shell_sat(plate, thck_name: str, structures_elem: ET.Element, fac
     the SAT blob and the XML just points at the face by name. Shaped after a
     Genie-authored hull export, whose curved shells carry exactly this."""
     structure = ET.SubElement(structures_elem, "structure")
-    curved_shell = ET.SubElement(
-        structure, "curved_shell", {"name": plate.name, "thickness_ref": thck_name, "material_ref": plate.material.name}
-    )
+    curved_shell = ET.SubElement(structure, "curved_shell", _attributes(plate.name, thck_name, plate.material.name))
     ET.SubElement(curved_shell, "segmentation")
     ET.SubElement(curved_shell, "front")
     ET.SubElement(curved_shell, "back")
@@ -148,9 +148,7 @@ def add_curved_shell_sat_data(
     same element shape as :func:`add_curved_shell_sat`. A FEM-derived face carries
     no authored sense flag, so it defaults to ``true``."""
     structure = ET.SubElement(structures_elem, "structure")
-    curved_shell = ET.SubElement(
-        structure, "curved_shell", {"name": name, "thickness_ref": thck_name, "material_ref": material_name}
-    )
+    curved_shell = ET.SubElement(structure, "curved_shell", _attributes(name, thck_name, material_name))
     ET.SubElement(curved_shell, "segmentation")
     ET.SubElement(curved_shell, "front")
     ET.SubElement(curved_shell, "back")
@@ -201,7 +199,7 @@ def add_plate_polygon(plate: Plate, thck_name: str, structures_elem: ET.Element)
 def add_plates(structure_domain: ET.Element, part: Part, sw: SatWriter):
     from ada import Plate
 
-    thickness = {}
+    thickness = {None: None}
     properties = structure_domain.find("./properties")
     thickness_elem = ET.SubElement(properties, "thicknesses")
     structures_elem = structure_domain.find("./structures")
