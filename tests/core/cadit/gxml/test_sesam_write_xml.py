@@ -283,9 +283,10 @@ class TestBeamSatReference:
         ents = parse(sat)
         wires = [i for i, (t, _) in ents.items() if t == "wire"]
         assert len(wires) == 1
-        # the shell must actually point at it (field[7]), or it is unreachable
-        shell = next(f for t, f in ents.values() if t == "shell")
-        assert shell[7] == f"${wires[0]}"
+        # a shell must actually point at it (field[7]), or it is unreachable -- one of its own,
+        # without a face (field[6]): it touches no plate
+        shells = [f for t, f in ents.values() if t == "shell"]
+        assert [f[6] for f in shells if f[7] == f"${wires[0]}"] == ["$-1"]
 
     def test_touching_free_beams_share_one_wire(self, tmp_path):
         """Edges meeting at a vertex must all sit in the SAME wire.
@@ -318,9 +319,10 @@ class TestBeamSatReference:
         assert groups["fans_that_are_closed_rings"] == groups["fans"]
 
         ents = parse(sat)
-        shell = next(f for t, f in ents.values() if t == "shell")
+        heads = [f[7] for t, f in ents.values() if t == "shell"]
         wires = [i for i, (t, _) in ents.items() if t == "wire"]
-        assert shell[7] == f"${wires[0]}"  # the chain still hangs off the shell
+        # the two runs touch neither each other nor a plate: a shell each, as GeniE has them
+        assert sorted(heads) == sorted(["$-1"] + [f"${i}" for i in wires])
 
     def test_no_sat_means_no_edge_refs(self, tmp_path):
         out = self._model().to_genie_xml(tmp_path / "b.xml", embed_sat=False)
@@ -856,3 +858,23 @@ def test_the_genie_xml_writes_each_load_once_at_its_parts_position(tmp_path):
         }
         assert len(loads) == 2
         assert positions == {"PS1": (11.0, 0.0, 0.0), "PS2": (1.0, 20.0, 0.0)}
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_plate_without_a_thickness_is_written_without_one(tmp_path, streaming):
+    """GeniE writes no ``thickness_ref`` for such a plate, and the reader gives it none."""
+    plates = [ada.Plate(f"pl{i}", [(0, 0), (1, 0), (1, 1), (0, 1)], 0.01, origin=(0, 0, i)) for i in range(2)]
+    a = ada.Assembly("a") / (ada.Part("p") / plates)
+    plates[1].t = None
+    out = a.to_genie_xml(tmp_path / "t.xml", streaming=streaming)
+    refs = {e.get("name"): e.get("thickness_ref") for e in ET.parse(str(out)).getroot().iter("flat_plate")}
+    assert refs == {"pl0": "thk010", "pl1": None}
+
+
+def test_two_sections_of_one_name_are_reported_and_not_an_error():
+    from ada.api.containers.sections import Sections
+
+    sections = [ada.Section("same", from_str="IPE200"), ada.Section("same", from_str="IPE300")]
+    for i, sec in enumerate(sections, start=1):
+        sec.name, sec.id = "same", i
+    assert len(Sections(sections)) == 2

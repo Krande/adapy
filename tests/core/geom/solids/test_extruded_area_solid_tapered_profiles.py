@@ -20,6 +20,7 @@ import pytest
 
 from ada.cad import active_backend
 from ada.geom import Geometry
+from ada.geom import curves as geo_cu
 from ada.geom import solids as geo_so
 from ada.geom import surfaces as geo_su
 from ada.geom.direction import Direction
@@ -222,4 +223,32 @@ def test_a_rectangle_collapsing_to_an_edge_names_the_wedge():
     solid = geo_so.ExtrudedAreaSolidTapered(rectangle(2.0, 2.0), PLACE, 2.0, Direction(0, 0, 1), rectangle(0.0, 2.0))
 
     with pytest.raises(ValueError, match="wedge"):
+        build(solid)
+
+
+# ---------------------------------------------------------------------------
+# Sections with holes
+# ---------------------------------------------------------------------------
+
+
+def ring(outer: float, *holes: float) -> geo_su.ArbitraryProfileDef:
+    def at_origin(radius):
+        return geo_cu.Circle(Axis2Placement3D(), radius)
+
+    return geo_su.ArbitraryProfileDef(AREA, at_origin(outer), [at_origin(r) for r in holes])
+
+
+def test_a_hole_runs_through_a_tapered_solid():
+    """It was left out: a tapered tube came out as a solid cone."""
+    h = 2.0
+    solid = geo_so.ExtrudedAreaSolidTapered(ring(0.3, 0.27), PLACE, h, Direction(0, 0, 1), ring(0.2, 0.17))
+    outer, bore = (math.pi * h / 3.0 * (a * a + a * b + b * b) for a, b in ((0.3, 0.2), (0.27, 0.17)))
+
+    assert volume_of(solid) == pytest.approx(outer - bore, rel=1e-6)
+
+
+def test_a_hole_in_one_section_only_is_refused():
+    solid = geo_so.ExtrudedAreaSolidTapered(ring(0.3, 0.27), PLACE, 2.0, Direction(0, 0, 1), ring(0.2))
+
+    with pytest.raises(NotImplementedError, match="1 hole.* 0"):
         build(solid)
