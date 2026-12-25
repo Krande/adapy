@@ -1,6 +1,121 @@
 # CHANGELOG
 
 
+## v0.216.2 (2026-12-25)
+
+### Bug Fixes
+
+- **assets**: Keep reading published trees within one memory budget
+  ([#744](https://github.com/Krande/adapy/pull/744),
+  [`2463d78`](https://github.com/Krande/adapy/commit/2463d7897deb0e5330d1add63e3da4e2274b618a))
+
+- **assets**: Make the overview of a collection when it is published, not when it is first read
+  ([#752](https://github.com/Krande/adapy/pull/752),
+  [`52ecba3`](https://github.com/Krande/adapy/commit/52ecba3afab1f820468e9ddd1034ca5d06f5b141))
+
+- **clash**: Read the members' meshes once per contact check of a GLB
+  ([#763](https://github.com/Krande/adapy/pull/763),
+  [`3ceb2be`](https://github.com/Krande/adapy/commit/3ceb2bea2d277f86a940d40ed0f649a5aeb71faf))
+
+- **core**: Create random GUIDs when they are asked for, not 25,000 at import
+  ([#759](https://github.com/Krande/adapy/pull/759),
+  [`ffbe454`](https://github.com/Krande/adapy/commit/ffbe4546d176220fade63bbe88f3f6fec9cb2a53))
+
+- **gxml**: Place T sections with the flange down at the offset the file states
+  ([#758](https://github.com/Krande/adapy/pull/758),
+  [`cc39341`](https://github.com/Krande/adapy/commit/cc39341734fca159af04a7b4bf97c1a18b191eab))
+
+- **gxml**: Read large Genie files with 30-45 % less memory, and .gnx faster
+  ([#737](https://github.com/Krande/adapy/pull/737),
+  [`d0ff932`](https://github.com/Krande/adapy/commit/d0ff93289108a6f9c55ed50aa90b560056687fdd))
+
+- **gxml**: Read the curve offset of beams in several segments at every segment end
+  ([#740](https://github.com/Krande/adapy/pull/740),
+  [`3f7aca8`](https://github.com/Krande/adapy/commit/3f7aca849363b09f9208f8e43e9902f210494030))
+
+- **ifc**: Keep revolved beams in place when their arc is not about +Z
+  ([#757](https://github.com/Krande/adapy/pull/757),
+  [`596b4a4`](https://github.com/Krande/adapy/commit/596b4a47ccca6a6437b31595818a116e54cc277e))
+
+- **sat**: Share every edge plates meet on, curved, cut or flat
+  ([#774](https://github.com/Krande/adapy/pull/774),
+  [`f889e14`](https://github.com/Krande/adapy/commit/f889e14710320ceea7c37e7367dbe0a693ee88dc))
+
+- **step**: Write swept, revolved and cut solids as exact solids, and name what is left out
+  ([#751](https://github.com/Krande/adapy/pull/751),
+  [`0ed30b0`](https://github.com/Krande/adapy/commit/0ed30b01d7ee232f1a82baa6bbc64c8900d26637))
+
+- **viewer**: Draw weld symbols from the weld type
+  ([#754](https://github.com/Krande/adapy/pull/754),
+  [`0ebd004`](https://github.com/Krande/adapy/commit/0ebd0048dcb9ff4283b2e3343026da779a64fc6f))
+
+- **viewer**: Load models from Sources straight from the storage
+  ([#748](https://github.com/Krande/adapy/pull/748),
+  [`824da61`](https://github.com/Krande/adapy/commit/824da618f1e0357b347c430d4b398cb0bb42e89c))
+
+- **viewer**: One scroll area and visible fields in the Feedback dialog
+  ([#746](https://github.com/Krande/adapy/pull/746),
+  [`c6728f6`](https://github.com/Krande/adapy/commit/c6728f6ca27dd0a4c2f57b51773b88e1fdd6693c))
+
+- **wasm**: Give every browser conversion run a temporary folder of its own
+  ([#742](https://github.com/Krande/adapy/pull/742),
+  [`611b135`](https://github.com/Krande/adapy/commit/611b13576d3ad9866473889de7ca47b990fb760b))
+
+### Chores
+
+- Rebuild the viewer bundle
+  ([`dfd59b5`](https://github.com/Krande/adapy/commit/dfd59b5314cef85078976d096fe474c420df9695))
+
+- Rebuild the viewer bundle
+  ([`1e32871`](https://github.com/Krande/adapy/commit/1e3287160a3bc171a7f58723657bd79e021f9363))
+
+- Rebuild the viewer bundle
+  ([`2904942`](https://github.com/Krande/adapy/commit/29049427bff05200c7fdf6dbfe15f4da520dfffc))
+
+- Rebuild the viewer bundle
+  ([`7a70601`](https://github.com/Krande/adapy/commit/7a7060130056443dba293497eae7162c05b98ae9))
+
+- Rebuild the viewer bundle
+  ([`3ce36fa`](https://github.com/Krande/adapy/commit/3ce36faf8ed272088380f4ba3d36adb38b1cc21b))
+
+- Rebuild the viewer bundle
+  ([`53905c7`](https://github.com/Krande/adapy/commit/53905c719c892441a36f099b6516f73027fee106))
+
+- **ci**: Rebuild the viewer bundle on main, and keep it out of pull requests
+  ([#750](https://github.com/Krande/adapy/pull/750),
+  [`c911b5f`](https://github.com/Krande/adapy/commit/c911b5fdfd4a141225bfaacda0e58f27ca927bc0))
+
+- **tests**: Hold the download back until the bake asks for a range
+  ([#745](https://github.com/Krande/adapy/pull/745),
+  [`342477f`](https://github.com/Krande/adapy/commit/342477f6c5ec79d5626210b3c35958f362887f7e))
+
+- **tests**: Keep test runs under 3 GiB, and add a memory-capped runner
+  ([#753](https://github.com/Krande/adapy/pull/753),
+  [`06f6d81`](https://github.com/Krande/adapy/commit/06f6d81463732740aa40a1f6349e99ede3179c80))
+
+- **tests**: Name the test when a forked child hangs, and let the run end
+  ([#749](https://github.com/Krande/adapy/pull/749),
+  [`fe677e8`](https://github.com/Krande/adapy/commit/fe677e8704432fef9400901a181c227fd3fed274))
+
+### Features
+
+- **hexpipe**: Welds as input, and members that survive a STEP round trip
+  ([#755](https://github.com/Krande/adapy/pull/755),
+  [`9fb3687`](https://github.com/Krande/adapy/commit/9fb368768a56b7c8f378691c72bfe39fda7520b0))
+
+- **viewer**: A shorter Feedback form that keeps its draft
+  ([#756](https://github.com/Krande/adapy/pull/756),
+  [`66f336c`](https://github.com/Krande/adapy/commit/66f336c3cd9d6ad72a06d7a8fed070e7a6e4cb31))
+
+- **viewer**: Duplicating a space brings its equipment, openings and plugin rows, and Show toggles
+  for every kind ([#738](https://github.com/Krande/adapy/pull/738),
+  [`2cb3162`](https://github.com/Krande/adapy/commit/2cb3162287117e7434316eb0e8a403971972fe60))
+
+- **viewer-api**: Record server errors and server deaths, and report each once
+  ([#747](https://github.com/Krande/adapy/pull/747),
+  [`dd12e75`](https://github.com/Krande/adapy/commit/dd12e75f3963ada8408d852699f695c84889b016))
+
+
 ## v0.216.1 (2026-12-23)
 
 ### Bug Fixes
