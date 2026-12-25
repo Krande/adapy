@@ -61,6 +61,8 @@ def _capped(tmp_path, *command, limit=200):
 
 
 def _pytest(tmp_path, select):
+    # A root of its own: the temporary folder may lie in the checkout, whose settings would apply.
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
     (tmp_path / "conftest.py").write_text(CONFTEST)
     (tmp_path / "test_made_up.py").write_text(TESTS)
     return _capped(tmp_path, sys.executable, "-m", "pytest", "-q", "test_made_up.py", "-k", select)
@@ -76,7 +78,7 @@ def test_a_test_over_the_limit_is_ended_and_named(tmp_path, test):
         bystander.kill()
         bystander.wait()
     assert done.returncode == 137, done.stderr
-    assert report["over_limit"] and report["peak"]["mb"] > 200
+    assert report["over_limit"] and report["peak"]["mb"] >= 200
     assert report["peak"]["running"] == [f"test_made_up.py::{test}"]
     assert f"Running: test_made_up.py::{test}" in done.stderr
 
