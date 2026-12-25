@@ -271,7 +271,8 @@ async def test_a_models_node_animation_plays_and_scrubs_on_the_playback_clock(lo
             await _seek(page, DURATION)
             await _click(page, *end["block"])
             picked = np.asarray(await _pixels(page)).astype(np.int32)
-            selected = (picked[..., 2] > 200) & (picked[..., 0] < 45) & (picked[..., 1] < 45)
+            r, g, b = picked[..., 0], picked[..., 1], picked[..., 2]  # as _is_selected
+            selected = (b > 150) & (r > 0.16 * b) & (r < 0.25 * b) & (g > 0.45 * b) & (g < 0.55 * b)
             assert (
                 int(selected.sum()) > 1500
             ), f"{backend}: a click on the moved block selected {int(selected.sum())} pixels"
