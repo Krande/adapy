@@ -1,7 +1,9 @@
 """The curve offset of a Genie beam in several segments.
 
 The file states the offset at the two ends of the whole beam. Every segment has it at its own two ends, varying
-linearly with the length along the beam: a beam in several segments lies where the same beam in one piece lies."""
+linearly with the length along the beam: a beam in several segments lies where the same beam in one piece lies.
+In a wrapper (``reparameterized_beam_curve_offset``, ``curve_end_offset``) it lies on the same line, but the joints
+do not shift along it."""
 
 from __future__ import annotations
 
@@ -64,14 +66,18 @@ def _segment(index: int, p1, p2, section: str = "IPE300", edge: str | None = Non
     )
 
 
-def _offset(o1, o2, local: bool, keep: tuple[bool, bool] | None = None) -> str:
+def _offset(o1, o2, local: bool, keep: tuple[bool, bool] | str | None = None) -> str:
+    """``keep``: the flags of a ``curve_end_offset`` around the offset, "rep" for a reparameterized one."""
     sys = f'use_local_system="{str(local).lower()}"'
     if np.array_equal(o1, o2):
         inner = f'<constant_curve_offset {sys}>{_xyz("constant_offset", o1)}</constant_curve_offset>'
     else:
         ends = _xyz("offset_end1", o1) + _xyz("offset_end2", o2)
         inner = f"<linear_varying_curve_offset {sys}>{ends}</linear_varying_curve_offset>"
-    if keep is not None:
+    if keep == "rep":
+        tag = "reparameterized_beam_curve_offset"
+        inner = f"<{tag}><curve_offset>{inner}</curve_offset></{tag}>"
+    elif keep is not None:
         flags = " ".join(f'keep_axial_eccentricity_at_end{i}="{str(k).lower()}"' for i, k in enumerate(keep, 1))
         inner = f"<curve_end_offset {flags}><curve_offset>{inner}</curve_offset></curve_end_offset>"
     return f"<curve_offset>{inner}</curve_offset>"
@@ -136,12 +142,71 @@ def test_the_offset_at_every_segment_end_is_the_stated_one_at_that_length(n, kin
             np.testing.assert_allclose(got, ((1 - s) * o1 + s * o2) @ axes, atol=1e-7)
 
 
+AXIAL = (np.array((0.3, 0.05, -0.2)), np.array((-0.1, -0.1, 0.35)))
+WRAPPERS = [None, "rep", (True, True), (True, False), (False, True), (False, False)]
+
+
 @pytest.mark.parametrize("local", [True, False], ids=["local", "global"])
-@pytest.mark.parametrize("keep", [None, (True, True), (True, False), (False, True), (False, False)])
-def test_an_axial_offset_is_kept_or_dropped_at_the_ends_of_the_whole_beam(keep, local):
-    offset = _offset((0.3, 0.05, -0.2), (-0.1, 0.0, 0.1), local, keep)
-    (whole,) = _on_line(1, offset)
-    _assert_lies_in(_on_line(3, offset), whole, CUTS[3])
+@pytest.mark.parametrize("keep", WRAPPERS, ids=str)
+@pytest.mark.parametrize("n", [1, 3])
+def test_where_the_segment_ends_are_on_an_offset_curve_that_is_not_square_to_the_beam(n, keep, local):
+    """The ends of the beam have the offset as stated, its part along the beam too, but where a curve_end_offset
+    does not keep it. In a wrapper every other point is square off the offset curve from its joint."""
+    axes = np.array(_axes(START, END)) if local else np.eye(3)
+    c1, c2 = START + AXIAL[0] @ axes, END + AXIAL[1] @ axes
+    line = (c2 - c1) / np.linalg.norm(c2 - c1)
+    stated = {None: (True, True), "rep": (True, True)}.get(keep, keep)
+
+    for seg, s1, s2 in zip(_on_line(n, _offset(*AXIAL, local, keep)), CUTS[n], CUTS[n][1:]):
+        for s, got in zip((s1, s2), _centroids(seg)):
+            want = c1 + s * (c2 - c1)
+            if not (keep is None or (s == 0.0 and stated[0]) or (s == 1.0 and stated[1])):
+                joint = START + s * (END - START)
+                want = c1 + np.dot(joint - c1, line) * line
+            np.testing.assert_allclose(got, want, atol=1e-7)
+
+
+@pytest.mark.parametrize(
+    "keep, want",
+    [
+        (None, [(0.3, 0.05, -0.2), (0.24, 0.0275, -0.1175), (0.02, -0.055, 0.185), (-0.1, -0.1, 0.35)]),
+        ("rep", [(0.3, 0.05, -0.2), (0.008, 0.0311, -0.1308), (-0.0113, -0.0545, 0.1832), (-0.1, -0.1, 0.35)]),
+        ((True, True), [(0.3, 0.05, -0.2), (0.008, 0.0311, -0.1308), (-0.0113, -0.0545, 0.1832), (-0.1, -0.1, 0.35)]),
+        (
+            (False, False),
+            [
+                (0.0133, 0.0545, -0.2164),
+                (0.008, 0.0311, -0.1308),
+                (-0.0113, -0.0545, 0.1832),
+                (-0.0219, -0.1012, 0.3545),
+            ],
+        ),
+    ],
+    ids=str,
+)
+def test_the_offsets_are_those_of_genies_own_mesh(keep, want):
+    """10 m along x in three segments. ``want``: the eccentricities GeniE V9.3-00 gives the nodes at the joints."""
+    points = [np.array([10.0 * s, 0.0, 0.0]) for s in CUTS[3]]
+    segs = [_segment(i + 1, points[i], points[i + 1]) for i in range(3)]
+    beams = _read(segs, _offset(*AXIAL, True, keep), np.eye(3))
+    for i, bm in enumerate(beams):
+        np.testing.assert_allclose(bm.offset_helper.curve_offset_global(), want[i : i + 2], atol=6e-5)
+
+
+@pytest.mark.parametrize("section", ["IPE300", "T_DOWN"])
+@pytest.mark.parametrize("keep", WRAPPERS, ids=str)
+@pytest.mark.parametrize("n", [1, 3])
+def test_a_local_offset_is_in_the_axes_of_the_file_also_where_x_runs_against_the_beam(n, keep, section):
+    """GeniE writes the axes of a beam turned half round about its z like that. A positive x at end 2 then
+    shortens the beam, and y is on the other side."""
+    x, y, z = _axes(START, END)
+    turned = np.array([-x, -y, z])
+    points = [START + s * (END - START) for s in CUTS[n]]
+    segs = [_segment(i + 1, points[i], points[i + 1], section) for i in range(n)]
+    local = _read(segs, _offset(*AXIAL, True, keep), turned)
+    as_global = _read(segs, _offset(*(o @ turned for o in AXIAL), False, keep), turned)
+    for a, b in zip(local, as_global):
+        np.testing.assert_allclose(_centroids(a), _centroids(b), atol=1e-7)
 
 
 def test_a_changing_section_keeps_its_centroid_on_the_one_offset_line():
@@ -241,6 +306,17 @@ def test_global_offsets_on_a_bent_beam_are_the_same_vector_everywhere():
             np.testing.assert_allclose(got, nodes[k] + o, atol=1e-6)
 
 
+@pytest.mark.parametrize("local", [True, False], ids=["local", "global"])
+def test_a_wrapped_offset_on_a_bent_beam_is_as_stated_at_its_two_ends(local):
+    beams, nodes, tangents, _ = _bent(60.0, False, _offset(*AXIAL, local, "rep"))
+    for o, node, t, got in (
+        (AXIAL[0], nodes[0], tangents[0], _centroids(beams[0])[0]),
+        (AXIAL[1], nodes[-1], tangents[-1], _centroids(beams[-1])[1]),
+    ):
+        axes = np.array(_axes(np.zeros(3), t)) if local else np.eye(3)
+        np.testing.assert_allclose(got, node + o @ axes, atol=1e-6)
+
+
 def test_the_end_hinges_are_on_the_two_ends_of_the_beam():
     """The last segment in the file is the arc in the middle."""
     from ada.api.beams.base_bm import BeamHinge, BeamHingeDofType
@@ -271,10 +347,11 @@ def _written_and_read(part: ada.Part, segs: list[ada.Beam], path) -> None:
 
 
 @pytest.mark.parametrize("section", SECTIONS)
-@pytest.mark.parametrize("kind", sorted(OFFSETS))
+@pytest.mark.parametrize("kind", [*sorted(OFFSETS), "axial"])
 def test_segments_keep_their_position_when_written_and_read_again(kind, section, tmp_path):
     part = _part()
-    _written_and_read(part, _on_line(3, _offset(*OFFSETS[kind], True), (section,), part=part), tmp_path / "out.xml")
+    offset = _offset(*AXIAL, True, "rep") if kind == "axial" else _offset(*OFFSETS[kind], True)
+    _written_and_read(part, _on_line(3, offset, (section,), part=part), tmp_path / "out.xml")
 
 
 @pytest.mark.parametrize("vertical", [False, True], ids=["in plan", "upwards"])

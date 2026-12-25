@@ -125,7 +125,8 @@ def _check_piece(piece, parent):
             assert np.allclose(oe.edge_element.start, low) and np.allclose(oe.edge_element.end, high)
             if isinstance(surface, geo_su.BSplineSurfaceWithKnots):
                 pc = oe.pcurve
-                assert pc.same_sense is True
+                # stated in the direction the loop runs the edge, over the curve's own range
+                assert pc.same_sense is oe.orientation
                 assert (pc.knots[0], pc.knots[-1]) == pytest.approx(sorted((oe.t_start, oe.t_end)))
                 for t, p in ((oe.t_start, oe.start), (oe.t_end, oe.end)):
                     u, v = _de_boor(pc.control_points_2d, pc.knots, pc.knot_multiplicities, pc.degree, t)
