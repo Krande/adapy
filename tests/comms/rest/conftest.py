@@ -65,6 +65,26 @@ def inline_local_jobs(monkeypatch):
 
 
 @pytest.fixture
+def running_client():
+    """``running_client(app, **options)``: a ``TestClient`` whose app has started, shut down after the test.
+
+    A client entered by hand and never left keeps its app, its event loop and their threads until the
+    test process ends: about 8 MB a test."""
+    import contextlib
+
+    from fastapi.testclient import TestClient
+
+    with contextlib.ExitStack() as clients:
+
+        def start(app, **options):
+            client = clients.enter_context(TestClient(app, **options))
+            clients.callback(setattr, app.state, "db_pool", None)  # a test's stand-in is nothing to close
+            return client
+
+        yield start
+
+
+@pytest.fixture
 def queued_stores(monkeypatch):
     """``queued_stores(app)``: give a running app the metadata stores a server WITH a queue is built
     with. The app picks them once, from its job transport, so flipping ``JobQueue.enabled`` after
