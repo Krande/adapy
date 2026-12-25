@@ -4,11 +4,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
-from ifcopenshell.util.placement import get_local_placement
 
 from ada import Beam, Direction, Point
 from ada.api.beams import BeamRevolve
 from ada.api.curves import CurveRevolve
+from ada.cadit.ifc.read.geom.placement import get_local_placement
 from ada.cadit.ifc.utils import plane_angle_scale
 from ada.config import logger
 from ada.core.vector_utils import calc_yvec, unit_vector

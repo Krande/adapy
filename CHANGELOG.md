@@ -1,6 +1,25 @@
 # CHANGELOG
 
 
+## v0.216.4 (2026-12-25)
+
+### Bug Fixes
+
+- Build, read, mesh and check large models faster ([#777](https://github.com/Krande/adapy/pull/777),
+  [`a6d1cf4`](https://github.com/Krande/adapy/commit/a6d1cf4f4437d916a2843fe33efa8dbfcd59f8a3))
+
+### Chores
+
+- Rebuild the viewer bundle
+  ([`55fca09`](https://github.com/Krande/adapy/commit/55fca09d344525bfbaa5d1bc62bfc52df619989e))
+
+### Features
+
+- **viewer**: A brighter selection colour and an outline that shows through other parts
+  ([#761](https://github.com/Krande/adapy/pull/761),
+  [`f760169`](https://github.com/Krande/adapy/commit/f76016921fb2a5bc8caf0d4be0ab017fb05daaf8))
+
+
 ## v0.216.3 (2026-12-25)
 
 ### Bug Fixes

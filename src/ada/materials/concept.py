@@ -55,6 +55,9 @@ class Material(Root):
         # else:
         #     return False
 
+        if self is other:
+            return True
+
         for key, val in self.__dict__.items():
             if "parent" in key or key == "_mat_id":
                 continue
