@@ -6,6 +6,7 @@ import numpy as np
 
 from ada import Beam, BeamRevolve, Direction, Node, Part
 from ada.api.beams import BeamCurved
+from ada.api.beams.curved_axis import curved_axis_points, curved_end_axes
 from ada.api.beams.justification import Justification
 from ada.api.containers import Beams
 from ada.cadit.gxml.read.read_materials import concept_material
@@ -104,26 +105,11 @@ def _on_one_line(points: list[np.ndarray]) -> bool:
     return float(np.linalg.norm(off_line, axis=1).max()) < 1e-4 * length
 
 
-def _curved_axis_points(bm: Beam) -> np.ndarray | None:
-    """The axis of a :class:`BeamCurved` as points from its first node to its second, or None where its curve
-    does not run between them (a segment on several edges carries the first edge's curve only)."""
-    try:
-        pts = np.asarray(bm.curve3d.sample(1001), dtype=float)
-    except ValueError:
-        return None
-    d1, d2 = (np.linalg.norm(pts - np.asarray(n.p, dtype=float), axis=1) for n in (bm.n1, bm.n2))
-    i1, i2 = int(np.argmin(d1)), int(np.argmin(d2))
-    chord = float(np.linalg.norm(np.asarray(bm.n2.p, dtype=float) - np.asarray(bm.n1.p, dtype=float)))
-    if abs(i2 - i1) < 2 or max(d1[i1], d2[i2]) > 1e-2 * chord:
-        return None
-    return pts[i1 : i2 + 1] if i1 < i2 else pts[i2 : i1 + 1][::-1]
-
-
 def _axis_length(bm: Beam) -> float:
     """The length of a segment's axis: along the curve where it has one."""
     if isinstance(bm, BeamRevolve):
         return float(bm.curve.radius) * float(np.deg2rad(bm.curve.angle))
-    pts = _curved_axis_points(bm) if isinstance(bm, BeamCurved) else None
+    pts = curved_axis_points(bm)
     if pts is not None:
         return float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum())
     return float(np.linalg.norm(np.asarray(bm.n2.p, dtype=float) - np.asarray(bm.n1.p, dtype=float)))
@@ -137,27 +123,6 @@ def _spans(lengths: list[float], kept: Iterable[int]) -> list[tuple[float, float
     ends = [0.0, *np.cumsum(lengths) / total]
     ends[-1] = 1.0
     return [(float(ends[i]), float(ends[i + 1])) for i in kept]
-
-
-def _end_axes(bm: Beam) -> tuple[tuple | None, tuple | None]:
-    """The local axes ``(x, y, up)`` at each end of a curved segment, x along the curve there. None is the
-    beam's own axes: a straight segment, or a curve whose direction is not known."""
-    if isinstance(bm, BeamRevolve):
-        axis, origin = (np.asarray(v, dtype=float) for v in (bm.curve.rot_axis, bm.curve.rot_origin))
-        tangents = [np.cross(axis, np.asarray(p, dtype=float) - origin) for p in (bm.curve.p1, bm.curve.p2)]
-    elif isinstance(bm, BeamCurved) and (pts := _curved_axis_points(bm)) is not None:
-        # one-sided second-order differences
-        tangents = [4 * pts[1] - 3 * pts[0] - pts[2], 3 * pts[-1] - 4 * pts[-2] + pts[-3]]
-    else:
-        return None, None
-
-    out = []
-    for t in tangents:
-        x = t / np.linalg.norm(t)
-        y = np.cross(np.asarray(bm.up, dtype=float), x)
-        n = np.linalg.norm(y)
-        out.append((x, y / n, np.cross(x, y / n)) if n > 1e-6 else None)
-    return out[0], out[1]
 
 
 def _square_up(bm: Beam) -> None:
@@ -222,7 +187,6 @@ def apply_offsets_and_alignments(
         meshes of curved beams have the offset square to the curve at every node. Segments that meet without a
         kink thus meet with their offsets too; at a kink each keeps its own side.
       - the file's local x may run against the beam, from its end 2 to its end 1; x and y of a local offset do then too.
-      - a beam of one curved segment is read in the axes of its chord.
     """
 
     def _parse_bool(attr_val: str | None) -> bool:
@@ -293,7 +257,6 @@ def apply_offsets_and_alignments(
         keep2 = _parse_bool(ceo.attrib.get("keep_axial_eccentricity_at_end2"))
 
     seg_els = segments_along_beam(bm_el)
-    in_one_piece = len(seg_els) == 1
     if spans is None:
         spans = _spans([_axis_length(seg) for seg in segs], range(len(segs)))
 
@@ -324,10 +287,9 @@ def apply_offsets_and_alignments(
         return curve_offset_to_eccentricity_global(offset, seg)
 
     for seg, (s1, s2) in zip(segs, spans):
-        axes1 = axes2 = None
-        if not in_one_piece:
+        if len(seg_els) > 1:
             _square_up(seg)
-            axes1, axes2 = _end_axes(seg)
+        axes1, axes2 = curved_end_axes(seg)
         seg.e1 = _eccentricity_at(s1, seg, axes1)
         seg.e2 = _eccentricity_at(s2, seg, axes2)
         seg.justification = Justification.CUSTOM

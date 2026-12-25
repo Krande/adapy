@@ -352,7 +352,7 @@ def _add_curved_plates(sw: SatWriter, curved: list[PlateCurved], plates: list[Pl
     # to naming just the curved-beam arc edges when the imprint did not run.
     if imprint is not None:
         name_imprinted_beam_edges(sw, weld, beams, imprint.beam_edges)
-    # Arc beams (BeamRevolve) are not in the straight-beam imprint set; name the
+    # Arc beams (BeamRevolve, BeamCurved) are not in the straight-beam imprint set; name the
     # curved-plate edge each of those lies on, as before.
     name_curved_beam_edges(sw, weld)
     # Most stiffeners lie on edges the weld already holds: Genie pre-splits its

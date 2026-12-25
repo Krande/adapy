@@ -158,15 +158,15 @@ def test_an_arc_between_straight_segments_is_at_the_stated_offset(monkeypatch, l
 
 @SYSTEMS
 def test_a_beam_of_one_arc_is_at_the_stated_offset(local):
-    """Read in the axes of its chord, as with every other section."""
+    """Local offsets are in the axes at each end, x along the arc there, as with every other section."""
     p1, p2, o = np.zeros(3), np.array([2.0, 2.0, 0.0]), np.array((0.0, 0.1, -0.2))
     arc = Circle(Axis2Placement3D((0.0, 2.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)), 2.0)
-    axes = np.array(_axes(p1, p2)) if local else np.eye(3)
+    turned = np.array(_axes(np.zeros(3), (0.0, 1.0, 0.0))) if local else np.eye(3)
     for section in (DOWN, UP):
         segs = [_segment(1, p1, p2, section, edge="E1")]
         (bm,) = _read(segs, _offset(o, o, local), np.eye(3), resolver={"E1": arc}.get)
         assert type(bm) is ada.BeamRevolve
-        np.testing.assert_allclose(_centroids(bm), np.array([p1, p2]) + o @ axes, atol=1e-7)
+        np.testing.assert_allclose(_centroids(bm), [p1 + o, p2 + o @ turned], atol=1e-7)
 
 
 # --- flush alignment ------------------------------------------------------------------------------------------------
