@@ -1,6 +1,7 @@
 import math
 
 import OCC.Core.BRepPrimAPI as occBrep
+from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Cut
 from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_RoundCorner, BRepBuilderAPI_Transform
 from OCC.Core.BRepOffsetAPI import (
     BRepOffsetAPI_MakePipeShell,
@@ -121,13 +122,16 @@ def make_extruded_area_shape_tapered_from_geom(eas: geo_so.ExtrudedAreaSolidTape
     # parallel to the profile plane.
     profile2 = transform_shape_to_pos(_profile2, p2, z, Direction(1, 0, 0))
 
-    wire1 = list(TopologyExplorer(profile1).wires())[0]
-    wire2 = list(TopologyExplorer(profile2).wires())[0]
-    ts = BRepOffsetAPI_ThruSections(True)
-    ts.AddWire(wire1)
-    ts.AddWire(wire2)
-    ts.Build()
-    shape = ts.Shape()
+    wires1 = list(TopologyExplorer(profile1).wires())
+    wires2 = list(TopologyExplorer(profile2).wires())
+    geo_so.reject_unmatched_holes(len(wires1) - 1, len(wires2) - 1)
+    shape = None
+    for wire1, wire2 in zip(wires1, wires2):  # the outline first, then its holes
+        ts = BRepOffsetAPI_ThruSections(True)
+        ts.AddWire(wire1)
+        ts.AddWire(wire2)
+        ts.Build()
+        shape = ts.Shape() if shape is None else BRepAlgoAPI_Cut(shape, ts.Shape()).Shape()
     return transform_shape_to_pos(shape, eas.position.location, eas.position.axis, eas.position.ref_direction)
 
 
