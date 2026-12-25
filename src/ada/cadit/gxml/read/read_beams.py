@@ -4,12 +4,13 @@ from typing import Iterable, List, Tuple
 
 import numpy as np
 
-from ada import Beam, BeamRevolve, Direction, Node, Part
+from ada import Beam, BeamRevolve, BeamTapered, Direction, Node, Part, Section
 from ada.api.beams import BeamCurved
 from ada.api.beams.curved_axis import curved_axis_points, curved_end_axes
 from ada.api.beams.justification import Justification
 from ada.api.containers import Beams
 from ada.cadit.gxml.read.read_materials import concept_material
+from ada.cadit.gxml.read.read_sections import CONE_METADATA
 from ada.config import logger
 from ada.core.exceptions import VectorNormalizeError
 from ada.sections.categories import BaseTypes
@@ -34,8 +35,9 @@ def el_to_beam(bm_el: ET.Element, parent: Part, edge_curve_resolver=None, hinges
     lengths = []  # of every segment in the file, also one that gives no beam: it is still a stretch of the axis
     kept = []
     prev_bm = None
+    cones = cone_ends(name, seg_els, parent)
     for i, seg in enumerate(seg_els):
-        cur_bm = seg_to_beam(name, seg, parent, prev_bm, zv, edge_curve_resolver=edge_curve_resolver)
+        cur_bm = seg_to_beam(name, seg, parent, prev_bm, zv, edge_curve_resolver=edge_curve_resolver, cone=cones.get(i))
         if cur_bm is None:
             lengths.append(_guide_length(seg))
             continue
@@ -438,7 +440,52 @@ def convert_offset_to_global_csys(o: np.ndarray, bm: Beam):
     return xv * o[0] + yv * o[1] + zv * o[2]
 
 
-def seg_to_beam(name: str, seg: ET.Element, parent: Part, prev_bm: Beam, zv, edge_curve_resolver=None):
+def _is_cone(sec: Section) -> bool:
+    return CONE_METADATA in (sec.metadata or {})
+
+
+def cone_ends(name: str, seg_els: list[ET.Element], parent: Part) -> dict[int, tuple[Section, Section]]:
+    """The pipe sections at the two ends of every segment with a cone section, by the segment's place in
+    ``seg_els``.
+
+    GeniE states no size for a cone (all here as in its meshes): the outer diameter runs linearly from that of
+    the pipe before it to that of the pipe after it, also over several cones in a row, and the wall is the same
+    all along, ``w * thicker + (1 - w) * thinner`` of the two pipes' walls with ``w`` the cone's ``th_parameter``.
+    A cone without a pipe on both sides has no entry."""
+    secs = [parent.sections.get_by_name(seg.attrib["section_ref"]) for seg in seg_els]
+    tubes = (Section.TYPES.TUBULAR, Section.TYPES.CIRCULAR)
+    ends = {}
+    i = 0
+    while i < len(secs):
+        if not _is_cone(secs[i]):
+            i += 1
+            continue
+        first = i
+        while i < len(secs) and _is_cone(secs[i]):
+            i += 1
+        if first == 0 or i == len(secs) or secs[first - 1].type not in tubes or secs[i].type not in tubes:
+            logger.warning(f"Beam '{name}': a cone without a pipe on both sides of it has no size")
+            continue
+        before, after = secs[first - 1], secs[i]
+        walls = sorted(sec.r if sec.type == Section.TYPES.CIRCULAR else sec.wt for sec in (before, after))
+        along = np.cumsum([0.0, *(_guide_length(seg) for seg in seg_els[first:i])])
+        radii = before.r + (after.r - before.r) * along / along[-1] if along[-1] > 0.0 else [before.r] * len(along)
+        for k in range(first, i):
+            w = float(secs[k].metadata[CONE_METADATA].get("th_parameter", 1.0))
+            wall = w * walls[1] + (1.0 - w) * walls[0]
+            ends[k] = tuple(_pipe(parent, float(r), wall) for r in radii[k - first : k - first + 2])
+    return ends
+
+
+def _pipe(parent: Part, r: float, wt: float) -> Section:
+    """The part's pipe section of these dimensions, named by them: one for all the cones that end in it."""
+    name = f"TUB{r * 1000:.6g}x{wt * 1000:.6g}"
+    sec = parent.sections.name_map.get(name)
+    return sec or parent.sections.add(Section(name, Section.TYPES.TUBULAR, sec_str=name, r=r, wt=wt, parent=parent))
+
+
+def seg_to_beam(name: str, seg: ET.Element, parent: Part, prev_bm: Beam, zv, edge_curve_resolver=None, cone=None):
+    """``cone``: the sections at the two ends of a segment with a cone section (:func:`cone_ends`)."""
     metadata = dict()
 
     index = seg.attrib["index"]
@@ -456,8 +503,10 @@ def seg_to_beam(name: str, seg: ET.Element, parent: Part, prev_bm: Beam, zv, edg
 
     if index != "1":
         name += f"_E{index}"
-        if "cone" in seg.attrib["section_ref"].lower():
+        if _is_cone(sec) and prev_bm is not None:
             sec = prev_bm.section
+    if cone is not None:
+        sec = cone[0]
 
     # Genie expresses inverted T-sections (flange-down) as
     # ``unsymmetrical_i_section`` with a degenerate top flange. The
@@ -486,7 +535,11 @@ def seg_to_beam(name: str, seg: ET.Element, parent: Part, prev_bm: Beam, zv, edg
     n2 = parent.nodes.add(Node(pos_to_floats(pos["2"])))
 
     try:
-        bm = Beam(name, n1, n2, sec=sec, mat=mat, parent=parent, metadata=metadata, up=up)
+        if cone is not None and cone[0] is not cone[1]:
+            bm = BeamTapered(name, n1, n2, sec=sec, tap=cone[1], mat=mat, parent=parent, metadata=metadata, up=up)
+            cone[1].parent = parent  # the section is the part's, shared by every cone that ends in it
+        else:
+            bm = Beam(name, n1, n2, sec=sec, mat=mat, parent=parent, metadata=metadata, up=up)
     except VectorNormalizeError:
         logger.warning(f"Beam '{name}' has coincident nodes. Will skip for now")
         return None
