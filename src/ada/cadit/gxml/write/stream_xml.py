@@ -178,7 +178,7 @@ def write_xml_stream(
     # The thickness table lives in <properties>, ahead of the streamed plates,
     # so build it up front. Distinct thicknesses are few; this does not
     # materialise geometry (face path reads them straight off the FEM sections).
-    thickness_map: dict[float, str] = {}
+    thickness_map: dict[float | None, str | None] = {None: None}
     thicknesses_elem = ET.SubElement(properties, "thicknesses")
     from ada.api.plates import PlateCurved
 
