@@ -147,6 +147,9 @@ class Sections(NumericMapped):
         # quick lookup by name
         if section.name in self._name_map:
             existing = self._name_map[section.name]
+            if existing is section:
+                # Its refs are already its own: walking them for every member that shares the section is O(N²).
+                return existing
             # ``consolidate_sections`` funnels one add() per source section into
             # the same ``existing`` — tens of thousands of calls for a large FEM.
             # Two things must stay amortised-O(N), not O(N²) (this was the

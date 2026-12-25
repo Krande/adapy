@@ -1,6 +1,6 @@
 {
   "name": "ada-py-viewer",
-  "version": "0.216.3",
+  "version": "0.216.4",
   "type": "module",
   "overrides": {
     "qs": "$qs",
