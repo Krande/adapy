@@ -1,8 +1,42 @@
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 import numpy as np
+from ifcopenshell.util.placement import get_axis2placement
 
 from ada import Direction, Point
 from ada.api.transforms import Placement
 from ada.geom.placement import Axis1Placement, Axis2Placement3D
+
+_PARENT_MATRICES: "ContextVar[dict | None]" = ContextVar("parent_matrices", default=None)
+
+
+@contextmanager
+def shared_parent_placements():
+    """While one file is read: keep the world matrix of each parent placement, by its id in the file."""
+    token = _PARENT_MATRICES.set({})
+    try:
+        yield
+    finally:
+        _PARENT_MATRICES.reset(token)
+
+
+def get_local_placement(placement) -> np.ndarray:
+    """``ifcopenshell.util.placement.get_local_placement``, with the world matrix of each PARENT placement kept
+    inside :func:`shared_parent_placements`: the storey, building and site a product stands in are shared by many."""
+    if placement is None:
+        return np.eye(4)
+    rel_to = placement.PlacementRelTo
+    if rel_to is None:
+        parent = np.eye(4)
+    else:
+        known = _PARENT_MATRICES.get()
+        parent = known.get(rel_to.id()) if known is not None else None
+        if parent is None:
+            parent = get_local_placement(rel_to)
+            if known is not None:
+                known[rel_to.id()] = parent
+    return np.dot(parent, get_axis2placement(placement.RelativePlacement))
 
 
 def placement_from_ifc_4x4(matrix) -> Placement:
