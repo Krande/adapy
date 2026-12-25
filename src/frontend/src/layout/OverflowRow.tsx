@@ -8,6 +8,7 @@
 import React from "react";
 
 import { MORE_POPOVER } from "./ModeToolbarRegion";
+import {useMenuEscape} from "@/components/common/menuEscape";
 
 export interface OverflowItem {
   readonly id: string;
@@ -99,7 +100,8 @@ export function OverflowRow({
     if (!moved.size) setOpen(false);
   }, [moved]);
 
-  // Open: focus the first control, keep Tab inside, Escape / an outside press close.
+  useMenuEscape(open, () => setOpen(false), moreBtn);
+  // Open: focus the first control, keep Tab inside, an outside press closes.
   React.useEffect(() => {
     if (!open) return;
     focusables(panel.current)[0]?.focus();
@@ -108,11 +110,7 @@ export function OverflowRow({
       if (!panel.current?.contains(t) && !moreBtn.current?.contains(t)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        setOpen(false);
-        moreBtn.current?.focus();
-      } else if (e.key === "Tab" && panel.current) {
+      if (e.key === "Tab" && panel.current) {
         const f = focusables(panel.current);
         if (!f.length) return;
         const i = f.indexOf(document.activeElement as HTMLElement);

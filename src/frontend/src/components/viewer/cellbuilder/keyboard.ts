@@ -24,6 +24,7 @@ import {isNotMovedHint, multiMoveActive} from "./multiMove";
 import {GIZMO_DELTA_FIELD_ATTR} from "./sceneConstants";
 import {commitNumEntry, commitPlaceEntry, endNumEntry, endPlaceEntry, loftMemberByName, parseTyped, refreshNumEntry, refreshPlaceEntry} from "./numericEntry";
 import {commitOpenEntry, cycleEquipHost, endEquipEntry, endOpenEntry, refreshEquipEntry, refreshOpenEntry, setLoftActive, startCellExtrude, startEquipInsert, startLoftExtend, startLoftResize, startOpeningOnFace} from "./insertTools";
+import {menuHoldsEscape} from "@/components/common/menuEscape";
 
 /** Shown by the R/S branch below for a multi-selection; cleared by initScene.ts's store
  *  subscription on the next selection or gizmo-mode change, so it does not linger once the user
@@ -41,6 +42,8 @@ export function clearsStaleToolHint(toolHint: string | null, selectionChanged: b
 export const onKeyDown = (ctx: CellBuilderScene, ev: KeyboardEvent) => {
     const st = useCellBuilderStore.getState();
     if (!st.active) return;
+    // An open menu closes on it, and it alone.
+    if (ev.key === "Escape" && menuHoldsEscape()) return;
 
     // Undo / redo — but not while typing in a form field (let the field's
     // own text undo win there).
@@ -851,9 +854,6 @@ export const onKeyDown = (ctx: CellBuilderScene, ev: KeyboardEvent) => {
         ev.stopPropagation();
         return;
     }
-    // The insert popover owns its own Escape (it closes itself); don't also
-    // unwind the selection underneath it.
-    if (st.insertMenu) return;
     // An active axis-locked modal move: Escape cancels it (restore the cell)
     // and drops the lock, without also tearing down the gizmo/selection.
     if (ctx.modalMove) {

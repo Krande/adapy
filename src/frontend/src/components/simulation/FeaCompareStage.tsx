@@ -82,6 +82,10 @@ import { activeViewport, notifyViewportPick, type ViewportApi } from "@/viewport
 import { positionsDiagonal, type ResultMeshLayer, type ResultMeshObjects } from "@/viewport/api/resultLayer";
 import { NativeScene, splitObjectKey } from "@/viewport/native/nativeScene";
 import { createNativeViewportApi } from "@/viewport/native/nativeViewportApi";
+import { fieldLabels } from "@/utils/scene/fea/readableFieldName";
+
+/** The field's name as the solver wrote it. */
+const rawName = (f: FeaManifestField): string => f.name_native || f.name_canonical;
 
 export type { CompareOption };
 
@@ -242,6 +246,7 @@ function FeaComparePane({
   const [readySeq, setReadySeq] = useState(0);
 
   const fields = useMemo(() => renderableFeaFields(manifest), [manifest]);
+  const labels = useMemo(() => fieldLabels(fields.map(rawName)), [fields]);
   const activeField: FeaManifestField | null = useMemo(
     () => fields.find((f) => f.name_canonical === fieldName) ?? fields[0] ?? null,
     [fields, fieldName],
@@ -1360,11 +1365,12 @@ function FeaComparePane({
                 className="bg-gray-800 border border-gray-600 rounded px-1 py-0.5 text-[11px] text-white max-w-[9rem] truncate"
                 value={activeField?.name_canonical ?? ""}
                 onChange={(e) => onPaneFieldChange(e.target.value)}
+                title={activeField ? rawName(activeField) : undefined}
                 aria-label="Comparison field"
               >
                 {fields.map((f) => (
-                  <option key={f.name_canonical} value={f.name_canonical}>
-                    {f.name_native || f.name_canonical}
+                  <option key={f.name_canonical} value={f.name_canonical} title={rawName(f)}>
+                    {labels.get(rawName(f))}
                   </option>
                 ))}
               </select>

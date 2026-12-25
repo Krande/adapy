@@ -35,13 +35,13 @@ test("on a phone the frame is a bottom sheet; from sm up, the card it was", () =
 
 test("the frame draws the grab handle (phones only) above its pinned heading", () => {
   const html = renderToStaticMarkup(
-    <SimulationsFrame header={<span>Simulations</span>} onDismiss={noop}>
+    <SimulationsFrame header={<span>Simulation runs</span>} onDismiss={noop}>
       <p>body</p>
     </SimulationsFrame>,
   );
   assert.match(html, /data-simulations-panel/);
   const handle = html.indexOf('aria-label="Drag to resize the panel"');
-  const title = html.indexOf("Simulations");
+  const title = html.indexOf("Simulation runs");
   assert.ok(handle > 0 && title > handle, "the handle comes first, then the heading");
   assert.match(html, /class="sm:hidden -mb-2 shrink-0 flex justify-center/);
   // The body scrolls within the sheet on a phone, and the runs list only scrolls by itself from sm up.

@@ -58,6 +58,7 @@ const SettingsButton: React.FC = () => (
             else void reveal(CORE_PANEL_IDS.settings);
         }}
         className="block w-full bg-gray-700 hover:bg-gray-600 text-white text-sm font-semibold py-1 px-2 rounded-sm"
+        title={"Open Settings: every viewer setting, one tab per section"}
     >
         Settings
     </button>

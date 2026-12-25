@@ -188,7 +188,7 @@ export function buildFileMenuItems(
         items.push({
             key: "convert",
             label: "Convert…",
-            title: "Convert this file to another format.",
+            title: "Convert files: convert this file to another format.",
             onClick: ctx.onConvert,
         });
     }
@@ -200,7 +200,7 @@ export function buildFileMenuItems(
             label: feaObject ? "Open FEA object" : "Run FEA on this…",
             title: feaObject
                 ? "Open this FEA object: its mesh, its settings and every run started from it; run it on any FEA provider or export its decks."
-                : "Analyse this mesh: open the Simulations panel with it chosen for an FEA provider.",
+                : "Analyse this mesh: open Simulation runs with it chosen for an FEA provider.",
             onClick: ctx.onRunFea,
         });
     }
@@ -258,6 +258,8 @@ export interface FolderMenuContext {
     /** Walk this folder's files in the gallery (an export's output, typically). Read-only, so
      *  offered whatever `canMutate` says. */
     onOpenInGallery?: () => void;
+    /** Why the walk can't start (nothing in the folder to show), or null. */
+    walkDisabledReason?: string | null;
     onDelete?: () => void;
 }
 
@@ -406,11 +408,13 @@ export function buildFolderMenuItems(
             onClick: ctx.onUploadHere,
         });
     }
-    if (ctx.onOpenInGallery && ctx.fileCount > 0) {
+    if (ctx.onOpenInGallery) {
         items.push({
             key: "open-in-gallery",
-            label: "Open in gallery",
-            title: "Step through the files under this folder one at a time (in export order when it is an export's folder).",
+            label: "Walk this folder",
+            disabled: !!ctx.walkDisabledReason,
+            title: ctx.walkDisabledReason
+                ?? "Gallery walk: step through the files under this folder one at a time (in export order when it is an export's folder).",
             onClick: ctx.onOpenInGallery,
         });
     }

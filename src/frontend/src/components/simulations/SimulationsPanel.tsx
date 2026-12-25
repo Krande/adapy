@@ -98,7 +98,7 @@ import { SchemaForm } from "./SchemaForm";
 import { SimulationsFrame } from "./SimulationsFrame";
 
 /** The panel's name, wherever it is shown. */
-export const SIMULATIONS_PANEL_TITLE = "Simulations";
+export const SIMULATIONS_PANEL_TITLE = "Simulation runs";
 
 const BUTTON = "rounded-sm bg-[var(--ada-panel-surface)] px-2 py-0.5 text-[var(--ada-panel-text)] hover:bg-[color-mix(in_srgb,var(--ada-panel-text)_20%,transparent)] disabled:opacity-40 disabled:hover:bg-[var(--ada-panel-surface)]";
 const STATUS_DOT: Record<string, string> = {

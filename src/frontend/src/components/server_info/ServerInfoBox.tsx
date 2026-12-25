@@ -26,7 +26,7 @@ export const ServerInfoBody = () => (
 
 /** The classic frame: a menu-column card. */
 const ServerInfoBox = () => (
-    <PanelCard className="w-full min-w-0 max-w-[calc(100vw-1rem)] md:max-w-md" heading="Server Info">
+    <PanelCard className="w-full min-w-0 max-w-[calc(100vw-1rem)] md:max-w-md" heading="Server info">
         <ServerInfoBody/>
     </PanelCard>
 );

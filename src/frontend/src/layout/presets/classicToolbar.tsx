@@ -18,7 +18,7 @@ import {PLUGIN_TOOLBAR_ORDER} from "../pluginPanels";
 import {listToolbarPanels} from "../registry";
 import {toggle} from "../reveal";
 import {PANEL_TOGGLE_ATTR, ZONE_ATTR} from "../zoneKeys";
-import {CLASSIC_TOOLBAR, toolbarPresence} from "./classicRules";
+import {CLASSIC_TOOLBAR, toolbarNames, toolbarPresence} from "./classicRules";
 import {MinimisedTray} from "./classicUndock";
 import {useCustomisablePanels} from "./classicPlace";
 import {TOOLBAR_BUTTON_ATTR, ToolbarButtonMenu, toolbarButtonAt} from "./toolbarButtonMenu";
@@ -43,13 +43,14 @@ export function ToolbarButton({
       </div>
     );
   }
+  const names = toolbarNames(panel);
   return (
     <button
       className={navBtnClass(state.open, "", !state.available)}
       hidden={!state.available}
       onClick={() => void toggle(panel.id)}
-      title={recipe.title(state.open)}
-      aria-label={recipe.ariaLabel?.(state.open)}
+      title={names.title}
+      aria-label={names.ariaLabel}
       aria-pressed={state.open}
       {...{[TOOLBAR_BUTTON_ATTR]: panel.id}}
       {...(customisable ? {[PANEL_TOGGLE_ATTR]: panel.id} : {})}
@@ -81,12 +82,12 @@ export function ClassicToolbar() {
   const start = panels.filter(pinStart);
   const end = panels.filter(pinEnd);
   // Right-click on the row: hide the button under the pointer, or put back one that was hidden.
-  const [menuAt, setMenuAt] = React.useState<{x: number; y: number; panelId: string | null} | null>(null);
+  const [menuAt, setMenuAt] = React.useState<{x: number; y: number; panelId: string | null; owner?: HTMLElement} | null>(null);
   return (
     <div
       onContextMenu={(e) => {
         e.preventDefault();
-        setMenuAt({x: e.clientX, y: e.clientY, panelId: toolbarButtonAt(e.target)});
+        setMenuAt({x: e.clientX, y: e.clientY, panelId: toolbarButtonAt(e.target), owner: e.currentTarget});
       }}
       className={"flex flex-row items-center gap-2 px-2 max-w-full min-w-0 shrink-0 pointer-events-auto [&>*]:shrink-0"}
       {...(customisable ? {[ZONE_ATTR]: "toolbar"} : {})}

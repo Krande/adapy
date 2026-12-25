@@ -14,7 +14,6 @@ import SimulationRunsIcon from "@/components/icons/SimulationRunsIcon";
 import StorageIcon from "@/components/icons/StorageIcon";
 import ToggleControlsIcon from "@/components/icons/AnimationControlToggle";
 import TreeViewIcon from "@/components/icons/TreeViewIcon";
-import {SEARCH_WINDOW_TITLE} from "@/state/searchWindowStore";
 
 import {CORE_PANEL_IDS} from "../corePanels";
 import {CLASSIC_PRESET_ID, CLASSIC_ZONES, type LayoutDoc, type ZoneDef} from "../layout";
@@ -82,10 +81,6 @@ export function classicMounts(id: PanelId, c: MountCtx): boolean {
 // ---------------------------------------------------------------------------
 
 export interface ToolbarRecipe {
-  /** The button's tooltip, by open state. */
-  title: (open: boolean) => string;
-  /** Its accessible name, when it has one beyond the title. */
-  ariaLabel?: (open: boolean) => string;
   content: React.ReactNode;
   /** Left out entirely when the panel is not offered (rather than `hidden`). */
   omitWhenUnavailable?: boolean;
@@ -93,44 +88,27 @@ export interface ToolbarRecipe {
   statusMenu?: boolean;
 }
 
+/**
+ * A panel toggle's tooltip and accessible name: the panel's own title, as its heading, the palette
+ * and the shortcuts dialog call it. Whether it is open is `aria-pressed`'s to say, not the name's.
+ */
+export function toolbarNames(panel: Pick<RegisteredPanel, "title" | "shortcut">): {title: string; ariaLabel: string} {
+  return {title: panel.shortcut ? `${panel.title} (${panel.shortcut})` : panel.title, ariaLabel: panel.title};
+}
+
 /** Each core toolbar panel's toggle, as the classic top bar draws it. */
 export const CLASSIC_TOOLBAR: Readonly<Record<PanelId, ToolbarRecipe>> = {
-  [CORE_PANEL_IDS.options]: {title: () => "Toggle options drawer", content: "☰"},
-  [CORE_PANEL_IDS.tree]: {
-    title: (open) => (open ? "Hide selection tree (Shift+T)" : "Show selection tree (Shift+T)"),
-    ariaLabel: (open) => (open ? "Hide selection tree" : "Show selection tree"),
-    content: <TreeViewIcon />,
-  },
-  [CORE_PANEL_IDS.storage]: {title: () => "Storage", content: <StorageIcon />},
-  [CORE_PANEL_IDS.attributeSearch]: {
-    title: () => SEARCH_WINDOW_TITLE,
-    ariaLabel: () => SEARCH_WINDOW_TITLE,
-    content: <AttributeSearchIcon />,
-  },
-  [CORE_PANEL_IDS.objectInfo]: {title: () => "Toggle object info", content: <InfoIcon />},
-  [CORE_PANEL_IDS.scene]: {
-    title: () => "Toggle scene info",
-    ariaLabel: () => "Toggle scene info",
-    content: <SceneIcon />,
-  },
-  [CORE_PANEL_IDS.simulation]: {title: () => "Toggle simulation panel", content: <ToggleControlsIcon />},
-  [CORE_PANEL_IDS.componentControls]: {
-    // Renamed with the panel: the committed viewer bundle still says "Toggle connection builder".
-    title: () => "Toggle connections",
-    ariaLabel: () => "Toggle connections",
-    content: <ComponentIcon />,
-  },
-  [CORE_PANEL_IDS.cellbuilder]: {
-    title: () => "Toggle procedural cellbuilder panel",
-    ariaLabel: () => "Toggle procedural cellbuilder panel",
-    content: <CellBuilderIcon />,
-  },
-  [CORE_PANEL_IDS.simulations]: {
-    title: () => "Toggle simulations panel",
-    ariaLabel: () => "Toggle simulations panel",
-    content: <SimulationRunsIcon />,
-  },
-  [CORE_PANEL_IDS.wsStatus]: {title: () => "Connection", content: null, omitWhenUnavailable: true, statusMenu: true},
+  [CORE_PANEL_IDS.options]: {content: "☰"},
+  [CORE_PANEL_IDS.tree]: {content: <TreeViewIcon />},
+  [CORE_PANEL_IDS.storage]: {content: <StorageIcon />},
+  [CORE_PANEL_IDS.attributeSearch]: {content: <AttributeSearchIcon />},
+  [CORE_PANEL_IDS.objectInfo]: {content: <InfoIcon />},
+  [CORE_PANEL_IDS.scene]: {content: <SceneIcon />},
+  [CORE_PANEL_IDS.simulation]: {content: <ToggleControlsIcon />},
+  [CORE_PANEL_IDS.componentControls]: {content: <ComponentIcon />},
+  [CORE_PANEL_IDS.cellbuilder]: {content: <CellBuilderIcon />},
+  [CORE_PANEL_IDS.simulations]: {content: <SimulationRunsIcon />},
+  [CORE_PANEL_IDS.wsStatus]: {content: null, omitWhenUnavailable: true, statusMenu: true},
 };
 
 /**

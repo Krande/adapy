@@ -46,7 +46,7 @@ DOM_JS = r"""
 
 DESKTOP = {"width": 1440, "height": 900}
 PHONE = {"width": 390, "height": 844}
-TOP_READY = 'button[aria-label="Toggle scene info"]'
+TOP_READY = 'button[aria-label="Scene info"]'
 
 
 def click(page, sel):
@@ -65,26 +65,24 @@ def open_storage_and_model(page, model):
     click(page, 'button[title="Storage"]')
     settle(page, 2500)
     page.get_by_text(model, exact=True).first.click()
-    page.locator('button[aria-label="Toggle procedural cellbuilder panel"][aria-pressed="true"]').wait_for(
-        timeout=30000
-    )
+    page.locator('button[aria-label="Procedural cellbuilder"][aria-pressed="true"]').wait_for(timeout=30000)
 
 
 def build_states(model):
     """state -> (action, viewport, query suffix, ready selector)"""
     states = {
         "empty": (None, DESKTOP, "", TOP_READY),
-        "options": (lambda p: click(p, 'button[title="Toggle options drawer"]'), DESKTOP, "", TOP_READY),
-        "tree": (lambda p: click(p, 'button[aria-label="Show selection tree"]'), DESKTOP, "", TOP_READY),
+        "options": (lambda p: click(p, 'button[aria-label="Options"]'), DESKTOP, "", TOP_READY),
+        "tree": (lambda p: click(p, 'button[aria-label="Selection tree"]'), DESKTOP, "", TOP_READY),
         "storage": (lambda p: click(p, 'button[title="Storage"]'), DESKTOP, "", TOP_READY),
         "attribute_search": (lambda p: click(p, f'button[aria-label="{SEARCH_TITLE}"]'), DESKTOP, "", TOP_READY),
-        "object_info": (lambda p: click(p, 'button[title="Toggle object info"]'), DESKTOP, "", TOP_READY),
-        "scene_info": (lambda p: click(p, 'button[aria-label="Toggle scene info"]'), DESKTOP, "", TOP_READY),
+        "object_info": (lambda p: click(p, 'button[title="Object info"]'), DESKTOP, "", TOP_READY),
+        "scene_info": (lambda p: click(p, 'button[aria-label="Scene info"]'), DESKTOP, "", TOP_READY),
         "busy": (
             lambda p: (
-                click(p, 'button[title="Toggle options drawer"]'),
-                click(p, 'button[title="Toggle object info"]'),
-                click(p, 'button[aria-label="Toggle scene info"]'),
+                click(p, 'button[aria-label="Options"]'),
+                click(p, 'button[title="Object info"]'),
+                click(p, 'button[aria-label="Scene info"]'),
             ),
             DESKTOP,
             "",
@@ -93,8 +91,8 @@ def build_states(model):
         "admin_window": (lambda p: (p.mouse.click(900, 500), p.keyboard.press("Shift+P")), DESKTOP, "", TOP_READY),
         # The Simulation panel as a follower window; it has no canvas or top bar.
         "sim_window": (None, DESKTOP, "&simfollow=probe&panel=none", 'span:text("Simulation")'),
-        "mobile_scene": (lambda p: click(p, 'button[aria-label="Toggle scene info"]'), PHONE, "", TOP_READY),
-        "mobile_options": (lambda p: click(p, 'button[title="Toggle options drawer"]'), PHONE, "", TOP_READY),
+        "mobile_scene": (lambda p: click(p, 'button[aria-label="Scene info"]'), PHONE, "", TOP_READY),
+        "mobile_options": (lambda p: click(p, 'button[aria-label="Options"]'), PHONE, "", TOP_READY),
         "mobile_storage": (lambda p: click(p, 'button[title="Storage"]'), PHONE, "", TOP_READY),
         "mobile_admin": (lambda p: (p.mouse.click(200, 600), p.keyboard.press("Shift+P")), PHONE, "", TOP_READY),
         "mobile_attribute_search": (
@@ -109,7 +107,7 @@ def build_states(model):
         states["cellbuilder_toggled_off"] = (
             lambda p: (
                 open_storage_and_model(p, model),
-                click(p, 'button[aria-label="Toggle procedural cellbuilder panel"]'),
+                click(p, 'button[aria-label="Procedural cellbuilder"]'),
             ),
             DESKTOP,
             "",

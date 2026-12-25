@@ -11,7 +11,7 @@ import {setSubtreeOpen} from "@/utils/tree_view/sceneTreeActions";
 
 import {feaRowMenuItems} from "./feaRowMenu";
 
-export const FeaSceneMenu: React.FC<SceneMenuState & {onClose: () => void}> = ({row, rows: selection, node, x, y, onClose}) => {
+export const FeaSceneMenu: React.FC<SceneMenuState & {onClose: () => void}> = ({row, rows: selection, node, x, y, owner, onClose}) => {
     const actions = useSceneActions();
     const view = useSyncExternalStore(subscribeFeaTreeView, feaTreeView, feaTreeView);
     const rows = selection.length ? selection : [row];
@@ -22,7 +22,7 @@ export const FeaSceneMenu: React.FC<SceneMenuState & {onClose: () => void}> = ({
             {key: "collapse", label: "Collapse all below", onClick: () => setSubtreeOpen(node, false)},
         );
     }
-    return <PositionedMenu items={items} anchor={{kind: "point", x, y}} onClose={onClose} header={row.name}/>;
+    return <PositionedMenu items={items} anchor={{kind: "point", x, y}} onClose={onClose} header={row.name} owner={owner}/>;
 };
 
 export default FeaSceneMenu;

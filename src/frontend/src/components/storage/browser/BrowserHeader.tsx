@@ -1,7 +1,8 @@
-import React, {useRef, useState} from "react";
+import React, {useMemo, useRef, useState} from "react";
 import type {ProceduralModelSummary, ProceduralTemplate} from "@/services/viewerApi";
 import {scopeUrlPart, useScopeStore, type ScopeOption} from "@/state/scopeStore";
-import type {ServerFileEntry} from "@/state/serverInfoStore";
+import {type ServerFileEntry, useServerInfoStore} from "@/state/serverInfoStore";
+import {showNotice} from "@/state/noticeToast";
 import {useCellBuilderStore} from "@/state/cellBuilderStore";
 import PositionedMenu, {KebabMenuItem} from "@/components/common/PositionedMenu";
 import {CloseGlyph, PanelHeaderActions} from "@/components/ui/PanelFrame";
@@ -11,6 +12,7 @@ import PlusIcon from "../../icons/PlusIcon";
 import GearIcon from "../../icons/GearIcon";
 import {uploadAcceptAttr} from "@/utils/scene/handlers/upload_source_file";
 import {Spinner} from "./helpers";
+import {walkReason, walkScopeInGallery} from "@/services/galleryFolder";
 import type {useProceduralModels} from "./useProceduralModels";
 
 type Procedural = ReturnType<typeof useProceduralModels>;
@@ -85,6 +87,8 @@ const BrowserHeader: React.FC<BrowserHeaderProps> = ({
     addItems,
 }) => {
     const scopes = useScopeStore((s) => s.available);
+    const stored = useServerInfoStore((s) => s.serverFileObjects);
+    const noWalk = useMemo(() => walkReason(stored.map((f) => f.name), null), [stored]);
     // Gear menu: settings and maintenance for the scope. The + menu only adds to storage.
     const [settingsOpen, setSettingsOpen] = useState(false);
     const settingsBtnRef = useRef<HTMLButtonElement>(null);
@@ -101,8 +105,9 @@ const BrowserHeader: React.FC<BrowserHeaderProps> = ({
             : []),
     ];
     return (
-            <div className="flex justify-between items-center gap-2 mb-2">
-                <div className="min-w-0 flex-1">
+            // Wraps on a phone, when a loaded model adds "Clear": the title is not squeezed away.
+            <div className="flex flex-wrap justify-between items-center gap-2 mb-2">
+                <div className="min-w-[5.5rem] flex-1">
                     <h2 className="font-bold truncate">Storage</h2>
                     {/* Show the active scope so it's clear which space
                         this list reflects. Files uploaded under one
@@ -148,7 +153,7 @@ const BrowserHeader: React.FC<BrowserHeaderProps> = ({
                         </div>
                     )}
                 </div>
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="ml-auto flex items-center gap-1 shrink-0">
                     <input
                         ref={fileInputRef}
                         type="file"
@@ -303,6 +308,24 @@ const BrowserHeader: React.FC<BrowserHeaderProps> = ({
                             }}
                         />
                     )}
+                    {/* The gallery walk, visibly: otherwise only Shift+W or a Settings checkbox,
+                        neither of which a phone has. */}
+                    <button
+                        type="button"
+                        data-testid="walk-folder"
+                        className={
+                            "bg-gray-700 hover:bg-gray-600 active:bg-gray-800 text-white rounded-sm cursor-pointer " +
+                            "text-xs whitespace-nowrap px-2 py-1 min-h-[40px] sm:min-h-0 " +
+                            "focus:outline-hidden focus:ring-2 focus:ring-blue-400 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
+                        }
+                        // Not `disabled`: a tap then says why, where there is no pointer to rest on it.
+                        aria-disabled={noWalk !== null}
+                        onClick={() => (noWalk ? showNotice(noWalk) : walkScopeInGallery())}
+                        title={noWalk ?? "Gallery walk: step through the files of this scope one at a time"}
+                        aria-label="Walk this folder"
+                    >
+                        Walk
+                    </button>
                     <button
                         type="button"
                         className={

@@ -68,7 +68,7 @@ export const ObjectInfoBody: React.FC<ObjectInfoBodyProps> = ({onShowInData, sec
 
 /** The classic frame: the menu-column card, capped in height so a long record scrolls inside. */
 const ObjectInfoBox = () => (
-    <PanelCard className="min-w-80 max-h-[80svh] overflow-y-auto" heading="Selected Object Info">
+    <PanelCard className="min-w-80 max-h-[80svh] overflow-y-auto" heading="Object info">
         <ObjectInfoBody/>
     </PanelCard>
 );
