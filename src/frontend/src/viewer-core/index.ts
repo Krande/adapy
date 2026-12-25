@@ -940,7 +940,9 @@
 //          `{spaceNameMap?}`: the spaces copied along, original name -> copy's name. `kindToggles`
 //          always lists Spaces, Equipment and Openings, and takes the registered providers' kinds as
 //          an optional third argument.
-export const VIEWER_CORE_API_VERSION = "1.52.0";
+//   1.53.0 Kept in step with PLUGIN_API_VERSION 1.53.0. Additive: `ctx.presentation` (the model with a
+//          sea, a sun with shadows and painted steel, on the native viewport).
+export const VIEWER_CORE_API_VERSION = "1.53.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —

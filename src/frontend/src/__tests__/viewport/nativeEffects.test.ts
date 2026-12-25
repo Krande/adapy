@@ -116,7 +116,8 @@ test("the look settings are off by default and sanitised", () => {
 test("the native scene hands the look to the renderer, and again when it changes", () => {
     const {fake} = makeScene(null);
     assert.deepEqual(fake.calls.setPost.at(-1), {hdr: false, toneMapping: "none", exposure: 1, bloom: false, bloomStrength: 0.4});
-    assert.deepEqual(fake.calls.setEnvironment.at(-1), {enabled: false, intensity: 1});
+    // Off is how the renderer starts: it is not told so (a presentation's sea has a sky of its own until it is).
+    assert.equal(fake.calls.setEnvironment.length, 0);
     const posts = fake.calls.setPost.length;
     useAppearanceStore.getState().setToneMapping("aces");
     useAppearanceStore.getState().setEnvironment(true);

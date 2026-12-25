@@ -90,7 +90,7 @@ RUN python scripts/packaging/build_pyodide_adapy_wheel.py /out
 # here from adacpp source at a pinned commit (about a minute: no OCCT, no pyodide). The viewer loads
 # /wasm/adacpp_render.js only when the renderer is selected and falls back to three.js without it.
 FROM emscripten/emsdk:6.0.11 AS adacpp-render
-ARG ADACPP_RENDER_REF=03138da43239c5176d8bfee4492d4f98dc3cc4ed
+ARG ADACPP_RENDER_REF=c77fd8f9f3d068e2ad687645e8787b8442c0d735
 ARG ADACPP_GIT_URL=https://github.com/Krande/adacpp.git
 RUN git init -q /src && cd /src && \
     git remote add origin "$ADACPP_GIT_URL" && \

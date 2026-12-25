@@ -588,6 +588,31 @@ three.js counterpart is follow-up work. It would map tone mapping and exposure o
 use `RoomEnvironment` through PMREM, `PointLight`s with the same flicker noise, `emissive` with the
 ramp, `UnrealBloomPass` and a `Points` emitter.
 
+### Presentation (native viewport only)
+
+The model can also be shown as a picture: standing in a sea with its own sky, lit by a sun with shadows, in
+weathered and painted steel. The renderer calls it the presentation mode (adacpp `docs/render_effects.md`).
+It is off until a plugin asks for it, and the plain view costs nothing extra.
+
+`ctx.presentation` (plugin API 1.53.0, `plugins/pluginPresentation.ts`):
+
+- `apply(spec)` shows a `PresentationDescription`: `ocean`, `appearance` (sun and steel), `materials` (paints),
+  `objects` (which model or objects have which paint) and `look` (tone mapping, exposure, bloom). Every setting is
+  optional and has the renderer's name and unit. Heights are in the scene's coordinates.
+- `clear()` is back to the plain view. With several plugins the one that came last is shown.
+- `drawn()` and `subscribe()` say whether the viewport on screen can show it, so a plugin can offer to change to
+  this one.
+
+It changes what is drawn and nothing else: selecting, hiding, colouring, cutting and measuring work as before.
+The native scene (`NativeScene.applyPresentation`, `native/nativePresentation.ts`) looks after the rest:
+
+- the ground grid and the feature edges are left out while it is shown;
+- the user's Appearance settings are kept, and are drawn again when it is cleared. Meanwhile the presentation's own
+  tone mapping and bloom are used, and a sea brings its own background and sky;
+- the paints are put on again after every load, since a model loaded again has other instances;
+- `apply` may be called for every step of a slider: only the settings that differ are sent to the renderer;
+- the loop keeps drawing while there is a sea, on the effects' clock.
+
 ## What the next slices have to settle
 
 These are open design points, ordered by how much of the viewer depends on them.
