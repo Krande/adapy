@@ -121,6 +121,7 @@ def isec(name, sec_prop) -> Section:
         t_w=float(sec_prop.attrib["tw"]),
         t_ftop=float(sec_prop.attrib["tf"]),
         t_fbtn=float(sec_prop.attrib["tf"]),
+        r=float(sec_prop.attrib.get("fillet_radius", 0.0)) or None,
     )
 
 
@@ -298,8 +299,21 @@ def general_section(name, sec_prop) -> Section:
     )
 
 
+#: the metadata key of a section read from a ``cone_section``: the attributes the file states for it
+CONE_METADATA = "gxml_cone"
+
+
 def cone_section(name, sec_prop) -> Section:
-    return Section(name, sec_type=Section.TYPES.GENERAL, genprops=GeneralProperties(Ax=0.1))
+    """Genie ``cone_section``: it has no dimensions. A segment with it runs from the pipe before it to the pipe
+    after it, so ``read_beams`` makes the segment a ``BeamTapered`` between those two pipes. What stands in the
+    section list is a GENERAL section with a nominal area; the writer writes it as the ``cone_section`` it was."""
+    cone = {k: sec_prop.attrib[k] for k in ("th_parameter", "th_override") if k in sec_prop.attrib}
+    return Section(
+        name,
+        sec_type=Section.TYPES.GENERAL,
+        genprops=GeneralProperties(Ax=0.1),
+        metadata={CONE_METADATA: cone},
+    )
 
 
 def pgb_section(name, sec_prop):
