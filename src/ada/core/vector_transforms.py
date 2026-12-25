@@ -266,9 +266,17 @@ def rotation_matrix_csys_rotate(csys1_in, csys2_in, inverse=False):
     :return: A rotation matrix ready to be employed for further use
     """
 
+    key = tuple(tuple(float(v) for v in vec) for vec in (csys1_in[0], csys1_in[1], csys2_in[0], csys2_in[1]))
+    return _csys_rotation(key, bool(inverse)).copy()
+
+
+@lru_cache(maxsize=1024)
+def _csys_rotation(vectors: tuple, inverse: bool) -> np.ndarray:
+    """:func:`rotation_matrix_csys_rotate` for ``(x1, y1, x2, y2)``: the members of a model share few orientations."""
+    x1, y1, x2, y2 = vectors
     # Ensure Consistent right-hand-rule
-    csys1 = np.array([csys1_in[0], csys1_in[1], np.cross(csys1_in[0], csys1_in[1])]).astype(float)
-    csys2 = np.array([csys2_in[0], csys2_in[1], np.cross(csys2_in[0], csys2_in[1])]).astype(float)
+    csys1 = np.array([x1, y1, np.cross(x1, y1)]).astype(float)
+    csys2 = np.array([x2, y2, np.cross(x2, y2)]).astype(float)
 
     q1 = pq.Quaternion(matrix=csys1)
     q2 = pq.Quaternion(matrix=csys2)
@@ -277,8 +285,7 @@ def rotation_matrix_csys_rotate(csys1_in, csys2_in, inverse=False):
     if inverse:
         q3 = q3.inverse
 
-    rm = q3.rotation_matrix
-    return rm
+    return q3.rotation_matrix
 
 
 def transform_csys_to_csys(x_vector1, y_vector1, x_vector2, y_vector2, inverse=False) -> np.ndarray:

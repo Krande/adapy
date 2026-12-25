@@ -4,11 +4,13 @@ import os
 from typing import TYPE_CHECKING
 
 import ifcopenshell.geom
-from ifcopenshell.util.placement import get_local_placement
 
 from ada import Shape
 from ada.cadit.ifc.read.geom.geom_reader import get_product_definitions
-from ada.cadit.ifc.read.geom.placement import placement_from_ifc_4x4
+from ada.cadit.ifc.read.geom.placement import (
+    get_local_placement,
+    placement_from_ifc_4x4,
+)
 from ada.cadit.ifc.read.read_color import get_product_color
 from ada.config import Config, logger
 from ada.geom import Geometry

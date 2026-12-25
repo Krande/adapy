@@ -338,6 +338,8 @@ class IfcStore:
             self.f = convert_file_length_units(self.f, self.assembly.units)
             self.source_unit_scale = unit_scale / target_scale
 
+        from ada.cadit.ifc.read.geom.placement import shared_parent_placements
+
         if elements2part is None:
             self.reader.load_spatial_hierarchy()
 
@@ -345,7 +347,8 @@ class IfcStore:
         self.reader.load_materials()
 
         # Load physical elements
-        self.reader.load_objects(data_only=data_only, elements2part=elements2part)
+        with shared_parent_placements():
+            self.reader.load_objects(data_only=data_only, elements2part=elements2part)
 
         # Reconstruct pipes from IfcDistributionSystem groupings (segments were skipped above)
         self.reader.load_systems()
