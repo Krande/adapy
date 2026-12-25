@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import pathlib
-from collections import Counter
 from dataclasses import dataclass, field
 from itertools import chain
 from typing import TYPE_CHECKING
@@ -16,6 +15,7 @@ from ada.config import logger
 if TYPE_CHECKING:
     from ada import Assembly, Part, Plate
     from ada.api.plates import PlateCurved
+    from ada.geom.surfaces import AdvancedFace
 
 HEADER_STR = """2000 0 1 0
 18 SESAM - gmGeometry 14 ACIS 33.0.1 NT 24 Tue Jan 17 20:39:08 2023
@@ -38,8 +38,9 @@ def part_to_sat_writer(part: Part | Assembly, imprint: bool = True) -> SatWriter
     for the unfused one-face-per-plate body (no CAD backend needed).
 
     A :class:`~ada.api.plates.PlateCurved` becomes a spline face (or a plane
-    face with curved edges) and is always unfused: the imprint splits *planar*
-    outlines and has nothing to say about a B-spline patch.
+    face with curved edges). The imprint splits *planar* outlines and has nothing
+    to say about a B-spline patch, so beside one the flat plates are split
+    against each other first and then welded to it by position.
     """
     from ada import Plate
     from ada.api.plates import PlateCurved
@@ -72,17 +73,22 @@ def part_to_sat_writer(part: Part | Assembly, imprint: bool = True) -> SatWriter
 
     # A plate with booleans has its holes cut by the CAD backend and authored as inner loops,
     # which the planar imprint cannot carry (it takes outlines): such a plate goes the advanced
-    # way, and the rest with it, as beside a curved plate.
+    # way, and the rest are welded to it, as beside a curved plate.
     cut = [pl for pl in plates if pl.booleans]
     if curved or cut:
         # A body has one topology, and the imprint can only build a planar one.
         # Where curved faces are present the flat plates join their weld
         # instead, so the two share vertices and edges where they meet — built
         # apart they leave a coincident copy of every shared corner, which ACIS
-        # rejects as "duplicate vertex". They forgo the imprint's splitting to
-        # get it; on a hull export that costs nothing (the imprint returns the
-        # 17 flat plates as 17 faces, having split none of them).
-        _add_curved_plates(sw, curved, plates)
+        # rejects as "duplicate vertex". They are still split against each other,
+        # as they are without a curved plate: unsplit, two that meet partway
+        # along an edge share none, and GeniE stops on it (ACIS 21013).
+        _add_curved_plates(sw, curved, plates, imprint)
+        if not sw.get_entities_by_type(se.Face):
+            # Not one plate could be authored. A shell without a face is not a body:
+            # GeniE stops on it with an access violation (ACIS 3015).
+            sw.entities.clear()
+            return sw
     elif plates:
         if imprint:
             _add_imprinted_plates(sw, plates)
@@ -129,8 +135,8 @@ def _cover_wires(sw: SatWriter) -> None:
         entity.bbox = list(sw.bbox)
 
 
-def _face_components(faces: list[se.Face]) -> list[list[se.Face]]:
-    """Group faces into the connected sets they form.
+def _face_components(faces: list[se.Face], wires: list[tuple[se.Wire, list[se.Edge]]] = ()) -> list[list]:
+    """Group faces, and wires given with their edges, into the connected sets they form.
 
     Joined by a shared *vertex*, not merely a shared edge: Genie's own exports
     put two plates meeting at a single corner in one lump
@@ -174,21 +180,25 @@ def _face_components(faces: list[se.Face]) -> list[list[se.Face]]:
                             faces_at_vertex.setdefault(key, []).append(face)
                 coedge = coedge.next_coedge
             loop = loop.next_loop
+    for wire, edges in wires:
+        find(id(wire))
+        for vertex in {id(v): v for e in edges for v in (e.vertex_start, e.vertex_end)}.values():
+            key = tuple(round(float(c), 5) for c in vertex.point.point)
+            faces_at_vertex.setdefault(key, []).append(wire)
 
     for sharing in faces_at_vertex.values():
         for other in sharing[1:]:
             union(id(sharing[0]), id(other))
 
-    grouped: dict[int, list[se.Face]] = {}
-    for face in faces:
-        grouped.setdefault(find(id(face)), []).append(face)
-    # ordered by the first face of each, so the layout is stable between runs
-    order = {id(f): i for i, f in enumerate(faces)}
-    return sorted(grouped.values(), key=lambda g: order[id(g[0])])
+    # in the order of the first of each, faces before wires, so the layout is stable between runs
+    grouped: dict[int, list] = {}
+    for entity in [*faces, *(wire for wire, _ in wires)]:
+        grouped.setdefault(find(id(entity)), []).append(entity)
+    return list(grouped.values())
 
 
 def _assign_faces_to_shells(sw: SatWriter, shell: se.Shell) -> None:
-    """One lump and shell per connected set of faces, as Genie writes them.
+    """One lump and shell per connected set of faces and wires, as Genie writes them.
 
     A shell is a connected sheet, and ACIS says so — a shell holding faces that
     cannot be reached from one another fails verification with "entities in
@@ -196,14 +206,23 @@ def _assign_faces_to_shells(sw: SatWriter, shell: se.Shell) -> None:
     lumps instead, chained off the body: a hull export splits its 5470 faces
     into two lumps of 2910 and 2560.
 
+    A beam that touches no plate is such a piece too: GeniE gives its wire a lump
+    and a shell without a face. In the shell of a plate it does not touch, the
+    body fails GeniE's geometry check.
+
     Within a shell the faces chain through ``next_face``, since a shell records
-    only the first.
+    only the first, and the wires through ``next_wire``.
     """
     faces = sw.get_entities_by_type(se.Face)
     if not faces:
         return
 
-    components = _face_components(faces)
+    edges_of_wire: dict[int, list[se.Edge]] = {}
+    for coedge in sw.get_entities_by_type(se.CoEdge):
+        if isinstance(coedge.loop, se.Wire):
+            edges_of_wire.setdefault(id(coedge.loop), []).append(coedge.edge)
+    wires = [(wire, edges_of_wire.get(id(wire), [])) for wire in sw.get_entities_by_type(se.Wire)]
+    components = _face_components(faces, wires)
     lumps: list[se.Lump] = []
     for i, group in enumerate(components):
         if i == 0:
@@ -214,12 +233,16 @@ def _assign_faces_to_shells(sw: SatWriter, shell: se.Shell) -> None:
             lump.shell = group_shell
             sw.add_entity(lump)
             sw.add_entity(group_shell)
-        group_shell.face = group[0]
-        for face in group:
-            face.shell = group_shell
-            face.next_face = None
-        for cur, nxt in zip(group, group[1:]):
-            cur.next_face = nxt
+        group_faces = [entity for entity in group if isinstance(entity, se.Face)]
+        group_wires = [entity for entity in group if isinstance(entity, se.Wire)]
+        group_shell.face = group_faces[0] if group_faces else None
+        group_shell.wire = group_wires[0] if group_wires else None
+        for entity in group:
+            entity.shell = group_shell
+        for face, nxt in zip(group_faces, [*group_faces[1:], None]):
+            face.next_face = nxt
+        for wire, nxt in zip(group_wires, [*group_wires[1:], None]):
+            wire.next_wire = nxt
         lumps.append(lump)
 
     for cur, nxt in zip(lumps, lumps[1:]):
@@ -227,7 +250,7 @@ def _assign_faces_to_shells(sw: SatWriter, shell: se.Shell) -> None:
     sw.body.lump = lumps[0]
 
     if len(lumps) > 1:
-        logger.info(f"sat-write: {len(faces)} faces form {len(lumps)} disconnected lumps")
+        logger.info(f"sat-write: {len(faces)} faces and {len(wires)} wires form {len(lumps)} disconnected lumps")
 
 
 def _add_plates_unfused(sw: SatWriter, plates: list[Plate]) -> None:
@@ -239,12 +262,17 @@ def _add_plates_unfused(sw: SatWriter, plates: list[Plate]) -> None:
             sw.add_entity(entity)
 
 
-def _add_curved_plates(sw: SatWriter, curved: list[PlateCurved], plates: list[Plate] = ()) -> None:
+def _add_curved_plates(
+    sw: SatWriter, curved: list[PlateCurved], plates: list[Plate] = (), imprint_flat: bool = True
+) -> None:
     """One face per plate, curved and flat alike, welded into one topology.
 
     Neighbouring faces share their vertices and edges rather than minting
     coincident copies — ACIS rejects those as "duplicate vertex" — and the
-    coedges on each shared edge are joined into a partner ring.
+    coedges on each shared edge are joined into a partner ring. For that both
+    sides have to hold the same edges: the flat plates are split against each
+    other (``imprint_flat``), every plate along its beams, and last each edge at
+    the corners other plates, and the ends beams, have on it (:mod:`~ada.cadit.sat.write.split_edges`).
 
     The curved plates go first: their edges carry the parameter range the file
     authored, and a flat plate's straight edge has none to contribute, so
@@ -271,20 +299,26 @@ def _add_curved_plates(sw: SatWriter, curved: list[PlateCurved], plates: list[Pl
         return
 
     from ada.api.plates import PlateCurved
+    from ada.cadit.sat.write.from_imprint import declare_vertices_joining_regions
     from ada.cadit.sat.write.imprint_faces import imprint_advanced_faces
+    from ada.cadit.sat.write.split_edges import split_edges_at_corners
 
     weld = TopologyWeld(sw.id_generator)
     face_id = len(sw.get_entities_by_type(se.Face)) + 1
-    skipped = Counter()
+    skipped: dict[str, list[str]] = {}
 
     # Build one AdvancedFace per plate. Curved plates carry the surface the file
     # authored; flat plates become a plane face. Curved go first so a shared edge
     # takes the curved face's parameter range (a straight edge has none).
     # A plate whose booleans cut it gives the faces the cut leaves (one with its holes as inner
-    # loops, or several where the cut parts it), so the lists run per face, not per plate.
-    ordered: list = []
+    # loops, or several where the cut parts it), so the lists run per face, not per plate. A face
+    # has more than one owner where flat plates lie on each other.
+    ordered: list[list] = []
     afaces: list = []
-    for pl in list(curved) + list(plates):
+    flat = [pl for pl in plates if not pl.booleans]
+    split = _flat_plates_split(flat) if imprint_flat and len(flat) > 1 else None
+    whole = [pl for pl in plates if pl.booleans or split is None]
+    for pl in list(curved) + whole:
         faces = [None]
         try:
             if isinstance(pl, PlateCurved):
@@ -294,12 +328,15 @@ def _add_curved_plates(sw: SatWriter, curved: list[PlateCurved], plates: list[Pl
             else:
                 faces = [flat_plate_to_advanced_face(pl)]
         except UnsupportedCurvedFace as ex:
-            skipped[str(ex)] += 1
+            skipped.setdefault(str(ex), []).append(pl.name)
         except Exception as ex:  # noqa: BLE001 - a bad face must not sink the whole write
-            skipped[f"advanced-face build: {ex}"] += 1
+            skipped.setdefault(f"advanced-face build: {ex}", []).append(pl.name)
         for af in faces:
-            ordered.append(pl)
+            ordered.append([pl])
             afaces.append(af)
+    for owners, af in split or ():
+        ordered.append(owners)
+        afaces.append(af)
 
     # Imprint the beam axes onto the faces: a stiffener lying on a plate splits it
     # along its axis, exactly as Genie's own export is split. Without this Genie
@@ -318,32 +355,37 @@ def _add_curved_plates(sw: SatWriter, curved: list[PlateCurved], plates: list[Pl
         for k, idx in enumerate(build_idx):
             imp_map[idx] = imprint.sub_faces[k]
 
-    def author(pl, face_geom) -> None:
-        nonlocal face_id
-        face_name = f"FACE{face_id:08d}"
-        try:
-            entities = advanced_face_to_sat_entities(face_geom, face_name, sw, weld)
-        except UnsupportedCurvedFace as ex:
-            skipped[str(ex)] += 1
-            return
-        for entity in entities:
-            sw.add_entity(entity)
-        sw.face_map.setdefault(pl.guid, []).append(face_name)
-        face_id += 1
-
+    authored: list[tuple[list, object]] = []
     n_imprinted = 0
-    for idx, pl in enumerate(ordered):
+    for idx, owners in enumerate(ordered):
         subs = imp_map.get(idx)
         # Prefer the imprinted faces (they carry the beam-axis edges Genie needs
         # to imprint against without relinking); fall back to the original face
         # when the fuse could not produce a usable set for this plate.
         if subs:
-            if len(subs) > 1:
-                n_imprinted += 1
-            for sub in subs:
-                author(pl, sub)
+            n_imprinted += len(subs) > 1
+            authored += [(owners, sub) for sub in subs]
         elif afaces[idx] is not None:
-            author(pl, afaces[idx])
+            authored.append((owners, afaces[idx]))
+    beam_ends = [p for axis in beam_axes for p in (axis[0], axis[-1])]
+    welded = split_edges_at_corners([af for _, af in authored], beam_ends)
+
+    def author(owners, face_geom) -> None:
+        nonlocal face_id
+        face_name = f"FACE{face_id:08d}"
+        try:
+            entities = advanced_face_to_sat_entities(face_geom, face_name, sw, weld)
+        except UnsupportedCurvedFace as ex:
+            skipped.setdefault(str(ex), []).extend(pl.name for pl in owners)
+            return
+        for entity in entities:
+            sw.add_entity(entity)
+        for pl in owners:
+            sw.face_map.setdefault(pl.guid, []).append(face_name)
+        face_id += 1
+
+    for (owners, _), face_geom in zip(authored, welded):
+        author(owners, face_geom)
 
     link_partner_rings(weld)
     # Name the edges each beam was imprinted into and point the beam's
@@ -352,7 +394,7 @@ def _add_curved_plates(sw: SatWriter, curved: list[PlateCurved], plates: list[Pl
     # to naming just the curved-beam arc edges when the imprint did not run.
     if imprint is not None:
         name_imprinted_beam_edges(sw, weld, beams, imprint.beam_edges)
-    # Arc beams (BeamRevolve) are not in the straight-beam imprint set; name the
+    # Arc beams (BeamRevolve, BeamCurved) are not in the straight-beam imprint set; name the
     # curved-plate edge each of those lies on, as before.
     name_curved_beam_edges(sw, weld)
     # Most stiffeners lie on edges the weld already holds: Genie pre-splits its
@@ -363,21 +405,74 @@ def _add_curved_plates(sw: SatWriter, curved: list[PlateCurved], plates: list[Pl
     for entity in weld.entities:
         sw.add_entity(entity)
 
+    declare_vertices_joining_regions(sw)
+
     logger.info(
         f"sat-write: {face_id - 1} faces ({len(curved)} curved, {len(plates)} flat) share "
         f"{weld.n_vertices} vertices and {weld.n_edges} edges"
     )
-    if weld.range_conflicts:
-        # Two faces on one edge disagreeing about its parameter range means the
-        # weld joined edges that are not the same edge.
-        logger.warning(
-            f"sat-write: {weld.range_conflicts} shared edges disagree on their parameter range; "
-            "the welded topology may be wrong there"
-        )
     if skipped:
-        total = sum(skipped.values())
-        detail = "; ".join(f"{reason} ({n})" for reason, n in skipped.most_common(3))
-        logger.warning(f"sat-write: {total} of {len(curved)} curved plates are not authored as SAT faces: {detail}")
+        total = sum(len(names) for names in skipped.values())
+        most = sorted(skipped.items(), key=lambda item: -len(item[1]))[:3]
+        detail = "; ".join(f"{reason} ({len(names)}: {_some(names)})" for reason, names in most)
+        logger.warning(
+            f"sat-write: {total} of {len(curved) + len(plates)} plates are not authored as SAT faces: {detail}"
+        )
+
+
+def _some(names: list[str], n: int = 5) -> str:
+    return ", ".join(repr(name) for name in names[:n]) + (", ..." if len(names) > n else "")
+
+
+def _flat_plates_split(plates: list[Plate]) -> list[tuple[list[Plate], AdvancedFace]] | None:
+    """The faces flat plates become where they meet and cross, each with the plates it is part of.
+
+    The same split a model of flat plates alone gets (:func:`_add_imprinted_plates`), as advanced
+    faces, so that they can be welded to the plates it cannot take. The beams are left to the
+    imprint of the single faces. None where the backend fails on them: they go out whole then.
+    """
+    import ada
+    from ada.cad import select_backend
+    from ada.cadit.sat.write.write_plate import outline_ccw_about
+    from ada.geom import curves as geo_cu
+    from ada.geom import surfaces as geo_su
+
+    outlines = [outline_ccw_about(*pl.outline_global()) for pl in plates]
+    try:
+        result = select_backend().imprint_planar_faces(outlines)
+    except (RuntimeError, ValueError) as ex:  # NotImplementedError is a RuntimeError
+        logger.warning(f"sat-write: {len(plates)} flat plates are not split against each other: {ex}")
+        return None
+
+    owners: dict[int, list[Plate]] = {}
+    for pl, src in zip(plates, result.sources):
+        for face_idx in src:
+            owners.setdefault(face_idx, []).append(pl)
+        if not src:
+            logger.warning(f"sat-write: plate {pl.name!r} produced no face in the imprint and is not referenced")
+
+    points = [ada.Point(*v) for v in result.vertices]
+
+    def line_edge(edge_idx: int, forward: bool) -> geo_cu.OrientedEdge:
+        e = result.edges[edge_idx]
+        p, q = (points[e.start], points[e.end]) if forward else (points[e.end], points[e.start])
+        line = geo_cu.Line(p, ada.Direction(*(float(b) - float(a) for a, b in zip(p, q))))
+        return geo_cu.OrientedEdge(p, q, geo_cu.EdgeCurve(p, q, line, True), True)
+
+    out = []
+    for face_idx, f in enumerate(result.faces):
+        if face_idx not in owners:
+            continue
+        bounds = [
+            geo_su.FaceBound(bound=geo_cu.EdgeLoop(edge_list=[line_edge(*e) for e in loop]), orientation=True)
+            for loop in f.loops
+            if loop
+        ]
+        position = geo_su.Axis2Placement3D(
+            location=ada.Point(*f.origin), axis=ada.Direction(*f.normal), ref_direction=ada.Direction(*f.ref_direction)
+        )
+        out.append((owners[face_idx], geo_su.AdvancedFace(bounds, geo_su.Plane(position=position), True)))
+    return out
 
 
 def _faces_after_booleans(pl) -> list:

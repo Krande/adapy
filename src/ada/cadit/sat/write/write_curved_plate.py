@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import TYPE_CHECKING
+from dataclasses import replace
+from typing import TYPE_CHECKING, Callable
 
 import numpy as np
 
@@ -13,6 +14,7 @@ from ada.config import logger
 from ada.geom import curves as geo_cu
 from ada.geom import surfaces as geo_su
 from ada.geom.curve_box import edge_box_points
+from ada.geom.trimmed_curve import TrimmedCurve
 
 if TYPE_CHECKING:
     from ada.api.plates import PlateCurved
@@ -60,6 +62,12 @@ def _curve_key(curve, nd: int) -> tuple:
     return ("?", type(curve).__name__, id(curve))
 
 
+#: How far two curves between the same corners may part and still be one edge.
+_SAME_CURVE_TOL = 2e-5
+#: Where two such curves are compared. Uneven, so that it also tells how their parameters relate.
+_COMPARE_AT = np.array([0.2, 0.45, 0.8])
+
+
 class TopologyWeld:
     """The vertices and edges shared by every curved face in the body.
 
@@ -85,10 +93,11 @@ class TopologyWeld:
         self.entities: list[se.SATEntity] = []
         self._vertices: dict[tuple, se.Vertex] = {}
         self._edges: dict[tuple, se.Edge] = {}
+        # the two corners -> the edges between them, with the curve each was built on
+        self._between: dict[frozenset, list[tuple[se.Edge, tuple, TrimmedCurve | None]]] = defaultdict(list)
         # edge -> the coedges lying on it, with a vector pointing from the edge
         # into each one's face (for the radial ordering ACIS wants)
         self.coedges_on_edge: dict[int, list[tuple[se.CoEdge, np.ndarray]]] = defaultdict(list)
-        self.range_conflicts = 0
         # vertex-key -> axis-candidate edges incident to it, built lazily for the
         # beam-edge naming walk (see find_axis_edges_on). Valid only once no more
         # edges are added, which is the case by the time beams are named.
@@ -119,10 +128,44 @@ class TopologyWeld:
         ka, kb = _vkey(p_lo, self.nd), _vkey(p_hi, self.nd)
         return (min(ka, kb), max(ka, kb), _curve_key(curve_geom, self.nd))
 
-    def get_edge(self, key: tuple) -> se.Edge | None:
-        return self._edges.get(key)
+    def shared_edge(self, key: tuple, own: TrimmedCurve | None, keep_range: bool) -> tuple[se.Edge, tuple] | None:
+        """The edge already built where ``own`` runs, and ``(a, b)``: its parameter is ``a * t + b``.
 
-    def add_edge(self, key: tuple, edge: se.Edge, curve: se.SATEntity) -> None:
+        Two plates need not state the edge they share alike. One runs it the other way, or a kernel
+        has turned a straight edge into a B-spline: the same points under another record. Taken for
+        two edges they lie on top of each other and share nothing, so they are compared as curves.
+        ``keep_range`` asks for one whose parameter does run linearly with ``own``'s, which a pcurve
+        needs to be stated on it.
+        """
+        for edge, edge_key, trimmed in self._between.get(frozenset(key[:2]), ()):
+            if own is None or trimmed is None:
+                if edge_key == key:
+                    return edge, (1.0, 0.0)
+                continue
+            ranges = (own.t0, own.t1, trimmed.t0, trimmed.t1)
+            if edge_key == key and _same_numbers(ranges[:2], ranges[2:]):
+                return edge, (1.0, 0.0)
+            along, gap = trimmed.locate(own.points(_COMPARE_AT))
+            if gap.max() > _SAME_CURVE_TOL or along.min() < 0.0 or along.max() > 1.0:
+                continue
+            forward = along[0] < along[-1]
+            if None in ranges:
+                if keep_range:
+                    continue
+                return edge, (1.0 if forward else -1.0, 0.0)
+            t0, t1, e0, e1 = ranges
+            if keep_range:
+                linear = _COMPARE_AT if forward else 1.0 - _COMPARE_AT
+                if np.abs(along - linear).max() > 1e-4:
+                    continue
+            a = (e1 - e0) / (t1 - t0) * (1.0 if forward else -1.0)
+            return edge, (a, (e0 if forward else e1) - a * t0)
+        return None
+
+    def add_edge(self, key: tuple, edge: se.Edge, curve: se.SATEntity, trimmed: TrimmedCurve | None = None) -> None:
+        self._between[frozenset(key[:2])].append((edge, key, trimmed))
+        while key in self._edges:  # the other arc of one circle
+            key = (*key, "other")
         self._edges[key] = edge
         self.entities.extend([curve, edge])
 
@@ -153,7 +196,9 @@ class TopologyWeld:
             self._curved_adj = adj
         return self._curved_adj
 
-    def find_arc_edge(self, p1, p2, tol: float = 1e-4) -> se.Edge | None:
+    def find_arc_edge(
+        self, p1, p2, tol: float = 1e-4, on_axis: Callable[[se.Edge], bool] | None = None
+    ) -> se.Edge | None:
         """An already-built curved edge running between ``p1`` and ``p2``, or None.
 
         A curved beam's axis is not a standalone wire in a Genie export — it is a
@@ -165,7 +210,9 @@ class TopologyWeld:
         the caller name it. Matched on endpoints (a beam endpoint and the plate
         corner it sits on round independently, so within ``tol``, not exact); the
         curve being an ellipse or intcurve — not straight — keeps a chord between
-        the same corners from being mistaken for the beam.
+        the same corners from being mistaken for the beam. ``on_axis`` says of an
+        edge whether it lies on the beam's axis, which tells the two halves of a
+        ring apart: they have the same ends.
         """
         adj = self._curved_adjacency()
         k1 = self._nearest_key(adj, p1, tol)
@@ -177,10 +224,13 @@ class TopologyWeld:
         want = {k1, k2}
         for edge in adj.get(k1, ()):
             if {_vkey(edge.start_pt, self._conn_nd), _vkey(edge.end_pt, self._conn_nd)} == want:
-                return edge
+                if on_axis is None or on_axis(edge):
+                    return edge
         return None
 
-    def find_arc_edges_on(self, p1, p2, tol: float = 1e-4, max_depth: int = 8) -> list[se.Edge]:
+    def find_arc_edges_on(
+        self, p1, p2, tol: float = 1e-4, max_depth: int = 8, on_axis: Callable[[se.Edge], bool] | None = None
+    ) -> list[se.Edge]:
         """The already-built curved edges tiling the arc between ``p1`` and ``p2``.
 
         A curved stiffener the reader read as a straight chord (it builds a
@@ -197,6 +247,8 @@ class TopologyWeld:
         The walk is confined to a corridor around the chord so it cannot wander
         the whole skin; the true stiffener chain is the shortest path between the
         two corners, so BFS returns it even where several arcs pass nearby.
+        With ``on_axis`` (does this edge lie on the beam's axis?) the walk keeps
+        to the axis instead, however many edges it is in.
         """
         from collections import deque
 
@@ -227,12 +279,17 @@ class TopologyWeld:
             cur, depth = q.popleft()
             if cur == k2:
                 break
-            if depth >= max_depth:
+            if on_axis is None and depth >= max_depth:
                 continue
             for edge in adj.get(cur, ()):
                 sk = _vkey(edge.start_pt, self._conn_nd)
                 nk = _vkey(edge.end_pt, self._conn_nd) if sk == cur else sk
                 if nk in prev:
+                    continue
+                if on_axis is not None:
+                    if on_axis(edge):
+                        prev[nk] = (cur, edge)
+                        q.append((nk, depth + 1))
                     continue
                 o = np.asarray(nk, dtype=float)
                 t = float(np.dot(o - a, u))
@@ -419,6 +476,29 @@ def _curve_entity(id_gen, curve, t_lo: float, t_hi: float) -> se.SATEntity:
     raise UnsupportedCurvedFace(f"no ACIS curve record for {type(curve).__name__}")
 
 
+def _same_numbers(a, b) -> bool:
+    return all(x is y or (x is not None and y is not None and abs(x - y) <= 1e-9) for x, y in zip(a, b))
+
+
+def _pcurve_on(pcurve: geo_cu.Pcurve2dBSpline, relation: tuple, was_backwards: bool, is_backwards: bool):
+    """``pcurve`` stated in the parameter of the edge it is written on.
+
+    A coedge runs with its edge's parameter ``e``, or with ``-e`` against it, and its pcurve is read
+    in that parameter; a pcurve recorded as reversed holds the negated one. ``relation`` is ``(a, b)``
+    with ``e = a * t + b`` for the parameter ``t`` the pcurve was authored in.
+    """
+    a, b = relation
+    if relation == (1.0, 0.0) and was_backwards == is_backwards:
+        return pcurve
+    was, now, sense = (
+        -1.0 if was_backwards else 1.0,
+        -1.0 if is_backwards else 1.0,
+        1.0 if pcurve.same_sense else -1.0,
+    )
+    knots = [now * was * a * k + sense * now * b for k in pcurve.knots]
+    return replace(pcurve, knots=knots)
+
+
 def flat_plate_to_advanced_face(pl) -> geo_su.AdvancedFace:
     """An :class:`~ada.Plate` as the advanced face it already is.
 
@@ -469,11 +549,49 @@ def flat_plate_to_advanced_face(pl) -> geo_su.AdvancedFace:
     )
 
 
+def _edge_midpoint(edge: se.Edge) -> np.ndarray:
+    """A point well inside a curved edge: on its curve, halfway through its parameter range."""
+    t = 0.5 * (edge.t_start + edge.t_end)
+    if isinstance(edge.straight_curve, se.EllipseCurve):
+        circle = edge.straight_curve.circle
+        is_circle = isinstance(circle, geo_cu.Circle)
+        a, b = (circle.radius, circle.radius) if is_circle else (circle.semi_axis1, circle.semi_axis2)
+        z, x = (np.asarray(v, dtype=float) for v in (circle.position.axis, circle.position.ref_direction))
+        centre = np.asarray(circle.position.location, dtype=float)
+        return centre + a * np.cos(t) * x + b * np.sin(t) * np.cross(z, x)
+    curve = edge.straight_curve.curve
+    pts = np.asarray(curve.sample(201), dtype=float)
+    return pts[int(round((t - curve.knots[0]) / (curve.knots[-1] - curve.knots[0]) * 200))]
+
+
+def _lies_on_axis(bm, tol: float) -> Callable[[se.Edge], bool] | None:
+    """Whether an edge lies on the curved axis of ``bm``, asked of its two ends and a point between them. None
+    where the axis is not known: its curve does not run from end to end."""
+    from ada.api.beams.curved_axis import curved_axis_points
+    from ada.api.transforms import to_global_points
+
+    axis = curved_axis_points(bm)
+    if axis is None:
+        return None
+    axis = np.asarray(to_global_points(bm, axis), dtype=float)
+    a, d = axis[:-1], np.diff(axis, axis=0)
+    length2 = np.maximum(np.einsum("ij,ij->i", d, d), 1e-30)
+
+    def near(p) -> bool:
+        w = np.asarray(p, dtype=float) - a
+        s = np.clip(np.einsum("ij,ij->i", w, d) / length2, 0.0, 1.0)
+        return float(np.linalg.norm(w - s[:, None] * d, axis=1).min()) < tol
+
+    return lambda edge: near(edge.start_pt) and near(edge.end_pt) and near(_edge_midpoint(edge))
+
+
 def name_curved_beam_edges(sw: SatWriter, weld: TopologyWeld) -> None:
     """Name the shared curved edges the arc beams run along and record the map.
 
-    A :class:`~ada.api.beams.BeamRevolve`'s axis coincides with the face edges of
-    the curved plate it lies on. Genie names those edges and points the curved
+    The axis of a :class:`~ada.api.beams.BeamRevolve` or a :class:`~ada.api.beams.BeamCurved`
+    coincides with the face edges of the curved plate it lies on. Which of the two a beam is
+    read as only says how the source stated its curve: GeniE writes the ring frame of a
+    cylinder as a circle in one model and as a NURBS arc in the next. Genie names those edges and points the curved
     beam at them — no new topology. We do the same: find the weld edge(s) between
     the beam's two endpoints and give each an ``EDGE`` name, so the gxml writer
     can emit a ``<curved_beam>`` whose ``<sat_reference>`` resolves on import.
@@ -484,17 +602,18 @@ def name_curved_beam_edges(sw: SatWriter, weld: TopologyWeld) -> None:
     adjacency for the whole chain. A beam whose arc is on no plate edge gets no
     name and falls back to a straight chord in the gxml writer.
     """
-    from ada.api.beams import BeamRevolve
+    from ada.api.beams import BeamCurved, BeamRevolve
 
-    beams = list(sw.part.get_all_physical_objects(by_type=BeamRevolve))
+    beams = list(sw.part.get_all_physical_objects(by_type=(BeamRevolve, BeamCurved)))
     if not beams:
         return
 
     named = 0
     for bm in beams:
         p1, p2 = bm.axis_global()
-        edge = weld.find_arc_edge(p1, p2, tol=1e-3)
-        edges = [edge] if edge is not None else weld.find_arc_edges_on(p1, p2, tol=1e-3)
+        on_axis = _lies_on_axis(bm, tol=1e-3)
+        edge = weld.find_arc_edge(p1, p2, tol=1e-3, on_axis=on_axis)
+        edges = [edge] if edge is not None else weld.find_arc_edges_on(p1, p2, tol=1e-3, on_axis=on_axis)
         if not edges:
             continue
         names: list[str] = []
@@ -589,15 +708,15 @@ def name_imprinted_beam_edges(sw: SatWriter, weld: TopologyWeld, beams, beam_edg
         names: list[str] = []
         for p1, p2 in pairs:
             edge = index.get(frozenset({_vkey(p1, weld.nd), _vkey(p2, weld.nd)}))
-            if edge is None:
-                continue
-            if edge.attrib_name is None:
-                name = f"EDGE{sw.edge_name_id:08d}"
-                sw.edge_name_id += 1
-                edge.attrib_name = se.StringAttribName(sw.id_generator.next_id(), name, edge)
-                sw.add_entity(edge.attrib_name)
-            if edge.attrib_name.name not in names:
-                names.append(edge.attrib_name.name)
+            # an edge with a corner of another plate on it was split there: name its pieces
+            for edge in weld.find_axis_edges_on(p1, p2) if edge is None else [edge]:
+                if edge.attrib_name is None:
+                    name = f"EDGE{sw.edge_name_id:08d}"
+                    sw.edge_name_id += 1
+                    edge.attrib_name = se.StringAttribName(sw.id_generator.next_id(), name, edge)
+                    sw.add_entity(edge.attrib_name)
+                if edge.attrib_name.name not in names:
+                    names.append(edge.attrib_name.name)
         if names:
             sw.edge_map[bm.guid] = names
             named += 1
@@ -740,7 +859,10 @@ def _author_loop(
         # The neighbour that already built this edge wrote the vertices, the
         # curve and the range; only the coedge is ours.
         key = weld.edge_key(p_lo, p_hi, curve_geom)
-        edge = weld.get_edge(key)
+        own = TrimmedCurve.of(curve_geom, p_lo, p_hi, t_lo, t_hi)
+        on_spline = oriented_edge.pcurve is not None and isinstance(surface, se.SplineSurface)
+        shared = weld.shared_edge(key, own, keep_range=on_spline)
+        edge, relation = shared or (None, (1.0, 0.0))
         if edge is None:
             curve = _curve_entity(id_gen, curve_geom, t_lo, t_hi)
             v_start, v_end = weld.vertex_at(p_lo), weld.vertex_at(p_hi)
@@ -758,13 +880,7 @@ def _author_loop(
             if not isinstance(curve_geom, geo_cu.Line):
                 around = np.asarray(edge_box_points(curve_geom, p_lo, p_hi, t_lo, t_hi), dtype=float)
                 edge.box = [float(x) for x in (*around.min(axis=0), *around.max(axis=0))]
-            weld.add_edge(key, edge, curve)
-        elif t_lo is not None and edge.t_start is not None:
-            # Two faces on one edge must agree on where it starts and stops;
-            # they came from the same record, so this is a tolerance question
-            # rather than a real disagreement. Count it instead of picking one.
-            if abs(edge.t_start - t_lo) > 1e-6 or abs(edge.t_end - t_hi) > 1e-6:
-                weld.range_conflicts += 1
+            weld.add_edge(key, edge, curve, own)
 
         for v in (edge.vertex_start, edge.vertex_end):
             if v.edge is None:
@@ -777,23 +893,26 @@ def _author_loop(
         # to be read against the record as written. For the face that built it
         # this says exactly what `runs_backwards` did. The two ends of a closed
         # curve are one vertex and say nothing; its range, which the record
-        # holds ascending, already did.
+        # holds ascending, already did -- unless the edge found runs it the other way.
+        was_backwards = runs_backwards
         if not closed_single:
             runs_backwards = _vkey(p_start, weld.nd) != _vkey(edge.start_pt, weld.nd)
+        elif relation[0] < 0:
+            runs_backwards = not runs_backwards
 
         # A pcurve belongs to a spline face: it is the edge in that surface's
         # parameter space, and a plane has none to speak of. Genie agrees —
         # every coedge on a spline face carries one and no coedge on a plane
         # face does.
         pcurve = None
-        if oriented_edge.pcurve is not None and isinstance(surface, se.SplineSurface):
+        if on_spline:
             # The sense is authored, not derived: it says whether the 2D curve
             # runs along its edge's 3D curve, and nothing in the knots or the
             # coedge implies it. Defaulting it to forward is what ACIS rejects
             # as "pcurve's range doesn't include coedge's range".
             pcurve = se.PCurve(
                 id_gen.next_id(),
-                oriented_edge.pcurve,
+                _pcurve_on(oriented_edge.pcurve, relation, was_backwards, runs_backwards),
                 surface,
                 sense="forward" if oriented_edge.pcurve.same_sense else "reversed",
             )

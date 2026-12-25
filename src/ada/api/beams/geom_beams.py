@@ -12,7 +12,7 @@ from ada.core.vector_transforms import transform_csys_to_csys
 from ada.geom import Geometry
 from ada.geom.curves import Circle, Edge
 from ada.geom.direction import Direction
-from ada.geom.placement import Axis2Placement3D
+from ada.geom.placement import Axis1Placement, Axis2Placement3D
 from ada.geom.points import Point
 
 if TYPE_CHECKING:
@@ -197,9 +197,16 @@ def straight_tapered_beam_to_geom(beam: BeamTapered, is_solid=True) -> Geometry:
             return tbeam_taper_to_geom(beam)
         else:
             return ibeam_taper_to_face_geom(beam)
-    elif beam.section.type in (beam.section.TYPES.BOX, beam.section.TYPES.POLY):
+    elif beam.section.type in (
+        beam.section.TYPES.BOX,
+        beam.section.TYPES.POLY,
+        beam.section.TYPES.TUBULAR,
+        beam.section.TYPES.CIRCULAR,
+    ):
         if is_solid:
             return arbitrary_section_profile_taper_to_geom(beam)
+        elif beam.section.r is not None and beam.taper.r is not None:
+            return tube_taper_to_face_geom(beam)
         else:
             raise NotImplementedError("Arbitrary section profile beam taper to face geometry not implemented")
     else:
@@ -424,6 +431,18 @@ def arbitrary_section_profile_taper_to_geom(beam: BeamTapered) -> Geometry:
 
     place = Axis2Placement3D(location=beam.n1.p, axis=beam.xvec, ref_direction=beam.yvec)
     geom = geo_so.ExtrudedAreaSolidTapered(profile1, place, beam.length, Direction(0, 0, 1), profile2)
+    return Geometry(beam.guid, geom, beam.color)
+
+
+def tube_taper_to_face_geom(beam: BeamTapered) -> Geometry:
+    """The outer surface of a tapered tube or round bar: the line between its two radii, turned about the beam."""
+    line = Edge(Point(beam.section.r, 0), Point(beam.taper.r, beam.length))
+    profile = geo_su.ArbitraryProfileDef(geo_su.ProfileType.CURVE, line)
+
+    # the profile's own x runs outwards and its y along the beam
+    outwards = Direction(*beam.yvec)
+    place = Axis2Placement3D(beam.n1.p, Direction(*np.cross(outwards, beam.xvec)), outwards)
+    geom = geo_so.RevolvedAreaSolid(profile, place, Axis1Placement(beam.n1.p, beam.xvec), 360)
     return Geometry(beam.guid, geom, beam.color)
 
 
