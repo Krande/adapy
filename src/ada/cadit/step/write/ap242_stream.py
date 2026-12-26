@@ -33,7 +33,14 @@ import logging
 import math
 from dataclasses import dataclass, field
 
+from ada.cad.step_members import step_string
+
 logger = logging.getLogger(__name__)
+
+
+def _name_text(name) -> str:
+    """``name`` as it goes between the quotes of a STEP string."""
+    return step_string(str(name))[1:-1]
 
 
 # --------------------------------------------------------------------------- #
@@ -452,7 +459,10 @@ class Ap242StreamWriter:
         fh.write("ISO-10303-21;\n")
         fh.write("HEADER;\n")
         fh.write("FILE_DESCRIPTION(('streaming FEM plate/beam export'),'2;1');\n")
-        fh.write("FILE_NAME('%s','%s',(''),(''),'ap242_stream','adapy','');\n" % (self.product_name, self.timestamp))
+        fh.write(
+            "FILE_NAME('%s','%s',(''),(''),'ap242_stream','adapy','');\n"
+            % (_name_text(self.product_name), self.timestamp)
+        )
         fh.write("FILE_SCHEMA(('%s'));\n" % sch["file_schema"])
         fh.write("ENDSEC;\n")
         fh.write("DATA;\n")
@@ -504,12 +514,11 @@ class Ap242StreamWriter:
 
     def _emit_single_rep(self):
         """All solids in one anonymous representation (assembly=False)."""
+        name = _name_text(self.product_name)
         axis = self._identity_axis()
         items = [axis, *self._solids]
-        rep = self._w(
-            f"ADVANCED_BREP_SHAPE_REPRESENTATION('{self.product_name}',{self._refs(items)},#{self._geom_ctx})"
-        )
-        product = self._w(f"PRODUCT('{self.product_name}','{self.product_name}','',(#{self._prod_ctx}))")
+        rep = self._w(f"ADVANCED_BREP_SHAPE_REPRESENTATION('{name}',{self._refs(items)},#{self._geom_ctx})")
+        product = self._w(f"PRODUCT('{name}','{name}','',(#{self._prod_ctx}))")
         self._w(f"PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#{product}))")
         pdf = self._w(f"PRODUCT_DEFINITION_FORMATION('','',#{product})")
         pd = self._w(f"PRODUCT_DEFINITION('design','',#{pdf},#{self._pd_ctx})")
@@ -611,7 +620,7 @@ class Ap242StreamWriter:
         all_faces.append(self._cap(loops_built, top=False, loc=bot_loc, normal=normal, ref=xdir))
 
         shell = self._w(f"CLOSED_SHELL('',{self._refs(all_faces)})")
-        name = ext.name.replace("'", "''")
+        name = _name_text(ext.name)
         brep = self._w(f"MANIFOLD_SOLID_BREP('{name}',#{shell})")
 
         if ext.color is not None:
@@ -698,7 +707,7 @@ class Ap242StreamWriter:
         else:
             self._tf = None
         self._t = (float(translate[0]), float(translate[1]), float(translate[2]))
-        nm = (name or "shape").replace("'", "''")
+        nm = _name_text(name or "shape")
 
         if voids:
             item = self._emit_shell_buffered(g, nm, color, voids=voids)
@@ -963,7 +972,7 @@ class Ap242StreamWriter:
         if not self.assembly:
             raise RuntimeError("add_solid_instances requires assembly=True")
         self._tf = None  # geometry is emitted in local coords; placement rides the NAUO
-        nm = (name or "shape").replace("'", "''")
+        nm = _name_text(name or "shape")
         self._identity_axis()  # pre-create on the real fh so a rolled-back solid can't strand it
 
         # Transactional per-solid emission: buffer the solid's geometry + product so a
@@ -1002,7 +1011,7 @@ class Ap242StreamWriter:
         analytic ``add_extrusion``/``add_brep`` writers can't place. Returns the number emitted.
 
         ``transforms`` is a list of row-major flat-16 4x4 world matrices (``None`` = identity)."""
-        nm = (name or "shape").replace("'", "''")
+        nm = _name_text(name or "shape")
         saved_tf, saved_t = getattr(self, "_tf", None), getattr(self, "_t", (0.0, 0.0, 0.0))
         emitted = 0
         for m in transforms:
@@ -1033,7 +1042,7 @@ class Ap242StreamWriter:
         prev = None
         for level in parent_path:
             rep_id = level[0] if isinstance(level, (tuple, list)) else level
-            nm = (level[1] if (isinstance(level, (tuple, list)) and level[1]) else f"asm_{rep_id}").replace("'", "''")
+            nm = _name_text(level[1] if (isinstance(level, (tuple, list)) and level[1]) else f"asm_{rep_id}")
             if rep_id not in self._asm_nodes:
                 self._asm_nodes[rep_id] = nm
                 self._asm_parent[rep_id] = prev

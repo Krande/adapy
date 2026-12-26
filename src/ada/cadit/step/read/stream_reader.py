@@ -50,6 +50,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
+from ada.cad.step_members import step_text
 from ada.config import logger
 
 # Positional read, portable to Windows. POSIX os.pread is thread-safe and doesn't disturb a shared
@@ -1163,18 +1164,14 @@ def _parse_value(s: str, i: int) -> tuple[object, int]:
     if c == "(":
         return _parse_seq(s, i + 1, ")")
     if c == "'":
-        j = i + 1
-        out = []
-        while j < len(s):
-            if s[j] == "'":
-                if j + 1 < len(s) and s[j + 1] == "'":  # escaped quote
-                    out.append("'")
-                    j += 2
-                    continue
-                break
-            out.append(s[j])
-            j += 1
-        return "".join(out), j + 1
+        j = s.find("'", i + 1)
+        while j >= 0 and s.startswith("'", j + 1):  # escaped quote
+            j = s.find("'", j + 2)
+        j = len(s) if j < 0 else j
+        text = s[i + 1 : j]
+        if text and ("\\" in text or "'" in text or "\n" in text or "\r" in text):
+            text = step_text(text)
+        return text, j + 1
     if c == "#":
         j = i + 1
         while j < len(s) and s[j].isdigit():
@@ -2077,7 +2074,12 @@ _ROOT_BUILDERS = {
 # Public entry point
 # --------------------------------------------------------------------------- #
 def stream_read_step(
-    filepath: str | Path, *, local_pool: bool = True, tolerant: bool = False, on_total=None
+    filepath: str | Path,
+    *,
+    local_pool: bool = True,
+    tolerant: bool = False,
+    on_total=None,
+    skipped: Counter | None = None,
 ) -> Iterator[Geometry]:
     """Lazily stream a STEP file, yielding one :class:`Geometry` per solid.
 
@@ -2110,9 +2112,13 @@ def stream_read_step(
         Optional callback ``on_total(n_roots)`` fired once (two-pass paths only) after
         the index scan, before any solid is yielded — lets a caller show conversion
         progress against the total solid count.
+    skipped:
+        Optional counter that receives the solids ``tolerant`` skips, by reason; complete
+        when the stream is exhausted.
     """
     filepath = Path(filepath)
-    skipped: Counter = Counter()
+    if skipped is None:
+        skipped = Counter()
 
     if not local_pool:
         yield from _read_two_pass(filepath, tolerant=tolerant, skipped=skipped, on_total=on_total)
