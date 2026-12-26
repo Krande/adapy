@@ -121,6 +121,7 @@ export interface PerfState {
     setNativeEdgeLodPx: (v: number) => void;
     setNativeEdgeMinFacePx: (v: number) => void;
     setNativeEdgesShown: (v: boolean) => void;
+    setNativeMsaaWhileMoving: (v: boolean) => void;
     setNativeGpuTiming: (v: number) => void;
     setLoadingScreen: (v: LoadingScreenMode) => void;
     setNativeFramesInFlight: (v: number) => void;
@@ -250,6 +251,7 @@ export const usePerfStore = create<PerfState>()(
             setNativeEdgeLodPx: (v) => set({nativeEdgeLodPx: Number.isFinite(v) && v >= 0 ? v : EDGE_LOD_PX_DEFAULT}),
             setNativeEdgeMinFacePx: (v) => set({nativeEdgeMinFacePx: Number.isFinite(v) && v >= 0 ? Math.min(v, 50) : EDGE_MIN_FACE_PX_DEFAULT}),
             setNativeEdgesShown: (v) => set({nativeEdgesShown: v}),
+            setNativeMsaaWhileMoving: (v) => set({nativeMsaaWhileMoving: v}),
             setNativeGpuTiming: (v) => set({nativeGpuTiming: Number.isFinite(v) ? Math.min(2, Math.max(0, Math.round(v))) : 0}),
             setLoadingScreen: (v) => set({loadingScreen: v}),
             setNativeFramesInFlight: (v) => set({nativeFramesInFlight: Number.isFinite(v) ? Math.min(3, Math.max(1, Math.round(v))) : 2}),
