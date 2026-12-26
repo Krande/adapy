@@ -14,6 +14,7 @@ from ada.config import logger
 from ada.geom import curves as geo_cu
 from ada.geom import surfaces as geo_su
 from ada.geom.curve_box import edge_box_points
+from ada.geom.inner_edges import SurfaceMap, curve_of
 from ada.geom.trimmed_curve import TrimmedCurve
 
 if TYPE_CHECKING:
@@ -779,11 +780,15 @@ def advanced_face_to_sat_entities(geom, face_name: str, sw: SatWriter, weld: Top
     name.entity = face
     entities += [face, name]
 
+    normal_at = None
+    if isinstance(geom.face_surface, (geo_su.Plane, geo_su.CylindricalSurface)):
+        normal_at = SurfaceMap(geom.face_surface, geom.same_sense).normal
+
     previous: se.Loop | None = None
     for fb in geom.bounds:
         loop = se.Loop(id_gen.next_id(), None, [0.0] * 6, face=face)
         entities.append(loop)
-        entities += _author_loop(loop, fb.bound.edge_list, face_name, surface, sw, weld)
+        entities += _author_loop(loop, fb.bound.edge_list, face_name, surface, sw, weld, normal_at)
         if previous is None:
             face.loop = loop
         else:
@@ -809,9 +814,12 @@ def _is_closed_curve_loop(edge_list) -> bool:
 
 
 def _author_loop(
-    loop: se.Loop, edge_list, face_name: str, surface, sw: SatWriter, weld: TopologyWeld
+    loop: se.Loop, edge_list, face_name: str, surface, sw: SatWriter, weld: TopologyWeld, normal_at=None
 ) -> list[se.SATEntity]:
-    """The coedges of one loop of a face, with whatever edges, curves and pcurves it adds."""
+    """The coedges of one loop of a face, with whatever edges, curves and pcurves it adds.
+
+    `normal_at` gives the face's normal at a point, on a surface that has it at hand.
+    """
     id_gen = sw.id_generator
     entities: list[se.SATEntity] = []
     loop_points = [np.asarray(oe.start, dtype=float) for oe in edge_list]
@@ -931,7 +939,8 @@ def _author_loop(
         # partner ring, so the first face to claim it wins.
         if edge.coedge is None:
             edge.coedge = coedge
-        weld.coedges_on_edge[id(edge)].append((coedge, _into_face(p_lo, p_hi, loop_points)))
+        into = _left_of(oriented_edge, normal_at) if normal_at and own else _into_face(p_lo, p_hi, loop_points)
+        weld.coedges_on_edge[id(edge)].append((coedge, into))
         entities.append(coedge)
         coedges.append(coedge)
 
@@ -969,6 +978,18 @@ def _into_face(p_lo, p_hi, loop_points: list[np.ndarray]) -> np.ndarray:
     into = into - axis * float(into @ axis)
     norm = float(np.linalg.norm(into))
     return into / norm if norm > 1e-12 else np.zeros(3)
+
+
+def _left_of(oriented_edge, normal_at) -> np.ndarray:
+    """A vector from the edge into the face, which lies to the left of its loop about its normal.
+
+    Exact where :func:`_into_face` is a guess, and the only way to tell the two sides of an edge the
+    face lies on both sides of.
+    """
+    curve = curve_of(oriented_edge)
+    a, middle, b = curve.points([0.499, 0.5, 0.501])
+    into = np.cross(normal_at(middle), b - a)
+    return into / np.linalg.norm(into)
 
 
 def link_partner_rings(weld: TopologyWeld) -> None:
