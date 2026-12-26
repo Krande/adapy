@@ -160,9 +160,9 @@ def test_header_hints_are_optional_and_never_fatal():
 
 
 def test_a_high_cardinality_key_keeps_its_top_values_and_a_near_unique_one_none(monkeypatch):
-    monkeypatch.setattr(ai, "VALUE_STATS_MAX_DISTINCT", 10)
-    monkeypatch.setattr(ai, "VALUE_STATS_TOP_N", 5)
-    monkeypatch.setattr(ai, "NEAR_UNIQUE_MIN_DISTINCT", 100)
+    monkeypatch.setattr(ai.ndjson, "VALUE_STATS_MAX_DISTINCT", 10)
+    monkeypatch.setattr(ai.ndjson, "VALUE_STATS_TOP_N", 5)
+    monkeypatch.setattr(ai.ndjson, "NEAR_UNIQUE_MIN_DISTINCT", 100)
     stats = ai._ValueStats()
     for i in range(500):
         stats.add({"NAME": f"n{i}", "FUNC": "COMMON" if i % 3 else f"rare{i}", "GRADE": f"G{i % 40}", "TYPE": "T"})
@@ -877,9 +877,9 @@ async def test_staging_in_use_by_a_live_sweep_is_never_purged():
 @needs_postgres
 @pytest.mark.asyncio
 async def test_value_suggestions_stay_inside_their_budget_and_a_backfill_brings_old_sets_up_to_date(monkeypatch):
-    monkeypatch.setattr(ai, "VALUE_STATS_MAX_DISTINCT", 20)
-    monkeypatch.setattr(ai, "VALUE_STATS_TOP_N", 4)
-    monkeypatch.setattr(ai, "NEAR_UNIQUE_MIN_DISTINCT", 10)
+    monkeypatch.setattr(ai.ndjson, "VALUE_STATS_MAX_DISTINCT", 20)
+    monkeypatch.setattr(ai.ndjson, "VALUE_STATS_TOP_N", 4)
+    monkeypatch.setattr(ai.ndjson, "NEAR_UNIQUE_MIN_DISTINCT", 10)
     async with _world() as w:
         await _ingest(w, "shared", w.a, _nodes("a", 200))
         row = await w.pool.fetchrow(
@@ -900,10 +900,10 @@ async def test_value_suggestions_stay_inside_their_budget_and_a_backfill_brings_
         assert {v["value"] for v in hit["values"]} == {"name-19", *(f"name-19{i}" for i in range(10))}
         assert hit["complete"] and not hit["partial"]
         # The scan reads a bounded number of rows: past it the answer is a sample, and says so.
-        monkeypatch.setattr(ai, "VALUES_SCAN_ROW_CAP", 5)
+        monkeypatch.setattr(ai.values, "VALUES_SCAN_ROW_CAP", 5)
         capped = await ai.attr_values(w.pool, scope="shared", key="NAME", prefix="name-1", collection=w.coll)
         assert capped["partial"] and not capped["complete"] and 0 < len(capped["values"]) <= 5
-        monkeypatch.setattr(ai, "VALUES_SCAN_ROW_CAP", 200_000)
+        monkeypatch.setattr(ai.values, "VALUES_SCAN_ROW_CAP", 200_000)
         # No budget left means partial, never a timeout.
         late = await ai.attr_values(w.pool, scope="shared", key="NAME", prefix="name-1", collection=w.coll, budget_s=0)
         assert late["partial"] and late["values"] == [] and not late["complete"]

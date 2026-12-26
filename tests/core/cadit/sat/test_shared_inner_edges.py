@@ -1,0 +1,257 @@
+"""A plate standing on the middle of another shares the line they meet on.
+
+GeniE meshes the two without a common node where the line is an edge of the standing plate only, and
+its geometry check says nothing. In its own bodies the line is an edge of the other face too, run
+there and back; these tests ask the same of the written body, and that it reads back as it was.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from tests.core.cadit.sat.curved_faces import SAG, cylinder_face, spline_face
+from tests.core.cadit.sat.sat_topology import parse, partner_rings
+
+import ada
+from ada.cadit.sat.write.writer import part_to_sat_writer
+from ada.geom import Geometry
+from ada.visit.colors import Color
+
+GREY = Color(0.5, 0.5, 0.5)
+
+
+@pytest.fixture(params=["adacpp", "occ"])
+def kernel(request, monkeypatch):
+    """The model written with each kernel, where it is installed."""
+    import ada.cad as cad
+
+    try:
+        be = cad.select_backend(prefer=request.param)
+    except Exception as e:  # noqa: BLE001 - whatever says it is not there
+        pytest.skip(f"no {request.param}: {e}")
+    if be.name != {"adacpp": "adacpp", "occ": "pythonocc-core"}[request.param]:
+        pytest.skip(f"no {request.param}")
+    monkeypatch.setattr(cad, "active_backend", lambda: be)
+    monkeypatch.setattr(cad, "select_backend", lambda prefer=None: be)
+    return be
+
+
+def _flat(name, *corners):
+    return ada.Plate.from_3d_points(name, list(corners), 0.01)
+
+
+def _deck(x0=10, y0=0, x1=14, y1=4):
+    return _flat("deck", (x0, y0, 0), (x1, y0, 0), (x1, y1, 0), (x0, y1, 0))
+
+
+def _along_y(name, x, y0, y1, z0=0, z1=1):
+    return _flat(name, (x, y0, z0), (x, y1, z0), (x, y1, z1), (x, y0, z1))
+
+
+def _along_x(name, y, x0, x1):
+    return _flat(name, (x0, y, 0), (x1, y, 0), (x1, y, 1), (x0, y, 1))
+
+
+def _curved(name, face, i=1):
+    return ada.PlateCurved(name, Geometry(i, face, GREY), t=0.01)
+
+
+def _shell(offset=(0.0, 0.0, 0.0)):
+    return _curved("shell", cylinder_face(offset))
+
+
+def _holed():
+    deck = _deck()
+    deck.add_boolean(ada.PrimBox("hole", (11.5, 1.5, -1), (12.5, 2.5, 1)))
+    return deck
+
+
+def _assembly(objects):
+    return ada.Assembly("A") / (ada.Part("P") / objects)
+
+
+def _faces_on(text: str, p, q) -> list[int]:
+    """How often each face runs the edges between two points, most first."""
+    ents = parse(text)
+
+    def ref(token):
+        return int(token.lstrip("$"))
+
+    def at(vertex):
+        return tuple(np.round([float(c) for c in ents[ref(ents[ref(vertex)][1][5])][1][4:7]], 5) + 0.0)
+
+    want = {tuple(np.round(np.asarray(x, dtype=float), 5) + 0.0) for x in (p, q)}
+    uses: dict[int, int] = {}
+    for etype, f in ents.values():
+        if etype != "coedge" or ents[ref(f[9])][0] != "loop":
+            continue
+        edge = ents[ref(f[7])][1]
+        if {at(edge[4]), at(edge[6])} == want:
+            face = ref(ents[ref(f[9])][1][6])
+            uses[face] = uses.get(face, 0) + 1
+    return sorted(uses.values(), reverse=True)
+
+
+CROSSING = [((12, 1, 0), (12, 2, 0)), ((12, 2, 0), (12, 3, 0)), ((11, 2, 0), (12, 2, 0)), ((12, 2, 0), (13, 2, 0))]
+FLAT = [
+    pytest.param(lambda: [_deck(), _along_y("v", 12, 1, 3)], [((12, 1, 0), (12, 3, 0))], id="inside"),
+    pytest.param(lambda: [_deck(), _along_y("v", 12, 0, 2)], [((12, 0, 0), (12, 2, 0))], id="from the border"),
+    pytest.param(lambda: [_deck(), _along_y("v", 12, 1, 3), _along_x("w", 2, 11, 13)], CROSSING, id="crossing"),
+    pytest.param(
+        lambda: [_deck(), _along_y("v", 12, 1, 3), ada.Beam("b", (12, 1, 0), (12, 3, 0), "HP200x10")],
+        [((12, 1, 0), (12, 3, 0))],
+        id="with a beam on it",
+    ),
+    pytest.param(lambda: [_holed(), _along_y("v", 12, 0, 1.5)], [((12, 0, 0), (12, 1.5, 0))], id="border to hole"),
+]
+CURVED = [
+    pytest.param(lambda: [_shell(), _along_y("v", 0, 0, 1, 0.25, 0.75)], [((0, 0, 0.25), (0, 0, 0.75))], id="inside"),
+    pytest.param(
+        lambda: [_shell(), _along_y("v", 0, 0, 1, -0.5, 0.5)], [((0, 0, 0), (0, 0, 0.5))], id="over the border"
+    ),
+]
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["flat plates alone", "beside a curved plate"])
+@pytest.mark.parametrize("objects, lines", FLAT)
+def test_a_flat_plate_has_the_line_another_stands_on(kernel, objects, lines, beside):
+    text = part_to_sat_writer(_assembly([*objects(), *([_shell()] if beside else [])])).to_str()
+    got = [_faces_on(text, p, q) for p, q in lines]
+    assert got == [[2, 1]] * len(lines)
+    if not beside:  # the helper reads planes and straight edges
+        rings = partner_rings(text)[3]
+        assert set(rings) == {"sorted_ccw"}
+
+
+@pytest.mark.parametrize("objects, lines", CURVED)
+def test_a_cylindrical_plate_has_the_line_another_stands_on(kernel, objects, lines):
+    text = part_to_sat_writer(_assembly(objects())).to_str()
+    got = [_faces_on(text, p, q) for p, q in lines]
+    assert got == [[2, 1]] * len(lines)
+
+
+def test_a_flat_plate_has_the_arc_a_curved_one_stands_on(kernel):
+    text = part_to_sat_writer(_assembly([_deck(-2, -2, 2, 2), _shell()])).to_str()
+    y = 3**0.5 - 2
+    got = _faces_on(text, (1, y, 0), (-1, y, 0))
+    assert got == [2, 1]
+
+
+def test_a_beam_ending_inside_a_plate_is_an_edge_of_it_that_far(kernel):
+    text = part_to_sat_writer(_assembly([_deck(0, 2, 4, 4), ada.Beam("b", (2, 3, 0), (2, 0, 0), "HP200x10")])).to_str()
+    got = _faces_on(text, (2, 2, 0), (2, 3, 0))
+    assert got == [2]
+    got = _faces_on(text, (2, 0, 0), (2, 2, 0))
+    assert got == []
+
+
+def _outline(pl) -> set:
+    return {tuple(np.round(np.asarray(p, dtype=float), 5) + 0.0) for p in pl.poly.points3d}
+
+
+@pytest.mark.parametrize(
+    "objects",
+    [
+        *(pytest.param(p.values[0], id=f"flat, {p.id}") for p in FLAT if "hole" not in p.id),
+        *(pytest.param(p.values[0], id=f"cylinder, {p.id}") for p in CURVED),
+        pytest.param(
+            lambda: [_deck(), *(_along_y(f"v{i}", 10.05 + 0.1 * i, 1, 3) for i in range(39))], id="39 on a deck"
+        ),
+        pytest.param(
+            lambda: [_deck(), *(_along_y(f"v{i}", 10.05 + 0.1 * i, 0, 3) for i in range(39))], id="39 at a side"
+        ),
+    ],
+)
+def test_a_plate_others_stand_on_reads_back_as_it_was(kernel, objects, tmp_path):
+    a = _assembly(objects())
+    a.to_genie_xml(tmp_path / "m.xml", embed_sat=True)
+    back = ada.from_genie_xml(tmp_path / "m.xml")
+
+    def plates(assembly):
+        return {pl.name: pl for pl in assembly.get_all_physical_objects(by_type=(ada.Plate, ada.PlateCurved))}
+
+    was, now = plates(a), plates(back)
+    got = {name: type(pl).__name__ for name, pl in now.items()}
+    assert got == {name: type(pl).__name__ for name, pl in was.items()}
+    for name, pl in was.items():
+        if type(pl) is ada.Plate:
+            assert _outline(now[name]) == _outline(pl)
+
+
+def test_a_b_spline_plate_that_is_not_connected_is_named(kernel, monkeypatch):
+    from ada.cadit.sat.write import writer
+
+    warnings: list[str] = []
+    monkeypatch.setattr(writer.logger, "warning", warnings.append)
+    z = SAG / 2
+    upright = _flat("upright", (0.5, 0.25, z), (0.5, 0.75, z), (0.5, 0.75, 1), (0.5, 0.25, 1))
+    part_to_sat_writer(_assembly([_curved("arched", spline_face()), upright]))
+    got = [w for w in warnings if "'arched'" in w and "NOT CONNECTED" in w and "upright" in w]
+    assert len(got) == 1
+
+    warnings.clear()
+    beside = _flat("beside", (1, 0, 0), (1, 1, 0), (1, 1, 1), (1, 0, 1))
+    part_to_sat_writer(_assembly([_curved("arched", spline_face()), beside]))
+    assert [w for w in warnings if "NOT CONNECTED" in w] == []
+
+
+def test_a_line_from_border_to_border_parts_a_cylinder_without_a_kernel():
+    from ada.cadit.sat.write.inner_edges import add_inner_edges
+
+    parts, left = add_inner_edges([cylinder_face(), _upright_face()])
+    assert left == {}
+    assert [len(some) for some in parts] == [2, 1]
+    assert [len(part.bounds[0].bound.edge_list) for part in parts[0]] == [4, 4]
+
+
+def _upright_face(z0=0.0, z1=1.0):
+    """A flat face standing on the crown of the cylinder patch."""
+    from tests.core.cadit.sat.curved_faces import _line_edge
+
+    from ada.geom import curves as geo_cu
+    from ada.geom import surfaces as geo_su
+    from ada.geom.placement import Axis2Placement3D
+    from ada.geom.points import Point
+
+    corners = [(0, 0, z0), (0, 1, z0), (0, 1, z1), (0, 0, z1)]
+    edges = [_line_edge(corners[i], corners[(i + 1) % 4]) for i in range(4)]
+    plane = geo_su.Plane(Axis2Placement3D(Point(0, 0, 0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)))
+    return geo_su.AdvancedFace([geo_su.FaceBound(geo_cu.EdgeLoop(edges), True)], plane, True)
+
+
+def test_a_line_inside_a_cylinder_is_a_loop_of_its_own_without_a_kernel():
+    from ada.cadit.sat.write.inner_edges import add_inner_edges
+
+    parts, left = add_inner_edges([cylinder_face(), _upright_face(0.25, 0.75)])
+    assert left == {} and len(parts[0]) == 1
+    assert [len(b.bound.edge_list) for b in parts[0][0].bounds] == [4, 2]
+
+
+def test_the_loops_of_a_face_run_its_inner_edges_there_and_back():
+    from ada.geom.inner_edges import HalfEdge, is_there_and_back, trace_loops
+
+    # a unit square, a spike from its first corner and a line touching nothing
+    at = np.array([(0, 0), (1, 0), (1, 1), (0, 1), (0.3, 0.3), (0.5, 0.6), (0.7, 0.6)], dtype=float)
+    ends = [(0, 1), (1, 2), (2, 3), (3, 0), (0, 4), (5, 6)]
+
+    def half(edge, forward):
+        a, b = ends[edge] if forward else ends[edge][::-1]
+        d = at[b] - at[a]
+        return HalfEdge(edge, forward, a, b, float(np.arctan2(d[1], d[0])), float(np.arctan2(-d[1], -d[0])))
+
+    loops = trace_loops([half(e, True) for e in range(6)] + [half(4, False), half(5, False)])
+    got = [[(h.edge, h.forward) for h in loop] for loop in loops]
+    assert got == [[(0, True), (1, True), (2, True), (3, True), (4, True), (4, False)], [(5, True), (5, False)]]
+    assert [is_there_and_back(loop) for loop in loops] == [False, True]
+
+
+def test_points_on_a_b_spline_surface_are_found_again():
+    from ada.geom.bspline_surface import BSplineSurfacePoints
+
+    surface = BSplineSurfacePoints(spline_face().face_surface)
+    uv = np.random.default_rng(0).random((50, 2))
+    pts = surface.points(uv)
+    assert np.allclose(pts[:, 0], uv[:, 0]) and np.allclose(pts[:, 2], 2 * SAG * uv[:, 0] * (1 - uv[:, 0]))
+    found, off = surface.nearest(pts)
+    assert np.allclose(found, uv, atol=1e-6) and off.max() < 1e-9
+    assert surface.nearest(pts + [0, 0, 0.1])[1].min() > 0.09

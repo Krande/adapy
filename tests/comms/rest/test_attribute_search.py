@@ -503,7 +503,7 @@ async def _all_pages(pg, body: dict, limit: int) -> tuple[list[dict], list[dict]
 @pytest.mark.asyncio
 @with_pg
 async def test_ingest_search_page_path_and_reingest(pg, monkeypatch):
-    monkeypatch.setattr(ai, "VALUE_STATS_MAX_DISTINCT", 500)  # DESC (one value per node) outgrows it
+    monkeypatch.setattr(ai.ndjson, "VALUE_STATS_MAX_DISTINCT", 500)  # DESC (one value per node) outgrows it
     alpha, beta = _nodes("alpha", 1200, seed=1), _nodes("beta", 800, seed=2)
     a = await _ingest(pg, "alpha", alpha)
     b = await _ingest(pg, "beta", beta)

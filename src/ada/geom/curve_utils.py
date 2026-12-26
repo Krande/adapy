@@ -96,3 +96,25 @@ def calculate_multiplicities(
     v_multiplicities = calculate_multiplicity(v_knots_complete)
 
     return u_multiplicities, v_multiplicities
+
+
+def same_point(a, b, tol: float = 1e-6) -> bool:
+    return all(abs(float(p) - float(q)) <= tol for p, q in zip(a, b))
+
+
+def runs_along_edge(oe) -> bool:
+    """Whether a loop runs the EdgeCurve of the oriented edge ``oe`` from its start to its end.
+
+    Seen from the ends, which readers put in the loop's order; on a closed edge they are one point and only
+    ``orientation`` says it."""
+    ee = getattr(oe, "edge_element", None)
+    if same_point(oe.start, oe.end):
+        return bool(getattr(oe, "orientation", True))
+    return ee is None or same_point(oe.start, ee.start)
+
+
+def runs_along_curve(oe) -> bool:
+    """Whether a loop runs the oriented edge ``oe`` the way its curve is parameterised: ``same_sense`` says it of the
+    EdgeCurve, and the loop runs that forward or backward."""
+    same_sense = bool(getattr(getattr(oe, "edge_element", None), "same_sense", True))
+    return same_sense == runs_along_edge(oe)

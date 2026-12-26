@@ -358,7 +358,9 @@ class AcisToAdaConverter:
         # So if SameSense=False -> Orientation=False.
         # If SameSense=True -> Orientation=True.
 
-        orientation = same_sense
+        # A closed edge has one point for both ends, so nothing but the two flags says which way it runs. Its
+        # EdgeCurve has the loop's direction already, and orientation False would turn it round a second time.
+        orientation = same_sense or all(abs(float(a) - float(b)) <= 1e-6 for a, b in zip(p1, p2))
 
         # Resolve the per-coedge UV-space p-curve when the SAT file
         # provides one. Carrying it through avoids the lossy reproject-

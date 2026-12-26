@@ -301,6 +301,7 @@ def _add_curved_plates(
     from ada.api.plates import PlateCurved
     from ada.cadit.sat.write.from_imprint import declare_vertices_joining_regions
     from ada.cadit.sat.write.imprint_faces import imprint_advanced_faces
+    from ada.cadit.sat.write.inner_edges import add_inner_edges
     from ada.cadit.sat.write.split_edges import split_edges_at_corners
 
     weld = TopologyWeld(sw.id_generator)
@@ -368,7 +369,13 @@ def _add_curved_plates(
         elif afaces[idx] is not None:
             authored.append((owners, afaces[idx]))
     beam_ends = [p for axis in beam_axes for p in (axis[0], axis[-1])]
-    welded = split_edges_at_corners([af for _, af in authored], beam_ends)
+    if imprint_flat:
+        parts, left = add_inner_edges([af for _, af in authored], beam_ends)
+        _warn_not_connected(authored, left)
+        authored = [(owners, part) for (owners, _), some in zip(authored, parts) for part in some]
+        welded = [af for _, af in authored]
+    else:
+        welded = split_edges_at_corners([af for _, af in authored], beam_ends)
 
     def author(owners, face_geom) -> None:
         nonlocal face_id
@@ -417,6 +424,18 @@ def _add_curved_plates(
         detail = "; ".join(f"{reason} ({len(names)}: {_some(names)})" for reason, names in most)
         logger.warning(
             f"sat-write: {total} of {len(curved) + len(plates)} plates are not authored as SAT faces: {detail}"
+        )
+
+
+def _warn_not_connected(authored: list[tuple[list, object]], left: dict[int, set[int]]) -> None:
+    """Name the plates whose face does not have the line another plate meets it on."""
+    for i, others in left.items():
+        plates = " / ".join(repr(pl.name) for pl in authored[i][0])
+        meeting = sorted({pl.name for j in others for pl in authored[j][0]})
+        what = "a B-spline plate" if hasattr(authored[i][1].face_surface, "control_points_list") else "the plate"
+        logger.warning(
+            f"sat-write: {what} {plates} is NOT CONNECTED to {_some(meeting)} on the line they meet inside it: "
+            "no node is shared there and no load passes"
         )
 
 
@@ -499,6 +518,7 @@ def _add_imprinted_plates(sw: SatWriter, plates) -> None:
     """Imprint the plates against each other and the beams, then emit the topology."""
     from ada.cad import select_backend
     from ada.cadit.sat.write.from_imprint import imprint_to_sat_entities
+    from ada.cadit.sat.write.inner_edges import add_inner_edges_to_imprint
     from ada.cadit.sat.write.write_plate import outline_ccw_about
 
     # Global coordinates (a plate inside a placed Part would otherwise be
@@ -509,7 +529,7 @@ def _add_imprinted_plates(sw: SatWriter, plates) -> None:
     outlines = [outline_ccw_about(*pl.outline_global()) for pl in plates]
     beams, curves = _beam_axes(sw.part)
 
-    result = select_backend().imprint_planar_faces(outlines, imprint_curves=curves)
+    result = add_inner_edges_to_imprint(select_backend().imprint_planar_faces(outlines, imprint_curves=curves))
 
     entities, faces, edges = imprint_to_sat_entities(result, sw)
     for entity in entities:
