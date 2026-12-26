@@ -12,6 +12,8 @@ export interface CtxMenuState {
     y: number;
     items: KebabMenuItem[];
     header?: React.ReactNode;
+    /** The panel it was opened in: the menu closes with it. */
+    owner?: HTMLElement | null;
 }
 
 // The panel's overlays: right-click context menu, FEA field picker, git
@@ -50,6 +52,7 @@ const BrowserDialogs: React.FC<{
                 <PositionedMenu
                     items={ctxMenu.items}
                     header={ctxMenu.header}
+                    owner={ctxMenu.owner}
                     onClose={() => setCtxMenu(null)}
                     anchor={{kind: "point", x: ctxMenu.x, y: ctxMenu.y}}
                 />

@@ -613,12 +613,10 @@ export function setUiShellSwitchHost(host: UiShellSwitchHost | null): () => void
  * Query params a shell switch should carry into its reload, or null for none.
  *
  * A switch that cannot happen in place reloads the page, and the page it
- * reloads is whatever the address bar shows. Loads that arrive through the URL
- * consume their params and strip them (`useUrlParamLoad`: `?scope&file&derived`
- * and any plugin params with them), so after a deep-linked load the address
- * bar no longer says what is on screen and a switch would boot the other shell
- * with an empty scene. The code that strips params registers a carry here so
- * the switch can put them back.
+ * reloads is whatever the address bar shows. A stored file on screen is in it
+ * (`hooks/fileUrlSync`: `?file&scope&derived`); code that takes params of its
+ * own out of the address once it has read them registers a carry here, so the
+ * switch can put them back.
  */
 export type ShellSwitchCarry = () => Record<string, string> | null | undefined;
 

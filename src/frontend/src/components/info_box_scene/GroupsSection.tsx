@@ -8,6 +8,7 @@ import {useModelState, loadedSourceGroups} from '@/state/modelState';
 import {applyGroupSelection} from "@/utils/groups/applyGroupSelection";
 import {announcedGroups, groupsFromExtension} from "@/utils/groups/extensionGroups";
 import {isMirroredWindow, useSceneActions} from "@/layout/sceneActions";
+import {useMenuEscape} from "@/components/common/menuEscape";
 
 const GroupsSection = () => {
     const {useSceneInfoStore, useObjectInfoStore} = useViewerStores();
@@ -189,7 +190,8 @@ const GroupCombobox: React.FC<GroupComboboxProps> = ({groups, selected, onSelect
         overscan: 8,
     });
 
-    // Close on outside click + Esc.
+    useMenuEscape(open, () => setOpen(false), triggerRef);
+    // Close on outside click.
     useEffect(() => {
         if (!open) return;
         const onMouseDown = (e: MouseEvent) => {
@@ -198,14 +200,9 @@ const GroupCombobox: React.FC<GroupComboboxProps> = ({groups, selected, onSelect
             if (popoverRef.current?.contains(t)) return;
             setOpen(false);
         };
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") setOpen(false);
-        };
         document.addEventListener("mousedown", onMouseDown);
-        document.addEventListener("keydown", onKey);
         return () => {
             document.removeEventListener("mousedown", onMouseDown);
-            document.removeEventListener("keydown", onKey);
         };
     }, [open]);
 

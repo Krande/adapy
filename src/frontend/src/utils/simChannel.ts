@@ -121,6 +121,8 @@ export function followerParams(
  *  tab in the current tab's origin/path. */
 export function followerUrl(source: string, panel: string, scope?: string): string {
   const url = new URL(window.location.href);
+  // (the file on screen here is this window's to show)
+  for (const k of ["file", "derived", "view"]) url.searchParams.delete(k);
   url.searchParams.set("simfollow", source);
   if (panel) url.searchParams.set("panel", panel);
   if (scope) url.searchParams.set("scope", scope);

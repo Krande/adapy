@@ -149,6 +149,7 @@ export const StorageBody: React.FC<StorageBodyProps> = ({
         y: number;
         items: KebabMenuItem[];
         header?: React.ReactNode;
+        owner?: HTMLElement | null;
     } | null>(null);
     const openCtxMenu = (
         e: {clientX: number; clientY: number; preventDefault?: () => void; stopPropagation?: () => void},
@@ -158,7 +159,8 @@ export const StorageBody: React.FC<StorageBodyProps> = ({
         if (items.length === 0) return;
         e.preventDefault?.();
         e.stopPropagation?.();
-        setCtxMenu({x: e.clientX, y: e.clientY, items, header});
+        // (the header row, which stays as long as the panel does: a file's own row may be redrawn)
+        setCtxMenu({x: e.clientX, y: e.clientY, items, header, owner: fileInputRef.current?.parentElement});
     };
     // Mutating actions (delete / rename / move): personal scope for
     // everyone via the user endpoints, admins elsewhere via the admin

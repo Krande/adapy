@@ -181,7 +181,8 @@ export function corePanelSpecs(): PanelSpec[] {
     {
       id: CORE_PANEL_IDS.options,
       title: "Options",
-      hint: "Toggle options drawer",
+      aliases: ["options menu", "toggle options drawer", "account"],
+      hint: "Account, Settings and shortcut keys",
       shortcut: "Shift+Q",
       body: classicBody(CORE_PANEL_IDS.options),
       content: classicContent(CORE_PANEL_IDS.options),
@@ -199,9 +200,9 @@ export function corePanelSpecs(): PanelSpec[] {
       // "Outliner" is what more than one shell has called this panel for display; findable by
       // either name even where a shell's own override title wins (basePanelTitle covers the
       // other direction -- this panel's OWN registered title staying findable under a rename).
-      aliases: ["outliner"],
+      aliases: ["outliner", "show selection tree", "hide selection tree"],
       icon: TreeViewIcon,
-      hint: "Show or hide the selection tree",
+      hint: "The loaded models, part by part",
       shortcut: "Shift+T",
       body: classicBody(CORE_PANEL_IDS.tree),
       content: classicContent(CORE_PANEL_IDS.tree),
@@ -245,7 +246,7 @@ export function corePanelSpecs(): PanelSpec[] {
       title: "Storage",
       aliases: ["files", "models", "project"],
       icon: StorageIcon,
-      hint: "Storage",
+      hint: "The files of this scope",
       body: classicBody(CORE_PANEL_IDS.storage),
       content: classicContent(CORE_PANEL_IDS.storage),
       binding: bindStoreFlag(
@@ -296,7 +297,8 @@ export function corePanelSpecs(): PanelSpec[] {
       id: CORE_PANEL_IDS.objectInfo,
       title: "Object info",
       icon: InfoIcon,
-      hint: "Toggle object info",
+      aliases: ["selected object info", "toggle object info"],
+      hint: "The selected object: its name, properties and actions",
       body: classicBody(CORE_PANEL_IDS.objectInfo),
       content: classicContent(CORE_PANEL_IDS.objectInfo),
       binding: bindStoreFlag(
@@ -316,7 +318,8 @@ export function corePanelSpecs(): PanelSpec[] {
       id: CORE_PANEL_IDS.scene,
       title: "Scene info",
       icon: SceneIcon,
-      hint: "Toggle scene info",
+      aliases: ["toggle scene info"],
+      hint: "The loaded models, groups and measurements",
       body: classicBody(CORE_PANEL_IDS.scene),
       content: classicContent(CORE_PANEL_IDS.scene),
       binding: bindStoreFlag(
@@ -358,7 +361,8 @@ export function corePanelSpecs(): PanelSpec[] {
       id: CORE_PANEL_IDS.simulation,
       title: "Simulation",
       icon: ToggleControlsIcon,
-      hint: "Toggle simulation panel",
+      aliases: ["toggle simulation panel"],
+      hint: "The result on show: fields, steps and playback",
       body: classicBody(CORE_PANEL_IDS.simulation),
       content: classicContent(CORE_PANEL_IDS.simulation),
       watch: watchSimulation,
@@ -402,7 +406,8 @@ export function corePanelSpecs(): PanelSpec[] {
       id: CORE_PANEL_IDS.componentControls,
       title: "Connections",
       icon: ComponentIcon,
-      hint: "Toggle connections",
+      aliases: ["toggle connections", "connection components", "connection builder"],
+      hint: "The connections of the model",
       body: classicBody(CORE_PANEL_IDS.componentControls),
       content: classicContent(CORE_PANEL_IDS.componentControls),
       binding: bindStoreFlag(
@@ -419,7 +424,8 @@ export function corePanelSpecs(): PanelSpec[] {
       id: CORE_PANEL_IDS.cellbuilder,
       title: "Procedural cellbuilder",
       icon: CellBuilderIcon,
-      hint: "Toggle procedural cellbuilder panel",
+      aliases: ["toggle procedural cellbuilder panel", "cell builder"],
+      hint: "Build a model from spaces and equipment",
       body: classicBody(CORE_PANEL_IDS.cellbuilder),
       content: classicContent(CORE_PANEL_IDS.cellbuilder),
       watch: (cb) => {
@@ -565,6 +571,7 @@ export function corePanelSpecs(): PanelSpec[] {
     {
       id: CORE_PANEL_IDS.convert,
       title: "Convert files",
+      aliases: ["adapy converter", "converter"],
       body: classicBody(CORE_PANEL_IDS.convert),
       binding: viewerWindowBinding("convert"),
       available: (env) => env.restMode !== false,
@@ -592,9 +599,11 @@ export function corePanelSpecs(): PanelSpec[] {
       // every scope switch: AuthGate, state/simulationScopeSync) -- so runs whose provider has no
       // worker online can still be replayed, and a deployment with neither shows no button for it.
       id: CORE_PANEL_IDS.simulations,
-      title: "Simulations",
+      // "Simulation runs", beside "Simulation" (the result on show).
+      title: "Simulation runs",
       icon: SimulationRunsIcon,
-      hint: "Toggle simulations panel",
+      aliases: ["simulations", "toggle simulations panel"],
+      hint: "The simulation jobs of this scope, and what can be simulated",
       body: classicBody(CORE_PANEL_IDS.simulations),
       content: classicContent(CORE_PANEL_IDS.simulations),
       watch: (cb) => {

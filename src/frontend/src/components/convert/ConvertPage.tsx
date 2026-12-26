@@ -56,7 +56,7 @@ const ConvertPage: React.FC<ConvertBodyProps> = ({inViewer = false}) => {
         <div className="h-full w-full bg-gray-900 text-gray-100 overflow-y-auto">
             <header className="border-b border-gray-800 px-6 py-4 flex items-center justify-between gap-4 flex-wrap">
                 <div className="flex items-baseline gap-3">
-                    <h1 className="text-xl font-semibold">adapy converter</h1>
+                    <h1 className="text-xl font-semibold">Convert files</h1>
                     <span className="text-xs text-gray-400">
                         CAD &amp; FEA file conversion
                     </span>

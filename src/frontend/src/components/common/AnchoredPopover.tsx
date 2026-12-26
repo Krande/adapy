@@ -14,6 +14,7 @@
 
 import React, {useLayoutEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
+import {useMenuEscape} from "./menuEscape";
 
 export interface AnchoredPopoverProps {
     /** The element the popover hangs off (usually the button that toggles it). */
@@ -39,6 +40,9 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
     const ref = useRef<HTMLDivElement>(null);
     const [style, setStyle] = useState<React.CSSProperties>({visibility: "hidden", top: 0, left: 0});
 
+    // Escape closes this alone, and the focus returns to where it was opened.
+    useMenuEscape(true, onClose, anchorRef);
+
     useLayoutEffect(() => {
         const place = () => {
             const rect = anchorRef.current?.getBoundingClientRect();
@@ -60,19 +64,14 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
             if (anchorRef.current?.contains(target)) return;
             onClose();
         };
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") onClose();
-        };
         document.addEventListener("mousedown", onPointerDown);
         // touchstart: iOS Safari doesn't fire mousedown for taps outside portaled content.
         document.addEventListener("touchstart", onPointerDown);
-        document.addEventListener("keydown", onKey);
         window.addEventListener("resize", place);
         window.addEventListener("scroll", place, true);
         return () => {
             document.removeEventListener("mousedown", onPointerDown);
             document.removeEventListener("touchstart", onPointerDown);
-            document.removeEventListener("keydown", onKey);
             window.removeEventListener("resize", place);
             window.removeEventListener("scroll", place, true);
         };

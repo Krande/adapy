@@ -177,7 +177,7 @@ async def test_design_and_analysis_models_are_linked_on_whichever_viewport_is_on
             await _click(page, *at)
             assert _count(await _pixels(page), _is_selected) > 300, f"{backend}: the click selected nothing"
             # the panel's command is a switch: only when it is not already up
-            if not await page.get_by_text("Selected Object Info").count():
+            if not await page.get_by_role("heading", name="Object info").count():
                 await _command(page, "Object info")
             properties = page.get_by_role("button", name="Properties")
             await _until(page, lambda: properties.count(), f"{backend}: the selected object's properties")

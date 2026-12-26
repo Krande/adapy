@@ -24,6 +24,7 @@ export function WebsocketStatusMenu() {
                 className="flex items-center justify-center cursor-pointer"
                 onClick={handleInfoClick}
                 title={connected ? 'WebSocket connected - Click for info' : 'WebSocket disconnected'}
+                aria-label={connected ? 'Connection: connected' : 'Connection: disconnected'}
             >
                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5}
                      stroke="currentColor" className="w-6 h-6">
@@ -234,7 +235,7 @@ export function WebsocketStatusBody() {
 /** The classic frame: a menu-column card. */
 export function WebsocketStatusBox() {
     return (
-        <PanelCard className="min-w-80" heading="WebSocket Status">
+        <PanelCard className="min-w-80" heading="Connection">
             <WebsocketStatusBody/>
         </PanelCard>
     );

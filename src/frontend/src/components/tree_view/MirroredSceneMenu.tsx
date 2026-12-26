@@ -55,7 +55,7 @@ export const MirroredSceneMenuHost: React.FC = () => {
     );
 };
 
-const MirroredSceneMenu: React.FC<SceneMenuState & {onClose: () => void}> = ({row, rows: selection, node, x, y, onClose}) => {
+const MirroredSceneMenu: React.FC<SceneMenuState & {onClose: () => void}> = ({row, rows: selection, node, x, y, owner, onClose}) => {
     const actions = useSceneActions();
     const rows = selection.length ? selection : [row];
     useSceneMirrorStore((s) => s.visVersion);
@@ -139,5 +139,5 @@ const MirroredSceneMenu: React.FC<SceneMenuState & {onClose: () => void}> = ({ro
             {key: "collapse", label: "Collapse all below", onClick: () => setSubtreeOpen(node, false)},
         );
     }
-    return <PositionedMenu items={items} anchor={{kind: "point", x, y}} onClose={onClose} header={row.name}/>;
+    return <PositionedMenu items={items} anchor={{kind: "point", x, y}} onClose={onClose} header={row.name} owner={owner}/>;
 };

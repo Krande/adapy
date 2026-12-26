@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 
 import { useCellBuilderStore } from "@/state/cellBuilderStore";
 import type { CellSide, CellSurface } from "@/utils/cellbuilder/snap";
+import {useMenuEscape} from "@/components/common/menuEscape";
 
 // The "insert equipment onto/into a cell" popover — opened from the
 // + Equipment menu (create a new unit) or an equipment's context menu
@@ -64,7 +65,9 @@ const CellBuilderInsertMenu: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [menu]);
 
-  // Clamp into the viewport and dismiss on outside click / Escape.
+  useMenuEscape(menu !== null, close);
+
+  // Clamp into the viewport and dismiss on an outside click.
   const [style, setStyle] = React.useState<React.CSSProperties>({
     visibility: "hidden",
   });
@@ -81,16 +84,11 @@ const CellBuilderInsertMenu: React.FC = () => {
       if (t && menuRef.current?.contains(t)) return;
       close();
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
-    };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("touchstart", onDown);
-    window.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("touchstart", onDown);
-      window.removeEventListener("keydown", onKey);
     };
   }, [menu, close]);
 

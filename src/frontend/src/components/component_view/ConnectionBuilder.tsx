@@ -195,7 +195,7 @@ const SimulateButton: React.FC<{ specName: string; inputs: ConnectionInputs; lib
         className="bg-[var(--ada-panel-surface)] hover:bg-[color-mix(in_srgb,var(--ada-panel-text)_20%,transparent)] disabled:opacity-40 text-[var(--ada-panel-text)] rounded-sm px-3 py-1"
         onClick={() => void onClick()}
         disabled={!availability.enabled}
-        title={availability.reason ?? "Offer this detail as a simulation subject and open the Simulations panel"}
+        title={availability.reason ?? "Offer this detail as a simulation subject and open Simulation runs"}
       >
         Simulate…
       </button>

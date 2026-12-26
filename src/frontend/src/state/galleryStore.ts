@@ -43,7 +43,7 @@ interface GalleryState {
     setMobileBarHeight: (h: number) => void;
 
     // A folder the FILES walk is narrowed to (`scope` = the scope it was opened for; the filter only
-    // applies while that scope is current). Set by "Open in gallery" on a folder or an export run;
+    // applies while that scope is current). Set by "Walk this folder" on a folder or an export run;
     // null = the whole scope, the gallery's own behaviour. Transient -- not persisted: a filter
     // silently surviving a reload would read as files gone missing.
     folderFilter: {scope: string; folder: string} | null;

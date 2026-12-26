@@ -26,6 +26,7 @@ import {installShortcutDispatcher} from "./shortcutDispatch";
 import {bindCoreShortcuts, coreShortcutKeys} from "./shortcuts";
 import {isPanelOpen, toggle} from "./reveal";
 import {shellModesVersion, subscribeShellModes} from "./shellModes";
+import {useMenuEscape} from "@/components/common/menuEscape";
 
 // ---------------------------------------------------------------------------
 // Open / closed, as a tiny external store: a header button, a key and a menu all open it.
@@ -297,17 +298,15 @@ export function MenuBar({menus, className = "flex items-center gap-0.5 text-[var
   const byId = useMemo(() => new Map(all.map((c) => [c.id, c])), [all]);
   const [open, setOpenMenu] = useState<number | null>(null);
   const bar = useRef<HTMLDivElement>(null);
+  useMenuEscape(open !== null, () => setOpenMenu(null));
   useEffect(() => {
     if (open === null) return;
     const away = (e: PointerEvent) => {
       if (!bar.current?.contains(e.target as Node)) setOpenMenu(null);
     };
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpenMenu(null);
     window.addEventListener("pointerdown", away);
-    window.addEventListener("keydown", esc);
     return () => {
       window.removeEventListener("pointerdown", away);
-      window.removeEventListener("keydown", esc);
     };
   }, [open]);
   return (

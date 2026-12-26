@@ -55,7 +55,7 @@ left empty.
 
 ## Select and inspect
 
-Click a member in the tree or in the 3D view to select it. **Selected Object Info** shows its
+Click a member in the tree or in the 3D view to select it. **Object info** shows its
 name and where it sits in the hierarchy. **Properties** reads its attributes from the source
 file on demand, so the model you load stays lean. From the panel you can hide the member or
 everything else, and download the selection as its own file.
@@ -107,7 +107,7 @@ clears it, toggles the wireframe, and hides or shows a set's elements without is
 (beams drawn as lines are reached only by an isolation).
 Every change is one step in the undo history (Ctrl+Z).
 
-The **Selected Object** panel lists a picked element's property values and the sets it is
+The **Object info** panel lists a picked element's property values and the sets it is
 in, each with an **Isolate** button. The same actions are commands in the palette (Ctrl+K),
 in the Desktop UI's **View → FEA sets** menu, and work from a panel opened in a window of its
 own: **Isolate FEA sets…** (by part of a set's name), **Isolate the picked element's FEA

@@ -212,7 +212,7 @@ export function setupPointerHandler(
         if (!row) return;
         const rows = selectedLeafNodes();
         const api = tv.tree && typeof tv.tree.get === "function" ? tv.tree.get(row.id) : null;
-        useSceneMenuStore.getState().open({row, rows: rows.length ? rows : [row], node: api ?? undefined, x: e.clientX, y: e.clientY});
+        useSceneMenuStore.getState().open({row, rows: rows.length ? rows : [row], node: api ?? undefined, x: e.clientX, y: e.clientY, owner: e.target instanceof HTMLElement ? e.target : undefined});
     }, {signal});
 
     /** What a left click selects at the cursor: a joint marker, a point, a beam line or a mesh, or

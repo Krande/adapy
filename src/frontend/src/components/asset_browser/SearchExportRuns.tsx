@@ -7,7 +7,7 @@
 // thumbnails, the upload -- so the slow phase, and the slow collection, can be read off directly.
 //
 // ACTIONS. Cancel stops the whole run. Skip gives up on ONE running item and lets the rest go on
-// -- offered per running item, since up to four run at once. "Open in gallery" walks the folder the
+// -- offered per running item, since up to four run at once. "Walk this folder" walks the folder the
 // run wrote, in its export order (`openFolderInGallery`), switching to the target scope if needed.
 // "Rerun" drives the same run again over what did not finish -- with "Retry failed", also over what
 // did not write every file; the server makes it idempotent. "Remove" drops a run that is not running
@@ -389,10 +389,14 @@ const SearchExportRuns: React.FC<{
                                         type="button"
                                         className={BTN}
                                         disabled={!r.files?.written}
-                                        title={`Walk the files written to ${r.target_scope}/${r.target_folder} in the gallery`}
+                                        title={
+                                            r.files?.written
+                                                ? `Gallery walk: step through the files written to ${r.target_scope}/${r.target_folder}`
+                                                : "No files written yet"
+                                        }
                                         onClick={() => openFolderInGallery(r.target_scope, r.target_folder)}
                                     >
-                                        Open in gallery
+                                        Walk this folder
                                     </button>
                                     {r.status !== "running" && (
                                         <button

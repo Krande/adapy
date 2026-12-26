@@ -145,16 +145,13 @@ sets `reloadOnSwitch`** (a composed shell that sets up something at load time it
 cannot take down), in either direction, and every switch after a shell crashed
 into the core fallback. The reload carries what it can:
 
-- *A deep-linked model.* `useUrlParamLoad` strips `?scope&file&derived` (and
-  every other param that came with them) once it has started the load, so the
-  address bar no longer says what is on screen; it registers the stripped params
-  with `carryOnShellSwitch`, and the reload goes to `shellSwitchUrl(...)`, which
-  puts them back. They are carried while the load is running and, after it, only
-  while the file is still loaded (a model the user closed does not come back);
-  `ui` is never carried, a param already in the URL wins, a throwing carry is
-  skipped. Nothing is written to the address bar for good, so a bookmark or a
-  manual reload behaves as before, and a deep-linked load is still not added to
-  the scope's scene record.
+- *A stored file.* The address bar holds the file on screen
+  (`?file&scope&derived`, `hooks/fileUrlSync`), so the page it reloads opens the
+  same one, as a manual reload or a bookmark does. A file the user closed is no
+  longer in the address and does not come back. Code that takes params of its own
+  out of the address registers them with `carryOnShellSwitch`, and the reload
+  goes to `shellSwitchUrl(...)`, which puts them back; `ui` is never carried, a
+  param already in the URL wins, a throwing carry is skipped.
 - *Models from storage or the asset browser* (REST): the scene restore brings
   them back from the scope's scene record, with the camera, hidden objects and
   selection, as after any reload. The switch marks its reload
@@ -342,7 +339,7 @@ A composed shell offers the modes it wants (`layout.modes`) and gives each a `be
 | `sceneColor` | `"own"`: core sets the FEA field colouring aside while the mode is active. `"results"`: shown. | the mode's `ownsSceneColor` |
 | `deformation` | Draw the FEA model deformed. | the mode's `showsDeformation` |
 | `scene` | `{draws(model)}`: which loaded models the mode draws. Core applies it reversibly: what a model's visibility was before is what it goes back to, and a model the user shows or hides by hand is theirs until the mode changes. | every model, untouched |
-| `simulations` | `{domain, empty}`: what the Simulations panel lists in the mode -- one domain's providers and runs, the providers whose plugin UI declares this mode (`SimulationProviderUi.mode`) first (none is hidden for declaring no mode), and what it says while none declares it. | everything |
+| `simulations` | `{domain, empty}`: what the **Simulation runs** panel lists in the mode -- one domain's providers and runs, the providers whose plugin UI declares this mode (`SimulationProviderUi.mode`) first (none is hidden for declaring no mode), and what it says while none declares it. | everything |
 
 Some of core's modes have a default behaviour of their own (`CoreModeDef.behaviour`), which a shell's
 `behaviour` overrides field by field (`withCoreBehaviour`). Robot-sim (weld) and Installation-sim
@@ -351,7 +348,7 @@ default to `builder: "away"`, `sceneColor: "own"`, `deformation: false` and
 subject it works on), and the panel lists every robotics provider, the cell's own first.
 
 A simulation provider's UI says which mode its runs belong to (`SimulationProviderUi.mode`): the
-Simulations panel switches there before it opens a run's result, where the UI on screen offers it.
+**Simulation runs** panel switches there before it opens a run's result, where the UI on screen offers it.
 A plugin may follow through on something the user did the same way with `ctx.modes.activate(id,
 {reason})` (`ctx.modes.active`, `.offered(id)`, `.subscribe(cb)`); in core's own UI, which has no
 modes, it returns false and changes nothing. It is never for switching by itself.

@@ -15,7 +15,7 @@
 // selected row's detail says what claim it carries; loading into the scene
 // comes with the delivery kinds.
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { revisionsOf } from "@/assets/assetIndex";
 import { buildAssetHierarchy, buildAssetView } from "@/assets/assetView";
 import { VIEW_DOC_SCHEMA, displayHierarchy, isOutOfScope, normKind, resolveTreeView, viewDocFor } from "@/assets/treeView";
@@ -407,6 +407,7 @@ const AssetsTab: React.FC = () => {
             };
         });
     };
+    const rootRef = useRef<HTMLDivElement>(null);
     const [rowMenu, setRowMenu] = useState<{ id: string; x: number; y: number } | null>(null);
     const [requestPickerAt, setRequestPickerAt] = useState<{ id: string; x: number; y: number } | null>(null);
 
@@ -477,7 +478,7 @@ const AssetsTab: React.FC = () => {
     function renderPublished(): React.ReactElement {
         const summary = view?.summary;
         return (
-            <div className="flex flex-col flex-1 min-h-0">
+            <div ref={rootRef} className="flex flex-col flex-1 min-h-0">
                 <div className="px-2 pt-2 flex items-center gap-1.5 shrink-0">
                     <select
                         aria-label="Collection"
@@ -802,6 +803,7 @@ const AssetsTab: React.FC = () => {
                         scope={scope}
                         x={rowMenu.x}
                         y={rowMenu.y}
+                        owner={rootRef.current}
                         requests={nodeRequestsFor(targetsOf(rowMenu.id))}
                         onPickRequests={(x, y) => setRequestPickerAt({ id: rowMenu.id, x, y })}
                         scopeItem={scopeMenuItem(targetsOf(rowMenu.id))}

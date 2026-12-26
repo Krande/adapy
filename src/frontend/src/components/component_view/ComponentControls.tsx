@@ -242,7 +242,7 @@ const ComponentControls: React.FC = () => {
         <div className="flex flex-col gap-2 text-xs text-white p-2 bg-gray-900/70 rounded-md min-w-[280px]">
             {hosted && (
                 <div className="flex items-center gap-2">
-                    <span className="font-bold">Connection components</span>
+                    <span className="font-bold">Connections</span>
                     <PanelHeaderActions />
                 </div>
             )}
