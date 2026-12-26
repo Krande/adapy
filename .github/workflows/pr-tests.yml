@@ -10,6 +10,9 @@ concurrency:
   group: pr-tests-${{ github.ref_name }}
   cancel-in-progress: true
 
+# Which jobs have something to do is decided in the job (./.github/actions/pr-scope), from a list of the paths
+# that can't matter to it: .github/scripts/pr_scope.py. So each check always reports.
+#
 # Runs pytest on Linux and Windows, and on macOS when the change can behave differently there.
 jobs:
     lint:
@@ -113,34 +116,12 @@ jobs:
         - uses: actions/checkout@v7
           with:
             ref: ${{ github.event.pull_request.head.sha || github.ref }}
-            fetch-depth: 0
 
         - name: Could this PR behave differently on macOS?
           id: scope
-          env:
-            BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          run: |
-            decide() {
-              echo "run=$1" >> "$GITHUB_OUTPUT"
-              echo "$2"
-              exit 0
-            }
-            tmp="$(mktemp -d)"
-            # No `|| true`: a diff that fails must not read as "nothing changed".
-            if ! git diff --name-only --no-renames "$BASE_SHA"...HEAD > "$tmp/files" ||
-              ! git diff -U0 --no-renames "$BASE_SHA"...HEAD -- \
-                'src/*.py' 'src/*.sh' 'tests/*.py' 'tests/*.sh' 'scripts/*.py' 'scripts/*.sh' > "$tmp/diff"; then
-              decide true "git diff failed: running macOS."
-            fi
-            if grep -qE '^(pixi\.toml$|pixi\.lock$|pyproject\.toml$|\.github/|scripts/packaging/)' "$tmp/files"; then
-              decide true "The environment, CI or packaging changed: running macOS."
-            fi
-            # Added and removed lines only, without the file headers (they hold paths).
-            awk '/^diff /{body=0} /^@@/{body=1; next} body && /^[+-]/' "$tmp/diff" > "$tmp/lines"
-            if grep -qiE 'darwin|macos|osx|sys\.platform|platform\.system' "$tmp/lines"; then
-              decide true "A changed line names the platform: running macOS."
-            fi
-            decide false "Nothing platform-dependent changed: macOS is left to macos-tests.yml."
+          uses: ./.github/actions/pr-scope
+          with:
+            job: test-macos
 
     # The name is the one branch protection requires. When not needed the job is skipped, which
     # satisfies the check; a failed scope job runs it. The steps must match macos-tests.yml
@@ -203,10 +184,18 @@ jobs:
           with:
             ref: ${{ github.event.pull_request.head.sha || github.ref }}
 
+        - name: Can this PR change what this job finds?
+          id: scope
+          uses: ./.github/actions/pr-scope
+          with:
+            job: browser-shard
+
         - name: The viewer built by this run
+          if: steps.scope.outputs.run != 'false'
           uses: ./.github/actions/viewer-bundle
 
         - uses: prefix-dev/setup-pixi@v0.11.3
+          if: steps.scope.outputs.run != 'false'
           with:
             pixi-version: v0.84.2
             # viewer-api-tests: the local viewer's server stack, which test_local_viewer.py starts the
@@ -219,9 +208,11 @@ jobs:
 
         # Software Vulkan, so the adacpp WebGPU viewport has an adapter: see the `test` job.
         - name: Software Vulkan driver
+          if: steps.scope.outputs.run != 'false'
           uses: ./.github/actions/software-vulkan
 
         - name: Run browser tests (shard ${{ matrix.shard }}/4)
+          if: steps.scope.outputs.run != 'false'
           env:
             ADA_TEST_SHARD: ${{ matrix.shard }}/4
             ADA_TEST_VIEWER_PYTHON: ${{ github.workspace }}/.pixi/envs/viewer-api-tests/bin/python
@@ -265,7 +256,14 @@ jobs:
           with:
             ref: ${{ github.event.pull_request.head.sha || github.ref }}
 
+        - name: Can this PR change what this job finds?
+          id: scope
+          uses: ./.github/actions/pr-scope
+          with:
+            job: test-fem
+
         - uses: prefix-dev/setup-pixi@v0.11.3
+          if: steps.scope.outputs.run != 'false'
           with:
             pixi-version: v0.84.2
             environments: fem
@@ -273,11 +271,13 @@ jobs:
             cache-write: false # main saves them: env-caches.yml
 
         - name: Solver versions
+          if: steps.scope.outputs.run != 'false'
           run: pixi list -e fem | grep -iE "^(code-aster|calculix|libmed|hdf5|python) "
 
         # `-n 4`: the runner's four processors (`auto` counts its two cores), one test to each. The
         # solvers must not start threads of their own on top of that.
         - name: Run FEM tests
+          if: steps.scope.outputs.run != 'false'
           env:
             OMP_NUM_THREADS: 1
             OPENBLAS_NUM_THREADS: 1
@@ -295,7 +295,14 @@ jobs:
           with:
             ref: ${{ github.event.pull_request.head.sha || github.ref }}
 
+        - name: Can this PR change what this job finds?
+          id: scope
+          uses: ./.github/actions/pr-scope
+          with:
+            job: test-xkernel
+
         - uses: prefix-dev/setup-pixi@v0.11.3
+          if: steps.scope.outputs.run != 'false'
           with:
             pixi-version: v0.84.2
             environments: tests-xkernel
@@ -303,6 +310,7 @@ jobs:
             cache-write: false # main saves them: env-caches.yml
 
         - name: Run parity suites with both kernels
+          if: steps.scope.outputs.run != 'false'
           run: pixi run -e tests-xkernel test-xkernel
 
     # tests/comms/rest is excluded from the `test` task above (it needs the viewer-api stack, which
@@ -356,7 +364,14 @@ jobs:
           with:
             ref: ${{ github.event.pull_request.head.sha || github.ref }}
 
+        - name: Can this PR change what this job finds?
+          id: scope
+          uses: ./.github/actions/pr-scope
+          with:
+            job: test-rest
+
         - uses: prefix-dev/setup-pixi@v0.11.3
+          if: steps.scope.outputs.run != 'false'
           with:
             pixi-version: v0.84.2
             environments: >-
@@ -366,15 +381,17 @@ jobs:
             cache-write: false # main saves them: env-caches.yml
 
         - name: Run Tests
+          if: steps.scope.outputs.run != 'false'
           env:
             ADA_TEST_POSTGRES_URL: postgresql://postgres:test@localhost:5432/adapytest
           # Each worker makes a database of its own (tests/comms/rest/conftest.py).
           run: pixi run -e viewer-api-tests test-rest -n 4
 
-        # Streaming-path coverage against the native ada-cpp backend (tessellate_stream / NGEOM
-        # libtess2), which the adacpp-less leg above can only reach via the OCC object-path
-        # fallback. No Postgres needed.
-        - name: Run streaming-path tests (ada-cpp backend)
+        # The adacpp_stream-marked tests once more, in the packages the server is deployed with: this
+        # environment shares viewer-api's solve-group, the one above does not. Both carry ada-cpp. No Postgres
+        # needed.
+        - name: Run streaming-path tests (the server's packages)
+          if: steps.scope.outputs.run != 'false'
           run: pixi run -e viewer-api-tests-adacpp test-rest-adacpp
 
     # The committed viewer bundle (index.zip and its stamp index.zip.inputs) changes on main only:
@@ -412,23 +429,15 @@ jobs:
         - uses: actions/checkout@v7
           with:
             ref: ${{ github.event.pull_request.head.sha || github.ref }}
-            fetch-depth: 0
 
         - name: Does this PR touch the frontend?
           id: scope
-          env:
-            BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          run: |
-            CHANGED="$(git diff --name-only "$BASE_SHA"...HEAD || true)"
-            if echo "$CHANGED" | grep -qE '^(src/frontend/|\.github/workflows/pr-tests\.yml$)'; then
-              echo "run=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "run=false" >> "$GITHUB_OUTPUT"
-              echo "src/frontend did not change; nothing to test."
-            fi
+          uses: ./.github/actions/pr-scope
+          with:
+            job: frontend-tests
 
         - uses: actions/setup-node@v7
-          if: steps.scope.outputs.run == 'true'
+          if: steps.scope.outputs.run != 'false'
           with:
             node-version: '24'
             cache: npm
@@ -438,17 +447,17 @@ jobs:
         # through tsx, which runs on esbuild's native binary, and that is what install scripts put
         # in place.
         - name: Install frontend dependencies
-          if: steps.scope.outputs.run == 'true'
+          if: steps.scope.outputs.run != 'false'
           working-directory: src/frontend
           run: npm ci --no-audit --no-fund
 
         - name: Run frontend tests
-          if: steps.scope.outputs.run == 'true'
+          if: steps.scope.outputs.run != 'false'
           working-directory: src/frontend
           run: npm test
 
         - name: Typecheck frontend
-          if: steps.scope.outputs.run == 'true'
+          if: steps.scope.outputs.run != 'false'
           working-directory: src/frontend
           run: npx tsc --noEmit -p tsconfig.json
 
@@ -474,24 +483,16 @@ jobs:
         - uses: actions/checkout@v7
           with:
             ref: ${{ github.event.pull_request.head.sha || github.ref }}
-            fetch-depth: 0
 
         # Same inline scope gate as the jobs above, so the job always reports a status.
         - name: Could this PR change what the browser converts?
           id: scope
-          env:
-            BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          run: |
-            CHANGED="$(git diff --name-only "$BASE_SHA"...HEAD || true)"
-            if printf '%s\n' "$CHANGED" | grep -qE '^(src/ada/|scripts/testing/pyodide-test/|scripts/packaging/build_pyodide_adapy_wheel\.py$|files/|tests/core/cadit/test_genie_curved_shell_glb\.py$|tests/core/visit/test_glb_export_parity\.py$|deploy/Dockerfile\.viewer$|pixi\.(toml|lock)$|\.github/workflows/pr-tests\.yml$)'; then
-              echo "run=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "run=false" >> "$GITHUB_OUTPUT"
-              echo "Nothing the browser conversion depends on changed."
-            fi
+          uses: ./.github/actions/pr-scope
+          with:
+            job: wasm-parity
 
         - uses: prefix-dev/setup-pixi@v0.11.3
-          if: steps.scope.outputs.run == 'true'
+          if: steps.scope.outputs.run != 'false'
           with:
             pixi-version: v0.84.2
             environments: >-
@@ -501,7 +502,7 @@ jobs:
             cache-write: false # main saves them: env-caches.yml
 
         - name: Log in to GitHub Container Registry
-          if: steps.scope.outputs.run == 'true'
+          if: steps.scope.outputs.run != 'false'
           uses: docker/login-action@v4
           with:
             registry: ghcr.io
@@ -510,7 +511,7 @@ jobs:
 
         # The wheel the viewer image installs (deploy/Dockerfile.viewer: COPY --from=adacpp-wheel /out/).
         - name: The ada-cpp pyodide wheel of the viewer's pin
-          if: steps.scope.outputs.run == 'true'
+          if: steps.scope.outputs.run != 'false'
           run: |
             image="$(sed -n 's/^ARG ADACPP_BASE_IMAGE=//p' deploy/Dockerfile.viewer)"
             echo "ADACPP_BASE_IMAGE=$image"
@@ -524,18 +525,18 @@ jobs:
             echo "ADACPP_WHEEL=$whl" >> "$GITHUB_ENV"
 
         - name: The adapy pyodide wheel of this checkout
-          if: steps.scope.outputs.run == 'true'
+          if: steps.scope.outputs.run != 'false'
           run: |
             whl="$(pixi run -e tests python scripts/packaging/build_pyodide_adapy_wheel.py "$RUNNER_TEMP/adapy" | tail -n 1)"
             test -f "$whl"
             echo "ADAPY_WHEEL=$whl" >> "$GITHUB_ENV"
 
         - name: Convert the fixture under Pyodide
-          if: steps.scope.outputs.run == 'true'
+          if: steps.scope.outputs.run != 'false'
           run: pixi run -e test-pyodide test-pyodide-genie-curved-shell "$RUNNER_TEMP/wasm/genie_curved_shell.glb"
 
         - name: Compare with the worker's conversion
-          if: steps.scope.outputs.run == 'true'
+          if: steps.scope.outputs.run != 'false'
           env:
             ADA_WASM_GENIE_GLB: ${{ runner.temp }}/wasm/genie_curved_shell.glb
           run: pixi run -e tests python -m pytest tests/core/cadit/test_genie_curved_shell_glb.py -v -rs
@@ -545,11 +546,11 @@ jobs:
         # browser's entries under Pyodide, then held element by element to what to_gltf writes on
         # the native ada-cpp -- the one GLB export path, in the browser as everywhere else.
         - name: Convert the GLB-parity fixtures under Pyodide
-          if: steps.scope.outputs.run == 'true'
+          if: steps.scope.outputs.run != 'false'
           run: pixi run -e test-pyodide test-pyodide-glb-parity "$RUNNER_TEMP/wasm/parity"
 
         - name: Compare with to_gltf on the native ada-cpp
-          if: steps.scope.outputs.run == 'true'
+          if: steps.scope.outputs.run != 'false'
           env:
             ADA_WASM_PARITY_DIR: ${{ runner.temp }}/wasm/parity
           run: pixi run -e tests python -m pytest tests/core/visit/test_glb_export_parity.py -v -rs -k pyodide
@@ -558,7 +559,7 @@ jobs:
         # listed on request, then one stored case baked on request -- on a synthetic multi-case deck,
         # then held to the same calls on the native stack.
         - name: Bake a SIN lazily under Pyodide
-          if: steps.scope.outputs.run == 'true'
+          if: steps.scope.outputs.run != 'false'
           run: |
             set -euo pipefail
             mkdir -p "$RUNNER_TEMP/wasm/sinlazy"
@@ -566,7 +567,7 @@ jobs:
             pixi run -e test-pyodide test-pyodide-sin-lazy-bake "$RUNNER_TEMP/wasm/sinlazy/deck.SIN" "$RUNNER_TEMP/wasm/sinlazy/out"
 
         - name: Compare the Pyodide lazy bake with the native one
-          if: steps.scope.outputs.run == 'true'
+          if: steps.scope.outputs.run != 'false'
           env:
             ADA_WASM_SIN_LAZY_DECK: ${{ runner.temp }}/wasm/sinlazy/deck.SIN
             ADA_WASM_SIN_LAZY_DIR: ${{ runner.temp }}/wasm/sinlazy/out
@@ -595,7 +596,6 @@ jobs:
         - uses: actions/checkout@v7
           with:
             ref: ${{ github.event.pull_request.head.sha || github.ref }}
-            fetch-depth: 0
 
         # Only a change that can alter what is packaged, or what the packaged tests assume, can
         # change the answer. Inline rather than an `on: paths:` filter so the job always reports a
@@ -603,19 +603,12 @@ jobs:
         # is packaged too, so what it is built from counts.
         - name: Could this PR change what the package contains?
           id: scope
-          env:
-            BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          run: |
-            CHANGED="$(git diff --name-only "$BASE_SHA"...HEAD || true)"
-            if echo "$CHANGED" | grep -qE '^(pyproject\.toml$|src/ada/.*\.(sql|json|xml|zip)$|src/frontend/|deploy/Dockerfile\.viewer$|tests/|files/|scripts/|\.github/(workflows/pr-tests\.yml$|actions/viewer-(build|bundle)/))'; then
-              echo "run=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "run=false" >> "$GITHUB_OUTPUT"
-              echo "Nothing here changes what is packaged or what the packaged tests assume."
-            fi
+          uses: ./.github/actions/pr-scope
+          with:
+            job: conda-package
 
         - name: The viewer built by this run
-          if: steps.scope.outputs.run == 'true'
+          if: steps.scope.outputs.run != 'false'
           uses: ./.github/actions/viewer-bundle
 
         # The feedstock's OWN build-locally.py, not rattler-build on this runner: conda-forge's
@@ -625,7 +618,7 @@ jobs:
         # (conda-forge/ada-py-feedstock#221). scripts/packaging/feedstock_build.sh says why in full, and is
         # the same command to run locally.
         - name: Build and test the package the way conda-forge does
-          if: steps.scope.outputs.run == 'true'
+          if: steps.scope.outputs.run != 'false'
           run: scripts/packaging/feedstock_build.sh "$RUNNER_TEMP/feedstock-build"
 
     # Build the viewer image and start the server inside it. Nothing else in this workflow can catch
@@ -646,32 +639,23 @@ jobs:
         - uses: actions/checkout@v7
           with:
             ref: ${{ github.event.pull_request.head.sha || github.ref }}
-            # The scope check below diffs against the PR base, which needs real history.
-            fetch-depth: 0
 
         # This build is the expensive one in the repo (SPA + pixi solve + the adacpp wasm base), so
         # a docs-only PR shouldn't pay for it — but anything that can change what lands in the image
-        # must. Mirrors the viewer scope in .forgejo/workflows/build.yaml's detect job. Done inline
+        # must. Done inline
         # rather than as an `on: pull_request: paths:` filter so the job always reports a status:
         # a path-filtered workflow that never runs leaves a required check pending forever.
         - name: Does this PR affect the viewer image?
           id: scope
-          env:
-            BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          run: |
-            CHANGED="$(git diff --name-only "$BASE_SHA"...HEAD || true)"
-            if printf '%s\n' "$CHANGED" | grep -qE '^(src/ada/|src/frontend/|deploy/Dockerfile\.viewer(-fast)?$|deploy/viewer-(ada-init|smoke)\.py$|scripts/packaging/build_pyodide_adapy_wheel\.py$|pixi\.(toml|lock)$|pyproject\.toml$|\.github/workflows/pr-tests\.yml$)'; then
-              echo "build=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "build=false" >> "$GITHUB_OUTPUT"
-              echo "No viewer-affecting paths in this PR; skipping the image build."
-            fi
+          uses: ./.github/actions/pr-scope
+          with:
+            job: viewer-image
 
         - uses: docker/setup-buildx-action@v4
-          if: steps.scope.outputs.build == 'true'
+          if: steps.scope.outputs.run != 'false'
 
         - name: Log in to GitHub Container Registry
-          if: steps.scope.outputs.build == 'true'
+          if: steps.scope.outputs.run != 'false'
           uses: docker/login-action@v4
           with:
             registry: ghcr.io
@@ -679,7 +663,7 @@ jobs:
             password: ${{ secrets.GITHUB_TOKEN }}
 
         - name: Build viewer image
-          if: steps.scope.outputs.build == 'true'
+          if: steps.scope.outputs.run != 'false'
           uses: docker/build-push-action@v7
           with:
             context: .
@@ -696,7 +680,7 @@ jobs:
             # 10 GB, so they push each other out, pixi's environments included.
 
         - name: Smoke-test the viewer image
-          if: steps.scope.outputs.build == 'true'
+          if: steps.scope.outputs.run != 'false'
           run: |
             docker run --rm -i --entrypoint sh adapy-viewer:pr \
               -c 'exec /env/bin/python -' < deploy/viewer-smoke.py
@@ -716,35 +700,28 @@ jobs:
         - uses: actions/checkout@v7
           with:
             ref: ${{ github.event.pull_request.head.sha || github.ref }}
-            # The scope check diffs against the PR base, and the docs footer runs git describe.
+            # The docs footer runs git describe.
             fetch-depth: 0
 
         # Same approach as viewer-image: an inline scope check, so the job always reports a status. The
         # notebooks show the viewer, so what it is built from counts.
         - name: Does this PR affect the docs image?
           id: scope
-          env:
-            BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          run: |
-            CHANGED="$(git diff --name-only "$BASE_SHA"...HEAD || true)"
-            if printf '%s\n' "$CHANGED" | grep -qE '^(src/ada/|src/frontend/|docs/|examples/|verification/|scripts/docs/|zensical\.toml$|deploy/Dockerfile\.(docs(-fast)?|viewer)$|pixi\.(toml|lock)$|pyproject\.toml$|\.github/(workflows/pr-tests\.yml$|actions/viewer-(build|bundle)/))'; then
-              echo "build=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "build=false" >> "$GITHUB_OUTPUT"
-              echo "No docs-affecting paths in this PR; skipping the image build."
-            fi
+          uses: ./.github/actions/pr-scope
+          with:
+            job: docs-image
 
         - name: The viewer built by this run
-          if: steps.scope.outputs.build == 'true'
+          if: steps.scope.outputs.run != 'false'
           uses: ./.github/actions/viewer-bundle
 
         - uses: docker/setup-buildx-action@v4
-          if: steps.scope.outputs.build == 'true'
+          if: steps.scope.outputs.run != 'false'
 
         # Never pushed: a build that completes is the check (the builder stage runs `pixi run docs`).
         # It is the PR's only docs build: ci-pages.yml publishes, after the merge.
         - name: Build docs image
-          if: steps.scope.outputs.build == 'true'
+          if: steps.scope.outputs.run != 'false'
           uses: docker/build-push-action@v7
           with:
             context: .

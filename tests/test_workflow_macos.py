@@ -1,8 +1,8 @@
 """macOS in CI: a pull request runs it only when needed; a release always does.
 
 Branch protection requires a check named ``test (macos-latest)``, so pr-tests.yml must keep a job of that
-name, skipped when not needed. The scripts that decide, report and re-run are taken from the YAML and run
-with bash, with a stub ``gh``.
+name, skipped when not needed. The script that decides is .github/scripts/pr_scope.py; those that report and re-run
+are taken from the YAML and run with bash, with a stub ``gh``.
 """
 
 import json
@@ -99,7 +99,6 @@ def _write(root: pathlib.Path, path: str, text: str):
     (root / path).write_text(text, encoding="utf-8")
 
 
-@_needs_bash("git")
 @pytest.mark.parametrize(
     "path, text, expected",
     [
@@ -114,7 +113,6 @@ def _write(root: pathlib.Path, path: str, text: str):
     ],
 )
 def test_scope_script(tmp_path, path, text, expected):
-    script = next(s["run"] for s in PR["macos-scope"]["steps"] if s.get("id") == "scope")
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q")
@@ -130,7 +128,9 @@ def test_scope_script(tmp_path, path, text, expected):
         _git(repo, "commit", "-qm", "change")
 
     output = tmp_path / "output"
-    result = _bash(script, repo, {"BASE_SHA": base, "GITHUB_OUTPUT": str(output), "TMPDIR": str(tmp_path)})
+    env = {**os.environ, "BASE_SHA": base, "GITHUB_OUTPUT": str(output)}
+    script = [sys.executable, str(REPO / ".github" / "scripts" / "pr_scope.py"), "test-macos"]
+    result = subprocess.run(script, cwd=repo, env=env, capture_output=True, text=True)
 
     assert result.returncode == 0, result.stderr
     assert output.read_text().split() == [f"run={expected}"], result.stdout
