@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 #: The property's name.
@@ -27,9 +28,14 @@ _NO_NAME = re.compile(r"^(|solid|compound|compsolid|shell|body|none|untitled|ope
 
 _STATEMENT = re.compile(r"#(\d+)\s*=\s*([^;']*(?:'[^']*'[^;']*)*);")
 _STRING = re.compile(r"'((?:[^']|'')*)'")
+_DATA = re.compile(r"'[^']*'|DATA;")
 _REF = re.compile(r"#(\d+)")
 _KIND = re.compile(r"\s*([A-Z0-9_]+)\s*\(")
-_ESCAPE = re.compile(r"\\X2\\((?:[0-9A-Fa-f]{4})*)\\X0\\|\\X\\([0-9A-Fa-f]{2})|\\\\")
+#: The directives of a STEP string. ``\N\`` and ``\T\`` are what OCCT writes for a line break and a tab.
+_ESCAPE = re.compile(
+    r"\\X2\\(?P<x2>(?:[0-9A-Fa-f]{4})*)\\X0\\|\\X4\\(?P<x4>(?:[0-9A-Fa-f]{8})*)\\X0\\|\\X\\(?P<x>[0-9A-Fa-f]{2})"
+    r"|\\S\\(?P<s>[\x20-\x7e])|\\P(?P<page>[A-I])\\|\\(?P<c>[NT])\\|\\\\"
+)
 _SOLIDS = ("MANIFOLD_SOLID_BREP", "BREP_WITH_VOIDS", "FACETED_BREP")
 #: The kinds that say what a body is, by a part of their names, which holds for their subtypes too.
 _KEPT = re.compile("PRODUCT|DEFINITION|REPRESENTATION|ASSEMBLY|BREP|SHELL")
@@ -65,13 +71,26 @@ def step_string(text: str) -> str:
 
 
 def step_text(raw: str) -> str:
-    """The text a STEP string (without its outer quotes) stands for. A line break inside it is no part of it."""
+    r"""The text a STEP string (without its outer quotes) stands for: ``\X2\``, ``\X4\``, ``\X\`` and ``\S\`` as their
+    characters, doubled quotes and backslashes as one. A line break inside it is no part of it."""
+    page = "iso8859-1"
 
     def one(m: re.Match) -> str:
-        if m.group(1) is not None:
-            return bytes.fromhex(m.group(1)).decode("utf-16-be", errors="replace")
-        if m.group(2) is not None:
-            return bytes.fromhex(m.group(2)).decode("latin-1")
+        nonlocal page
+        kind, value = m.lastgroup, m.group(m.lastgroup) if m.lastgroup else ""
+        if kind == "x2":
+            return bytes.fromhex(value).decode("utf-16-be", errors="replace")
+        if kind == "x4":
+            return bytes.fromhex(value).decode("utf-32-be", errors="replace")
+        if kind == "x":
+            return bytes.fromhex(value).decode("latin-1")
+        if kind == "s":  # a character of the upper half of the ISO 8859 part that \P.\ chose, the first by itself
+            return bytes([ord(value) + 128]).decode(page, errors="replace")
+        if kind == "page":
+            page = f"iso8859-{ord(value) - 64}"
+            return ""
+        if kind == "c":
+            return "\n" if value == "N" else "\t"
         return "\\"
 
     return _ESCAPE.sub(one, re.sub(r"[\r\n]", "", raw).replace("''", "'"))
@@ -234,20 +253,73 @@ def member_doc(
     return doc
 
 
-def with_written_names(text: str, names: Iterable[str]) -> str:
-    """``text``, as OCCT's writer wrote it, with those of ``names`` right that are not ASCII: the writer takes the
-    UTF-8 bytes of a name for Latin-1 characters and encodes them once more, and may break a line inside one. Every
-    other string stays as it is, and with ASCII names only so does the whole text."""
-    asked = {n.encode("utf-8").decode("latin-1"): n for n in names if not n.isascii()}
-    if not asked:
+def _miswritten(names: Iterable[str]) -> tuple[dict[str, str], dict[str, str]]:
+    """Those of ``names`` that OCCT's writer gets wrong, by the text and by the raw string it writes for them: it takes
+    the UTF-8 bytes of a name for Latin-1 characters and encodes them once more, and leaves what looks like a
+    directive (``\\S\\d``) as it is, with which it stands for another character."""
+    coded, literal = {}, {}
+    for n in names:
+        written = n.encode("utf-8").decode("latin-1")
+        if not n.isascii():
+            coded[written] = n
+        raw = written.replace("'", "''")
+        if "\\" in n and "\\\\" not in n and step_text(raw) != written:
+            literal[raw] = n
+    return coded, literal
+
+
+def _data_at(text: str) -> int:
+    """Where the DATA section of a STEP file starts, -1 when that is not in ``text``."""
+    return next((m.start() for m in _DATA.finditer(text) if m.group(0)[0] == "D"), -1)
+
+
+def with_written_names(text: str, names: Iterable[str], *, whole: bool = True) -> str:
+    """``text``, as OCCT's writer wrote it, with those of ``names`` right that it gets wrong (:func:`_miswritten`; it
+    may also break a line inside one). Every other string stays as it is, and so does the whole text when there is
+    no such name. ``whole`` False: ``text`` is a part of the file after its header."""
+    coded, literal = _miswritten(names)
+    if not coded and not literal:
         return text
 
     def one(m: re.Match) -> str:
-        name = None if m.group(0).isascii() else asked.get(_readable(step_text(m.group(1))))
+        name = literal.get(re.sub(r"[\r\n]", "", m.group(1))) if literal else None
+        if name is None and not m.group(0).isascii():
+            name = coded.get(_readable(step_text(m.group(1))))
         return m.group(0) if name is None else step_string(name)
 
-    at = max(text.find("DATA;"), 0)
+    at = max(_data_at(text), 0) if whole else 0
     return text[:at] + _STRING.sub(one, text[at:])
+
+
+def rewrite_names(path: str | Path, names: Iterable[str], size: int = 1 << 22) -> None:
+    """:func:`with_written_names` on the file ``path``, ``size`` characters at a time. The file is not touched when
+    OCCT's writer has all of ``names`` right."""
+    names = [n for n in names if not n.isascii() or "\\" in n]
+    coded, literal = _miswritten(names)
+    if not coded and not literal:
+        return
+    path = Path(path)
+    new = path.with_name(path.name + ".names.tmp")
+    how = dict(encoding="utf-8", errors="surrogateescape", newline="")
+    try:
+        with open(path, **how) as src, open(new, "w", **how) as out:
+            text, whole = "", True
+            while chunk := src.read(size):
+                text += chunk
+                end = text.rfind(";") + 1
+                while end and text.count("'", 0, end) % 2:  # that one is inside a string
+                    end = text.rfind(";", 0, end - 1) + 1
+                if whole and _data_at(text[:end]) < 0:
+                    continue
+                part = text[:end]
+                # plain ASCII without a backslash has none of the names in it
+                right = part.isascii() and not (literal and "\\" in part)
+                out.write(part if right else with_written_names(part, names, whole=whole))
+                text, whole = text[end:], False
+            out.write(text)
+        new.replace(path)
+    finally:
+        new.unlink(missing_ok=True)
 
 
 def with_members(text: str, docs: Mapping[str, Mapping[str, Any]]) -> str:
@@ -311,6 +383,7 @@ __all__ = [
     "StepText",
     "is_name",
     "member_doc",
+    "rewrite_names",
     "step_string",
     "step_text",
     "with_members",
