@@ -15,7 +15,6 @@ import ExternalControlsOptions from "@/components/options/ExternalControlsOption
 import LayoutOptions from "@/components/options/LayoutOptions";
 import LocalJobsOptions from "@/components/options/LocalJobsOptions";
 import PerformanceOptions from "@/components/options/PerformanceOptions";
-import PointSizeOptions from "@/components/options/PointSizeOptions";
 import SceneRestoreOptions from "@/components/options/SceneRestoreOptions";
 import SpaceMouseOptions from "@/components/options/SpaceMouseOptions";
 import ThemeOptions from "@/components/options/ThemeOptions";
@@ -55,14 +54,9 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
         id: "scene",
         title: "Scene config",
         available: always,
-        render: () => (
-            <div className="space-y-4">
-                <PointSizeOptions/>
-                <DisplayOptions/>
-            </div>
-        ),
+        render: () => <DisplayOptions/>,
     },
-    // Lights, colours and the background, the same on every renderer.
+    // Everything that changes how the model looks, whichever renderer draws it.
     {id: "appearance", title: "Appearance", available: always, render: () => <AppearanceOptions/>},
     {id: "session", title: "Session restore", available: restOnly, render: () => <SceneRestoreOptions/>},
     {
