@@ -16,7 +16,7 @@
 import {useCameraControlsStore} from "@/state/cameraControlsStore";
 import {useComputeStore, COMPUTE_MODES, type ComputeMode} from "@/state/computeStore";
 import {CAMERA_ACTIONS, CAMERA_PRESETS, CAMERA_PRESET_IDS, MOUSE_BUTTONS, ONE_FINGER_ACTIONS, TWO_FINGER_ACTIONS, presetOf} from "@/utils/camera/cameraMapping";
-import {appearanceIsDefault, useAppearanceStore} from "@/state/appearanceStore";
+import {appearanceIsDefault, isRealisticLook, useAppearanceStore} from "@/state/appearanceStore";
 import {useExecutionPreferenceStore} from "@/state/executionPolicyStore";
 import {engineLabel, EXEC_ENGINES, EXEC_OPERATIONS, OPERATION_LABELS, type ExecEngine} from "@/services/compute/executionPolicyModel";
 import {runtime} from "@/runtime/config";
@@ -121,7 +121,7 @@ export function optionDescriptors(): OptionDescriptor[] {
     // --- Scene config / display ---
     {kind: "toggle", id: "mesh-stats", title: "Mesh stats in Properties", group: "Display", keywords: ["tessellation", "triangles", ...GEN],
       setters: ["setShowMeshStats"], get: () => opts().showMeshStats, set: (v) => opts().setShowMeshStats(v)},
-    {kind: "toggle", id: "hide-tessellation-edges", title: "Hide tessellation lines", group: "Display", keywords: ["edges", "triangulation", "wireframe", ...GEN],
+    {kind: "toggle", id: "hide-tessellation-edges", title: "Hide tessellation lines", group: "Appearance", keywords: ["edges", "triangulation", "wireframe", ...GEN],
       setters: ["setHideTessellationEdges"], get: () => opts().hideTessellationEdges,
       set: (v) => {
         opts().setHideTessellationEdges(v);
@@ -138,9 +138,9 @@ export function optionDescriptors(): OptionDescriptor[] {
     {kind: "toggle", id: "default-orbit", title: "Use default orbit controller", group: "Display", keywords: ["camera", "controls", "rotate", ...GEN],
       setters: ["setDefaultOrbitController"], get: () => useModelState.getState().defaultOrbitController,
       set: (v) => useModelState.getState().setDefaultOrbitController(v)},
-    {kind: "toggle", id: "point-size-absolute", title: "Absolute point size (world units)", group: "Display", keywords: ["points", "cloud", ...GEN],
+    {kind: "toggle", id: "point-size-absolute", title: "Absolute point size (world units)", group: "Appearance", keywords: ["points", "cloud", ...GEN],
       setters: ["setPointSizeAbsolute"], get: () => opts().pointSizeAbsolute, set: (v) => opts().setPointSizeAbsolute(v)},
-    {kind: "open", id: "point-size", title: "Point size…", group: "Display", keywords: ["points", "cloud", "slider", ...GEN],
+    {kind: "open", id: "point-size", title: "Point size…", group: "Appearance", keywords: ["points", "cloud", "slider", ...GEN],
       setters: ["setPointSize"], focus: "point-size"},
     {kind: "toggle", id: "face-picking", title: "Face-level picking", group: "Display", keywords: ["pick", "select", "face", "step", "ifc", ...GEN],
       setters: ["setFaceLevelPicking"], get: () => opts().faceLevelPicking, set: (v) => opts().setFaceLevelPicking(v),
@@ -172,6 +172,13 @@ export function optionDescriptors(): OptionDescriptor[] {
       setters: ["setBloom"], get: () => useAppearanceStore.getState().bloom, set: (v) => useAppearanceStore.getState().setBloom(v)},
     {kind: "toggle", id: "environment", title: "Appearance: environment lighting (native viewport)", group: "Appearance", keywords: [...LOOK, "ibl", "reflections", "metal", "studio", "native", "webgpu"],
       setters: ["setEnvironment"], get: () => useAppearanceStore.getState().environment, set: (v) => useAppearanceStore.getState().setEnvironment(v)},
+    {kind: "open", id: "environment-rotation", title: "Appearance: environment light direction (native viewport)…", group: "Appearance", keywords: [...LOOK, "ibl", "reflections", "rotation", "studio", "native", "webgpu", "slider"],
+      setters: ["setEnvironmentRotation"], focus: "environment-rotation"},
+    {kind: "open", id: "bloom-strength", title: "Appearance: bloom strength (native viewport)…", group: "Appearance", keywords: [...LOOK, "glow", "hdr", "native", "webgpu", "slider"],
+      setters: ["setBloomStrength"], focus: "bloom-strength"},
+    {kind: "choice", id: "look", title: "Appearance: look", group: "Appearance", keywords: [...LOOK, "preset", "realistic", "standard", "hdr", "native", "webgpu"],
+      setters: ["applyPreset"], choices: [{value: "default", label: "Standard"}, {value: "realistic", label: "Realistic (native viewport)"}],
+      get: () => (isRealisticLook() ? "realistic" : "default"), set: (v) => useAppearanceStore.getState().applyPreset(v === "realistic" ? "realistic" : "default")},
     {kind: "open", id: "environment-intensity", title: "Appearance: environment intensity (native viewport)…", group: "Appearance", keywords: [...LOOK, "ibl", "reflections", "native", "webgpu", "slider"],
       setters: ["setEnvironmentIntensity"], focus: "environment-intensity"},
     // --- Session ---
@@ -195,6 +202,8 @@ export function optionDescriptors(): OptionDescriptor[] {
     perfToggle("cluster-cone-cull", "Cluster back-face cone culling", "adacppConeCull", "setAdacppConeCull", ["webgpu", "adacpp"]),
     perfToggle("occlusion-cull", "Occlusion culling (GPU)", "adacppOcclusionCull", "setAdacppOcclusionCull", ["webgpu", "adacpp"]),
     perfToggle("webgpu-feature-edges", "WebGPU viewport: feature edges (next loaded model)", "nativeFeatureEdges", "setNativeFeatureEdges", ["webgpu", "edges", "outline", "lines"]),
+    perfToggle("webgpu-edges-shown", "WebGPU viewport: show the model's edges", "nativeEdgesShown", "setNativeEdgesShown", ["webgpu", "edges", "outline", "lines"]),
+    perfToggle("webgpu-smooth-while-moving", "WebGPU viewport: smooth edges while moving", "nativeMsaaWhileMoving", "setNativeMsaaWhileMoving", ["webgpu", "msaa", "antialias"]),
     {kind: "choice", id: "webgpu-edge-drawing", title: "WebGPU viewport: edge drawing", group: "Performance", keywords: ["webgpu", "edges", "lod", "lines", "exact", "plain", ...GEN],
       setters: ["setNativeEdgeLodPx", "setLod"],
       choices: [{value: "lod", label: "Exact near, plain far"}, {value: "exact", label: "Exact everywhere"}, {value: "plain", label: "Plain lines everywhere"}],
@@ -214,7 +223,7 @@ export function optionDescriptors(): OptionDescriptor[] {
     perfToggle("beam-solids-smooth", "Smooth-shade beam solids", "solidsSmoothShading", "setSolidsSmoothShading", ["fea"]),
     perfToggle("shadow-map-off", "Disable shadow map", "disableShadowMap", "setDisableShadowMap", ["shadows"]),
     {...perfToggle("antialias", "Antialiasing (MSAA)", "antialias", "setAntialias", ["msaa", "smoothing", "edges", "reload"]), title: "Antialiasing (MSAA, reload to apply)"},
-    {kind: "open", id: "pixel-ratio", title: "Pixel ratio cap…", group: "Performance", keywords: ["dpr", "resolution", "hidpi", "slider", ...GEN],
+    {kind: "open", id: "pixel-ratio", title: "Highest resolution (pixel ratio)…", group: "Appearance", keywords: ["dpr", "resolution", "hidpi", "slider", ...GEN],
       setters: ["setPixelRatioCap"], focus: "pixel-ratio"},
     perfToggle("adaptive-dpr", "Adaptive DPR while orbiting", "adaptivePixelRatio", "setAdaptivePixelRatio", ["dpr", "resolution"]),
     perfToggle("on-demand-render", "On-demand render", "onDemandRender", "setOnDemandRender", ["idle", "battery", "redraw"]),
