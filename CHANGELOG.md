@@ -1,6 +1,23 @@
 # CHANGELOG
 
 
+## v0.216.5 (2026-12-26)
+
+### Bug Fixes
+
+- **viewer**: No sign-in loop in a tab that remembers its scope
+  ([#779](https://github.com/Krande/adapy/pull/779),
+  [`2fe84b1`](https://github.com/Krande/adapy/commit/2fe84b1daa874c2df20c0d4170f31690682e9cd8))
+
+### Chores
+
+- Rebuild the viewer bundle
+  ([`a3e803b`](https://github.com/Krande/adapy/commit/a3e803b6b5b738d4df31c7d890f40c6d81768bac))
+
+- Remove the benchmarks folder ([#778](https://github.com/Krande/adapy/pull/778),
+  [`32318b7`](https://github.com/Krande/adapy/commit/32318b7c179c694f4bb20b40bdd8417d42dad922))
+
+
 ## v0.216.4 (2026-12-25)
 
 ### Bug Fixes
