@@ -1,5 +1,5 @@
 // How the three.js-free viewport draws feature edges, applied live, so their cost and look can be compared on
-// the model in hand (the stats panel's Record notes the setting). Shared by Options > Performance and the stats
+// the model in hand (the stats panel's Record notes the setting). Shared by Settings > Appearance and the stats
 // panel's knobs. No three.js here: the stats panel is part of the three.js-free viewport.
 import React from "react";
 import {EDGE_LOD_PLAIN, EDGE_LOD_PX_DEFAULT, usePerfStore} from "@/state/perfStore";
@@ -13,9 +13,9 @@ export const EdgeLodControls: React.FC<{compact?: boolean}> = ({compact}) => {
     const mode = lod === 0 ? "exact" : lod >= EDGE_LOD_PLAIN ? "plain" : "lod";
     const input = "bg-gray-700 text-white text-xs rounded-sm px-1 py-0.5 w-14";
     return (
-        <div className="space-y-1 pl-1">
+        <div className={compact ? "space-y-1 pl-1" : "space-y-1 pl-6"}>
             <div className="flex items-center gap-2">
-                <span className="w-20 shrink-0">Edge drawing</span>
+                <span className={compact ? "w-20 shrink-0" : "shrink-0"}>Edge drawing</span>
                 <select
                     value={mode}
                     onChange={(e) => setLod(e.target.value === "exact" ? 0 : e.target.value === "plain" ? EDGE_LOD_PLAIN : EDGE_LOD_PX_DEFAULT)}
@@ -29,20 +29,20 @@ export const EdgeLodControls: React.FC<{compact?: boolean}> = ({compact}) => {
             </div>
             {mode === "lod" && (
                 <label className="flex items-center gap-2">
-                    <span className="w-20 shrink-0">Plain below</span>
+                    <span className={compact ? "w-20 shrink-0" : "shrink-0"}>{compact ? "Plain below" : "Plain lines where parts are smaller than"}</span>
                     <input type="number" min={1} step={4} value={lod} className={input}
                            onChange={(e) => setLod(Number(e.target.value))}/>
                     <span>px</span>
                 </label>
             )}
             <label className="flex items-center gap-2">
-                <span className="w-20 shrink-0">Fade under</span>
+                <span className={compact ? "w-20 shrink-0" : "shrink-0"}>{compact ? "Fade under" : "Fade out on faces smaller than"}</span>
                 <input type="number" min={0} step={0.5} value={minFace} className={input}
                        onChange={(e) => setMinFace(Number(e.target.value))} data-testid="perf-edge-min-face"/>
-                <span>{compact ? "px (0: off)" : "px faces: gone below, whole from 3× (0: off)"}</span>
+                <span>{compact ? "px (0: off)" : "px (0: never)"}</span>
             </label>
             {!compact && (
-                <div className="text-gray-500">
+                <div className="text-xs text-gray-400">
                     Exact edges sit at their faces' depth, so they never show through thin plates, and cost more to draw
                     than plain lines, which can bleed through at grazing angles. Far away, edges switch to plain lines,
                     and they fade out as their faces get small on screen.
