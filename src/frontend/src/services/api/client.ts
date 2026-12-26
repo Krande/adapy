@@ -10,6 +10,7 @@
 import {
   getAccessToken,
   isAuthEnabled,
+  isCompletingSignIn,
   refreshAccessToken,
   signIn,
 } from "@/services/auth/oidc";
@@ -192,6 +193,9 @@ export async function authedFetch(
       });
       if (r.status !== 401) return r;
     }
+    // A sign-in is being completed on this page: leave it alone, the
+    // caller gets the 401.
+    if (isCompletingSignIn()) return r;
     // No path forward — bounce through the IdP. The current URL
     // is preserved as the post-sign-in return target.
     await signIn(window.location.pathname + window.location.search);
