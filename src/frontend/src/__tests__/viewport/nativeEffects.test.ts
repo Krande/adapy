@@ -102,7 +102,7 @@ beforeEach(() => {
 test("the look settings are off by default and sanitised", () => {
     const look = nativeLook(APPEARANCE_DEFAULTS);
     assert.deepEqual(look.post, {hdr: false, toneMapping: "none", exposure: 1, bloom: false, bloomStrength: 0.4});
-    assert.deepEqual(look.environment, {enabled: false, intensity: 1});
+    assert.deepEqual(look.environment, {enabled: false, intensity: 1, rotation: 0});
     const s = sanitizeAppearance({toneMapping: "filmic", exposure: 99, bloom: "yes", environment: true, environmentIntensity: -2});
     assert.equal(s.toneMapping, "off");
     assert.equal(s.exposure, 4);
@@ -116,13 +116,13 @@ test("the look settings are off by default and sanitised", () => {
 test("the native scene hands the look to the renderer, and again when it changes", () => {
     const {fake} = makeScene(null);
     assert.deepEqual(fake.calls.setPost.at(-1), {hdr: false, toneMapping: "none", exposure: 1, bloom: false, bloomStrength: 0.4});
-    assert.deepEqual(fake.calls.setEnvironment.at(-1), {enabled: false, intensity: 1});
+    assert.deepEqual(fake.calls.setEnvironment.at(-1), {enabled: false, intensity: 1, rotation: 0});
     const posts = fake.calls.setPost.length;
     useAppearanceStore.getState().setToneMapping("aces");
     useAppearanceStore.getState().setEnvironment(true);
     assert.ok(fake.calls.setPost.length > posts);
     assert.deepEqual(fake.calls.setPost.at(-1), {hdr: true, toneMapping: "aces", exposure: 1, bloom: false, bloomStrength: 0.4});
-    assert.deepEqual(fake.calls.setEnvironment.at(-1), {enabled: true, intensity: 1});
+    assert.deepEqual(fake.calls.setEnvironment.at(-1), {enabled: true, intensity: 1, rotation: 0});
     // A change elsewhere does not touch it.
     const before = fake.calls.setPost.length;
     useAppearanceStore.getState().setBrightness(1.2);
