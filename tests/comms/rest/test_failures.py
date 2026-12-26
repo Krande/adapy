@@ -61,8 +61,7 @@ def app(tmp_path):
     return app
 
 
-@pytest.fixture
-def no_writer(monkeypatch):
+def _no_writer(monkeypatch):
     """Nothing is written in the background: a test reads what waits, or writes it itself.
 
     With the writer running, it can hold what was counted while ``_stored`` finds nothing left to
@@ -75,7 +74,8 @@ def no_writer(monkeypatch):
 
 
 @pytest.fixture
-def client(app, no_writer):
+def client(app, monkeypatch):
+    _no_writer(monkeypatch)
     with TestClient(app, raise_server_exceptions=False) as c:
         yield c
 
@@ -398,8 +398,10 @@ def test_the_admin_list_without_a_database_is_for_admins_only(app, client, monke
 
 
 @pytest.mark.skipif(not POSTGRES_URL, reason="ADA_TEST_POSTGRES_URL not set")
-def test_the_admin_list_with_a_database(tmp_path, no_writer):
+def test_the_admin_list_with_a_database(tmp_path, monkeypatch):
     import dataclasses
+
+    _no_writer(monkeypatch)
 
     app = create_app(dataclasses.replace(_settings(tmp_path), database_url=POSTGRES_URL))
     with TestClient(app) as client:
