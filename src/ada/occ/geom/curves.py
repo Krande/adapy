@@ -14,6 +14,7 @@ from OCC.Core.TopoDS import TopoDS_Edge, TopoDS_Wire, topods
 from ada.cad.exceptions import UnableToCreateCurveOCCGeom
 from ada.geom import curves as geo_cu
 from ada.geom import surfaces as geo_su
+from ada.geom.curve_utils import runs_along_curve, runs_along_edge
 from ada.occ.utils import point3d
 
 OCC_RADIUS_TOL = 1e-9  # geometric tolerance in model units
@@ -93,7 +94,7 @@ def make_edge_from_edge(edge: geo_cu.Edge) -> TopoDS_Edge:
     # running it backwards has to say so on the edge. Measured on a GeniE plate with a round
     # hole (one closed rational B-spline, coedge reversed): built forward, the hole wound the
     # same way as the outline, the face was invalid and its area 12.51 instead of 11.50.
-    closed_reversed = False
+    reversed_run = False
 
     # Check if this is an OrientedEdge with an edge_element
     if isinstance(edge, geo_cu.OrientedEdge) and hasattr(edge, "edge_element"):
@@ -134,6 +135,7 @@ def make_edge_from_edge(edge: geo_cu.Edge) -> TopoDS_Edge:
                 # Otherwise create an arc between start and end.
                 if _points_equal(arc_start, arc_end):
                     edge_maker = BRepBuilderAPI_MakeEdge(circle)
+                    reversed_run = not runs_along_edge(edge)
                 else:
                     # Prefer the SAT-recorded parametric trim values
                     # over OCC's 3D-point recovery: a circle has *two*
@@ -160,6 +162,7 @@ def make_edge_from_edge(edge: geo_cu.Edge) -> TopoDS_Edge:
                         edge_maker = BRepBuilderAPI_MakeEdge(circle_fwd, t_start, t_end)
                     else:
                         edge_maker = BRepBuilderAPI_MakeEdge(circle, point3d(arc_start), point3d(arc_end))
+                        reversed_run = not runs_along_edge(edge)
             elif isinstance(curve_geom, (geo_cu.BSplineCurveWithKnots, geo_cu.RationalBSplineCurveWithKnots)):
                 # Build an OCC BSpline curve from the adapy representation
                 try:
@@ -192,7 +195,7 @@ def make_edge_from_edge(edge: geo_cu.Edge) -> TopoDS_Edge:
                     # If start and end are identical, create a full-curve edge (closed loop)
                     if _points_equal(edge.start, edge.end):
                         edge_maker = BRepBuilderAPI_MakeEdge(occ_bs)
-                        closed_reversed = not bool(getattr(edge_element, "same_sense", True))
+                        reversed_run = not runs_along_curve(edge)
                     elif (
                         getattr(edge, "t_start", None) is not None
                         and getattr(edge, "t_end", None) is not None
@@ -294,6 +297,7 @@ def make_edge_from_edge(edge: geo_cu.Edge) -> TopoDS_Edge:
                     t_start, t_end = getattr(edge, "t_start", None), getattr(edge, "t_end", None)
                     if _points_equal(edge.start, edge.end):
                         edge_maker = BRepBuilderAPI_MakeEdge(el)
+                        reversed_run = not runs_along_curve(edge)
                     elif t_start is not None and t_end is not None and float(t_start) > float(t_end):
                         # Run against the ellipse: MakeEdge(elips, p1, p2) walks the parameter UP from
                         # p1, so it built the other arc between the same points (measured: a quarter
@@ -351,7 +355,7 @@ def make_edge_from_edge(edge: geo_cu.Edge) -> TopoDS_Edge:
         raise UnableToCreateCurveOCCGeom(error_msg)
 
     occ_edge = edge_maker.Edge()
-    occ_edge.Orientation(TopAbs_REVERSED if closed_reversed else TopAbs_FORWARD)
+    occ_edge.Orientation(TopAbs_REVERSED if reversed_run else TopAbs_FORWARD)
 
     return occ_edge
 
@@ -499,9 +503,9 @@ def make_wire_from_composite_curve(cc: geo_cu.CompositeCurve) -> TopoDS_Wire:
     return wire_builder.Wire()
 
 
-def _as_run(wire: TopoDS_Wire, edge_curve) -> TopoDS_Wire:
-    """``wire`` reversed when the edge curve runs against its curve (``same_sense`` false)."""
-    if getattr(edge_curve, "same_sense", True):
+def _as_run(wire: TopoDS_Wire, edge: geo_cu.OrientedEdge) -> TopoDS_Wire:
+    """``wire`` of a whole closed curve, reversed when the loop runs the curve backwards."""
+    if runs_along_curve(edge):
         return wire
     return topods.Wire(wire.Reversed())
 
@@ -542,10 +546,10 @@ def make_wire_from_edge_loop(edge_loop: geo_cu.EdgeLoop) -> TopoDS_Wire:
                     # instead of 11.50.
                     if isinstance(geom, geo_cu.Circle):
                         logger.debug("Creating full-circle wire from Circle geometry")
-                        return _as_run(make_wire_from_circle(geom), ee)
+                        return _as_run(make_wire_from_circle(geom), para_edge)
                     if isinstance(geom, geo_cu.Ellipse) and _pts_equal(para_edge.start, para_edge.end):
                         logger.debug("Creating full-ellipse wire from Ellipse geometry")
-                        return _as_run(make_wire_from_ellipse(geom), ee)
+                        return _as_run(make_wire_from_ellipse(geom), para_edge)
                     if isinstance(geom, (geo_cu.BSplineCurveWithKnots, geo_cu.RationalBSplineCurveWithKnots)):
                         # If marked closed or start==end, treat as full curve edge
                         if getattr(geom, "closed_curve", False) or _pts_equal(para_edge.start, para_edge.end):

@@ -14,6 +14,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from ada.cad.brep_text import without_placement
 from ada.cad.step_members import (
     member_doc,
     step_string,
@@ -187,6 +188,15 @@ def flatten_step(text: str) -> tuple[str, str | None]:
     return "".join(parts), None
 
 
+def _in_place(bk: Any, shape: Any) -> Any:
+    """``shape`` with its placement put into its geometry; the same shape when it has none.
+
+    The kernel writes a placed shape as an assembly with the placement on the part, whose product gets a generic
+    name. A copying transform puts the matrix it is given into the geometry, and leaves a placement the shape has."""
+    text, placement = without_placement(bk.serialize(shape))
+    return shape if placement is None else bk.transform(bk.deserialize_brep(text), placement, copy=True)
+
+
 def write_named_step(
     kernel: Kernel,
     shapes: Sequence,
@@ -209,11 +219,10 @@ def write_named_step(
         raise ValueError("product names must be unique")
     bk = kernel.backend
     k_scale = 1.0 / UNIT_M[unit]
-    if k_scale == 1.0:
-        wr = list(shapes)
-    else:
+    wr = [_in_place(bk, s) for s in shapes]
+    if k_scale != 1.0:
         mat = np.diag([k_scale, k_scale, k_scale, 1.0])
-        wr = [bk.transform(s, mat) for s in shapes]
+        wr = [bk.transform(s, mat) for s in wr]
     vols = list(volumes) if volumes is not None else [float(bk.volume(s)) if bk.solids(s) else 0.0 for s in shapes]
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
