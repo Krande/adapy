@@ -334,7 +334,7 @@ class Part(BackendGeom):
 
     def add_sections_in_batch(self, secs: Iterable[Section]) -> dict[Section, Section]:
         """
-        Add each unique section exactly once.  Returns a map
+        Add each unique section exactly once, in the units of this part.  Returns a map
         original_section -> container_section.
         """
         unique_secs: dict[str, Section] = {}
@@ -343,7 +343,7 @@ class Part(BackendGeom):
 
         mapping: dict[Section, Section] = {}
         for orig in unique_secs.values():
-            new = self.sections.add(orig)
+            new = self.add_section(orig)
             mapping[orig] = new
         return mapping
 

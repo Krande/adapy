@@ -4,6 +4,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Iterable
 
 from ada.api.beams import geom_beams as geo_conv
+from ada.base.units import Units
 from ada.config import logger
 from ada.geom import Geometry
 from ada.geom.curves import IndexedPolyCurve
@@ -12,7 +13,7 @@ from ada.geom.points import Point
 from ada.geom.surfaces import ArbitraryProfileDef
 from ada.sections.string_to_section import interpret_section_str
 
-from .base_bm import Beam
+from .base_bm import Beam, _dimensions
 
 if TYPE_CHECKING:
     from ada import Section
@@ -64,6 +65,22 @@ class BeamTapered(Beam):
     @taper.setter
     def taper(self, value: Section):
         self._taper = value
+        self._geometry_changed()
+
+    def _axis_and_section(self) -> tuple:
+        return *super()._axis_and_section(), _dimensions(self.taper)
+
+    @property
+    def units(self):
+        return self._units
+
+    @units.setter
+    def units(self, value):
+        if isinstance(value, str):
+            value = Units.from_str(value)
+        if self._units != value:
+            self.taper.units = value
+        Beam.units.fset(self, value)
 
     @property
     def taper_type(self) -> TaperTypes:
@@ -72,6 +89,7 @@ class BeamTapered(Beam):
     @taper_type.setter
     def taper_type(self, value: TaperTypes):
         self._taper_type = value
+        self._geometry_changed()
 
     def solid_geom(self) -> Geometry:
         geo = geo_conv.straight_tapered_beam_to_geom(self)

@@ -1,6 +1,6 @@
 import pytest
 
-from ada import Units
+from ada import Section, Units
 from ada.sections.categories import BaseTypes
 from ada.sections.string_to_section import (
     UnableToConvertSectionError,
@@ -69,3 +69,46 @@ def test_returned_sections_are_independent_copies_of_the_cache():
     a, _ = interpret_section_str("BG800x400x20x40")
     b, _ = interpret_section_str("BG800x400x20x40")
     assert a is not b
+
+
+_DIMENSIONS = ("h", "w_top", "w_btn", "t_w", "t_ftop", "t_fbtn", "r", "wt")
+
+
+def _catalogue_names() -> list[str]:
+    import json
+    import pathlib
+
+    import ada.sections
+
+    path = pathlib.Path(ada.sections.__file__).parent / "resources" / "ProfileDB.json"
+    names = [name for profiles in json.loads(path.read_text())["ProfileDB"].values() for name in profiles]
+    # profile_db_collect reads whole numbers only: HP160x11.5 and its like raise ValueError in every unit.
+    return [name for name in names if "." not in name]
+
+
+def _assert_same_in_mm(name: str):
+    made_in_mm = Section(name, from_str=name, units=Units.MM)
+    converted = Section(name, from_str=name)
+    converted.units = Units.MM
+
+    assert made_in_mm.units == converted.units == Units.MM
+    assert made_in_mm.type == converted.type
+    for dim in _DIMENSIONS:
+        expected = getattr(converted, dim)
+        actual = getattr(made_in_mm, dim)
+        assert actual == (None if expected is None else pytest.approx(expected)), f"{name}.{dim}"
+
+
+def test_every_catalogue_profile_made_in_mm_is_the_metre_one_converted():
+    """The catalogue holds metres; its values were divided by 1000 for a section in millimetres"""
+    names = _catalogue_names()
+    assert {"HEA100", "HEB100", "HEM100", "IPE300", "HP180x10", "UNP100"} <= set(names)
+    for name in names:
+        _assert_same_in_mm(name)
+
+    assert Section("s", from_str="IPE300", units=Units.MM).h == pytest.approx(300.0)
+
+
+@pytest.mark.parametrize("name", [n for names in BaseTypes.get_valid_example_map_lists().values() for n in names])
+def test_every_section_type_made_in_mm_is_the_metre_one_converted(name):
+    _assert_same_in_mm(name)
