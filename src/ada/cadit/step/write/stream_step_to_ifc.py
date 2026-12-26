@@ -20,6 +20,7 @@ import pathlib
 from collections import Counter
 from typing import Callable
 
+from ada.cad.step_members import step_string
 from ada.config import logger
 
 ProgressFn = Callable[[str, float], None]
@@ -539,7 +540,7 @@ def stream_step_to_ifc(
                         continue
                     rep = emitter._emit(lines, f"IfcShapeRepresentation(#{body_ctx_id},'Body','{rep_type}',(#{brep}))")
                     pds = emitter._emit(lines, f"IfcProductDefinitionShape($,$,(#{rep}))")
-                    nm = "'" + name.replace("'", "''") + "'"
+                    nm = step_string(name)  # an IFC file codes its strings as a STEP file does
                     pid = emitter._emit(
                         lines,
                         f"IfcBuildingElementProxy('{create_guid()}',#{owner_id},{nm},$,$,#{ident_place},#{pds},$,$)",
@@ -582,7 +583,7 @@ def stream_step_to_ifc(
 
         # one IfcElementAssembly per node, then resolve child refs to entity ids
         node_entity = {
-            rep: _e(f"IfcElementAssembly('{create_guid()}',#{owner_id},'{nm}',$,$,#{ident_place},$,$,$,$)")
+            rep: _e(f"IfcElementAssembly('{create_guid()}',#{owner_id},{step_string(nm)},$,$,#{ident_place},$,$,$,$)")
             for rep, nm in asm_nodes.items()
         }
 

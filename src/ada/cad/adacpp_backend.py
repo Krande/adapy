@@ -28,7 +28,9 @@ from ada.cad import (
     tessellate_batch_via_loop,
 )
 from ada.cad.registry import DEFAULT_STREAM_TESS_ANGULAR_DEG
+from ada.cad.step_members import rewrite_names
 from ada.config import logger
+from ada.geom.curve_utils import runs_along_curve, same_point
 
 if TYPE_CHECKING:
     import numpy as np
@@ -70,6 +72,25 @@ def _circle_point(loc, axis, ref, r: float, t: float) -> list[float]:
     return [float(loc[i]) + r * (math.cos(t) * r0[i] + math.sin(t) * perp[i]) for i in range(3)]
 
 
+def _arc_trim(oe, loc, axis, ref) -> tuple[float, float]:
+    """The circle's parameters at the start and the end of the edge as its loop runs it: descending when it runs
+    against the circle, a whole turn for a closed edge. The edge's own trims where it has them."""
+    closed = same_point(oe.start, oe.end)
+    t0, t1 = getattr(oe, "t_start", None), getattr(oe, "t_end", None)
+    if t0 is not None and t1 is not None and not closed:
+        return float(t0), float(t1)
+    t0 = _circle_param(oe.start, loc, axis, ref)
+    t1 = t0 if closed else _circle_param(oe.end, loc, axis, ref)
+    turn = 2.0 * math.pi
+    if runs_along_curve(oe):
+        while t1 <= t0 + 1e-12:
+            t1 += turn
+    else:
+        while t1 >= t0 - 1e-12:
+            t1 -= turn
+    return t0, t1
+
+
 def _reversed_face_bound(fb):
     """The same loop run the other way: edges in reverse order, each from its end to its start."""
     import ada.geom.curves as cu
@@ -77,14 +98,54 @@ def _reversed_face_bound(fb):
 
     edges = []
     for oe in reversed(fb.bound.edge_list):
-        ec = oe.edge_element
-        flipped = cu.EdgeCurve(start=oe.end, end=oe.start, edge_geometry=ec.edge_geometry, same_sense=not ec.same_sense)
+        curve = getattr(oe.edge_element, "edge_geometry", None)
+        flipped = cu.EdgeCurve(start=oe.end, end=oe.start, edge_geometry=curve, same_sense=not runs_along_curve(oe))
         edges.append(
             cu.OrientedEdge(
                 start=oe.end, end=oe.start, edge_element=flipped, orientation=True, t_start=oe.t_end, t_end=oe.t_start
             )
         )
     return su.FaceBound(bound=cu.EdgeLoop(edge_list=edges), orientation=fb.orientation)
+
+
+def _loop_points(edge_list) -> list | None:
+    """Points round an edge loop, the way it runs, with 16 along every arc. ``None`` where an edge is neither a line
+    nor a circle: its ends alone do not show where it goes."""
+    import ada.geom.curves as cu
+
+    pts = []
+    for oe in edge_list:
+        curve = getattr(getattr(oe, "edge_element", None), "edge_geometry", None)
+        if isinstance(curve, cu.Circle):
+            loc, axis = curve.position.location, curve.position.axis
+            ref = curve.position.ref_direction if curve.position.ref_direction is not None else (1, 0, 0)
+            t0, t1 = _arc_trim(oe, loc, axis, ref)
+            pts += [_circle_point(loc, axis, ref, float(curve.radius), t0 + (t1 - t0) * k / 16) for k in range(16)]
+        elif curve is None or isinstance(curve, cu.Line):
+            pts.append([float(c) for c in oe.start])
+        else:
+            return None
+    return pts
+
+
+def _loop_turn_on_plane(fb, axis) -> float | None:
+    """Twice the signed area a loop encloses, positive where it runs counter-clockwise about ``axis``. ``None`` for a
+    loop :func:`_loop_points` cannot follow."""
+    import numpy as np
+
+    import ada.geom.curves as cu
+
+    if isinstance(fb.bound, cu.PolyLoop):
+        pts = [[float(c) for c in p] for p in fb.bound.polygon]
+    elif isinstance(fb.bound, cu.EdgeLoop):
+        pts = _loop_points(fb.bound.edge_list)
+    else:
+        return None
+    if not pts:
+        return None
+    p = np.asarray(pts, dtype=float)
+    p = p - p[0]
+    return float(np.cross(p, np.roll(p, -1, axis=0)).sum(axis=0) @ np.asarray(axis, dtype=float))
 
 
 def _loop_turn_on_cylinder(fb, position) -> float | None:
@@ -113,23 +174,9 @@ def _loop_turn_on_cylinder(fb, position) -> float | None:
     ref = [float(c) for c in (position.ref_direction if position.ref_direction is not None else (1, 0, 0))]
     an = math.sqrt(sum(c * c for c in axis)) or 1.0
     axis = [c / an for c in axis]
-    pts = []
-    for oe in fb.bound.edge_list:
-        ec = getattr(oe, "edge_element", None)
-        curve = ec.edge_geometry if isinstance(ec, cu.EdgeCurve) else None
-        if not isinstance(curve, cu.Circle):
-            if curve is not None and not isinstance(curve, cu.Line):
-                return None
-            pts.append([float(c) for c in oe.start])
-            continue
-        c_loc, c_axis = curve.position.location, curve.position.axis
-        c_ref = curve.position.ref_direction if curve.position.ref_direction is not None else (1, 0, 0)
-        t0, t1 = getattr(oe, "t_start", None), getattr(oe, "t_end", None)
-        if t0 is None or t1 is None:
-            t0, t1 = _circle_param(oe.start, c_loc, c_axis, c_ref), _circle_param(oe.end, c_loc, c_axis, c_ref)
-            while t1 <= t0 + 1e-12:
-                t1 += 2.0 * math.pi
-        pts += [_circle_point(c_loc, c_axis, c_ref, float(curve.radius), t0 + (t1 - t0) * k / 16) for k in range(16)]
+    pts = _loop_points(fb.bound.edge_list)
+    if pts is None:
+        return None
     uv, prev = [], None
     for p in pts:
         a = _circle_param(p, loc, axis, ref)
@@ -445,13 +492,7 @@ class AdacppBackend:
                 # Planar AdvancedFace (flat SAT/IFC plates): plane inferred from the boundary
                 # wire. The bspline boundary edge now carries start/end so it's trimmed to the
                 # real segment (see _encode_oriented_edge), giving a correctly-bounded face.
-                pos = surf.position
-                shape = self._cad.build_advanced_face_planar(
-                    self._xyz(pos.location),
-                    _axis(pos.axis, (0, 0, 1)),
-                    _axis(pos.ref_direction, (1, 0, 0)),
-                    [self._encode_face_bound(fb) for fb in g.bounds],
-                )
+                shape = self._planar_face(g)
             elif (
                 isinstance(surf, su.CylindricalSurface)
                 and g.bounds
@@ -755,6 +796,33 @@ class AdacppBackend:
                 shapes[i] = None
                 errors[i] = f"{type(exc).__name__}: {exc}"
         return shapes, errors
+
+    def _planar_face(self, face) -> ShapeHandle:
+        """A planar face from its loops, the outer one first.
+
+        The native builder cuts out a hole that runs clockwise about the axis it is given, and turns the outer loop
+        round where that does not run counter-clockwise. A face on the back of its plane (``same_sense`` false) has
+        all its loops the other way: its outline came out right and its holes were added to the area. Such a face is
+        built about its own normal, which is also the side it faces without a hole. Loops that run against the normal
+        the face states stay as they are, and invalid with a hole: a caller that measures the face has to see that
+        they were misread."""
+        pos = face.face_surface.position
+        axis = [float(c) for c in pos.axis] if pos.axis is not None else [0.0, 0.0, 1.0]
+        ref = list(pos.ref_direction) if pos.ref_direction is not None else [1, 0, 0]
+        loops = [self._encode_face_bound(fb) for fb in face.bounds]
+
+        def about(normal):
+            return self._cad.build_advanced_face_planar(self._xyz(pos.location), normal, ref, loops)
+
+        if face.same_sense or len(loops) == 1:
+            return about(axis)
+        back = [-c for c in axis]
+        turn = _loop_turn_on_plane(face.bounds[0], axis)
+        if turn is not None:
+            return about(back if turn < 0 else axis)
+        # An outline with an edge the turn cannot follow (a B-spline or an ellipse): the kernel's check tells.
+        shape = about(back)
+        return shape if self.is_valid(shape) else about(axis)
 
     def _shell_faces(self, geometry_id, shell) -> list:
         """The face handles of a ClosedShell / OpenShell, each built on its own."""
@@ -1353,8 +1421,9 @@ class AdacppBackend:
         # encoded as the same point set parameterised the other way -- a circle or ellipse about
         # the opposite axis, a B-spline with its poles and knots reversed. Encoded forward, a
         # hole wound like its outline and the face measured the outline plus the hole
-        # (Krande/adapy#435).
-        backwards = closed and not bool(getattr(ee, "same_sense", True))
+        # (Krande/adapy#435). Two flags say it, the EdgeCurve's and the loop's own: a STEP or IFC
+        # file states the edge once, and one of the two faces at it runs it with orientation False.
+        backwards = closed and not runs_along_curve(oe)
 
         if isinstance(curve, cu.Circle):
             pos = curve.position
@@ -1370,25 +1439,17 @@ class AdacppBackend:
             if closed:
                 # Full circle: anchor the edge vertex at the start point so a seam connects there.
                 return [2.0, *loc, *axis, *ref, r, *start]
-            if has_trim:
-                t0, t1 = float(t_start), float(t_end)
-                if t0 > t1:
-                    # Run against the circle: the record's trim is taken increasing on a periodic
-                    # curve, so (pi/2, 0) went the long way round (measured: GeniE's quarter
-                    # cylinder built invalid at 3 pi). The arc through its middle runs start to
-                    # end (Krande/adapy#435).
-                    mid = _circle_point(loc, axis, ref, r, 0.5 * (t0 + t1))
-                    return [1.0, *start, *mid, *end]
-                return [5.0, *loc, *axis, *ref, r, t0, t1]
-            # No explicit trim: recover the arc's angular extent from the endpoints (CCW from
-            # start to end, matching OccBackend's two-point arc). WITHOUT this the arc collapsed
-            # to a chord ([0, start, end]) → the face lost the surface and BRepMesh tessellated it
-            # flat (a cylinder wall meshed toward its axis). Emitting the real arc keeps the
-            # boundary on the cylinder so the analytic face meshes correctly on the adacpp backend.
-            t0 = _circle_param(start, loc, axis, ref)
-            t1 = _circle_param(end, loc, axis, ref)
-            while t1 <= t0 + 1e-12:
-                t1 += 2.0 * math.pi
+            # Without a trim the arc's extent is recovered from its ends, as a chord would lose the
+            # surface. Two arcs join them: the one the EdgeCurve runs in its own sense, whichever
+            # way the loop then goes round it.
+            t0, t1 = _arc_trim(oe, loc, axis, ref)
+            if t0 > t1:
+                # Run against the circle: the record's trim is taken increasing on a periodic
+                # curve, so (pi/2, 0) went the long way round (measured: GeniE's quarter
+                # cylinder built invalid at 3 pi). The arc through its middle runs start to
+                # end (Krande/adapy#435).
+                mid = _circle_point(loc, axis, ref, r, 0.5 * (t0 + t1))
+                return [1.0, *start, *mid, *end]
             return [5.0, *loc, *axis, *ref, r, t0, t1]
         if isinstance(curve, cu.Ellipse):
             pos = curve.position
@@ -1771,12 +1832,16 @@ class AdacppBackend:
     ) -> None:
         # OCAF/XCAF STEP write via adacpp's bundled OCCT — no pythonocc needed.
         rgb = [[float(c[0]), float(c[1]), float(c[2])] for c in colors]
-        self._cad.write_step(list(shapes), [str(n) for n in names], rgb, str(filename), unit, schema)
+        names = [str(n) for n in names]
+        self._cad.write_step(list(shapes), names, rgb, str(filename), unit, schema)
+        rewrite_names(filename, names)
 
     def write_step_solids(self, shapes: list, names: list, colors: list, filename: str) -> None:
         """Shapes read from a file: ``write_step`` writes one that carries a location twice, this does not."""
         rgb = [[float(c[0]), float(c[1]), float(c[2])] for c in colors]
-        self._cad.write_step_solids(list(shapes), [str(n) for n in names], str(filename), colors=rgb)
+        names = [str(n) for n in names]
+        self._cad.write_step_solids(list(shapes), names, str(filename), colors=rgb)
+        rewrite_names(filename, names)
 
     def is_handle(self, obj: Any) -> bool:
         # Recognise an adacpp-native shape so callers can keep handle-type

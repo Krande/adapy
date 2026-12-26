@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from ada.cadit.topo_glb import PARTITION_SCHEMA, assign_input_ids, write_topo_glb
+from ada.config import logger
 
 from ..classify.cell_classify import classify_cell, topology_cell
 from ..config import HexPipeConfig
@@ -470,6 +471,19 @@ def build_report_doc(
     return annotate_report(report)
 
 
+def _step_not_written(run_id: str, name: str, writer: str, why: object) -> dict[str, Any]:
+    """The record of an input STEP file of a run that could not be written, with a warning in the log: the run is
+    done without it, and its input cannot be downloaded."""
+    logger.warning("partition run %s: %s is not written: %s", run_id, name, why)
+    return {"writer": writer, "error": str(why)[:200]}
+
+
+def _why_no_step(rec: Mapping[str, Any]) -> str:
+    """Why the export with the record ``rec`` gave no file, with the first bodies it could not write."""
+    bodies = [f"{f['name']}: {f['why']}" for f in rec.get("failed", ())]
+    return "; ".join([str(rec.get("why")), *bodies[:5]])
+
+
 def publish_run(
     output: PipelineOutput,
     store: FeedStore,
@@ -582,12 +596,14 @@ def publish_run(
                     members=specs,
                     full_members=not reg_breps,
                 )
-                if data is not None:
+                if data is None:
+                    _step_not_written(rid, "input.step", k.name, _why_no_step(rec))
+                else:
                     _put("input.step", data)
                     step_bytes_map["input.step"] = data
                 step_files_log["input.step"] = {kk: vv for kk, vv in rec.items() if kk not in ("solids", "ok")}
             except Exception as exc:  # noqa: BLE001
-                step_files_log["input.step"] = {"writer": k.name, "error": str(exc)[:200]}
+                step_files_log["input.step"] = _step_not_written(rid, "input.step", k.name, exc)
 
         # input_regularised.step + input_regularised.json (overlap-free bodies when resolved)
         if reg_breps:
@@ -602,7 +618,9 @@ def publish_run(
                     members=specs,
                     full_members=False,
                 )
-                if data is not None:
+                if data is None:
+                    _step_not_written(rid, "input_regularised.step", k.name, _why_no_step(rec))
+                else:
                     _put("input_regularised.step", data)
                     step_bytes_map["input_regularised.step"] = data
                     idx_doc = {
@@ -625,7 +643,7 @@ def publish_run(
                     kk: vv for kk, vv in rec.items() if kk not in ("solids", "ok")
                 }
             except Exception as exc:  # noqa: BLE001
-                step_files_log["input_regularised.step"] = {"writer": k.name, "error": str(exc)[:200]}
+                step_files_log["input_regularised.step"] = _step_not_written(rid, "input_regularised.step", k.name, exc)
 
         # partition.step + partition.sat (glued non-manifold compound / ACIS cellular topology of all partitioned cells)
         if output.partition.cells:
@@ -668,7 +686,9 @@ def publish_run(
                         solids_only=True,
                         members=specs,
                     )
-                    if data is not None:
+                    if data is None:
+                        _step_not_written(rid, "input_all.step", k.name, _why_no_step(rec))
+                    else:
                         _put("input_all.step", data)
                         step_bytes_map["input_all.step"] = data
                         missing.extend(
@@ -691,7 +711,7 @@ def publish_run(
                         _put("input_all.json", json.dumps(all_doc, indent=1).encode("utf-8"))
                     step_files_log["input_all.step"] = {kk: vv for kk, vv in rec.items() if kk not in ("solids", "ok")}
                 except Exception as exc:  # noqa: BLE001
-                    step_files_log["input_all.step"] = {"writer": k.name, "error": str(exc)[:200]}
+                    step_files_log["input_all.step"] = _step_not_written(rid, "input_all.step", k.name, exc)
 
     step_log = {
         "requested": k.name,
