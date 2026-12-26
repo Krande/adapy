@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from ada.base.types import GeomRepr
 from ada.cadit.sat.write import sat_entities as se
+from ada.cadit.sat.write.free_arcs import add_free_arcs, beam_curves, curved_beams
 from ada.cadit.sat.write.sat_entities import SATEntity
 from ada.cadit.sat.write.utils import IDGenerator
 from ada.cadit.sat.write.write_plate import plate_to_sat_entities
@@ -63,10 +64,11 @@ def part_to_sat_writer(part: Part | Assembly, imprint: bool = True) -> SatWriter
     # imprint though (see _add_imprinted_plates).
     plates = list(part.get_all_physical_objects(by_type=Plate))
     curved = list(part.get_all_physical_objects(by_type=PlateCurved))
-    if not plates and not curved:
+    arcs = curved_beams(part)
+    if not plates and not curved and not arcs:
         # No faces means no body: a body/lump/shell with nothing in it is not a
         # meaningful ACIS record, and `is_empty` lets the caller drop the whole
-        # <geometry> element (a beams-only model simply has no SAT).
+        # <geometry> element (a model of straight beams simply has no SAT).
         return sw
 
     _, _, shell = sw.init_body(plates, curved)
@@ -75,7 +77,7 @@ def part_to_sat_writer(part: Part | Assembly, imprint: bool = True) -> SatWriter
     # which the planar imprint cannot carry (it takes outlines): such a plate goes the advanced
     # way, and the rest are welded to it, as beside a curved plate.
     cut = [pl for pl in plates if pl.booleans]
-    if curved or cut:
+    if curved or cut or arcs:
         # A body has one topology, and the imprint can only build a planar one.
         # Where curved faces are present the flat plates join their weld
         # instead, so the two share vertices and edges where they meet — built
@@ -84,7 +86,7 @@ def part_to_sat_writer(part: Part | Assembly, imprint: bool = True) -> SatWriter
         # as they are without a curved plate: unsplit, two that meet partway
         # along an edge share none, and GeniE stops on it (ACIS 21013).
         _add_curved_plates(sw, curved, plates, imprint)
-        if not sw.get_entities_by_type(se.Face):
+        if not sw.get_entities_by_type(se.Face) and not sw.get_entities_by_type(se.Wire):
             # Not one plate could be authored. A shell without a face is not a body:
             # GeniE stops on it with an access violation (ACIS 3015).
             sw.entities.clear()
@@ -129,7 +131,8 @@ def _cover_wires(sw: SatWriter) -> None:
 
     from ada.cadit.sat.utils import make_ints_if_possible
 
-    boxes = np.asarray([sw.bbox] + [w.bbox for w in wires] + [lp.bbox for lp in loops], dtype=float)
+    plates = [sw.bbox] if sw.get_entities_by_type(se.Face) else []
+    boxes = np.asarray(plates + [w.bbox for w in wires] + [lp.bbox for lp in loops], dtype=float)
     sw.bbox = make_ints_if_possible([*boxes[:, :3].min(axis=0), *boxes[:, 3:].max(axis=0)])
     for entity in (sw.body, sw.lump, sw.shell):
         entity.bbox = list(sw.bbox)
@@ -214,8 +217,6 @@ def _assign_faces_to_shells(sw: SatWriter, shell: se.Shell) -> None:
     only the first, and the wires through ``next_wire``.
     """
     faces = sw.get_entities_by_type(se.Face)
-    if not faces:
-        return
 
     edges_of_wire: dict[int, list[se.Edge]] = {}
     for coedge in sw.get_entities_by_type(se.CoEdge):
@@ -284,6 +285,11 @@ def _add_curved_plates(
     rather than dropped silently — it leaves no entry in ``face_map``, so the
     gxml writer falls back to its boundary polygon for that plate alone.
     """
+    from ada.api.plates import PlateCurved
+    from ada.cadit.sat.write.from_imprint import declare_vertices_joining_regions
+    from ada.cadit.sat.write.imprint_faces import imprint_advanced_faces
+    from ada.cadit.sat.write.inner_edges import LoneLine, add_inner_edges
+    from ada.cadit.sat.write.split_edges import split_edges_at_corners
     from ada.cadit.sat.write.write_curved_plate import (
         TopologyWeld,
         UnsupportedCurvedFace,
@@ -294,15 +300,6 @@ def _add_curved_plates(
         name_imprinted_beam_edges,
         name_straight_beam_edges,
     )
-
-    if not curved and not any(pl.booleans for pl in plates):
-        return
-
-    from ada.api.plates import PlateCurved
-    from ada.cadit.sat.write.from_imprint import declare_vertices_joining_regions
-    from ada.cadit.sat.write.imprint_faces import imprint_advanced_faces
-    from ada.cadit.sat.write.inner_edges import add_inner_edges
-    from ada.cadit.sat.write.split_edges import split_edges_at_corners
 
     weld = TopologyWeld(sw.id_generator)
     face_id = len(sw.get_entities_by_type(se.Face)) + 1
@@ -368,9 +365,10 @@ def _add_curved_plates(
             authored += [(owners, sub) for sub in subs]
         elif afaces[idx] is not None:
             authored.append((owners, afaces[idx]))
-    beam_ends = [p for axis in beam_axes for p in (axis[0], axis[-1])]
+    arcs = beam_curves(sw.part)
+    beam_ends = [p for axis in beam_axes for p in (axis[0], axis[-1])] + [p for _, c in arcs for p in (c.start, c.end)]
     if imprint_flat:
-        parts, left = add_inner_edges([af for _, af in authored], beam_ends)
+        parts, left = add_inner_edges([af for _, af in authored], beam_ends, lines=[LoneLine.along(c) for _, c in arcs])
         _warn_not_connected(authored, left)
         authored = [(owners, part) for (owners, _), some in zip(authored, parts) for part in some]
         welded = [af for _, af in authored]
@@ -409,6 +407,7 @@ def _add_curved_plates(
     # exists once the faces are welded — no imprint needed. Name each remaining
     # straight beam onto the existing welded edge(s) its axis coincides with.
     name_straight_beam_edges(sw, weld)
+    add_free_arcs(sw, weld, arcs, beam_axes)
     for entity in weld.entities:
         sw.add_entity(entity)
 

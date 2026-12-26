@@ -126,6 +126,10 @@ class TopologyWeld:
             self.entities.extend([sat_point, vertex])
         return vertex
 
+    def corners(self) -> list:
+        """Where the vertices built so far are."""
+        return [v.point.point for v in self._vertices.values()]
+
     def edge_key(self, p_lo, p_hi, curve_geom) -> tuple:
         ka, kb = _vkey(p_lo, self.nd), _vkey(p_hi, self.nd)
         return (min(ka, kb), max(ka, kb), _curve_key(curve_geom, self.nd))
@@ -605,7 +609,7 @@ def name_curved_beam_edges(sw: SatWriter, weld: TopologyWeld) -> None:
     frame it crosses, so its axis is a *chain* of curved edges (commonly two, at a
     mid-span vertex). Try the single shared edge first, then walk the curved
     adjacency for the whole chain. A beam whose arc is on no plate edge gets no
-    name and falls back to a straight chord in the gxml writer.
+    name here; :func:`~ada.cadit.sat.write.free_arcs.add_free_arcs` gives it an edge of its own.
     """
     from ada.api.beams import BeamCurved, BeamRevolve
 
@@ -766,9 +770,12 @@ def advanced_face_to_sat_entities(geom, face_name: str, sw: SatWriter, weld: Top
     if not geom.bounds:
         raise UnsupportedCurvedFace("no bounds")
     for fb in geom.bounds:
-        if not isinstance(fb.bound, geo_cu.EdgeLoop):
+        if not isinstance(fb.bound, (geo_cu.EdgeLoop, geo_cu.VertexLoop)):
             raise UnsupportedCurvedFace(f"{type(fb.bound).__name__} is not an EdgeLoop")
     outer = geom.bounds[0].bound.edge_list
+    points = [fb.bound.loop_vertex for fb in geom.bounds if isinstance(fb.bound, geo_cu.VertexLoop)]
+    if points:
+        geom = replace(geom, bounds=[fb for fb in geom.bounds if isinstance(fb.bound, geo_cu.EdgeLoop)])
     if len(outer) < 2 and not _is_closed_curve_loop(outer):
         raise UnsupportedCurvedFace(f"{len(outer)} edges in the loop")
 
@@ -800,8 +807,26 @@ def advanced_face_to_sat_entities(geom, face_name: str, sw: SatWriter, weld: Top
         else:
             previous.next_loop = loop
         previous = loop
+    for p in points:
+        previous.next_loop, *others = _point_loop(p, face, sw, weld)
+        previous = previous.next_loop
+        entities += [previous, *others]
 
     return sorted(entities, key=lambda x: x.id)
+
+
+def _point_loop(p, face: se.Face, sw: SatWriter, weld: TopologyWeld) -> list[se.SATEntity]:
+    """A loop of a vertex alone, on an edge without a curve: how GeniE has a face hold the point a beam
+    meets it at."""
+    ids = sw.id_generator
+    vertex, at = weld.vertex_at(p), [float(c) for c in p]
+    loop = se.Loop(ids.next_id(), None, make_ints_if_possible([*at, *at]), face=face)
+    edge = se.Edge(ids.next_id(), vertex, vertex, None, None, ada.Point(*p), ada.Point(*p), t_start=1.0, t_end=0.0)
+    coedge = se.CoEdge(ids.next_id(), None, None, edge, loop, "forward")
+    coedge.next_coedge = coedge.prev_coedge = loop.coedge = edge.coedge = coedge
+    if vertex.edge is None:
+        vertex.edge = edge
+    return [loop, edge, coedge]
 
 
 def _is_closed_curve_loop(edge_list) -> bool:

@@ -12,7 +12,7 @@ the surface's own parameters. What it cannot be done to is reported, for the cal
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -39,6 +39,8 @@ from ada.geom.inner_edges import (
     surrounds,
     trace_loops,
 )
+from ada.geom.points import Point
+from ada.geom.trimmed_curve import TrimmedCurve
 
 if TYPE_CHECKING:
     from ada.cad import PlanarImprint
@@ -118,6 +120,7 @@ class _Edges:
 
     def __init__(self, faces: list):
         self.oriented: list[geo_cu.OrientedEdge] = []
+        self.lone = {i for i, face in enumerate(faces) if isinstance(face, LoneLine)}
         self.curves: list = []
         self.faces: list[set[int]] = []
         self.of_face: list[list[list[int]]] = []  # per face, per bound: its edges, in order
@@ -160,13 +163,30 @@ class _Edges:
         self.hi = np.array([b[1] for b in boxes], dtype=float).reshape(-1, 3)
 
 
-def add_inner_edges(faces: list, extra_points=(), tol: float = ON_EDGE_TOL) -> tuple[list[list], dict[int, set[int]]]:
+@dataclass
+class LoneLine:
+    """A line that bounds no plate and may lie in one: the axis of a beam. Stands among the faces."""
+
+    bounds: list
+
+    @classmethod
+    def along(cls, c: TrimmedCurve) -> LoneLine:
+        start, end = Point(*c.start), Point(*c.end)
+        edge = geo_cu.OrientedEdge(start, end, geo_cu.EdgeCurve(start, end, c.curve, True), True, None, c.t0, c.t1)
+        return cls([geo_su.FaceBound(geo_cu.EdgeLoop([edge]), True)])
+
+
+def add_inner_edges(
+    faces: list, extra_points=(), tol: float = ON_EDGE_TOL, lines: list[LoneLine] = ()
+) -> tuple[list[list], dict[int, set[int]]]:
     """The faces each of ``faces`` becomes with the edges others have inside it, and what is left.
 
     Edges are split first, at each other's corners, at ``extra_points`` and where they cross. An
     edge from border to border parts the face in two. The second value holds, for each face that
     could not take an edge inside it, the faces that edge is of. ``None`` entries stay ``[None]``.
+    ``lines`` are taken up like the edges of the others; one that is left counts as a face after ``faces``.
     """
+    n_faces, faces = len(faces), [*faces, *lines]
     faces = split_edges_at_corners(faces, extra_points, tol)
     edges = _Edges(faces)
     maps = [_map_of(face) for face in faces]
@@ -196,7 +216,66 @@ def add_inner_edges(faces: list, extra_points=(), tol: float = ON_EDGE_TOL) -> t
         except (LoopsNotFound, NotImplementedError) as e:
             logger.debug(f"sat-write: a face without the lines inside it: {e}")
             left[i] = {j for k in inner for j in edges.faces[k]}
-    return out, left
+    if lines:
+        out = [_with_points(i, parts, maps[i], edges, n_faces, tol) for i, parts in enumerate(out[:n_faces])]
+    return out[:n_faces], left
+
+
+def _with_points(i: int, parts: list, surface, edges: _Edges, n_faces: int, tol: float) -> list:
+    """The parts of face ``i``, each with a loop of one vertex wherever a lone line meets it inside."""
+    own = sorted({k for loop in edges.of_face[i] for k in loop})
+    if surface is None or not own or own[0] < 0:
+        return parts
+    lo, hi = _box_of(parts[0].face_surface, surface, own, edges)
+    lone = np.array([k for bounds in edges.of_face[n_faces:] for loop in bounds for k in loop], dtype=int)
+    lone = lone[np.all((edges.lo[lone] <= hi + tol) & (edges.hi[lone] >= lo - tol), axis=1)]
+    on = _on_tol(surface, tol)
+    points = [p for k in lone for p in _meets(edges.curves[k], surface, on)]
+    if not points:
+        return parts
+    _, first = np.unique(np.round(points, 4) + 0.0, axis=0, return_index=True)
+    points = np.array(points)[np.sort(first)]
+    out = []
+    for part in parts:
+        curves = [curve_of(oe) for fb in part.bounds for oe in fb.bound.edge_list]
+        inside = points[surface.encloses_each(np.concatenate([segments_of(c) for c in curves]), points)]
+        loops = [
+            geo_su.FaceBound(geo_cu.VertexLoop(Point(*p)), True)
+            for p in inside
+            if not any(_is_on(c, p, 10 * on) for c in curves)
+        ]
+        out.append(replace(part, bounds=[*part.bounds, *loops]) if loops else part)
+    return out
+
+
+def _meets(curve: TrimmedCurve, surface, tol: float) -> list[np.ndarray]:
+    """Where a line meets a surface it does not lie on."""
+
+    def off(at):
+        return surface.off(curve.points(at))
+
+    at = np.linspace(0.0, 1.0, CURVE_POINTS)
+    gap = off(at)
+    if np.count_nonzero(gap <= tol) > 2:
+        return []
+    out = [p for p, g in ((curve.start, gap[0]), (curve.end, gap[-1])) if g <= tol]
+    low = 1 + np.flatnonzero((gap[1:-1] <= gap[:-2]) & (gap[1:-1] <= gap[2:]))
+    # a crossing between the end and the sample beside it
+    lo, hi = np.concatenate([at[low - 1], at[[0, -2]]]), np.concatenate([at[low + 1], at[[1, -1]]])
+    for _ in range(60):
+        m0, m1 = lo + (hi - lo) / 3, hi - (hi - lo) / 3
+        nearer = off(m0) <= off(m1)
+        lo, hi = np.where(nearer, lo, m0), np.where(nearer, m1, hi)
+    pts = curve.points(0.5 * (lo + hi))
+    ends = np.array([curve.start, curve.end])
+    clear = np.linalg.norm(pts[:, None] - ends[None], axis=2).min(axis=1) > 10 * tol
+    return out + list(pts[(surface.off(pts) <= tol) & clear])
+
+
+def _is_on(curve: TrimmedCurve, p: np.ndarray, tol: float) -> bool:
+    along, gap = curve.locate(p[None])
+    ends = min(np.linalg.norm(p - curve.start), np.linalg.norm(p - curve.end))
+    return bool(ends <= tol or (gap[0] <= tol and 0.0 <= along[0] <= 1.0))
 
 
 def _map_of(face) -> SurfaceMap | SplineMap | None:
@@ -234,7 +313,11 @@ def _near(i: int, face, maps: list, edges: _Edges, tol: float, in_part: bool = F
     else:
         idx = idx[surface.off(edges.samples[idx]).max(axis=1) <= on]
     lies_on: dict[int, bool] = {}
+    lone = edges.lone
     for j in {j for k in idx for j in edges.faces[k]}:
+        if j in lone:
+            lies_on[j] = False
+            continue
         its = sorted({k for loop in edges.of_face[j] for k in loop if k >= 0})
         lies_on[j] = bool(surface.off(edges.samples[its]).max() <= 10 * on)
     return np.array([k for k in idx if not all(lies_on[j] for j in edges.faces[k])], dtype=int)
@@ -284,13 +367,16 @@ def _crossings(maps: list, near: list[np.ndarray], edges: _Edges, tol: float) ->
         for k in on:
             others = everything[np.all((edges.lo[k] <= hi) & (edges.hi[k] >= lo), axis=1)]
             pairs.update((int(min(k, other)), int(max(k, other))) for other in others if other != k)
+    for k in (k for i in edges.lone for loop in edges.of_face[i] for k in loop):
+        meet = np.all((edges.lo[k] - tol <= edges.hi) & (edges.hi[k] + tol >= edges.lo), axis=1)
+        pairs.update((int(min(k, other)), int(max(k, other))) for other in np.flatnonzero(meet) if other != k)
     if not pairs:
         return []
     both = np.array(sorted(pairs), dtype=int)
     straight = edges.is_line[both].all(axis=1)
     found = _cross_lines(edges.ends[both[straight, 0]], edges.ends[both[straight, 1]], tol)
     for k, other in both[~straight]:
-        found += _cross(edges.curves[k], edges.curves[other], tol)
+        found += curve_crossings(edges.curves[k], edges.curves[other], tol)
     return found
 
 
@@ -308,7 +394,7 @@ def _cross_lines(a: np.ndarray, b: np.ndarray, tol: float) -> list[np.ndarray]:
     return list(p[meet])
 
 
-def _cross(a, b, tol: float) -> list[np.ndarray]:
+def curve_crossings(a, b, tol: float) -> list[np.ndarray]:
     """The points two edges cross at, not both straight, away from the ends of both."""
     if is_line(a):
         a, b = b, a
