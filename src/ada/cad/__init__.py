@@ -60,6 +60,7 @@ if TYPE_CHECKING:
     from ada.cad.adacpp_backend import (
         AdacppBackend,  # re-exported at runtime via __getattr__
     )
+    from ada.cad.lines_on_face import FaceWithLines
     from ada.geom import Geometry
     from ada.geom.booleans import BoolOpEnum
     from ada.geom.direction import Direction
@@ -371,6 +372,13 @@ class CadBackend(Protocol):
         # returning (sub_faces, beam_edges) as backend-neutral ada.geom data. Distinct from
         # imprint_planar_faces (planar-outline only). Used by the SAT curved-plate writer to
         # pre-split plates so Genie doesn't re-imprint + relink on import (ACIS 21013).
+        ...
+
+    def add_lines_to_face(self, face, lines: list, tolerance: float = 1e-5) -> "FaceWithLines":
+        # The face with lines inside it (OrientedEdges) as edges of its loops, run there and back,
+        # where imprint_advanced_faces gives only what a curve cuts apart: the parts, and which
+        # line each edge is. Each has its pcurve on a B-spline surface. A backend that cannot do it
+        # to a face raises LoopsNotFound, and the caller says which plate is not connected.
         ...
 
     # --- partition / hex-mesh verbs (hexpipe stage 1; types in ada.cad.partition) ----------

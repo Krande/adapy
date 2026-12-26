@@ -72,6 +72,45 @@ def spline_face(offset=(0.0, 0.0, 0.0)):
     return _face(offset, surface, with_pcurves=True)
 
 
+def arched_edge(x0, x1, y):
+    """The curve of the spline face's surface along x at ``y``, from ``x0`` to ``x1`` either way."""
+    poles = [Point(0.0, y, 0.0), Point(0.5, y, SAG), Point(1.0, y, 0.0)]
+    form = geo_cu.BSplineCurveFormEnum.UNSPECIFIED
+    curve = geo_cu.BSplineCurveWithKnots(2, poles, form, False, False, [3, 3], [0.0, 1.0], geo_cu.KnotType.UNSPECIFIED)
+    a, b = (Point(x, y, 2 * SAG * x * (1 - x)) for x in (x0, x1))
+    ec = geo_cu.EdgeCurve(*((a, b) if x0 < x1 else (b, a)), curve, True)
+    return geo_cu.OrientedEdge(a, b, ec, x0 < x1, t_start=x0, t_end=x1)
+
+
+def arched_face(u_closed=False):
+    """The spline face with its own border: its curves at y = 0 and 1, not the chords below them."""
+    face = spline_face()
+    if u_closed:
+        face.face_surface.u_closed = True
+    ends = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    edges = [
+        arched_edge(0.0, 1.0, 0.0),
+        _line_edge(CORNERS[1], CORNERS[2]),
+        arched_edge(1.0, 0.0, 1.0),
+        _line_edge(CORNERS[3], CORNERS[0]),
+    ]
+    for i, edge in enumerate(edges):
+        backwards = edge.t_start > edge.t_end
+        edge.pcurve = _pcurve(*((ends[(i + 1) % 4], ends[i]) if backwards else (ends[i], ends[(i + 1) % 4])))
+        edge.pcurve.same_sense = not backwards
+    return geo_su.AdvancedFace([geo_su.FaceBound(geo_cu.EdgeLoop(edges), True)], face.face_surface, True)
+
+
+def arched_upright(x0, x1, y=0.5):
+    """A flat face that stands on the spline face along x, its lower edge curved as the surface is."""
+    a, b, c, d = (
+        (x, y, z) for x, z in ((x0, 2 * SAG * x0 * (1 - x0)), (x1, 2 * SAG * x1 * (1 - x1)), (x1, 1), (x0, 1))
+    )
+    edges = [arched_edge(x0, x1, y), _line_edge(b, c), _line_edge(c, d), _line_edge(d, a)]
+    plane = geo_su.Plane(Axis2Placement3D(Point(0.0, y, 0.0), (0.0, -1.0, 0.0), (1.0, 0.0, 0.0)))
+    return geo_su.AdvancedFace([geo_su.FaceBound(geo_cu.EdgeLoop(edges), True)], plane, True)
+
+
 def axis_across(offset, z):
     """A straight axis along y at x = 0.5, overhanging the face at both ends."""
     ox, oy, oz = offset

@@ -6,8 +6,8 @@ between them, no load passes, and its geometry check still says the body is good
 bodies the line is an edge of both faces. The face it lies in runs it there and back: in a loop of
 its own, or, where the line starts on the face's border, as part of the loop there.
 
-Nothing here needs a CAD kernel. A B-spline face is only named: its coedges need the curve in the
-surface's own parameters too, which is a kernel's to make.
+The faces themselves are made by ``CadBackend.add_lines_to_face``, a B-spline face with the line in
+the surface's own parameters. What it cannot be done to is reported, for the caller to name.
 """
 
 from __future__ import annotations
@@ -17,18 +17,25 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ada.cad import active_backend
+from ada.cad.lines_on_face import (
+    CURVE_POINTS,
+    add_lines_to_face,
+    is_line,
+    segments_of,
+    surface_map,
+)
 from ada.cadit.sat.write.split_edges import ON_EDGE_TOL, split_edges_at_corners
+from ada.config import logger
 from ada.geom import curves as geo_cu
 from ada.geom import surfaces as geo_su
-from ada.geom.bspline_surface import BSplineSurfacePoints
+from ada.geom.bspline_surface import SplineMap
 from ada.geom.inner_edges import (
     HalfEdge,
     LoopsNotFound,
     SurfaceMap,
     angle_about,
     curve_of,
-    is_there_and_back,
-    run_back,
     surrounds,
     trace_loops,
 )
@@ -36,8 +43,6 @@ from ada.geom.inner_edges import (
 if TYPE_CHECKING:
     from ada.cad import PlanarImprint
 
-#: Points along a curved edge that stand for it where an area or a side is asked for.
-_CURVE_POINTS = 33
 #: How far an edge may lie off a B-spline surface and still be on it: surfaces are fits.
 _ON_SPLINE_TOL = 1e-4
 #: Where along an edge it is asked whether the edge lies on a surface.
@@ -127,7 +132,7 @@ class _Edges:
                     if curve is None:
                         loop.append(-1)
                         continue
-                    pts = curve.points([0.0, 0.5, 1.0] if _is_line(curve) else np.linspace(0.0, 1.0, _CURVE_POINTS))
+                    pts = curve.points([0.0, 0.5, 1.0] if is_line(curve) else np.linspace(0.0, 1.0, CURVE_POINTS))
                     middle = pts[len(pts) // 2]
                     ka, kb = (tuple(np.round(p, 5) + 0.0) for p in (curve.start, curve.end))
                     key = (min(ka, kb), max(ka, kb), tuple(np.round(middle, 4) + 0.0))
@@ -138,14 +143,14 @@ class _Edges:
                         self.faces.append(set())
                         middles.append(middle)
                         # between its points a curve bulges out by less than they bend there
-                        bulge = np.abs(np.diff(pts, 2, axis=0)).max(axis=0) if not _is_line(curve) else 0.0
+                        bulge = np.abs(np.diff(pts, 2, axis=0)).max(axis=0) if not is_line(curve) else 0.0
                         boxes.append((pts.min(axis=0) - bulge, pts.max(axis=0) + bulge))
                     self.faces[k].add(i)
                     loop.append(k)
                 bounds.append(loop)
             self.of_face.append(bounds)
         self.middles = np.array(middles, dtype=float).reshape(-1, 3)
-        self.is_line = np.array([_is_line(c) for c in self.curves], dtype=bool)
+        self.is_line = np.array([is_line(c) for c in self.curves], dtype=bool)
         self.ends = np.array([(c.start, c.end) for c in self.curves], dtype=float).reshape(-1, 2, 3)
         a, b = self.ends[:, 0, None], self.ends[:, 1, None]
         self.samples = a + _SAMPLED_AT[:, None] * (b - a)
@@ -153,18 +158,6 @@ class _Edges:
             self.samples[k] = self.curves[k].points(_SAMPLED_AT)
         self.lo = np.array([b[0] for b in boxes], dtype=float).reshape(-1, 3)
         self.hi = np.array([b[1] for b in boxes], dtype=float).reshape(-1, 3)
-
-    def points(self, k: int, along) -> np.ndarray:
-        return self.curves[k].points(along)
-
-    def segments(self, k: int) -> np.ndarray:
-        curve = self.curves[k]
-        pts = curve.points([0.0, 1.0] if _is_line(curve) else np.linspace(0.0, 1.0, _CURVE_POINTS))
-        return np.stack([pts[:-1], pts[1:]], axis=1)
-
-
-def _is_line(curve) -> bool:
-    return isinstance(curve.curve, geo_cu.Line)
 
 
 def add_inner_edges(faces: list, extra_points=(), tol: float = ON_EDGE_TOL) -> tuple[list[list], dict[int, set[int]]]:
@@ -177,41 +170,50 @@ def add_inner_edges(faces: list, extra_points=(), tol: float = ON_EDGE_TOL) -> t
     faces = split_edges_at_corners(faces, extra_points, tol)
     edges = _Edges(faces)
     maps = [_map_of(face) for face in faces]
-    near = [_near(i, face, maps, edges, tol) for i, face in enumerate(faces)]
+    near = [_near(i, face, maps, edges, tol, in_part=True) for i, face in enumerate(faces)]
     crossings = _crossings(maps, near, edges, tol)
     if crossings:
         faces = split_edges_at_corners(faces, crossings, tol)
         edges = _Edges(faces)
-        near = [_near(i, face, maps, edges, tol) for i, face in enumerate(faces)]
+    near = [
+        _near(i, face, maps, edges, tol) if crossings or isinstance(maps[i], SplineMap) else near[i]
+        for i, face in enumerate(faces)
+    ]
 
+    backend = active_backend() if any(isinstance(m, SplineMap) for m in maps) else None
     out: list[list] = [[face] for face in faces]
     left: dict[int, set[int]] = {}
     for i, face in enumerate(faces):
-        inner = _edges_inside(i, face, near[i], maps[i], edges, tol)
+        inner = _edges_inside(i, near[i], maps[i], edges, tol)
         if not inner:
             continue
-        if maps[i] is not None:
-            try:
-                out[i] = _with_edges(face, i, inner, maps[i], edges, tol)
-                continue
-            except LoopsNotFound:
-                pass
-        left[i] = {j for k in inner for j in edges.faces[k]}
+        lines = [edges.oriented[k] for k in inner]
+        try:
+            if isinstance(maps[i], SplineMap):
+                out[i] = backend.add_lines_to_face(face, lines, tol).parts
+            else:
+                out[i] = add_lines_to_face(face, lines, tol, maps[i]).parts
+        except (LoopsNotFound, NotImplementedError) as e:
+            logger.debug(f"sat-write: a face without the lines inside it: {e}")
+            left[i] = {j for k in inner for j in edges.faces[k]}
     return out, left
 
 
-def _map_of(face) -> SurfaceMap | None:
+def _map_of(face) -> SurfaceMap | SplineMap | None:
     surface = getattr(face, "face_surface", None)
-    if isinstance(surface, (geo_su.Plane, geo_su.CylindricalSurface)):
-        return SurfaceMap(surface, face.same_sense)
-    return None
+    return None if surface is None else surface_map(surface, face.same_sense)
 
 
-def _near(i: int, face, maps: list, edges: _Edges, tol: float) -> np.ndarray:
+def _on_tol(surface: SurfaceMap | SplineMap, tol: float) -> float:
+    return _ON_SPLINE_TOL if isinstance(surface, SplineMap) else tol
+
+
+def _near(i: int, face, maps: list, edges: _Edges, tol: float, in_part: bool = False) -> np.ndarray:
     """The edges of other faces on the surface of face ``i`` and in its box.
 
     An edge whose faces all lie on that surface themselves is not among them: those plates lie on
-    each other, and none stands on the other.
+    each other, and none stands on the other. With ``in_part`` an edge that leaves a B-spline surface
+    is among them too: the surface ends at a border the edge has yet to be split at.
     """
     own = sorted({k for loop in edges.of_face[i] for k in loop})
     if not own or own[0] < 0 or not hasattr(face, "face_surface"):
@@ -224,12 +226,17 @@ def _near(i: int, face, maps: list, edges: _Edges, tol: float) -> np.ndarray:
     idx = idx[~np.isin(idx, own)]
     surface = maps[i]
     if len(idx) == 0 or surface is None:
-        return idx
-    idx = idx[surface.off(edges.samples[idx]).max(axis=1) <= tol]
+        return idx[:0]
+    on = _on_tol(surface, tol)
+    if in_part and isinstance(surface, SplineMap):
+        pts = np.stack([edges.curves[k].points(np.linspace(0.0, 1.0, CURVE_POINTS)) for k in idx])
+        idx = idx[surface.off(pts).min(axis=1) <= on]
+    else:
+        idx = idx[surface.off(edges.samples[idx]).max(axis=1) <= on]
     lies_on: dict[int, bool] = {}
     for j in {j for k in idx for j in edges.faces[k]}:
         its = sorted({k for loop in edges.of_face[j] for k in loop if k >= 0})
-        lies_on[j] = bool(surface.off(edges.samples[its]).max() <= 10 * tol)
+        lies_on[j] = bool(surface.off(edges.samples[its]).max() <= 10 * on)
     return np.array([k for k in idx if not all(lies_on[j] for j in edges.faces[k])], dtype=int)
 
 
@@ -241,23 +248,20 @@ def _box_of(surface, unrolled: SurfaceMap | None, own: list[int], edges: _Edges)
         out = unrolled.radius * np.sqrt(np.maximum(1.0 - unrolled.z**2, 0.0))
         return ends.min(axis=0) - out, ends.max(axis=0) + out
     lo, hi = edges.lo[own].min(axis=0), edges.hi[own].max(axis=0)
-    if unrolled is None and hasattr(surface, "control_points_list"):
+    if hasattr(surface, "control_points_list"):
         poles = np.array([[float(c) for c in list(p)[:3]] for row in surface.control_points_list for p in row])
         return np.minimum(lo, poles.min(axis=0)), np.maximum(hi, poles.max(axis=0))
     return lo, hi
 
 
-def _edges_inside(i: int, face, idx: np.ndarray, surface: SurfaceMap | None, edges: _Edges, tol: float) -> list[int]:
-    if len(idx) == 0:
+def _edges_inside(i: int, idx: np.ndarray, surface: SurfaceMap | SplineMap | None, edges: _Edges, tol: float) -> list:
+    if len(idx) == 0 or surface is None:
         return []
     own = sorted({k for loop in edges.of_face[i] for k in loop})
-    if surface is not None:
-        border = np.concatenate([edges.segments(k) for k in own])
-        inside = [k for k in idx if surface.encloses(border, edges.middles[k])]
-        return [int(k) for k in inside if not _on_border(edges.middles[k], own, edges, tol)]
-    if isinstance(face.face_surface, geo_su.BSplineSurfaceWithKnots):
-        return _inside_spline(face.face_surface, idx, own, edges)
-    return []
+    border = np.concatenate([segments_of(edges.curves[k]) for k in own])
+    on = tol if isinstance(surface, SurfaceMap) else 10 * _ON_SPLINE_TOL
+    inside = idx[surface.encloses_each(border, edges.middles[idx])]
+    return [int(k) for k in inside if not _on_border(edges.middles[k], own, edges, on)]
 
 
 def _on_border(p: np.ndarray, own: list[int], edges: _Edges, tol: float) -> bool:
@@ -267,100 +271,6 @@ def _on_border(p: np.ndarray, own: list[int], edges: _Edges, tol: float) -> bool
             if gap[0] <= tol and -1e-9 <= along[0] <= 1.0 + 1e-9:
                 return True
     return False
-
-
-def _inside_spline(surface, idx: np.ndarray, own: list[int], edges: _Edges) -> list[int]:
-    try:
-        points = BSplineSurfacePoints(surface)
-        uv, off = points.nearest(edges.middles[idx])
-        on = off <= _ON_SPLINE_TOL
-        idx, uv = idx[on], uv[on]
-        if len(idx) == 0:
-            return []
-        border = np.concatenate([edges.segments(k) for k in own])
-        flat = points.nearest(border.reshape(-1, 3))[0].reshape(-1, 2, 2)
-        return [
-            int(k)
-            for k, at in zip(idx, uv)
-            if points.nearest(edges.points(k, [0.2, 0.7]))[1].max() <= _ON_SPLINE_TOL
-            and not _on_border(edges.middles[k], own, edges, 10 * _ON_SPLINE_TOL)
-            and surrounds(flat - at)
-        ]
-    except (ValueError, FloatingPointError):  # a surface this cannot evaluate says nothing
-        return []
-
-
-def _with_edges(face, i: int, inner: list[int], surface: SurfaceMap, edges: _Edges, tol: float) -> list:
-    """``face`` with the edges ``inner`` in its loops, or the faces they part it into."""
-    corners: list[np.ndarray] = []
-
-    def corner(p: np.ndarray) -> int:
-        for n, q in enumerate(corners):
-            if np.abs(p - q).max() <= tol:
-                return n
-        corners.append(p)
-        return len(corners) - 1
-
-    halves, runs = [], {}
-
-    def add(k: int, forward: bool, oe) -> None:
-        curve = curve_of(oe)
-        a, b = curve.start, curve.end
-        step = 0.5 if _is_line(curve) else 1e-4
-        near_a, near_b = curve.points([step, 1.0 - step])
-        leaves = angle_about(surface.normal(a), near_a - a)
-        halves.append(HalfEdge(k, forward, corner(a), corner(b), leaves, angle_about(surface.normal(b), near_b - b)))
-        runs[id(halves[-1])] = oe
-
-    n_bounds = []
-    for loop, fb in zip(edges.of_face[i], face.bounds):
-        for k, oe in zip(loop, fb.bound.edge_list):
-            same_way = np.abs(np.asarray(oe.start, dtype=float) - edges.curves[k].start).max() <= tol
-            add(k, bool(same_way), oe)
-        n_bounds.append(len(halves))
-    for k in inner:
-        oe = replace(edges.oriented[k], pcurve=None)
-        add(k, True, oe)
-        add(k, False, run_back(oe))
-    first = halves[0]
-    loops = trace_loops(halves)
-
-    def segments(loop) -> np.ndarray:
-        return np.concatenate(
-            [edges.segments(h.edge) if h.forward else edges.segments(h.edge)[::-1, ::-1] for h in loop]
-        )
-
-    def made(outer, others):
-        bounds = [
-            geo_su.FaceBound(bound=geo_cu.EdgeLoop([runs[id(h)] for h in loop]), orientation=True)
-            for loop in (outer, *others)
-        ]
-        return replace(face, bounds=bounds)
-
-    empty = [loop for loop in loops if is_there_and_back(loop)]
-    real = [loop for loop in loops if not is_there_and_back(loop)]
-    areas = [surface.area(segments(loop)) for loop in real]
-    if None in areas:  # a loop round the cylinder: no telling which side of it is which
-        if len(real) != len(n_bounds):
-            raise LoopsNotFound("the edges part a face that goes round its cylinder")
-        outers = [next(loop for loop in real if any(h is first for h in loop))]
-    else:
-        outers = [loop for loop, area in zip(real, areas) if area > 0.0]
-    if not outers:
-        raise LoopsNotFound("no loop goes round the face")
-    others = [loop for loop in (*real, *empty) if not any(loop is outer for outer in outers)]
-    if len(outers) == 1:
-        return [made(outers[0], others)]
-
-    sized = sorted(((surface.area(segments(outer)), n) for n, outer in enumerate(outers)))
-    within: list[list] = [[] for _ in outers]
-    for loop in others:
-        p = edges.middles[loop[0].edge]
-        home = next((n for _, n in sized if surface.encloses(segments(outers[n]), p)), None)
-        if home is None:
-            raise LoopsNotFound("a loop lies in none of the parts")
-        within[home].append(loop)
-    return [made(outer, inside) for outer, inside in zip(outers, within)]
 
 
 def _crossings(maps: list, near: list[np.ndarray], edges: _Edges, tol: float) -> list:
@@ -400,9 +310,9 @@ def _cross_lines(a: np.ndarray, b: np.ndarray, tol: float) -> list[np.ndarray]:
 
 def _cross(a, b, tol: float) -> list[np.ndarray]:
     """The points two edges cross at, not both straight, away from the ends of both."""
-    if _is_line(a):
+    if is_line(a):
         a, b = b, a
-    grid = np.linspace(0.0, 1.0, _CURVE_POINTS)
+    grid = np.linspace(0.0, 1.0, CURVE_POINTS)
     gap = _gap(a, b, grid)
     lowest = [n for n in range(1, len(grid) - 1) if gap[n] <= gap[n - 1] and gap[n] <= gap[n + 1]]
     if not lowest or np.count_nonzero(gap <= tol) > 2:  # apart, or one runs along the other
