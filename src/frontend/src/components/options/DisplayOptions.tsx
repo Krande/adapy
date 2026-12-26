@@ -3,7 +3,6 @@ import {useOptionsStore} from "@/state/optionsStore";
 import {useColorStore} from "@/state/colorLegendStore";
 import {useModelState} from "@/state/modelState";
 import {toggleColorLegend} from "@/layout/resultViewActions";
-import {refreshEdgeOverlays} from "@/utils/scene/refreshEdgeOverlays";
 import {useProjectionStore} from "@/state/projectionStore";
 import {useGroundGridStore} from "@/state/groundGridStore";
 import {requestRender} from "@/state/perfStore";
@@ -21,9 +20,7 @@ const Toggle: React.FC<{
 
 const DisplayOptions: React.FC = () => {
     const {
-        showEdges, setShowEdges,
         showMeshStats, setShowMeshStats,
-        hideTessellationEdges, setHideTessellationEdges,
         lockTranslation, setLockTranslation,
         autoFit, setAutoFit,
         autoConvertOnUpload, setAutoConvertOnUpload,
@@ -58,36 +55,6 @@ const DisplayOptions: React.FC = () => {
             >
                 Ground Grid
             </Toggle>
-            <Toggle
-                checked={showEdges}
-                onChange={() => {
-                    setShowEdges(!showEdges);
-                    refreshEdgeOverlays();
-                }}
-            >
-                Geometry Edges
-            </Toggle>
-            {showEdges && (
-                <label className="flex items-start space-x-2 pl-6">
-                    <input
-                        type="checkbox"
-                        className="mt-1"
-                        checked={hideTessellationEdges}
-                        onChange={() => {
-                            setHideTessellationEdges(!hideTessellationEdges);
-                            refreshEdgeOverlays();
-                        }}
-                    />
-                    <span className="leading-tight">
-                        Hide tessellation lines
-                        <span className="block text-xs text-gray-400">
-                            Drops near-coplanar edges (the triangulation grid
-                            on curved surfaces). Keeps real feature edges and
-                            silhouettes. Smaller edge buffer ⇒ slightly faster.
-                        </span>
-                    </span>
-                </label>
-            )}
             <Toggle checked={showMeshStats} onChange={() => setShowMeshStats(!showMeshStats)}>
                 Mesh stats in Properties
             </Toggle>
@@ -109,9 +76,9 @@ const DisplayOptions: React.FC = () => {
             </label>
             <Toggle checked={autoFit} onChange={() => setAutoFit(!autoFit)}>Auto Fit to View</Toggle>
             <Toggle checked={lockTranslation} onChange={() => setLockTranslation(!lockTranslation)}>Lock Translation</Toggle>
-            <Toggle checked={zIsUp} onChange={() => setZIsUp(!zIsUp)}>Z is UP</Toggle>
+            <Toggle checked={zIsUp} onChange={() => setZIsUp(!zIsUp)}>Z is up</Toggle>
             <Toggle checked={defaultOrbitController} onChange={() => setDefaultOrbitController(!defaultOrbitController)}>
-                Use Default Orbitcontroller
+                Use the default orbit controls
             </Toggle>
         </div>
     );
