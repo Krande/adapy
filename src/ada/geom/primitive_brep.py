@@ -861,7 +861,8 @@ def _without_fins(edge_list: list[cu.OrientedEdge]) -> list[cu.OrientedEdge]:
     """The loop without its detours along a line: out from a corner and straight back.
 
     Such a detour encloses nothing, and on a face it does no harm. The side faces on it lie on each other, though: a
-    CAD kernel makes a cavity or a solid of no volume of them, or turns the whole solid inside out."""
+    CAD kernel makes a cavity or a solid of no volume of them, or turns the whole solid inside out. Those along other
+    curves are left to :mod:`ada.geom.loop_slits`."""
     out = list(edge_list)
     i = 0
     while i < len(out) and len(out) > 3:
@@ -927,15 +928,20 @@ def face_to_thick_shell(
     # Normalize BEFORE anything is built from the loops: bottom/top copies and the side
     # faces must agree on the edge list, or the shell stops being a closed 2-manifold.
     # The source face is left untouched — this rewrite exists only for the shell.
-    bounds = [
-        su.FaceBound(
-            bound=cu.EdgeLoop(edge_list=_merge_cocircular_edges(_without_fins(_close_corners(fb.bound.edge_list)))),
-            orientation=fb.orientation,
-        )
-        for fb in bounds
-    ]
+    # A slit from a hole to the outer edge becomes two loops, any other loop stays one.
+    from ada.geom.loop_slits import loops_without_slits
 
     dirn = _unit(direction)
+    loops = [_without_fins(_close_corners(fb.bound.edge_list)) for fb in bounds]
+    bounds = [
+        su.FaceBound(
+            bound=cu.EdgeLoop(edge_list=_merge_cocircular_edges(part if part is loop else _close_corners(part))),
+            orientation=fb.orientation,
+        )
+        for fb, loop, parts in zip(bounds, loops, loops_without_slits(loops, dirn))
+        for part in parts
+    ]
+
     base_off = thickness_anchor_base_offset(anchor, t)
     ovec = _vscale(dirn, base_off)
     tvec = _vscale(dirn, t)
