@@ -276,7 +276,7 @@ class Edge(SATEntity):
     vertex_start: Vertex
     vertex_end: Vertex
     coedge: CoEdge
-    straight_curve: StraightCurve
+    straight_curve: StraightCurve | None  # None for a point in a face
 
     start_pt: ada.Point
     end_pt: ada.Point
@@ -312,9 +312,10 @@ class Edge(SATEntity):
         else:
             s1 = make_ints_if_possible([self.t_start])[0]
             s2 = make_ints_if_possible([self.t_end])[0]
+        curve = -1 if self.straight_curve is None else self.straight_curve.id
         return (
             f"-{self.id} edge ${attrib_ref} -1 -1 $-1 ${self.vertex_start.id} {s1} "
-            f"${self.vertex_end.id} {s2} ${self.coedge.id} ${self.straight_curve.id} "
+            f"${self.vertex_end.id} {s2} ${self.coedge.id} ${curve} "
             f"forward @7 unknown T {bbox_str} #"
         )
 
