@@ -62,13 +62,20 @@ def app(tmp_path):
 
 
 @pytest.fixture
-def client(app, monkeypatch):
-    """The app with nothing written in the background: a test reads what waits, or writes it itself."""
+def no_writer(monkeypatch):
+    """Nothing is written in the background: a test reads what waits, or writes it itself.
+
+    With the writer running, it can hold what was counted while ``_stored`` finds nothing left to
+    write and lists too early."""
 
     async def idle(_self, _store):
         await asyncio.Event().wait()
 
     monkeypatch.setattr(fl.FailureRecorder, "write_loop", idle)
+
+
+@pytest.fixture
+def client(app, no_writer):
     with TestClient(app, raise_server_exceptions=False) as c:
         yield c
 
@@ -121,6 +128,45 @@ def test_a_route_that_raises_is_recorded_with_nothing_personal(app, client, monk
     for text in (json.dumps(rows), answer.text, *ours):
         for secret in (*SECRETS, "another-sub", "HiddenName"):
             assert secret not in text
+
+
+def test_the_writer_loses_nothing(monkeypatch):
+    """Not when the store is away, not while it is writing, and not when it is stopped."""
+    monkeypatch.setattr(fl, "WRITE_EVERY_S", 0)
+    rec, at = fl.FailureRecorder(), datetime.now(timezone.utc)
+
+    class Store:
+        def __init__(self):
+            self.stored, self.calls = [], 0
+            self.writing, self.go_on = asyncio.Event(), asyncio.Event()
+
+        async def add(self, batch):
+            self.calls += 1
+            if self.calls == 1:
+                raise ConnectionError
+            self.writing.set()
+            await self.go_on.wait()
+            self.stored += batch
+            self.writing.clear()
+            self.go_on.clear()
+
+    async def run():
+        store = Store()
+        writer = asyncio.create_task(rec.write_loop(store))
+        rec.note(_f("a", at))
+        await store.writing.wait()
+        assert store.calls == 2, "tried again after the store was away"
+        rec.note(_f("b", at))
+        store.go_on.set()
+        while store.calls < 3:
+            await asyncio.sleep(0)
+        assert [f.fp for f in store.stored] == ["a"]
+        writer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await writer
+        assert [(f.fp, f.count) for f in rec.take()] == [("b", 1)], "for the last write when the server stops"
+
+    asyncio.run(asyncio.wait_for(run(), 30))
 
 
 def test_the_ids_of_users_are_kept_for_the_day_only(app):
@@ -352,7 +398,7 @@ def test_the_admin_list_without_a_database_is_for_admins_only(app, client, monke
 
 
 @pytest.mark.skipif(not POSTGRES_URL, reason="ADA_TEST_POSTGRES_URL not set")
-def test_the_admin_list_with_a_database(tmp_path):
+def test_the_admin_list_with_a_database(tmp_path, no_writer):
     import dataclasses
 
     app = create_app(dataclasses.replace(_settings(tmp_path), database_url=POSTGRES_URL))
