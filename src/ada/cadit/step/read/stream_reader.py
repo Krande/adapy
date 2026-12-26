@@ -50,6 +50,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
+from ada.cad.step_members import step_text
 from ada.config import logger
 
 # Positional read, portable to Windows. POSIX os.pread is thread-safe and doesn't disturb a shared
@@ -1163,18 +1164,14 @@ def _parse_value(s: str, i: int) -> tuple[object, int]:
     if c == "(":
         return _parse_seq(s, i + 1, ")")
     if c == "'":
-        j = i + 1
-        out = []
-        while j < len(s):
-            if s[j] == "'":
-                if j + 1 < len(s) and s[j + 1] == "'":  # escaped quote
-                    out.append("'")
-                    j += 2
-                    continue
-                break
-            out.append(s[j])
-            j += 1
-        return "".join(out), j + 1
+        j = s.find("'", i + 1)
+        while j >= 0 and s.startswith("'", j + 1):  # escaped quote
+            j = s.find("'", j + 2)
+        j = len(s) if j < 0 else j
+        text = s[i + 1 : j]
+        if text and ("\\" in text or "'" in text or "\n" in text or "\r" in text):
+            text = step_text(text)
+        return text, j + 1
     if c == "#":
         j = i + 1
         while j < len(s) and s[j].isdigit():
