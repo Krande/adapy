@@ -162,3 +162,31 @@ def test_a_closed_curve_run_forwards_is_left_alone(backend, kind):
         assert backend.area(shape) == pytest.approx(disc_area, abs=1e-4)
     else:
         assert backend.area(shape) == pytest.approx(disc_area, rel=1e-12)
+
+
+def _hole(edges: int, turned: bool) -> geo_su.FaceBound:
+    """A round hole of ``edges`` arcs, clockwise about +z; ``turned``: each edge stated the other way and run with
+    ``orientation`` False, as a file states an edge that the face on its other side runs forwards."""
+    at = [2 * np.pi * k / edges for k in range(edges)]
+    p = [Point(CENTRE[0] + R * np.cos(a), CENTRE[1] - R * np.sin(a), 0.0) for a in at]
+    out = []
+    for k in range(edges):
+        a, b = p[k], p[(k + 1) % edges]
+        ends = (b, a) if turned else (a, b)
+        ec = geo_cu.EdgeCurve(start=ends[0], end=ends[1], edge_geometry=_circle(), same_sense=turned)
+        out.append(geo_cu.OrientedEdge(start=a, end=b, edge_element=ec, orientation=not turned))
+    return geo_su.FaceBound(geo_cu.EdgeLoop(out), True)
+
+
+def _holed_square(edges: int, turned: bool) -> geo_su.AdvancedFace:
+    plane = geo_su.Plane(geo_su.Axis2Placement3D(location=Point(0, 0, 0), axis=(0, 0, 1), ref_direction=(1, 0, 0)))
+    return geo_su.AdvancedFace(bounds=[_square(), _hole(edges, turned)], face_surface=plane, same_sense=True)
+
+
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("edges", [1, 2, 3, 4])
+def test_a_round_hole_is_cut_whichever_flag_says_how_its_edges_run(backend, edges, turned):
+    """Without trims, on a full circle and on arcs: the edge's sense and the loop's flag together give the way."""
+    shape = backend.build(Geometry(1, _holed_square(edges, turned), None))
+    assert backend.is_valid(shape)
+    assert backend.area(shape) == pytest.approx(1.0 - np.pi * R**2, rel=1e-9)
