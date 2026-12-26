@@ -147,6 +147,38 @@ def section_from_param_dict(name: str | None, props: dict, units: Units = Units.
     )
 
 
+def scale_section_params(params: dict, factor: float) -> dict:
+    """An ADA parameter dict stated in another length unit, ``factor`` of it to one of the dict's own:
+    a length scales by ``factor``, a general property by its power of it. What is neither (the type,
+    the section string) is kept. The dict's numbers are plain ones, in the length unit of the file they
+    come from."""
+    from ada.sections.concept import GENERAL_PROP_LENGTH_POWERS
+
+    powers = dict.fromkeys(SECTION_PARAM_KEYS, 1)
+    powers.update({_GP_PREFIX + name: power for name, power in GENERAL_PROP_LENGTH_POWERS.items()})
+    return {
+        key: float(value) * factor ** powers[key] if key in powers and isinstance(value, (int, float)) else value
+        for key, value in params.items()
+    }
+
+
+def scale_profile_section_props(f: ifcopenshell.file, factor: float) -> None:
+    """Scale every ADA parameter bag in ``f`` by ``factor`` (:func:`scale_section_params`). A conversion
+    of the file's length unit does not reach them: they carry no measure type to tell them by."""
+    scaled = set()
+    for bag in f.by_type("IfcProfileProperties"):
+        if getattr(bag, "Name", None) != ADA_SECTION_PSET:  # IFC2X3 has no Name here, and so no bag
+            continue
+        for prop in getattr(bag, "Properties", None) or ():
+            if not prop.is_a("IfcPropertySingleValue") or prop.NominalValue is None or prop.id() in scaled:
+                continue
+            scaled.add(prop.id())
+            old = prop.NominalValue.wrappedValue
+            new = scale_section_params({prop.Name: old}, factor)[prop.Name]
+            if new != old:
+                prop.NominalValue = f.create_entity("IfcReal", new)
+
+
 def write_profile_section_props(f: ifcopenshell.file, profile, section: Section) -> None:
     """Attach an ``IfcProfileProperties`` parameter bag to ``profile`` (if parametric)."""
     from .utils import ifc_value_map

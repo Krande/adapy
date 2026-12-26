@@ -54,6 +54,9 @@ class IfcStore:
     writer: IfcWriter = None
     reader: IfcReader = None
     callback: Callable[[int, int], None] | None = None
+    #: One length unit of the file at ``ifc_file_path`` in the unit of ``f``: 1.0 unless ``f`` was
+    #: converted to the assembly's unit on load. What is read from the file on disk is scaled by it.
+    source_unit_scale: float = 1.0
     # The first section read under each name that was not that of its profile
     unnamed_sections: dict = field(default_factory=dict)
 
@@ -333,6 +336,7 @@ class IfcStore:
         target_scale = 0.001 if self.assembly.units == Units.MM else 1.0
         if abs(unit_scale - target_scale) > 1e-9 * target_scale:
             self.f = convert_file_length_units(self.f, self.assembly.units)
+            self.source_unit_scale = unit_scale / target_scale
 
         from ada.cadit.ifc.read.geom.placement import shared_parent_placements
 

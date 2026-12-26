@@ -56,9 +56,18 @@ def ifc_point(ifc_entity) -> Point:
     return Point(ifc_entity.Coordinates)
 
 
+def _default_ref_direction(axis: Direction) -> Direction:
+    """The RefDirection of an IfcAxis2Placement3D that states none (IfcFirstProjAxis): x, or y for an axis along x.
+    The function of the standard tests for +x only, and has no result for -x: y is taken there too."""
+    x, y, z = (float(c) for c in axis)
+    along_x = np.hypot(y, z) <= 1e-9 * abs(x)
+    return Direction(0, 1, 0) if along_x else Direction(1, 0, 0)
+
+
 def axis3d(ifc_entity) -> Axis2Placement3D:
-    ref_dir = ifc_direction(ifc_entity.RefDirection) if ifc_entity.RefDirection is not None else Direction(1, 0, 0)
     axis = ifc_direction(ifc_entity.Axis) if ifc_entity.Axis is not None else Direction(0, 0, 1)
+    ref = ifc_entity.RefDirection
+    ref_dir = ifc_direction(ref) if ref is not None else _default_ref_direction(axis)
     return Axis2Placement3D(
         location=ifc_point(ifc_entity.Location),
         axis=axis,
@@ -87,8 +96,9 @@ def axis1placement(ifc_entity) -> Axis1Placement:
 
 
 def axis2placement(ifc_entity) -> Axis2Placement3D:
-    ref_dir = ifc_direction(ifc_entity.RefDirection) if ifc_entity.RefDirection is not None else Direction(1, 0, 0)
     axis = ifc_direction(ifc_entity.Axis) if ifc_entity.Axis is not None else Direction(0, 0, 1)
+    ref = ifc_entity.RefDirection
+    ref_dir = ifc_direction(ref) if ref is not None else _default_ref_direction(axis)
     return Axis2Placement3D(
         location=ifc_point(ifc_entity.Location),
         axis=axis,
