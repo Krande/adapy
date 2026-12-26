@@ -139,11 +139,12 @@ def test_two_half_rings_with_the_same_ends_are_each_on_their_own_half():
 
 
 @pytest.mark.parametrize("kind", sorted(ARCS))
-def test_a_ring_that_lies_on_no_edge_is_still_a_chord(kind, tmp_path):
-    """Nothing splits the shell along an arc: that takes the imprint."""
+def test_a_ring_inside_the_patches_of_a_shell_parts_them(kind, tmp_path):
     part = _shell(kind, QUARTER, 2)
-    part.add_beam(_ring("ring", 0.0, QUARTER, kind, z=0.4))
-    assert _written(part, tmp_path / "ring.xml")["ring"].tag == "straight_beam"
+    ring = part.add_beam(_ring("ring", 0.0, QUARTER, kind, z=0.4))
+    assert len(_edges_of(part, ring)) == 2
+    assert _written(part, tmp_path / "ring.xml")["ring"].tag == "curved_beam"
+    assert len(part_to_sat_writer(part).face_map[part.plates[0].guid]) == 2
 
 
 # --- what else is written on a curved beam ---------------------------------------------------------------------------

@@ -9,6 +9,7 @@ import numpy as np
 from ada.api.beams.justification import Justification
 from ada.api.spatial.eq_types import EquipRepr
 from ada.api.spatial.equipment import Equipment
+from ada.cadit.gxml.stated_offset import StatedOffset
 from ada.cadit.sat.write.writer import SatWriter
 from ada.config import get_logger
 from ada.core.vector_utils import vectors_are_close
@@ -17,6 +18,7 @@ from .write_utils import add_local_system
 
 if TYPE_CHECKING:
     from ada import Beam, Part
+    from ada.api.beams import BeamSweep
 
 STAGE = "genie xml writer"
 
@@ -85,7 +87,8 @@ def add_curved_beam(beam: Beam, xml_root: ET.Element, edge_refs: list[str], sw: 
     """Emit a Genie ``<curved_beam>`` that points at its arc's SAT edge(s).
 
     Mirrors :func:`add_straight_beam` but writes a ``<curved_segment>`` whose
-    ``<wire>`` names the ACIS edge the arc was authored as. The guide still
+    ``<wire>`` names the ACIS edge the arc was authored as, and one for every leg of a
+    swept beam, as GeniE does for a beam on joined curves. The guide still
     carries the two endpoints, as Genie's own curved beams do — the edge is what
     makes it a curve on import. End hinges are named as on a straight beam; GeniE
     keeps them on a curved one.
@@ -93,25 +96,26 @@ def add_curved_beam(beam: Beam, xml_root: ET.Element, edge_refs: list[str], sw: 
     structure_elem = ET.SubElement(xml_root, "structure")
     curved_beam = ET.SubElement(structure_elem, "curved_beam", {"name": beam.name})
 
-    curved_beam.append(add_local_system(*_axes_global(beam)))
+    swept = sw.leg_edges.get(beam.guid) if sw is not None else None
+    legs = swept or [(beam.axis_global(), edge_refs)]
+    curved_beam.append(add_local_system(*(_start_axes(beam) if swept else _axes_global(beam))))
 
     segments = ET.Element("segments")
-    props = dict(index="1", section_ref=beam.section.name, material_ref=beam.material.name)
-    curved_segment = ET.SubElement(segments, "curved_segment", props)
-
     d = ["x", "y", "z"]
-    p1, p2 = beam.axis_global()
-    geom = ET.SubElement(curved_segment, "geometry")
-    wire = ET.SubElement(geom, "wire")
-    guide = ET.SubElement(wire, "guide")
-    for i, pos in enumerate([p1, p2], start=1):
-        pos_props = {d[j]: str(k) for j, k in enumerate(pos)}
-        pos_props.update(dict(end=str(i)))
-        ET.SubElement(guide, "position", pos_props)
+    for index, (ends, refs) in enumerate(legs, start=1):
+        props = dict(index=str(index), section_ref=beam.section.name, material_ref=beam.material.name)
+        curved_segment = ET.SubElement(segments, "curved_segment", props)
+        geom = ET.SubElement(curved_segment, "geometry")
+        wire = ET.SubElement(geom, "wire")
+        guide = ET.SubElement(wire, "guide")
+        for i, pos in enumerate(ends, start=1):
+            pos_props = {d[j]: str(k) for j, k in enumerate(pos)}
+            pos_props.update(dict(end=str(i)))
+            ET.SubElement(guide, "position", pos_props)
 
-    sat_ref = ET.SubElement(wire, "sat_reference")
-    for edge_ref in edge_refs:
-        ET.SubElement(sat_ref, "edge", {"edge_ref": edge_ref})
+        sat_ref = ET.SubElement(wire, "sat_reference")
+        for edge_ref in refs:
+            ET.SubElement(sat_ref, "edge", {"edge_ref": edge_ref})
 
     curved_beam.append(segments)
     add_end_hinges(beam, curved_beam)
@@ -141,6 +145,14 @@ def _axes_global(beam: Beam) -> tuple:
             up = ori_vectors[2]
 
     return xvec, yvec, up
+
+
+def _start_axes(beam: BeamSweep) -> tuple:
+    """The axes ``(x, y, up)`` of a swept beam's section where the path starts, x along the path."""
+    from ada.api.transforms import to_global_vectors
+
+    _, y, up = (v[0] for v in beam.sweep_frames())
+    return tuple(np.asarray(to_global_vectors(beam, v), dtype=float) for v in (np.cross(y, up), y, up))
 
 
 def add_end_hinges(beam: Beam, beam_elem: ET.Element) -> None:
@@ -182,13 +194,25 @@ def add_curve_offset(beam: Beam, straight_beam: ET.Element, curved: bool = False
     in it. A beam with no offset still needs one: ``reparameterized_beam_curve_
     offset`` names the same rule the exported journal sets as the default
     (``GenieRules.BeamCreation.DefaultCurveOffset``, see gxml/utils.py).
+
+    An offset read from a Genie XML on a beam that bends is written as it was stated there.
     """
+    stated = StatedOffset.of(beam)
+    if stated is not None:
+        straight_beam.append(stated.to_element(beam))
+        return
+    from ada.api.beams import BeamSweep
+
     data = beam.offset_helper.curve_offset_local()
     end1, end2, is_varying = data.end1, data.end2, data.is_varying
     local = "true"
     if curved and (beam.e1 is not None or beam.e2 is not None):
         in_end_axes = _in_end_axes(beam, end1, end2)
-        if is_varying or vectors_are_close(*in_end_axes):
+        if isinstance(beam, BeamSweep):
+            axes = np.array(_axes_global(beam), dtype=float)
+            end1, end2 = (tuple(float(c) for c in np.array(o) @ axes) for o in (end1, end2))
+            local = "false"
+        elif is_varying or vectors_are_close(*in_end_axes):
             end1, end2 = in_end_axes
             is_varying = not vectors_are_close(end1, end2)
         else:
