@@ -7,6 +7,7 @@ adacpp backend env (no pythonocc)."""
 
 from __future__ import annotations
 
+import math
 import os
 import tempfile
 from collections import Counter
@@ -418,3 +419,42 @@ def test_failed_thick_build_falls_back_visibly(monkeypatch, pinned_backend):
     assert body is not None and len(be.faces(body)) >= 1  # the bare face, still rendered
     assert "shell build failed" in pl.thickness_fallback
     assert len(warned) == 1 and "zero thickness" in warned[0]
+
+
+def _face_with_a_round_hole(arcs: int) -> su.AdvancedFace:
+    """A 2 x 1 m face on +z with a hole of radius 0.2 made of ``arcs`` arcs (0: no hole), none with a trim."""
+    from ada.geom.placement import Axis2Placement3D
+
+    def edge(a, b, curve):
+        return cu.OrientedEdge(a, b, edge_element=cu.EdgeCurve(a, b, curve, True), orientation=True)
+
+    corners = [Point(0, 0, 0), Point(2, 0, 0), Point(2, 1, 0), Point(0, 1, 0)]
+    outline = [edge(a, b, cu.Line(a, Direction(*(b - a)))) for a, b in zip(corners, corners[1:] + corners[:1])]
+    circle = cu.Circle(Axis2Placement3D(Point(1, 0.5, 0), Direction(0, 0, -1), Direction(1, 0, 0)), 0.2)
+    turns = [2 * math.pi * k / arcs for k in range(arcs)]
+    at = [Point(1 + 0.2 * math.cos(a), 0.5 - 0.2 * math.sin(a), 0) for a in turns]
+    loops = [outline] + ([[edge(at[k], at[(k + 1) % arcs], circle) for k in range(arcs)]] if arcs else [])
+    plane = su.Plane(Axis2Placement3D(Point(0, 0, 0), Direction(0, 0, 1), Direction(1, 0, 0)))
+    return su.AdvancedFace([su.FaceBound(cu.EdgeLoop(loop), True) for loop in loops], plane, True)
+
+
+@pytest.mark.adacpp
+@pytest.mark.parametrize("arcs", [0, 1, 2, 3, 4])
+def test_a_round_hole_is_cut_from_both_flat_sides(arcs, tmp_path):
+    """The shell has the face twice, once turned over with every edge run backwards, and faces outwards. The same
+    after a write to IFC and a read."""
+    from ada.cad import AdacppBackend, shape_cache
+
+    backend = AdacppBackend()
+    area = 2.0 - (math.pi * 0.04 if arcs else 0.0)
+    plate = ada.PlateCurved("plate", Geometry(f"holed{arcs}", _face_with_a_round_hole(arcs)), t=0.02)
+    bodies = [backend.build(plate.solid_geom())]
+    (ada.Assembly("a") / (ada.Part("p") / plate)).to_ifc(tmp_path / "plate.ifc")
+    shape_cache.occ_solid_cache.clear()
+    bodies += [backend.build(o.solid_geom()) for o in ada.from_ifc(tmp_path / "plate.ifc").get_all_physical_objects()]
+    assert len(bodies) == 2
+    for body in bodies:
+        assert backend.is_valid(body)
+        assert sorted(backend.area(f) for f in backend.faces(body))[-2:] == pytest.approx([area] * 2, rel=1e-9)
+        # the walls of an arc are B-spline surfaces, whose volume the kernel integrates less exactly
+        assert backend.volume(body) == pytest.approx(0.02 * area, rel=5e-3)
