@@ -16,6 +16,7 @@ from ada.cadit.sat.read.sat_entities import AcisRecord
 from ada.config import Config, logger
 from ada.core.guid import create_guid
 from ada.geom import Geometry
+from ada.geom.inner_edges import loops_apart
 from ada.visit.colors import Color, color_dict
 
 
@@ -328,28 +329,11 @@ class SatReaderFactory:
         silently changes the plate's area and stops it sharing an edge with the
         curved neighbour it was cut against.
 
-        Walks loop -> coedge ring -> edge -> curve. Chunk indices are the record
-        body offset by the leading id and type tokens.
+        An edge the face runs there and back is not of its boundary: another plate stands there.
         """
         store = face_record.sat_store
-        loop = store.get(face_record.chunks[7])
-        seen_loops = set()
-        while loop is not None and loop.type == "loop" and id(loop) not in seen_loops:
-            seen_loops.add(id(loop))
-            first = store.get(loop.chunks[7])
-            coedge, seen = first, set()
-            while coedge is not None and coedge.type == "coedge" and id(coedge) not in seen:
-                seen.add(id(coedge))
-                edge = store.get(coedge.chunks[9])
-                if edge is not None and edge.type == "edge":
-                    curve = store.get(edge.chunks[11])
-                    if curve is not None and curve.type != "straight-curve":
-                        return True
-                coedge = store.get(coedge.chunks[6])
-                if coedge is first:
-                    break
-            loop = store.get(loop.chunks[6])
-        return False
+        curves = (store.get(edge.chunks[11]) for loop in self._boundary_loops(face_record) for edge in loop)
+        return any(curve is not None and curve.type != "straight-curve" for curve in curves)
 
     def face_has_hole(self, face_record: AcisRecord) -> bool:
         """Does the face carry more than one loop that bounds something?
@@ -358,27 +342,35 @@ class SatReaderFactory:
         outline, and the flat path reads the periphery alone, so the hole would vanish without a
         word. A loop counts when one of its edges names a curve -- GeniE also writes loops of a
         single curve-less edge, a vertex embedded in the face (4 of 889 faces in a 250-plate
-        workspace), which bound nothing.
+        workspace), which bound nothing. Nor does one that runs its edges there and back, where
+        another plate stands on this one; taken for a hole, it made a curved plate of a flat one.
         """
-        n_real = 0
+        loops = self._boundary_loops(face_record)
+        return sum(any(edge.chunks[11] not in ("$-1", "") for edge in loop) for loop in loops) > 1
+
+    @staticmethod
+    def _boundary_loops(face_record: AcisRecord) -> list[list[AcisRecord]]:
+        """The edge records of each loop that bounds the flat face, without the edges inside it.
+
+        Walks loop -> coedge ring -> edge. Chunk indices are the record body offset by the leading id
+        and type tokens.
+        """
         store = face_record.sat_store
-        loop = store.get(face_record.chunks[7])
-        seen_loops = set()
+        loops = []
+        loop, seen_loops = store.get(face_record.chunks[7]), set()
         while loop is not None and loop.type == "loop" and id(loop) not in seen_loops:
             seen_loops.add(id(loop))
-            first = store.get(loop.chunks[7])
-            coedge, seen = first, set()
+            edges = []
+            coedge, seen = store.get(loop.chunks[7]), set()
             while coedge is not None and coedge.type == "coedge" and id(coedge) not in seen:
                 seen.add(id(coedge))
                 edge = store.get(coedge.chunks[9])
-                if edge is not None and edge.type == "edge" and edge.chunks[11] not in ("$-1", ""):
-                    n_real += 1
-                    break
+                if edge is not None and edge.type == "edge":
+                    edges.append(edge)
                 coedge = store.get(coedge.chunks[6])
-                if coedge is first:
-                    break
+            loops += [[edges[i] for i in apart] for apart in loops_apart([id(edge) for edge in edges])]
             loop = store.get(loop.chunks[6])
-        return n_real > 1
+        return loops
 
     def _plate_factory_of(self, record: AcisRecord) -> PlateFactory:
         """The plate factory of ``record``'s body."""
