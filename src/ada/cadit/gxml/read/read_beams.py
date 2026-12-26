@@ -11,6 +11,12 @@ from ada.api.beams.justification import Justification
 from ada.api.containers import Beams
 from ada.cadit.gxml.read.read_materials import concept_material
 from ada.cadit.gxml.read.read_sections import CONE_METADATA
+from ada.cadit.gxml.stated_offset import (
+    END_OFFSET,
+    REPARAMETERIZED,
+    StatedOffset,
+    offsets_of,
+)
 from ada.config import logger
 from ada.core.exceptions import VectorNormalizeError
 from ada.sections.categories import BaseTypes
@@ -189,6 +195,8 @@ def apply_offsets_and_alignments(
         meshes of curved beams have the offset square to the curve at every node. Segments that meet without a
         kink thus meet with their offsets too; at a kink each keeps its own side.
       - the file's local x may run against the beam, from its end 2 to its end 1; x and y of a local offset do then too.
+      - a segment of a beam that bends also keeps its stretch of the offset curve as the file states it
+        (:class:`~ada.cadit.gxml.stated_offset.StatedOffset`): the offsets at its two ends do not say it.
     """
 
     def _parse_bool(attr_val: str | None) -> bool:
@@ -288,6 +296,26 @@ def apply_offsets_and_alignments(
                 offset = offset - np.dot(offset, along) * along
         return curve_offset_to_eccentricity_global(offset, seg)
 
+    def _stretch(seg: "Beam", s1: float, s2: float, axes: tuple) -> StatedOffset:
+        ends = [np.asarray(o, dtype=float) for o in (o1, o2)]
+        if use_local:
+            ends = [_file_axes_to_beam_axes(o, seg.section, x_backwards) for o in ends]
+        at = [(1.0 - s) * ends[0] + s * ends[1] for s in (s1, s2)]
+        whole = (s1 == 0.0, s2 == 1.0)
+        taken = offsets_of(seg)
+        wrapper = container
+        if container == REPARAMETERIZED:
+            # Within a segment GeniE varies the offset linearly between those at its two ends.
+            for i in (0, 1):
+                if not whole[i]:
+                    own = np.array(axes[i] or (seg.xvec, seg.yvec, seg.up), dtype=float)
+                    at[i] = own @ taken[i] if use_local else taken[i]
+        elif container == END_OFFSET:
+            # A joint has the point of the offset curve that is square off it: no part along the beam is kept.
+            keep = (whole[0] and keep1, whole[1] and keep2)
+            return StatedOffset(tuple(at[0]), tuple(at[1]), use_local, wrapper, keep, taken)
+        return StatedOffset(tuple(at[0]), tuple(at[1]), use_local, wrapper, (True, True), taken)
+
     for seg, (s1, s2) in zip(segs, spans):
         if len(seg_els) > 1:
             _square_up(seg)
@@ -295,6 +323,8 @@ def apply_offsets_and_alignments(
         seg.e1 = _eccentricity_at(s1, seg, axes1)
         seg.e2 = _eccentricity_at(s2, seg, axes2)
         seg.justification = Justification.CUSTOM
+        if not straight:
+            _stretch(seg, s1, s2, (axes1, axes2)).keep_on(seg)
 
 
 def _curve_offset_add_local(bm: "Beam") -> np.ndarray:
