@@ -358,6 +358,19 @@ def _read_locations(tk: _Tokens, n: int) -> list[np.ndarray]:
     return locs
 
 
+def without_placement(text: str) -> tuple[str, np.ndarray | None]:
+    """The BREP text of the whole shape ``text`` without its own placement, and that placement as a 4x4 matrix; None,
+    with the text as it is, for a shape that has none. The placements of the shapes inside it stay."""
+    root = re.search(r"([+-]\d+)\s+(\d+)\s*$", text[-80:])
+    if root is None or int(root.group(2)) == 0:  # without a root reference the last record is it, unplaced
+        return text, None
+    at = text.index("\nLocations ") + 1
+    first, _, rest = text[at : text.index("\nCurve2ds ", at)].partition("\n")
+    placement = _read_locations(_Tokens(rest), int(first.split()[1]))[int(root.group(2))]
+    end = max(len(text) - 80, 0) + root.start(2)
+    return text[:end] + "0" + text[end + len(root.group(2)) :], placement
+
+
 def _is_identity(m: np.ndarray) -> bool:
     return bool(np.array_equal(m, np.eye(4)))
 
