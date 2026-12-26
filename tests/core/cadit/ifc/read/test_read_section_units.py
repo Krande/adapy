@@ -7,6 +7,8 @@ the file when it is converted.
 
 from __future__ import annotations
 
+import ifcopenshell
+import ifcopenshell.api
 import pytest
 
 import ada
@@ -14,6 +16,8 @@ from ada.api.curves import CurvePoly2d
 from ada.base.units import Units
 from ada.cad import active_backend
 from ada.cad.shape_cache import occ_solid_cache
+from ada.cadit.ifc.sections_props import read_profile_section_params
+from ada.core.guid import create_guid
 from ada.sections.concept import GeneralProperties, Section
 
 LENGTHS = ("h", "w_top", "w_btn", "t_w", "t_ftop", "t_fbtn", "r", "wt")
@@ -230,3 +234,22 @@ def test_straight_and_revolved_beams_of_both_writers(shape, section, writer, fil
     if shape == "revolved":
         assert beam.curve.radius == pytest.approx(original.curve.radius)
         assert beam.curve.angle == pytest.approx(original.curve.angle)
+
+
+def test_profile_properties_without_a_name(tmp_path):
+    """IfcProfileProperties has no Name in IFC2X3, and its subtypes there are not the bag of parameters."""
+    f = ifcopenshell.file(schema="IFC2X3")
+    f.create_entity("IfcProject", create_guid(), Name="project")
+    run = ifcopenshell.api.run
+    run("unit.assign_unit", f, units=[run("unit.add_si_unit", f, unit_type="LENGTHUNIT", prefix="MILLI")])
+    profile = f.create_entity("IfcRectangleProfileDef", "AREA", "plate", None, 200.0, 100.0)
+    f.create_entity("IfcGeneralProfileProperties", ProfileDefinition=profile, CrossSectionArea=20000.0)
+    path = tmp_path / "properties.ifc"
+    f.write(str(path))
+
+    a = ada.from_ifc(path, units="m")
+
+    assert a.units == Units.M
+    (read,) = a.ifc_store.f.by_type("IfcRectangleProfileDef")
+    assert (read.XDim, read.YDim) == pytest.approx((0.2, 0.1))
+    assert read_profile_section_params(read) is None

@@ -167,7 +167,7 @@ def scale_profile_section_props(f: ifcopenshell.file, factor: float) -> None:
     of the file's length unit does not reach them: they carry no measure type to tell them by."""
     scaled = set()
     for bag in f.by_type("IfcProfileProperties"):
-        if bag.Name != ADA_SECTION_PSET:
+        if getattr(bag, "Name", None) != ADA_SECTION_PSET:  # IFC2X3 has no Name here, and so no bag
             continue
         for prop in getattr(bag, "Properties", None) or ():
             if not prop.is_a("IfcPropertySingleValue") or prop.NominalValue is None or prop.id() in scaled:
