@@ -27,11 +27,74 @@ from ..selection_export import SelectionExportError
 __all__ = ["specs_from_model"]
 
 
+#: A solid made from the faces of a shell must have the volume the shell encloses (relative).
+_SHELL_VOLUME_RTOL = 1e-4
+
+
+class _NoValidSolid(ValueError):
+    """An object has a body, and no valid solid could be made of it; the message says why."""
+
+
+def _fault(backend: Any, solid: Any) -> str | None:
+    """Why ``solid`` is no body to partition, or None when it is one."""
+    if not backend.is_valid(solid):
+        return "the CAD kernel finds its solid invalid"
+    volume = sum(float(backend.volume(s)) for s in backend.solids(solid) or [solid])
+    if abs(volume) <= 1e-12:
+        return "its solid has no volume"
+    return "its solid is inside out" if volume < 0.0 else None
+
+
+def _solid_of_shell(obj: Any, shape: Any, backend: Any) -> Any | None:
+    """The solid inside ``shape``, the faces of ``obj``, in its local system; None when they do not close.
+
+    A STEP or IFC body read back is often a CLOSED SHELL (the readers keep the faces of a solid). Raises
+    :class:`_NoValidSolid` for faces that do close and make no valid solid.
+    """
+    from ada.api.plates import PlateCurved
+    from ada.cadit.step.write.cut_solids import SHELLS, shell_solid, with_cuts
+
+    try:
+        geom = obj.solid_geom()
+    except Exception:  # noqa: BLE001 - a body of its own, without a geometry: its faces are all there is
+        geom = None
+    if geom is not None and isinstance(geom.geometry, SHELLS):
+        solid = shell_solid(geom.geometry, backend, thickened=isinstance(obj, PlateCurved))
+        if solid is not None:
+            solid = with_cuts(solid, geom.bool_operations, backend)
+            fault = _fault(backend, solid)
+            if fault is None:
+                return solid
+            raise _NoValidSolid(fault)
+    faces = backend.faces(shape)
+    if not faces:
+        return None
+    try:
+        solid = backend.solid_from_faces(faces)
+    except Exception:  # noqa: BLE001 - not closed: no solid to give
+        if geom is not None and type(geom.geometry).__name__ == "ClosedShell":
+            raise _NoValidSolid("its faces are stated as closed and bound no solid") from None
+        return None
+    fault = _fault(backend, solid)
+    if fault is None:
+        # A face built wrong can still bound something with the others.
+        enclosed, volume = abs(float(backend.volume(shape))), float(backend.volume(solid))
+        if abs(volume - enclosed) > _SHELL_VOLUME_RTOL * max(volume, enclosed):
+            fault = f"its faces enclose {enclosed:.6g} m3 and the solid made of them has {volume:.6g} m3"
+    if fault is None and isinstance(obj, PlateCurved) and geom is not None:
+        solid = with_cuts(solid, geom.bool_operations, backend)  # its body is made without them
+        fault = _fault(backend, solid)
+    if fault is not None:
+        raise _NoValidSolid(fault)
+    return solid
+
+
 def _world_brep(obj: Any) -> str | None:
     """``obj``'s solid body as BREP text in world coordinates, or None when it has none.
 
     The body is serialised by the kernel that built it (a STEP/IFC reader may hand back an OCC
-    body under the adacpp backend); BREP text is what both kernels read.
+    body under the adacpp backend); BREP text is what both kernels read. Raises :class:`_NoValidSolid`
+    when the body is no valid solid: a wrong one would be meshed and weighed without a word.
     """
     from ada.cad import active_backend, backend_for_body
 
@@ -39,23 +102,18 @@ def _world_brep(obj: Any) -> str | None:
     if shape is None:
         return None
     backend = backend_for_body(shape) or active_backend()
+    if backend.solids(shape) or backend.shape_type(shape) == "solid":
+        fault = _fault(backend, shape)
+        if fault is not None:
+            raise _NoValidSolid(fault)
+    else:
+        shape = _solid_of_shell(obj, shape, backend)
+        if shape is None:
+            return None
     matrix = obj.world_matrix()
     if matrix is not None:
         shape = backend.transform(shape, matrix, copy=True)
-    if backend.solids(shape) or backend.shape_type(shape) == "solid":
-        return backend.serialize(shape)
-    # A STEP or IFC body read back is often a CLOSED SHELL (the export writes B-rep faces): its
-    # faces sewn into a solid are the same body. An open shell, a face or a wire stays no solid.
-    faces = backend.faces(shape)
-    if not faces:
-        return None
-    try:
-        solid = backend.solid_from_faces(faces)
-    except Exception:  # noqa: BLE001 - not closed: no solid to give
-        return None
-    if solid is None or abs(float(backend.volume(solid))) <= 1e-12:
-        return None
-    return backend.serialize(solid)
+    return backend.serialize(shape)
 
 
 #: A plate described by its outline must have the volume (relative) and the centre of mass (m) of its
@@ -168,7 +226,8 @@ def specs_from_model(model: Any) -> tuple[dict[str, Any], list[str]]:
     whose description does not reproduce its solid is given as the solid; a body that is geometry only (from a
     STEP file) is a plate when its faces say so. Each is named after its object (a repeated name gets ``#2``,
     ``#3``, ... since the partition keys bodies by name); its metadata keeps the object's own name, type and
-    guid. Objects without a solid body (a mass point, a line or face body) are named in the warnings. Raises :class:`SelectionExportError` when nothing has a solid body.
+    guid. Objects without a solid body (a mass point, a line or face body), or whose body is no valid solid, are
+    named in the warnings. Raises :class:`SelectionExportError` when nothing has a solid body.
     """
     from ada import MassPoint, Shape
     from ada.api.shapes.proxies import ShapeProxy
@@ -185,6 +244,10 @@ def specs_from_model(model: Any) -> tuple[dict[str, Any], list[str]]:
             brep = _world_brep(obj)
         except NotImplementedError:
             brep = None
+        except _NoValidSolid as exc:
+            warnings.append(f"{name}: no valid solid, {exc}; left out")
+            logger.warning("partition: %s", warnings[-1])
+            continue
         except Exception as exc:  # noqa: BLE001 - one body that cannot be built is not the run's failure
             warnings.append(f"{name}: no solid body ({type(exc).__name__}: {exc}); left out")
             continue
