@@ -122,7 +122,9 @@ def test_pipe_survives_a_written_file(tmp_path, points, placement, writer, file_
         if folds and file_unit != model_unit:
             continue
         (bounds, volume), (exp_bounds, exp_volume) = _body(seg), _body(exp)
-        np.testing.assert_allclose(bounds, exp_bounds * scale, rtol=0, atol=tol)
+        # The kernel widens the bounds of a bend by 1e-7 of the unit it is built in, so by another length in each unit
+        widened = 1e-7 * (1 + scale)
+        np.testing.assert_allclose(bounds, exp_bounds * scale, rtol=0, atol=tol + widened)
         assert volume == pytest.approx(exp_volume * scale**3, rel=2e-5)
 
 
