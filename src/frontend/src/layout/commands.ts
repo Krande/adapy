@@ -13,7 +13,7 @@ import { activeShellMode, listShellModes, setShellMode } from "./shellModes";
 import { commandInMode } from "./coreCommandModes";
 import { setShortcutModeGate } from "./shortcutDispatch";
 import { modeAvailable } from "./modeRequirements";
-import { isPanelOpen, revealPanel, toggle as togglePanel } from "./reveal";
+import { bringBackPanel, isPanelOpen, revealPanel, toggle as togglePanel } from "./reveal";
 import { isGateOpen, noteGatedRegistration, subscribePluginAccess } from "@/plugins/pluginAccess";
 import { setPanelActionCommandSink } from "./cleanPanels";
 import { coreShortcutKeys, registerShortcut, registerShortcutSource, shortcutOverrides, unregisterShortcut, type ShortcutKeys } from "./shortcuts";
@@ -188,7 +188,11 @@ function coreCommands(toggle?: (id: PanelId) => void, isOpen?: (id: PanelId) => 
         group: "Panels",
         icon: p.icon,
         owner: p.owner,
-        run: () => void revealPanel(p.id, { tab: t.id }),
+        run: () => {
+          // One put away comes back with the focus in it.
+          bringBackPanel(p.id);
+          revealPanel(p.id, { tab: t.id });
+        },
       })),
   );
   const modes: RegisteredCommand[] = listShellModes().filter(modeAvailable).map((m) => ({

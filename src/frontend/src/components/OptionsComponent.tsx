@@ -6,6 +6,7 @@ import {runtime} from "@/runtime/config";
 import {CORE_PANEL_IDS, hide, reveal} from "@/layout/panelActions";
 import ShortcutsModal from "./options/ShortcutsModal";
 import {UiShellSwitcher} from "@/plugins";
+import LayoutPresetOptions from "./options/LayoutPresetOptions";
 import {BuildLine} from "./settings/BuildLine";
 import {SETTINGS_SECTIONS, type SettingsSectionId} from "./settings/settingsSections";
 import {settingsHost} from "./settings/settingsTab";
@@ -31,7 +32,7 @@ const Section: React.FC<{title: string; children: React.ReactNode}> = ({title, c
 /**
  * The Options panel's sections, by id. `build` is the build line; `account` is the hosted sign-in /
  * scope / convert / admin block; `interface` is the UI shell switcher (nothing unless the build
- * carries more than one shell); `settings` is the button that opens the Settings window; the rest
+ * carries more than one shell) and, in core's own UI, the choice of its layout; `settings` is the button that opens the Settings window; the rest
  * are the settings sections themselves, drawn collapsible here when a shell picks them.
  */
 export type OptionsSectionId = "build" | "account" | "interface" | "settings" | "shortcuts" | SettingsSectionId;
@@ -74,7 +75,12 @@ export function OptionsBody({sections: picked, hiddenSections, flat = false}: Op
                 <RestSection/>
             </Suspense>
         ) : null,
-        interface: <UiShellSwitcher/>,
+        interface: (
+            <>
+                <UiShellSwitcher/>
+                <LayoutPresetOptions/>
+            </>
+        ),
         settings: <SettingsButton/>,
         shortcuts: <ShortcutsModal/>,
     };

@@ -128,6 +128,8 @@ export function createNativeViewportApi(scene: NativeScene): ViewportApi {
         // something hidden.
         hasHidden: () => scene.anyHidden,
         hiddenIdsForModel: (model) => scene.hiddenIdsForModel(model),
+        // One key per object: the hidden set counts each once.
+        hiddenCount: () => scene.hiddenKeys.size,
         fitAll: () => scene.fit(MOVE_SECONDS),
         fitSelection: () => void scene.fitSelection(),
         setView: (view: CameraView) => scene.viewFrom(namedViewDirection(view)),

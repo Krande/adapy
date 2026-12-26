@@ -13,6 +13,7 @@ import DisplayOptions from "@/components/options/DisplayOptions";
 import ExecutionEngineOptions from "@/components/options/ExecutionEngineOptions";
 import ExternalControlsOptions from "@/components/options/ExternalControlsOptions";
 import LayoutOptions from "@/components/options/LayoutOptions";
+import LayoutPresetOptions from "@/components/options/LayoutPresetOptions";
 import LocalJobsOptions from "@/components/options/LocalJobsOptions";
 import PerformanceOptions from "@/components/options/PerformanceOptions";
 import SceneRestoreOptions from "@/components/options/SceneRestoreOptions";
@@ -67,6 +68,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
             <>
                 <ThemeOptions/>
                 {/* The UI shell switcher is the Options panel's own ("interface"), not a setting. */}
+                <LayoutPresetOptions className="mt-3"/>
                 <LayoutOptions className="mt-3"/>
                 <ToolbarButtonsOptions className="mt-3"/>
             </>
