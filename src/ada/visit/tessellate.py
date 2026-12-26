@@ -12,7 +12,7 @@ import numpy as np
 
 from ada.base.physical_objects import BackendGeom
 from ada.base.types import GeomRepr
-from ada.cad import active_backend, is_shape_handle
+from ada.cad import active_backend, backend_for_body, edge_polylines, is_shape_handle
 from ada.cad.exceptions import UnableToCreateTesselationFromSolidOCCGeom
 from ada.config import logger
 from ada.geom import Geometry
@@ -26,9 +26,10 @@ from ada.visit.render_params import RenderParams
 
 if TYPE_CHECKING:
     import trimesh
-    from OCC.Core.TopoDS import TopoDS_Edge, TopoDS_Shape
+    from OCC.Core.TopoDS import TopoDS_Shape
 
     from ada.api.spatial import Part
+    from ada.cad import ShapeHandle
     from ada.cad.tess_settings import TessSettings
     from ada.cadit.ifc.store import IfcStore
 
@@ -422,29 +423,21 @@ def _thicken_face_mesh(positions: np.ndarray, faces: np.ndarray, thickness: floa
     return pos2, idx2
 
 
-def tessellate_edges(shape: TopoDS_Edge, deflection=0.01) -> LineMesh:
-    """Discretize an edge / wire (or any shape's edges) into a GL_LINES mesh.
+def _has_faces(shape: ShapeHandle) -> bool:
+    return bool((backend_for_body(shape) or active_backend()).faces(shape))
+
+
+def tessellate_edges(shape: ShapeHandle, deflection=0.01) -> LineMesh:
+    """Discretize an edge / wire (or any shape's edges) into a GL_LINES mesh, on any CAD backend.
+
+    Raises ``ada.cad.exceptions.UnableToSampleEdges`` when the backend cannot sample the edges.
 
     Indices are emitted as endpoint PAIRS (``i0,i1, i1,i2, ...``) — the glTF store reshapes
     them to ``(n/2, 2)`` segments — not a sequential strip, so a wire of several edges renders
     as one connected polyline rather than disjoint hops."""
-    from OCC.Core.TopAbs import TopAbs_EDGE
-    from OCC.Extend.TopologyUtils import TopologyExplorer, discretize_edge
-
-    if shape.ShapeType() == TopAbs_EDGE:
-        edges = [shape]
-    else:
-        # A shape with no edges at all (e.g. an empty compound from a
-        # geometry-less STEP product) has nothing to discretize — passing the
-        # shape itself would trip discretize_edge's TopoDS_Edge assert.
-        edges = list(TopologyExplorer(shape).edges())
-
     verts: list = []
     indices: list = []
-    for edge in edges:
-        pts = discretize_edge(edge, deflection=deflection)
-        if len(pts) < 2:
-            continue
+    for pts in edge_polylines(shape, deflection):
         base = len(verts) // 3
         verts.extend(c for p in pts for c in (float(p[0]), float(p[1]), float(p[2])))
         for i in range(len(pts) - 1):
@@ -836,17 +829,14 @@ class BatchTessellator:
                 if fixed is not None:
                     tess_shape = tessellate_shape(fixed, self.quality, self.render_edges, self.parallel)
                     indices = tess_shape.faces
-            if len(indices) == 0:
+            if len(indices) == 0 and not _has_faces(occ_geom):
                 # Wire-only body (e.g. a GEOMETRIC_CURVE_SET STEP wireframe read
                 # back through the OCC fallback reader): there is no face to
                 # mesh, but the edges are real geometry — downgrade to line
-                # rendering instead of returning an empty mesh. Guarded so a
-                # non-OCC handle just keeps the empty result.
-                try:
-                    edge_tess = tessellate_edges(occ_geom)
-                except Exception:  # noqa: BLE001
-                    edge_tess = None
-                if edge_tess is not None and len(edge_tess.positions):
+                # rendering instead of returning an empty mesh. A body with faces
+                # that mesh to nothing stays empty: the caller recovers or reports it.
+                edge_tess = tessellate_edges(occ_geom)
+                if len(edge_tess.positions):
                     tess_shape = edge_tess
                     indices = edge_tess.indices
                     mesh_type = MeshType.LINES
@@ -1564,21 +1554,18 @@ class BatchTessellator:
                     # A face-less raw body (wire/edge-only — e.g. a SAT wire body or a STEP
                     # GEOMETRIC_CURVE_SET reload) has nothing to triangulate; render its
                     # edges as GL_LINES instead of yielding an empty triangle mesh (which
-                    # downstream treats as a crash-y zero-vertex Trimesh). isinstance-free
-                    # sniff guarded for non-OCC handles.
-                    raw_mesh_type = MeshType.TRIANGLES
+                    # downstream treats as a crash-y zero-vertex Trimesh).
+                    raw_mesh_type = MeshType.TRIANGLES if _has_faces(raw) else MeshType.LINES
                     try:
-                        from OCC.Core.TopAbs import TopAbs_FACE
-                        from OCC.Core.TopExp import TopExp_Explorer
-
-                        if not TopExp_Explorer(raw, TopAbs_FACE).More():
-                            raw_mesh_type = MeshType.LINES
-                    except Exception:  # noqa: BLE001 - opaque non-OCC handle: keep triangles
-                        pass
-                    try:
-                        yield self.tessellate_occ_geom(raw, node_ref, obj.color, raw_mesh_type)
+                        ms_raw = self.tessellate_occ_geom(raw, node_ref, obj.color, raw_mesh_type)
                     except UnableToCreateTesselationFromSolidOCCGeom as e:
                         record_tessellation_failure(obj, "tessellate", e)
+                        continue
+                    if len(ms_raw.indices) == 0:
+                        empty = ValueError("tessellation produced an empty mesh")
+                        record_tessellation_failure(obj, "tessellate", empty)
+                        continue
+                    yield ms_raw
                     continue
                 try:
                     if geom_repr == GeomRepr.SOLID:
