@@ -101,12 +101,16 @@ def test_non_inputs_do_not_rebuild(repo, paradoc_dir, rel):
     assert frc.report_key(repo, paradoc_dir) == before
 
 
-def test_a_failed_export_is_not_kept(repo, tmp_path, paradoc_dir):
-    _produce(repo, tmp_path, paradoc_dir, Builder(repo, fail={"fea-doc-pdf"}))
+def test_a_failed_export_stops_the_build_and_is_not_kept(repo, tmp_path, paradoc_dir):
+    run = Builder(repo, fail={"fea-doc-pdf"})
+    with pytest.raises(SystemExit, match="fea-doc-pdf failed"):
+        _produce(repo, tmp_path, paradoc_dir, run)
+    assert len(run.calls) == 4, "the other exports are finished, so every failure is told at once"
     assert _produce(repo, tmp_path, paradoc_dir, Builder(repo)) == "built"
 
 
-def test_each_export_has_a_report_folder_of_its_own(repo):
+def test_the_exports_share_nothing_they_write(repo):
+    (repo / "verification/temp").mkdir()
     (repo / "verification/report").mkdir()
     (repo / "verification/report/00-main.md").write_text("text")
     (repo / "verification/report/data.db").write_text("the report's own")
@@ -114,9 +118,11 @@ def test_each_export_has_a_report_folder_of_its_own(repo):
     for view in views:
         assert view.name == "verification"
         assert [p.name for p in (view / "report").iterdir()] == ["00-main.md"]
-        assert not (view / "report").is_symlink()
-        assert not (view / "tasks.py").is_symlink()
+        assert not [p for p in (view, *view.rglob("*")) if p.is_symlink()]
+        assert not (view / "temp").exists()
         assert (view / ".cache/case.json").read_text() == "{}"
+        frc.shutil.rmtree(view / "_assets")  # what a task does before it bakes a bundle again
+    assert (repo / "verification/_assets/a.bin").read_text() == "derived"
     assert len(set(views)) == len(frc.EXPORTS)
 
 
