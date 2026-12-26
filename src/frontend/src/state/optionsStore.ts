@@ -1,4 +1,7 @@
 import {create} from "zustand";
+import {persist} from "zustand/middleware";
+
+import {browserStorage} from "@/state/browserStorage";
 
 // Pure UI / behaviour flags.
 
@@ -51,7 +54,26 @@ export type OptionsState = {
     setFaceRegionsAvailable: (value: boolean) => void;
 };
 
-export const useOptionsStore = create<OptionsState>((set) => ({
+/** The flags that are how the model looks: kept in the browser like the rest of the look (state/appearanceStore.ts).
+ *  The others start afresh with the page. */
+export const KEPT_OPTIONS = ["showEdges", "hideTessellationEdges", "pointSize", "pointSizeAbsolute"] as const satisfies readonly (keyof OptionsState)[];
+type KeptOptions = Pick<OptionsState, (typeof KEPT_OPTIONS)[number]>;
+
+/** The stored flags that are valid ones; what isn't is left out, so the default stands. */
+export function keptOptions(stored: unknown): Partial<KeptOptions> {
+    const s = (stored ?? {}) as Partial<Record<keyof KeptOptions, unknown>>;
+    const out: Partial<KeptOptions> = {};
+    for (const k of ["showEdges", "hideTessellationEdges"] as const) if (typeof s[k] === "boolean") out[k] = s[k];
+    // A size means nothing without its unit: both, or neither.
+    const [lo, hi] = s.pointSizeAbsolute ? [0.005, 0.1] : [5, 30];
+    if (typeof s.pointSizeAbsolute === "boolean" && typeof s.pointSize === "number" && s.pointSize >= lo && s.pointSize <= hi) {
+        out.pointSizeAbsolute = s.pointSizeAbsolute;
+        out.pointSize = s.pointSize;
+    }
+    return out;
+}
+
+export const useOptionsStore = create<OptionsState>()(persist((set) => ({
     isOptionsVisible: false,
     showPerf: false,
     showEdges: true,
@@ -81,4 +103,10 @@ export const useOptionsStore = create<OptionsState>((set) => ({
     setClickedCoordDecimals: (v) => set({clickedCoordDecimals: v}),
     setFaceLevelPicking: (v) => set({faceLevelPicking: v}),
     setFaceRegionsAvailable: (v) => set({faceRegionsAvailable: v}),
+}), {
+    name: "ada-view-options",
+    version: 1,
+    storage: browserStorage(),
+    partialize: (s) => Object.fromEntries(KEPT_OPTIONS.map((k) => [k, s[k]])) as KeptOptions,
+    merge: (stored, current) => ({...current, ...keptOptions(stored)}),
 }));
