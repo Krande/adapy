@@ -150,7 +150,10 @@ class TopologyWeld:
                 continue
             ranges = (own.t0, own.t1, trimmed.t0, trimmed.t1)
             if edge_key == key and _same_numbers(ranges[:2], ranges[2:]):
-                return edge, (1.0, 0.0)
+                # the two halves of a circle may each run from 0 to pi, from their own start
+                if np.linalg.norm(own.points([0.5]) - trimmed.points([0.5])) <= _SAME_CURVE_TOL:
+                    return edge, (1.0, 0.0)
+                continue
             if ranges[2:] == (None, None) and isinstance(trimmed.curve, geo_cu.Line):
                 # written without a range, which a straight edge has from 0 to its length
                 ranges = (*ranges[:2], 0.0, float(np.linalg.norm(trimmed.end - trimmed.start)))

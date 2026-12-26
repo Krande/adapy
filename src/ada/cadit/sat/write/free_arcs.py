@@ -33,9 +33,9 @@ _ON_CURVE = 1e-4
 
 
 def curved_beams(part) -> list:
-    from ada.api.beams import BeamCurved, BeamRevolve
+    from ada.api.beams import BeamCurved, BeamRevolve, BeamSweep
 
-    return list(part.get_all_physical_objects(by_type=(BeamRevolve, BeamCurved)))
+    return list(part.get_all_physical_objects(by_type=(BeamRevolve, BeamCurved, BeamSweep)))
 
 
 def beam_curve(bm) -> TrimmedCurve | None:
@@ -50,10 +50,7 @@ def beam_curve(bm) -> TrimmedCurve | None:
         turn = np.deg2rad(float(bm.curve.angle))
         axis = axis / np.linalg.norm(axis) * (-1.0 if turn < 0.0 else 1.0)
         centre = origin + axis * float((p1 - origin) @ axis)
-        c, x, z = np.asarray(to_global_points(bm, np.array([centre, p1, centre + axis])), dtype=float)
-        radius = float(np.linalg.norm(x - c))
-        place = Axis2Placement3D(Point(*c), Direction(*(z - c)), Direction(*((x - c) / radius)))
-        curve, t0, t1 = geo_cu.Circle(place, radius), 0.0, abs(turn)
+        curve, t0, t1 = _circle(bm, centre, p1, axis), 0.0, abs(turn)
     elif isinstance(bm.curve3d, geo_cu.BSplineCurveWithKnots):
         from copy import copy
 
@@ -78,10 +75,40 @@ def beam_curve(bm) -> TrimmedCurve | None:
     return out if on <= max(_ON_CURVE, 1e-3 * np.linalg.norm(ends[1] - ends[0])) else None
 
 
+def _circle(bm, centre, start, axis) -> geo_cu.Circle:
+    """The circle about ``axis`` from ``start``, given in the beam's own frame, where the model has it."""
+    from ada.api.transforms import to_global_points
+
+    c, x, z = np.asarray(to_global_points(bm, np.array([centre, start, centre + axis])), dtype=float)
+    radius = float(np.linalg.norm(x - c))
+    return geo_cu.Circle(Axis2Placement3D(Point(*c), Direction(*(z - c)), Direction(*((x - c) / radius))), radius)
+
+
+def sweep_curves(bm) -> list[TrimmedCurve]:
+    """The straight legs and arcs of a swept beam's path, in order, where the model has them."""
+    from ada.api.transforms import to_global_points
+    from ada.geom.sweep_frames import arc_center_normal, directrix_segments
+
+    out = []
+    for seg in directrix_segments(bm.directrix):
+        ends = np.array([[float(c) for c in list(p)[:3]] for p in (seg.start, seg.end)])
+        placed = np.asarray(to_global_points(bm, ends), dtype=float)
+        length = float(np.linalg.norm(placed[1] - placed[0]))
+        if isinstance(seg, geo_cu.ArcLine):
+            centre, axis, _, angle = arc_center_normal(seg.start, seg.midpoint, seg.end)
+            out.append(TrimmedCurve(_circle(bm, centre, ends[0], axis), *placed, 0.0, angle))
+        elif length > _ON_CURVE:
+            line = geo_cu.Line(Point(*placed[0]), Direction(*((placed[1] - placed[0]) / length)))
+            out.append(TrimmedCurve(line, *placed, 0.0, length))
+    return out
+
+
 def beam_curves(part) -> list[tuple]:
-    """Each curved beam whose axis is known, with it."""
-    found = [(bm, beam_curve(bm)) for bm in curved_beams(part)]
-    return [(bm, curve) for bm, curve in found if curve is not None]
+    """Each curved beam whose axis is known, with it: once for every leg of a swept beam."""
+    from ada.api.beams import BeamSweep
+
+    found = [(bm, sweep_curves(bm) if isinstance(bm, BeamSweep) else [beam_curve(bm)]) for bm in curved_beams(part)]
+    return [(bm, curve) for bm, curves in found for curve in curves if curve is not None]
 
 
 def add_free_arcs(sw: SatWriter, weld: TopologyWeld, arcs: list[tuple], axes: list) -> int:
@@ -89,6 +116,8 @@ def add_free_arcs(sw: SatWriter, weld: TopologyWeld, arcs: list[tuple], axes: li
 
     ``arcs`` are the :func:`beam_curves`, ``axes`` are the straight beams' axes: their ends, and where they cross a curve, part it.
     """
+    from ada.api.beams import BeamSweep
+
     todo = [(bm, curve) for bm, curve in arcs if bm.guid not in sw.edge_map]
     if not todo:
         return 0
@@ -124,7 +153,9 @@ def add_free_arcs(sw: SatWriter, weld: TopologyWeld, arcs: list[tuple], axes: li
                 sw.edge_name_id += 1
                 sw.add_entity(edge.attrib_name)
             names.append(edge.attrib_name.name)
-        sw.edge_map[bm.guid] = names
+        sw.edge_map.setdefault(bm.guid, []).extend(names)
+        if isinstance(bm, BeamSweep):
+            sw.leg_edges.setdefault(bm.guid, []).append(((curve.start, curve.end), names))
     for entity in wires_of(edges, sw):
         sw.add_entity(entity)
     return len(todo)

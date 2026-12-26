@@ -600,6 +600,8 @@ class SatWriter:
     # beam guid -> the EDGE names its axis resolves to (imprinted path only).
     # Empty for a beam whose axis lies on no plate.
     edge_map: dict[str, list[str]] = field(default_factory=dict)
+    # guid of a swept beam -> for every leg of its path the two ends and the EDGE names.
+    leg_edges: dict[str, list[tuple]] = field(default_factory=dict)
 
     body: se.Body = None
     lump: se.Lump = None
