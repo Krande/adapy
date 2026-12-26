@@ -1,6 +1,6 @@
 # Attribute index: one copy per collection across providers, and purging out-of-date data
 
-Code: `src/ada/comms/rest/db/attr_precedence.py`, `db/db_purge.py`, `db/attribute_index.py`;
+Code: `src/ada/comms/rest/db/attr_precedence.py`, `db/db_purge.py`, `db/attribute_index/`;
 routes in `routes/admin_db.py`; schema in migration `059_attr_precedence_purge.sql`.
 
 ## The attribute-index header: optional cross-provider hints
