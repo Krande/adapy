@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # `pixi run wbuild` rebuilds the bundle and rewrites this. Only main's release workflow commits the two.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 0d45e4ed09c26f3cf13323dc0339c440aa8b268825f0daad2414571ceb28365e
-bundle-sha256 1c22c7b9aa034fa4c8a9d7a80102ef1eff28be2b28a8f3543558809be804bcd6
+inputs-sha256 956873fbbd487668d158799e82c268c2c08a2167f56e7f54bcdd3306ec1cd077
+bundle-sha256 4c3ca440b7bea671715b057c01496aa039daee1cad819880f4cf5d9f8979c2ad
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.62.0
 pin:ADACPP_RENDER_REF 03138da43239c5176d8bfee4492d4f98dc3cc4ed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -845,7 +845,7 @@ src/frontend/src/plugins/dialogs.ts 48de39f699ddd09595ca8b286976b9f8a7fc8da7
 src/frontend/src/plugins/index.ts 1a09a58c904c8bbebb9ebd82fe464e41ce5fa3dd
 src/frontend/src/plugins/loadClaims.ts b9c26679fa6faf15367737e9876a799b3e8a2045
 src/frontend/src/plugins/pluginAccess.ts 2db5a745159f22fa67864773585f84e6b7777982
-src/frontend/src/plugins/pluginAccessSync.ts 9935cf7f1bdd6555d19d8a5bdd6d18453c8a6c4a
+src/frontend/src/plugins/pluginAccessSync.ts 30d3d1a4d929cab8702c1259ac8cfbe36f41848b
 src/frontend/src/plugins/pluginAppearance.ts a988ae37ee80a7a58b3df1af9da5303d8a64cc52
 src/frontend/src/plugins/pluginEffects.ts fc3f0f352d05a6a377c8dbd69baf2cef1d0499b1
 src/frontend/src/plugins/pluginModes.ts 4a81368ed190073f938d8d0ac51cb3a4debb711d
@@ -889,7 +889,7 @@ src/frontend/src/services/api/assets.ts da9ff5353bc3446e6a6c6ee63f736b716fc36c61
 src/frontend/src/services/api/attributeSearch.ts 2e8b69481d9cd8ca6fe45a655407537eb04e0227
 src/frontend/src/services/api/auth.ts e284808556c4231159e39c8a99f9ed8e136da12b
 src/frontend/src/services/api/clashCheck.ts 81a4790e0d7e678c09107bf1a5c4f8dc22693257
-src/frontend/src/services/api/client.ts 302282d6a62b09a0d7a80599ce33c21592ca033b
+src/frontend/src/services/api/client.ts d9937df95092ffb8dbb019e184d660b8e4e7d310
 src/frontend/src/services/api/components.ts c3251aa5f0646b739cdb5b7307ac941bf4e18db4
 src/frontend/src/services/api/conversion.ts 416a396f994f329882980502feb531a05944f28c
 src/frontend/src/services/api/devConnections.ts a3b6f477f85cd6e8bf8a26b2ced17aa126d880c3
@@ -929,7 +929,7 @@ src/frontend/src/services/assetScopeCollections.ts aa849f45cbb9e6e7056036aee6e55
 src/frontend/src/services/assetView.ts 50ba83fa041c447cacca519332093acd026eb512
 src/frontend/src/services/assets.ts 5aa618bc75f15a02d86755c542e04920dc6d85bd
 src/frontend/src/services/audit/wasmSweep.ts 0606b25383ef8f32cc03c1bbc1a4ea6b22cfa311
-src/frontend/src/services/auth/oidc.ts f3cbdaaa7aa853d8dda3b9fb28ac962d862f7069
+src/frontend/src/services/auth/oidc.ts d7596e6f0a293d641bd70a81ec90ed0efd6008ff
 src/frontend/src/services/capabilities/embedded_capabilities.ts a3b8e0da0d7f4c01c7b277e62941fdf292179f83
 src/frontend/src/services/capabilities/index.ts 3c145dda43fb72da940f8de2194e254781a74168
 src/frontend/src/services/capabilities/rest_capabilities.ts cc92c612645e88a875d628da484b6207320ee5fa
