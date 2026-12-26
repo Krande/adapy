@@ -385,9 +385,9 @@ class CurveOpen2d:
         return self.orientation.ydir
 
     def occ_edges(self) -> list[ShapeHandle]:
-        from ada.occ.utils import segments_to_edges
-
-        return segments_to_edges(self.segments3d)
+        """One edge of the active CAD backend per segment, in place. Raises NotImplementedError for a spline
+        segment on a backend that only builds chords of it."""
+        return [segment_edge(seg) for seg in self.segments3d]
 
     def curve_geom(self, use_3d_segments=False) -> IndexedPolyCurve | Edge | ArcLine:
         from ada.geom.curves import ArcLine, Edge, IndexedPolyCurve
@@ -407,9 +407,9 @@ class CurveOpen2d:
         return IndexedPolyCurve([_to_geom(seg) for seg in poly_segments])
 
     def occ_wire(self) -> ShapeHandle:
-        from ada.occ.utils import make_wire
-
-        return make_wire(self.occ_edges())
+        """The outline as one wire of the active CAD backend, in place, with one edge per segment. Raises
+        NotImplementedError for a spline segment on a backend that only builds chords of it."""
+        return _segments_wire(self.segments3d)
 
     @property
     def seg_index(self):
@@ -693,10 +693,32 @@ class CurvePoly2d(CurveOpen2d):
         outer_curve = self.curve_geom()
         return ArbitraryProfileDef(ProfileType.AREA, outer_curve, [])
 
-    def face(self):
-        from ada.occ.geom.surfaces import make_profile_from_geom
+    def face(self) -> ShapeHandle:
+        """The outline as a face of the active CAD backend, in the outline's OWN coordinates: at the origin, in
+        the plane z = 0. :meth:`occ_wire` and :meth:`occ_edges` give it in place.
 
-        return make_profile_from_geom(self.get_face_geom())
+        Raises NotImplementedError for a spline segment on a backend that only builds chords of it."""
+        from ada.cad import active_backend
+        from ada.geom import Geometry
+        from ada.geom.placement import Axis2Placement3D
+        from ada.geom.surfaces import CurveBoundedPlane, Plane
+
+        backend = active_backend()
+        if any(isinstance(seg, SplineSegment) for seg in self.segments):
+            # The segments of face_from_loops are lines and arcs only
+            plane = Plane(Axis2Placement3D(Point(0, 0, 0)))
+            face = backend.build(Geometry(None, CurveBoundedPlane(plane, self.curve_geom(), []), None))
+            _check_one_edge_per_segment(backend, face, self.segments)
+            return face
+
+        def flat(p) -> tuple[float, float, float]:
+            return float(p[0]), float(p[1]), 0.0
+
+        loop = [
+            [flat(p) for p in ((s.p1, s.midpoint, s.p2) if isinstance(s, ArcSegment) else (s.p1, s.p2))]
+            for s in self.segments
+        ]
+        return backend.face_from_loops([loop])
 
     def get_centroid(self):
         xyz_points = np.asarray([p for p in self.points3d])
@@ -973,6 +995,38 @@ class SplineSegment(LineSegment):
 
     def __repr__(self):
         return f"SplineSegment({self.p1}, {self.p2})"
+
+
+def _check_one_edge_per_segment(backend, shape: ShapeHandle, segments) -> None:
+    """Raise NotImplementedError where ``backend`` built a spline of ``segments`` as a row of straight edges."""
+    if not any(isinstance(seg, SplineSegment) for seg in segments):
+        return
+    n_edges = len(backend.edges(shape))
+    if n_edges != len(segments):
+        raise NotImplementedError(
+            f"The {backend.name} CAD backend cannot build a spline edge: it made {n_edges} edges of the "
+            f"{len(segments)} segments, with straight chords in place of the spline."
+        )
+
+
+def _segments_wire(segments) -> ShapeHandle:
+    """A wire of the active CAD backend through ``segments`` (3D), with one edge for each."""
+    from ada.cad import active_backend
+    from ada.geom import Geometry
+    from ada.geom.curves import IndexedPolyCurve
+
+    backend = active_backend()
+    wire = backend.build(Geometry(None, IndexedPolyCurve([seg.curve_geom() for seg in segments]), None))
+    _check_one_edge_per_segment(backend, wire, segments)
+    return wire
+
+
+def segment_edge(segment: LineSegment) -> ShapeHandle:
+    """The edge of a 3D line, arc or spline segment, built by the active CAD backend. Raises
+    NotImplementedError for a spline on a backend that only builds chords of it."""
+    from ada.cad import active_backend
+
+    return active_backend().edges(_segments_wire([segment]))[0]
 
 
 def _project_bspline_2d(curve, place):

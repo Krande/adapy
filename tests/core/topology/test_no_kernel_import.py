@@ -1,35 +1,13 @@
-"""Guard: ada.topology must never import a CAD kernel directly.
+"""Guard: importing ada.topology loads no CAD kernel.
 
-The whole point of routing through ada.cad is that the topology layer is
-kernel-agnostic. Importing OCC.* (or adacpp) anywhere under ada/topology would
-re-couple it to a specific kernel, so we assert the source is clean and that
-the package imports without any kernel present in sys.modules.
+That its source imports none is checked for all of ada in ``core/cad/test_kernel_import_boundary.py``.
 """
 
 from __future__ import annotations
 
 import pathlib
 
-import pytest
-
 import ada.topology
-
-
-@pytest.mark.source_check
-def test_topology_source_has_no_direct_kernel_imports():
-    pkg_dir = pathlib.Path(ada.topology.__file__).parent
-    offenders = []
-    for py in pkg_dir.rglob("*.py"):
-        text = py.read_text(encoding="utf-8")
-        for lineno, line in enumerate(text.splitlines(), 1):
-            stripped = line.strip()
-            if stripped.startswith("#"):
-                continue
-            if "import OCC" in stripped or "from OCC" in stripped:
-                offenders.append(f"{py.name}:{lineno}: {stripped}")
-            if "import adacpp" in stripped or "from adacpp" in stripped:
-                offenders.append(f"{py.name}:{lineno}: {stripped}")
-    assert not offenders, "ada.topology must not import a CAD kernel directly:\n" + "\n".join(offenders)
 
 
 def test_importing_topology_pulls_in_no_kernel():
