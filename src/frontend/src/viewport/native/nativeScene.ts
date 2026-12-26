@@ -559,20 +559,22 @@ export class NativeScene {
         }
         if (!loaded) {
             const p = this.module._malloc(file.byteLength);
-            this.module.HEAPU8.set(file, p >>> 0);
             try {
+                this.module.HEAPU8.set(file, p >>> 0);
                 const offset = this.place(p, file.byteLength, reuseFrame);
                 // The renderer's own share of a load (read, edges, upload): see utils/scene/loadTimeline.ts.
                 const began = loadClock();
                 loaded = this.renderer.loadGlb(p, file.byteLength, {...glbReadOptions(featureEdgeAngleDeg, offset, animations), effects});
                 loadPhase("native:loadGlb", began, options.sourceName);
+            } catch (err) {
+                this.nothingLoaded(add);
+                throw err;
             } finally {
                 this.module._free(p);
             }
         }
         if (!loaded.geometries.length) {
-            this.rebuild();
-            this.refreshAnimation();
+            this.nothingLoaded(add);
             throw new Error("the model has nothing to draw");
         }
         const table = loaded.objects;
@@ -634,6 +636,16 @@ export class NativeScene {
             if (uncoloured) this.markStatesDirty();
             this.onChange?.();
         }
+    }
+
+    /** A load put nothing on screen. Without `add` it had cleared the scene by then: everyone who
+     *  lists or draws beside its objects is told that they are gone. */
+    private nothingLoaded(add: boolean): void {
+        this.rebuild();
+        this.refreshAnimation();
+        if (add) return;
+        this.tellLoaded();
+        this.onChange?.();
     }
 
     /** Whether a load that joins the frame when `reuse` is placed at exactly `offset`: what a model

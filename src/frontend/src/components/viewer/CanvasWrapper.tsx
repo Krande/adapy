@@ -19,7 +19,7 @@ import {usePerfStore} from "@/state/perfStore";
 import {useViewerRefs} from "@/state/AdaViewerContext";
 import {isNativeViewportActive, useNativeViewport} from "@/viewport/native/nativeModel";
 import {loadedModelJournal, replayModelJournal} from "./sceneHelpers/loadedModelJournal";
-import {useFeaAnimationStore} from "@/state/feaAnimationStore";
+import {useNativeFallbackReload} from "./useNativeFallbackReload";
 import {installViewportPanelBridge} from "./sceneHelpers/viewportPanelBridge";
 import {installSpaceMousePoseDriver} from "./sceneHelpers/spaceMousePoseDriver";
 import {installCameraHomeOnEmpty} from "./sceneHelpers/cameraHomeOnEmpty";
@@ -37,41 +37,6 @@ installAnnouncedGroups();
 installSpaceMousePoseDriver();
 // An emptied scene puts the camera of the viewport on screen back where the viewer started.
 installCameraHomeOnEmpty();
-
-/** The native viewport failed after a model was handed to it: once the three.js viewport is up, load
- *  that model there, so the fallback shows the model and not an empty scene. A result it was showing
- *  is opened again the same way, from its source. */
-function useNativeFallbackReload(nativeFailed: boolean): void {
-  const {scene} = useViewerRefs();
-  React.useEffect(() => {
-    if (!nativeFailed) return;
-    const model = useNativeViewport.getState().model;
-    const fea = useFeaAnimationStore.getState();
-    const result = !model && fea.resultLayer ? fea.sourceName : null;
-    if (!model && !result) return;
-    let cancelled = false;
-    const tryLoad = () => {
-      if (cancelled) return;
-      if (!scene.current) return void setTimeout(tryLoad, 100);
-      if (result) {
-        void import("@/utils/scene/handlers/load_fea_streaming").then((m) => {
-          // The session that drew through the failed viewport's layers ends; the load starts over.
-          m.clearActiveFeaStreaming();
-          return m.load_fea_with_defaults(result);
-        }).catch((err) => console.error("[adacpp-native] opening the result in the three.js viewport failed:", err));
-        return;
-      }
-      if (!model) return;
-      void import("./sceneHelpers/loadModel").then(({loadModel}) =>
-        loadModel({sourceName: model.sourceName, bytes: {from: "bytes", bytes: model.bytes}}),
-      ).catch((err) => console.error("[adacpp-native] loading the model into the three.js viewport failed:", err));
-    };
-    tryLoad();
-    return () => {
-      cancelled = true;
-    };
-  }, [nativeFailed, scene]);
-}
 
 /** The user switched between the three.js viewport and the three.js-free one: the viewport that comes
  *  up loads the models the other was showing (sceneHelpers/loadedModelJournal.ts). The three.js scene

@@ -1,9 +1,8 @@
 import {useEffect, useRef} from "react";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
-import {useViewerRefs} from "@/state/AdaViewerContext";
 import {runtime} from "@/runtime/config";
 import {dispatchPluginUrlParams} from "@/plugins/urlParams";
-import {pollUntilTerminal} from "@/hooks/useJobPoll";
+import {openLinkedFile} from "@/hooks/openLinkedFile";
 import {carryDeepLinkOnShellSwitch} from "@/hooks/deepLinkCarry";
 import {useModelState} from "@/state/modelState";
 import {PROCEDURAL_PARAM, openProceduralFromUrl} from "@/hooks/proceduralDeepLink";
@@ -15,9 +14,9 @@ import {applyViewParams} from "@/hooks/viewParams";
 // Counterpart to the /convert page's "View in 3D" deep-link. The
 // /convert UI hands off the converted source name through the URL;
 // this hook waits for both the scope list (populated by AuthGate's
-// /api/me call) and the three.js scene (mounted by ThreeCanvas) to
-// be ready, then switches scope if requested and dispatches the
-// regular `overlay_file_in_scene` load.
+// /api/me call) and a viewport of either kind to be ready, then
+// switches scope if requested and dispatches the regular
+// `overlay_file_in_scene` load.
 //
 // Params consumed:
 //   ?file   — source key under the active scope (e.g. ``cantilever.step``)
@@ -47,13 +46,7 @@ function stripDeepLinkParams(): void {
     window.history.replaceState({}, "", `${pathname}${withoutDeepLinkParams(search)}${hash}`);
 }
 
-const SCENE_WAIT_INTERVAL_MS = 100;
-const SCENE_WAIT_MAX_MS = 15000;
-
 export function useUrlParamLoad(): void {
-    // The scene of the provider this hook is mounted under — the one whose
-    // canvas the deep-linked file is about to be loaded into.
-    const {scene: sceneRef} = useViewerRefs();
     const consumed = useRef(false);
     const pluginParamsOffered = useRef(false);
     const available = useScopeStore((s) => s.available);
@@ -129,37 +122,7 @@ export function useUrlParamLoad(): void {
         // ours (see DEEP_LINK_PARAMS).
         stripDeepLinkParams();
 
-        // Wait for the three.js scene to be mounted before dispatching.
-        // ThreeCanvas sets ``sceneRef.current`` inside its
-        // ``onCreated`` callback; for a cold load (URL with params
-        // straight from a /convert deep-link) that takes a few render
-        // ticks. Polling stops at ~15 s so a misconfigured deployment
-        // doesn't hang here forever.
-        const pump = async () => {
-            // Read the ref first (a warm mount costs no wait), sleep between
-            // reads, give up quietly at the deadline.
-            const waited = await pollUntilTerminal({
-                fetch: async () => sceneRef.current,
-                terminal: (scene) => scene != null,
-                fetchFirst: true,
-                intervalMs: SCENE_WAIT_INTERVAL_MS,
-                deadlineMs: SCENE_WAIT_MAX_MS,
-            });
-            if (waited.outcome !== "terminal") {
-                // eslint-disable-next-line no-console
-                console.warn("[useUrlParamLoad] scene never mounted; giving up on", fileParam);
-                return;
-            }
-            try {
-                // The same open as the viewer-control `open_file` (open_source_in_scene.ts):
-                // a streaming-FEA source through its bake, anything else through the overlay.
-                const {open_source_in_scene} = await import("@/utils/scene/handlers/open_source_in_scene");
-                await open_source_in_scene(fileParam, derivedParam ?? undefined);
-            } catch (err) {
-                // eslint-disable-next-line no-console
-                console.warn("[useUrlParamLoad] load failed for", fileParam, err);
-            }
-        };
-        void pump().finally(() => carry.settle());
+        // Waits for a viewport first: on a cold load neither kind has mounted yet.
+        void openLinkedFile(fileParam, derivedParam ?? undefined).finally(() => carry.settle());
     }, [available, setCurrent]);
 }

@@ -330,6 +330,14 @@ function withView() {
     }
   };
 }
+/** Wait for `sel` behind a module loaded on demand, whose first load can take seconds on a busy machine. */
+async function appears(sel: string, ms = 10_000) {
+  const end = Date.now() + ms;
+  while (!all(sel).length) {
+    assert.ok(Date.now() < end, `no ${sel} after ${ms / 1000} s`);
+    await settle(10);
+  }
+}
 const canvas = () => one("[data-markup-editor]").querySelectorAll("canvas")[0];
 async function drawBox() {
   const at = (x: number) => ({ clientX: x, clientY: x, pointerId: 1 });
@@ -339,8 +347,7 @@ async function drawBox() {
 }
 const capture = async () => {
   await press("Capture view");
-  await settle(20);
-  one("[data-markup-editor]");
+  await appears("[data-markup-editor]");
 };
 
 test("leaving a capture: at once with nothing drawn, after a question otherwise, never closing the dialog", async () => {
@@ -394,7 +401,7 @@ test("an attached picture is in the draft; at the limit capturing says so instea
   const one4 = draft().images[0];
   await act(async () => draft().set({ images: [one4, one4, one4, one4] }));
   await press("Capture view");
-  await settle(20);
+  await appears("[data-feedback-problem]");
   assert.equal(all("[data-markup-editor]").length, 0);
   assert.equal(one("[data-feedback-problem]").textContent, "At most 4 images.");
 });
