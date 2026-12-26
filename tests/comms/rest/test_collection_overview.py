@@ -5,9 +5,11 @@ import asyncio
 import gzip
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 os.environ.setdefault("ADA_VIEWER_STORAGE_KIND", "local")
@@ -102,7 +104,14 @@ class _Files:
         """The stored overview by kind of file, its times left out."""
         out = {}
         for path in sorted((self.home / co.ROLLUP_PREFIX / collection).glob("*")):
-            raw = path.read_bytes()
+            # The server may be at work: the local store writes <name>#<n> and renames it, and an
+            # outdated overview is deleted, so what was listed need not be a whole file or still there.
+            if re.search(r"#\d+$", path.name):
+                continue
+            try:
+                raw = path.read_bytes()
+            except FileNotFoundError:
+                continue
             doc = json.loads(gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw)
             doc.get("stats", {}).pop("computed_ms", None)
             out[path.name.partition(".")[2]] = doc | {"file": path.name}
@@ -204,6 +213,23 @@ def _first_reads(files: _Files, collection=PLANT) -> tuple[dict, dict]:
         rollup = client.get(f"/api/scopes/user:me/assets/geometry/{collection}")
         assert rollup.status_code == 200, rollup.text
         return listed["sources"][collection], rollup.json()
+
+
+def test_stored_leaves_out_what_is_being_written_or_deleted(files, monkeypatch):
+    for name, data in {"t1.json": b"{}", "t1.listed.json": b"{}", "t2.json#1": b'{"half'}.items():
+        files.put(f"{co.ROLLUP_PREFIX}/{PLANT}/{name}", data)
+    real = Path.read_bytes
+
+    def deleted_first(path):
+        if path.name == "t1.listed.json":
+            path.unlink()
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", deleted_first)
+    assert files.stored() == {"json": {"file": "t1.json"}}
+    files.put(f"{co.ROLLUP_PREFIX}/{PLANT}/t1.json", b'{"half')
+    with pytest.raises(json.JSONDecodeError):
+        files.stored()
 
 
 # -- the same answer, whoever makes it ------------------------------------------------------------
@@ -697,7 +723,8 @@ def test_without_a_queue_a_publish_makes_it_and_a_second_one_soon_after(files, r
             assert job["status"] == "done", job
             summary = (files.home / answer["derived_key"]).read_bytes()
             assert json.loads(gzip.decompress(summary))["overviews"] == {"lines": status}
-        before = files.stored("lines")["json"]["file"]
+            if status == "made":  # nothing is put off yet, so nothing replaces it while it is read
+                before = files.stored("lines")["json"]["file"]
         _until(lambda: files.stored("lines").get("json", {}).get("file") not in (None, before))
         _until(lambda: "listed.json" in files.stored("lines"))
     reads.clear()
