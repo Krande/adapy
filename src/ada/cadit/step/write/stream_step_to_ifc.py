@@ -15,6 +15,7 @@ instance-placement baking) but emits IFC entities in IFC4 positional schema orde
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import pathlib
 from collections import Counter
@@ -54,7 +55,11 @@ class _IfcBrepEmitter:
         self.nid = start_id
         self._tf = None  # active 16-tuple row-major 4x4, or None (identity)
         self._vcache: dict = {}
+        # The edges of the solid that is written. solid() holds the whole geometry while it runs, so an
+        # edge is known by its id(). solid_streaming() frees each face, and with it the ids, for the
+        # next one: there an edge is known by its values, and waits here for its second use.
         self._ecache: dict = {}
+        self._waiting: dict | None = None
         # Optional sink that drains the `lines` buffer to disk once it grows past
         # _flush_at, so a single multi-million-entity solid can't spike RSS (IFC is
         # emitted children-before-parents, so flushing complete entities mid-solid
@@ -192,9 +197,12 @@ class _IfcBrepEmitter:
         v0, v1 = self._vertex(lines, ec.start), self._vertex(lines, ec.end)
         return self._emit(lines, f"IfcEdgeCurve(#{v0},#{v1},#{crv},{_b(ec.same_sense)})")
 
-    def _oriented_edge(self, lines, oe, surf_id=None):
+    def _oriented_edge(self, lines, oe, surf_id=None, bound_sense=True):
         ec = getattr(oe, "edge_element", oe)
         pcurve = getattr(oe, "pcurve", None)
+        if self._waiting is not None:
+            edge_id = self._edge_by_value(lines, ec, bool(oe.orientation) == bool(bound_sense), pcurve, surf_id)
+            return self._emit(lines, f"IfcOrientedEdge($,$,#{edge_id},{_b(oe.orientation)})")
         # The p-curve lives on the coedge (face-specific UV), so a pcurve-carrying
         # edge is cached per (edge, surface) — the bare 3D form stays shared.
         key = (id(ec), surf_id) if pcurve is not None else id(ec)
@@ -204,11 +212,31 @@ class _IfcBrepEmitter:
             self._ecache[key] = edge_id
         return self._emit(lines, f"IfcOrientedEdge($,$,#{edge_id},{_b(oe.orientation)})")
 
-    def _loop(self, lines, loop, surf_id=None):
+    def _edge_by_value(self, lines, ec, forward: bool, pcurve, surf_id) -> int:
+        """The IfcEdgeCurve of an edge whose object does not outlive its face.
+
+        Every face has its own copy of a shared edge, equal to the last bit. In a closed shell an edge is
+        used once each way (``forward``: as its face bound runs, whose own flag counts too), so the first use waits for one the other way and is forgotten then: edges that
+        merely coincide, where two parts of a solid touch, stay apart, and only the edges at the rim of
+        the faces written so far are held."""
+        curve = _value_key(getattr(ec, "edge_geometry", None))
+        sense = getattr(ec, "same_sense", True)
+        key = (tuple(ec.start), tuple(ec.end), curve, sense, surf_id if pcurve is not None else None)
+        same_edge = self._waiting.get((key, not forward))
+        if same_edge:
+            edge_id = same_edge.pop()
+            if not same_edge:
+                del self._waiting[(key, not forward)]
+            return edge_id
+        edge_id = self._edge_curve(lines, ec, pcurve=pcurve, surf_id=surf_id)
+        self._waiting.setdefault((key, forward), []).append(edge_id)
+        return edge_id
+
+    def _loop(self, lines, loop, surf_id=None, bound_sense=True):
         import ada.geom.curves as cu
 
         if isinstance(loop, cu.EdgeLoop):
-            oe = [self._oriented_edge(lines, e, surf_id=surf_id) for e in loop.edge_list]
+            oe = [self._oriented_edge(lines, e, surf_id=surf_id, bound_sense=bound_sense) for e in loop.edge_list]
             if not oe:
                 return None
             return self._emit(lines, f"IfcEdgeLoop({self._refs(oe)})")
@@ -273,7 +301,7 @@ class _IfcBrepEmitter:
             return None
         bounds = []
         for i, fb in enumerate(face.bounds):
-            loop = self._loop(lines, fb.bound, surf_id=surf)
+            loop = self._loop(lines, fb.bound, surf_id=surf, bound_sense=fb.orientation)
             if loop is None:
                 return None
             kw = "IfcFaceOuterBound" if i == 0 else "IfcFaceBound"
@@ -302,6 +330,7 @@ class _IfcBrepEmitter:
         self._tf = tuple(float(x) for x in transform) if transform is not None else None
         self._vcache = {}
         self._ecache = {}
+        self._waiting = None
 
         if isinstance(geom, (su.ClosedShell, su.ConnectedFaceSet)):
             faces = self._shell_faces(lines, geom.cfs_faces)
@@ -347,7 +376,7 @@ class _IfcBrepEmitter:
         ``(None, None)`` if any face uses non-emittable geometry (solid skipped)."""
         self._tf = tuple(float(x) for x in transform) if transform is not None else None
         self._vcache = {}
-        self._ecache = {}
+        self._waiting = {}
         face_ids: list[int] = []
         for fc in face_iter:
             fid = self._face(lines, fc)
@@ -358,6 +387,17 @@ class _IfcBrepEmitter:
             return None, None
         shell = self._emit(lines, f"IfcClosedShell({self._refs(face_ids)})")
         return self._emit(lines, f"IfcAdvancedBrep(#{shell})"), "AdvancedBrep"
+
+
+def _value_key(v):
+    """What ``v``, a curve or a part of one, is made of, as a key that does not depend on the object."""
+    if dataclasses.is_dataclass(v):
+        return (type(v).__name__, *(_value_key(getattr(v, f.name)) for f in dataclasses.fields(v)))
+    if hasattr(v, "tolist"):  # a point or direction
+        return _value_key(v.tolist())
+    if isinstance(v, (list, tuple)):
+        return tuple(_value_key(x) for x in v)
+    return v
 
 
 # tuple helpers (numpy-free)
@@ -377,66 +417,125 @@ def _axis_or(v, default=(0.0, 0.0, 1.0)):
     return (float(v[0]), float(v[1]), float(v[2]))
 
 
-def _iter_stream_solids(src_path):
-    """Yield ``(gi, make_face_gen, gid, color_rgb, mats, paths)`` per solid.
+#: Why a solid is left out that a reader has nothing for.
+_NO_GEOMETRY = "no geometry"
 
-    Native path: for a ConnectedFaceSet solid, ``make_face_gen`` is a callable that
-    returns a fresh face generator (faces decoded one at a time) so the giant solid
-    emits face-by-face (bounded RSS); ``gi`` is None. Other roots / the pure-Python
-    fallback yield a fully-hydrated ``gi`` and ``make_face_gen`` None.
+
+class _NativeReadFailed(Exception):
+    """The native reader could not go on: the solids it gave so far are not the whole file."""
+
+
+def _iter_native_solids(src_path, left_out: Counter):
+    """Yield ``(gi, make_face_gen, gid, color_rgb, mats, paths)`` per solid of the native reader.
+
+    For a ConnectedFaceSet solid, ``make_face_gen`` is a callable that returns a fresh face
+    generator (faces decoded one at a time) so the giant solid emits face-by-face (bounded RSS);
+    ``gi`` is None. Other roots yield a fully-hydrated ``gi`` and ``make_face_gen`` None. Both are
+    None for a solid that decodes to nothing. The roots of the file the reader does not yield are
+    added to ``left_out``, by reason, when it is through.
+    Raises :class:`_NativeReadFailed` when a solid cannot be decoded.
     """
-    from ada.config import logger
+    import adacpp
 
+    from ada.cadit.ngeom.deserialize import (
+        deserialize_geometries,
+        iter_connected_face_set_faces,
+    )
+    from ada.cadit.step.read.native_reader import NativeReadStats, decode_step_root_meta
+    from ada.cadit.step.write._solid_source import (
+        NATIVE_DECODE_ERRORS,
+        native_losses,
+        step_root_census,
+    )
+
+    stats = NativeReadStats()
     try:
-        from ada.cadit.step.read.native_reader import (
-            decode_step_root_meta,
-            native_adacpp_step_available,
-        )
+        for nbytes, meta in adacpp.cad.StepNgeomStream(str(src_path)):
+            stats.buffers += 1
+            gid, color, mats, paths = decode_step_root_meta(meta)
+            rgb = color.rgb if color is not None else None
+            streamed = iter_connected_face_set_faces(nbytes)
+            if streamed is not None and streamed[1] == 0:  # a shell without a face
+                yield (None, None, gid, rgb, (mats or [None]), (paths or None))
+            elif streamed is not None:
+                yield (
+                    None,
+                    (lambda nb=nbytes: iter_connected_face_set_faces(nb)[2]),
+                    gid,
+                    rgb,
+                    (mats or [None]),
+                    (paths or None),
+                )
+            else:
+                dec = deserialize_geometries(nbytes)
+                yield (dec[0][1] if dec else None, None, gid, rgb, (mats or [None]), (paths or None))
+    except NATIVE_DECODE_ERRORS as exc:
+        raise _NativeReadFailed(str(exc)) from exc
 
-        native = native_adacpp_step_available()
-    except Exception:  # noqa: BLE001
-        native = False
+    losses = native_losses(stats, step_root_census(src_path))
+    if losses.skipped:
+        left_out["not resolved"] += losses.skipped
+    for kind, n in losses.not_indexed.items():
+        if kind != "CSG_SOLID":  # it wraps a boolean or a primitive, which is a root of its own
+            left_out[f"not read:{kind}"] += n
+    if losses.skipped_unknown:
+        logger.info("whether the native STEP reader passed over a solid of %s is unknown", src_path)
 
-    if native:
-        import adacpp
 
-        from ada.cadit.ngeom.deserialize import (
-            NgeomDecodeError,
-            deserialize_geometries,
-            iter_connected_face_set_faces,
-        )
+def _iter_python_solids(src_path, left_out: Counter):
+    """The same per solid of the pure-Python reader, always fully hydrated. The solids it cannot
+    build are added to ``left_out``, by reason, when it is through."""
+    from ada.cadit.step.read.stream_reader import stream_read_step
+    from ada.cadit.step.write._solid_source import step_root_census
 
-        try:
-            for nbytes, meta in adacpp.cad.StepNgeomStream(str(src_path)):
-                gid, color, mats, paths = decode_step_root_meta(meta)
-                rgb = color.rgb if color is not None else None
-                streamed = iter_connected_face_set_faces(nbytes)
-                if streamed is not None:
-                    yield (
-                        None,
-                        (lambda nb=nbytes: iter_connected_face_set_faces(nb)[2]),
-                        gid,
-                        rgb,
-                        (mats or [None]),
-                        (paths or None),
-                    )
-                else:
-                    dec = deserialize_geometries(nbytes)
-                    if not dec:
-                        continue
-                    yield (dec[0][1], None, gid, rgb, (mats or [None]), (paths or None))
-            return
-        except (NgeomDecodeError, RecursionError) as exc:
-            logger.warning("native STEP stream failed (%s); falling back to pure-Python for %s", exc, src_path)
-
-    # pure-Python fallback (full per-solid deserialize; tolerant skips bad solids).
-    from ada.factories import iter_from_step
-
-    for geom in iter_from_step(src_path, reader="tolerant"):
+    skipped: Counter = Counter()
+    # local_pool=False: valid for any order of the statements
+    for geom in stream_read_step(src_path, local_pool=False, tolerant=True, skipped=skipped):
         gi = geom.geometry.geometry if hasattr(geom.geometry, "geometry") else geom.geometry
         rgb = geom.color.rgb if geom.color is not None else None
         gid = str(geom.id) if geom.id not in (None, "") else None
         yield (gi, None, gid, rgb, (geom.transforms or [None]), geom.instance_paths or None)
+
+    for reason, n in skipped.items():
+        left_out[f"not built:{reason}"] += n
+    # The kinds of root only the native reader takes. A CSG_SOLID is read with the boolean it wraps.
+    census = step_root_census(src_path) or {}
+    for kind, n in (
+        ("SWEPT_DISK_SOLID", census.get("SWEPT_DISK_SOLID", 0)),
+        ("BOOLEAN_RESULT", census.get("BOOLEAN_RESULT", 0) - census.get("CSG_SOLID", 0)),
+    ):
+        if n > 0:
+            left_out[f"not read:{kind}"] += n
+
+
+def _declare_length_unit(f, metres_per_unit: float) -> None:
+    """Make ``metres_per_unit`` the length unit of the IFC file ``f``, which declares metres.
+
+    The solids are written with the numbers the STEP file has, so the unit that goes with them has to be
+    declared: an SI unit with its prefix, or else a conversion-based one (inches)."""
+    from ada.cadit.step.write.stream_step_to_step import _si_prefix
+
+    assignment = f.by_type("IfcUnitAssignment")[0]
+    metre = next(u for u in assignment.Units if getattr(u, "UnitType", None) == "LENGTHUNIT")
+    prefix = _si_prefix(metres_per_unit)
+    if prefix is not None:
+        metre.Prefix = prefix or None
+        return
+
+    names = {0.0254: "inch", 0.3048: "foot", 0.9144: "yard", 1609.344: "mile"}
+    name = next((n for m, n in names.items() if math.isclose(m, metres_per_unit, rel_tol=1e-9)), None)
+    unit = f.create_entity(
+        "IfcConversionBasedUnit",
+        Dimensions=f.create_entity("IfcDimensionalExponents", 1, 0, 0, 0, 0, 0, 0),
+        UnitType="LENGTHUNIT",
+        Name=name or f"{metres_per_unit:.12g} metre",
+        ConversionFactor=f.create_entity(
+            "IfcMeasureWithUnit",
+            ValueComponent=f.create_entity("IfcLengthMeasure", metres_per_unit),
+            UnitComponent=metre,
+        ),
+    )
+    assignment.Units = [unit if u == metre else u for u in assignment.Units]
 
 
 def stream_step_to_ifc(
@@ -446,14 +545,38 @@ def stream_step_to_ifc(
     on_progress: ProgressFn | None = None,
 ) -> dict:
     """Stream a STEP file to IFC4, one solid at a time. Returns
-    ``{emitted, skipped, total, reasons}``."""
+    ``{emitted, skipped, total, instances, total_instances, reasons}``: ``total`` is every solid of the
+    file, ``skipped`` those left out, and ``reasons`` how many of them for each reason.
+
+    The file declares the length unit of the source, and has the coordinates, radii and placements in it.
+
+    The solids come from the native reader, or from the pure-Python one without it. When the native reader
+    fails on the way, the file is started again with the pure-Python reader: the two number, name and order
+    the solids each in its own way, so one cannot go on where the other stopped."""
+    from ada.cadit.step.read.native_reader import native_adacpp_step_available
+
+    prog = on_progress or (lambda *_: None)
+    if native_adacpp_step_available():
+        try:
+            return _write_ifc(src_path, out_path, _iter_native_solids, prog)
+        except _NativeReadFailed as exc:
+            logger.warning(
+                "native STEP reader failed (%s); writing the file again with the pure-Python reader for %s",
+                exc,
+                src_path,
+            )
+    return _write_ifc(src_path, out_path, _iter_python_solids, prog)
+
+
+def _write_ifc(src_path, out_path, iter_solids, prog: ProgressFn) -> dict:
+    """Write what ``iter_solids``, one of the two above, yields to a new file at ``out_path``."""
     import numpy as np
 
     import ada
     from ada.cadit.ifc.utils import create_guid
     from ada.cadit.ifc.write.write_ifc import IfcWriter
+    from ada.cadit.step.read.stream_reader import detect_step_length_unit_scale
 
-    prog = on_progress or (lambda *_: None)
     prog("writing-ifc", 0.1)
 
     # ── bounded preamble: spatial structure only (no geometry) ──
@@ -465,6 +588,7 @@ def stream_step_to_ifc(
     store.update_owner(asm.user)
     writer.sync_spatial_hierarchy()
     f = store.f
+    _declare_length_unit(f, detect_step_length_unit_scale(src_path))
     owner_id = store.owner_history.id()
     body_ctx_id = store.get_context("Body").id()
     container_id = f.by_guid(container.guid).id()
@@ -486,6 +610,7 @@ def stream_step_to_ifc(
     # These are the parity metric, returned so the caller needn't re-scan the output.
     proxies = total_instances = 0
     reasons: Counter = Counter()
+    left_out: Counter = Counter()  # solids of the file the reader has not yielded, by reason
     # Nested assembly tree rebuilt from instance_paths: each node (shared by rep_id)
     # becomes an IfcElementAssembly; children aggregate under it (IfcRelAggregates),
     # top-level nodes + flat leaves are contained in the storey. Bounded by node count.
@@ -519,7 +644,7 @@ def stream_step_to_ifc(
         # Drain `lines` to disk as soon as it grows large — even within one solid —
         # so peak RSS stays bounded regardless of any single solid's complexity.
         emitter._flush = lambda buf: (out.write("\n".join(buf) + "\n"), buf.clear())
-        for gi, make_face_gen, gid, color, mats, paths in _iter_stream_solids(src_path):
+        for gi, make_face_gen, gid, color, mats, paths in iter_solids(src_path, left_out):
             total += 1
             total_instances += len(mats)
             base = gid if gid not in (None, "") else f"solid_{total}"
@@ -562,7 +687,10 @@ def stream_step_to_ifc(
                 emitted += 1
             else:
                 skipped += 1
-                reasons[_unsupported_kind(gi) if gi is not None else "ConnectedFaceSet(streamed)"] += 1
+                if gi is not None:
+                    reasons[_unsupported_kind(gi)] += 1
+                else:
+                    reasons[_NO_GEOMETRY if make_face_gen is None else "ConnectedFaceSet(streamed)"] += 1
             # Flush by buffer size (not solid count) so a few huge solids can't spike RSS.
             if len(lines) >= 20000:
                 out.write("\n".join(lines) + "\n")
@@ -609,8 +737,13 @@ def stream_step_to_ifc(
     finally:
         out.close()
 
+    n_left_out = sum(left_out.values())
+    skipped += n_left_out
+    total += n_left_out
+    total_instances += n_left_out  # one each: where they are placed is not known
+    reasons.update(left_out)
     if skipped:
-        logger.warning("stream_step_to_ifc: %d/%d solids skipped (unsupported): %s", skipped, total, dict(reasons))
+        logger.warning("stream_step_to_ifc: %d/%d solids left out: %s", skipped, total, dict(reasons))
     prog("ready", 1.0)
     return {
         "emitted": emitted,
