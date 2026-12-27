@@ -505,9 +505,10 @@ export const searchExportApi = {
   },
 
   /** A sidecar image (`.thumb.png`) as an object URL -- fetched with auth, so an `<img src>` to
-   *  the blob route would not do. Null when it is not there. The caller revokes it. */
-  async blobObjectUrl(scope: ScopeUrl, key: string, signal?: AbortSignal): Promise<string | null> {
-    const r = await authedFetch(blobUrl(scope, key), { signal });
+   *  the blob route would not do. Null when it is not there, or shows an earlier version of `file`,
+   *  the file it is asked for. The caller revokes it. */
+  async blobObjectUrl(scope: ScopeUrl, key: string, file: string, signal?: AbortSignal): Promise<string | null> {
+    const r = await authedFetch(`${blobUrl(scope, key)}?of=${encodeURIComponent(file)}`, { signal });
     if (!r.ok) return null;
     return URL.createObjectURL(await r.blob());
   },

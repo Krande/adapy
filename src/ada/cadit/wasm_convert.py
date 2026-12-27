@@ -1074,7 +1074,7 @@ def _streamed_sin_bake_to(
     src_key: str | None = None,
     prog: ConversionProgress | None = None,
     bake_steps=None,
-    session: bool = False,
+    session: bool | str = False,
     index=None,
 ) -> str:
     """Bake a SIN → artefact tree, shipping **each file as it lands** via
@@ -1127,24 +1127,26 @@ def _streamed_sin_bake_to(
             raise
         if session:
             # Kept open: the cases baked next (on request, or in the background) skip opening it.
-            _keep_session(src_key, fetcher, reader)
+            _keep_session(src_key, fetcher, reader, session)
         else:
             reader.close()
         return _bake_summary(shipper)
 
 
 #: The reader of the source this (browser) worker baked last, kept open between bakes when
-#: the host asks (``session``): ``{"key": (source key, size), "reader": SinStreamReader}``.
+#: the host asks (``session``): ``{"key": (source key, size, session), "reader": SinStreamReader}``.
+#: ``session`` is the source's version (its ETag) where the host knows it, else True: a file replaced
+#: by one of the same size is another source.
 #: Opening a large SIN -- even from its record index -- is most of a one-case bake (the
 #: mesh of every superelement, the static tables); a kept reader bakes the next case from
 #: the records alone. One source at a time; a bake of another replaces it.
 _SESSION: dict = {}
 
 
-def _session_reader(src_key, fetcher, prog: ConversionProgress):
+def _session_reader(src_key, fetcher, prog: ConversionProgress, session: bool | str = True):
     """The kept reader of ``src_key``, its byte source now reading through ``fetcher`` (a
     new request's: the last one's presigned URL may have expired), or None."""
-    key = (src_key, int(fetcher.size()))
+    key = (src_key, int(fetcher.size()), session)
     if not src_key or _SESSION.get("key") != key:
         return None
     reader = _SESSION["reader"]
@@ -1152,7 +1154,7 @@ def _session_reader(src_key, fetcher, prog: ConversionProgress):
     return reader
 
 
-def _keep_session(src_key, fetcher, reader) -> None:
+def _keep_session(src_key, fetcher, reader, session: bool | str = True) -> None:
     old = _SESSION.get("reader")
     if old is not None and old is not reader:
         close_session()
@@ -1160,7 +1162,7 @@ def _keep_session(src_key, fetcher, reader) -> None:
     reader._rep = None
     reader._step_cache = None
     _SESSION.clear()
-    _SESSION.update(key=(src_key, int(fetcher.size())), reader=reader)
+    _SESSION.update(key=(src_key, int(fetcher.size()), session), reader=reader)
 
 
 def close_session() -> None:
@@ -1248,7 +1250,7 @@ def run_stream(
     manifest=None,
     case: int | None = None,
     index=None,
-    session: bool = False,
+    session: bool | str = False,
 ):
     """Streamed counterpart of :func:`run` — convert from a *range fetcher*
     rather than a fully-staged source file.
@@ -1275,7 +1277,7 @@ def run_stream(
     JSON of :func:`_bake_case`. ``index``: the source's persisted record index (bytes, or a
     range fetcher of the ``fea.sin_index.bin`` the base bake wrote, its manifest's
     ``source_index``): the SIN is opened from it and only the case's records are read.
-    ``session``: keep the reader open after the bake (``fea``, ``fea_case``) and bake from the
+    ``session`` (True, or the source's version): keep the reader open after the bake (``fea``, ``fea_case``) and bake from the
     one kept for this source when there is one (``fea_case``): see :data:`_SESSION`.
 
     ``on_progress(stage, fraction)``: told as the conversion goes (see :func:`run`). Every
@@ -1316,7 +1318,7 @@ def _run_stream(
         if upload is None or manifest is None or case is None:
             raise RuntimeError("wasm_convert: fea_case needs upload, manifest and case")
         prog("reading FEA result (streamed)", 0.02)
-        reader = _session_reader(src_key, fetcher, prog) if session else None
+        reader = _session_reader(src_key, fetcher, prog, session) if session else None
         if reader is not None:
             prog.phase("reading from the open source")
         else:
@@ -1329,7 +1331,7 @@ def _run_stream(
             reader.close()
             raise
         if session:
-            _keep_session(src_key, fetcher, reader)
+            _keep_session(src_key, fetcher, reader, session)
         else:
             reader.close()
         return out

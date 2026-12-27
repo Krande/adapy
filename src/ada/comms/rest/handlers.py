@@ -39,6 +39,7 @@ from .converter import (
     is_hidden_key,
     is_supported_source,
 )
+from .derived_cache import is_usable
 from .scope import Scope
 from .storage import Storage
 
@@ -185,7 +186,7 @@ class _RestCommands:
             glb_key = key
         elif is_supported_source(key):
             candidate = derived_key_for(key)
-            if await self.storage.exists(self.scope, candidate):
+            if await is_usable(self.storage, self.scope, key, candidate):
                 glb_key = candidate
         if glb_key is None:
             raise CommandError(f"view_file_object: no GLB available for {key!r}; convert it first")

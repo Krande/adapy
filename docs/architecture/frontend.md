@@ -169,7 +169,7 @@ sequenceDiagram
         E-->>H: GLB bytes, shown at once
         H-->>A: store the GLB in the background
     else it is the worker
-        H->>A: POST /convert, then poll the job (none if a GLB exists)
+        H->>A: POST /convert, then poll the job (none if the stored GLB is still good)
         A->>E: convert job
         E->>S: write the GLB
         H->>S: GET GLB (presigned URL, else through the API)

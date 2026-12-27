@@ -22,6 +22,8 @@ from ada.comms.rest.storage import Storage
 from ada.fem.formats.sesam.results.read_sif import read_sif_file
 from ada.fem.formats.sesam.results.sif_index import SifStepIndex, build_sif_index
 
+from .stored_results import record_result  # noqa: E402
+
 _EIGEN = "cantilever/sesam/eigen/shell/EIGEN_SHELL_CANTILEVER_SESAMR1.SIF"  # 20 steps
 SRC_KEY = "fea/eigen.SIF"
 
@@ -79,6 +81,7 @@ def test_reduced_source_reads_one_step(tmp_path, fem_files):
     _upload_source(storage, scope, sif)
     # Seed the index sidecar (as the first conversion would).
     asyncio.run(storage.put_bytes(scope, sif_index_key_for(SRC_KEY), build_sif_index(sif).to_json()))
+    asyncio.run(record_result(storage, scope, SRC_KEY, sif_index_key_for(SRC_KEY)))
 
     for step in (None, 4, 20):
         dst = tmp_path / f"reduced_{step}.SIF"
@@ -99,6 +102,7 @@ def test_reduced_source_unknown_step_falls_back(tmp_path, fem_files):
     scope = Scope.shared()
     _upload_source(storage, scope, sif)
     asyncio.run(storage.put_bytes(scope, sif_index_key_for(SRC_KEY), build_sif_index(sif).to_json()))
+    asyncio.run(record_result(storage, scope, SRC_KEY, sif_index_key_for(SRC_KEY)))
 
     dst = tmp_path / "out.SIF"
     ok = asyncio.run(worker_mod._try_reduced_sif_source(storage, scope, SRC_KEY, 999, dst))

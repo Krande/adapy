@@ -17,7 +17,6 @@ import {planExecution, runWithFallback} from "@/services/compute/executionPolicy
 import {sourceQualifier} from "@/services/compute/executionPolicyModel";
 import {refreshAccessIfStale} from "@/services/compute/workerAccess";
 import {isWasmFeaSource} from "@/services/conversion/wasmSupport";
-import {isFinishedManifest} from "@/services/conversion/preliminaryManifests";
 import type {FeaManifest, ScopeUrl} from "@/services/viewerApi";
 import type {SidecarFetcher} from "@/plugins/registry";
 import {useConversionStore} from "@/state/conversionStore";
@@ -25,6 +24,7 @@ import {useFeaAnimationStore} from "@/state/feaAnimationStore";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import type {LoadFeaStreaming} from "./types";
 import {trackFeaLoad} from "./inFlightLoads";
+import {noteOpenedBake} from "@/services/fea/openedBakes";
 import {feaOpening} from "./meshFirst";
 
 /** The "fea_bake" plan for ``sourceName``: Pyodide where the browser can bake it
@@ -36,8 +36,8 @@ function feaBakePlan(sourceName: string) {
     );
 }
 
-/** Bake ``sourceName`` in the browser unless its finished manifest is already stored
- * (``_derived/<source>.fea/fea.manifest.json``, where both bakes write it).
+/** Bake ``sourceName`` in the browser unless a finished bake of it, as it is now, is already
+ * stored (``_derived/<source>.fea/``, where both bakes write it): the server says.
  * ``onPartial``: each preliminary manifest the browser bake uploads -- the model
  * first, then a field at a time -- exactly as the worker bake's manifest poll hands
  * them on, so the model is on screen while the bake runs. */
@@ -46,13 +46,8 @@ async function bakeInBrowserUnlessStored(
     sourceName: string,
     onPartial?: (manifest: FeaManifest) => void | Promise<void>,
 ): Promise<void> {
-    const clean = sourceName.replace(/^\/+|\/+$/g, "");
-    try {
-        const stored = await capabilities.files.fetchBlob(scope, `_derived/${clean}.fea/fea.manifest.json`);
-        if (isFinishedManifest(stored)) return;
-    } catch {
-        // Not stored yet: bake it.
-    }
+    const {lookupStoredDerived} = await import("@/services/conversion/derivedCache");
+    if ((await lookupStoredDerived(scope, sourceName, "fea_artefacts"))?.valid) return;
     const {convertViaPyodideFeaBake} = await import("@/services/conversion/pyodidePipeline");
     await convertViaPyodideFeaBake(scope, sourceName, {onPartial});
 }
@@ -153,6 +148,7 @@ export async function loadFeaWithDefaults(
     const opening = (m: FeaManifest) => feaOpening(m, sourceName, partialShown, useFeaAnimationStore.getState());
     const loadPartial = async (partial: FeaManifest) => {
         if (controller.signal.aborted) return;
+        noteOpenedBake(scope, sourceName, partial);
         const open = opening(partial);
         await load({
             sourceName,
@@ -218,6 +214,7 @@ export async function loadFeaWithDefaults(
             convStore.clearJob(storeKey);
             return;
         }
+        noteOpenedBake(scope, sourceName, manifest);
         // Fire registered plugin result-sidecar loaders once the FEA geometry is
         // loaded — the FEA path does its own scene setup and bypasses
         // setupModelLoader (the CAD/GLB run-point), so without this a plugin's

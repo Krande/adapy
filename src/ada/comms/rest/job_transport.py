@@ -56,9 +56,11 @@ from . import local_jobs
 from .auth import User, get_request_user
 from .browser_jobs import RUN_ON_BROWSER, browser_choice, claimable
 from .collection_overview import OverviewMaker
+from .converter import derived_key_for
+from .derived_cache import make_way
 from .execution_policy import current_requested_operation, require_execution_policy
 from .load_budget import ASSET_BUDGET
-from .queue import JobQueue
+from .queue import JOB_STATUS_QUEUED, JOB_STATUS_RUNNING, JobQueue
 from .scope import Scope
 from .storage import Storage
 from .worker_access import (
@@ -456,8 +458,10 @@ class QueueJobTransport(_BaseTransport):
         worker_registry: dict,
         *,
         pool: Callable[[], Any] | Any = None,
+        storage: Storage | None = None,
     ) -> None:
         self._queue = queue
+        self._storage = storage
         self._registry = worker_registry
         self._pool = pool
         #: ``(monotonic time, revision)`` of the last advertisement_revision answer.
@@ -477,6 +481,11 @@ class QueueJobTransport(_BaseTransport):
         db_pool = self._pool() if callable(self._pool) else self._pool
         resolve = getattr(self._queue, "resolve_capability", None)
         target_capability = await self._gate(req, db_pool, resolve_capability=resolve)
+        if self._storage is not None:
+            key = req.derived_key or derived_key_for(
+                req.source_key, req.target_format, step=req.step, field=req.field_name
+            )
+            await make_way(self._storage, req.scope, req.source_key, key, self._is_alive)
         # The publish is held back ONLY when there is a hook to run in the
         # gap. A caller with nothing to sequence takes the single-call form,
         # so the common path stays one round trip and one code path in the
@@ -501,6 +510,10 @@ class QueueJobTransport(_BaseTransport):
             await before_dispatch(submitted)
             await self._queue.publish(job)
         return submitted
+
+    async def _is_alive(self, job_id: str) -> bool:
+        job = await self._queue.get(job_id)
+        return job is not None and job.status in (JOB_STATUS_QUEUED, JOB_STATUS_RUNNING)
 
     async def _claim_for_browser(self, req: JobRequest, before_dispatch: BeforeDispatch | None) -> SubmittedJob:
         """A core job the viewer asked to run itself (``X-Ada-Run-On: browser``): the job record is
@@ -1082,6 +1095,6 @@ def build_transport(
     """The one place the choice is made. Called once at app build time, so no
     request ever has to ask which shape the deployment is."""
     if queue.enabled:
-        return QueueJobTransport(queue, worker_registry, pool=pool)
+        return QueueJobTransport(queue, worker_registry, pool=pool, storage=storage)
     logger.info("no job queue configured — jobs run in this environment (see ada.comms.rest.local_jobs)")
     return LocalJobTransport(storage, pool=pool)

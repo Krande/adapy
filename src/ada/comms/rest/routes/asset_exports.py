@@ -73,6 +73,7 @@ from .. import auth as auth_module
 from .. import db as db_module
 from ..auth import User
 from ..db.attribute_index import SearchQueryError, parse_search_query
+from ..derived_cache import file_meta_usable
 from ..job_transport import JobRequest
 from ..run_driver import (
     ItemSkipped,
@@ -1963,9 +1964,11 @@ def _meta_from_glb(key: str, prov: dict) -> dict:
 
 
 async def file_meta(storage, scope_obj: Scope, key: str) -> dict | None:
-    """The sidecar, else in-file provenance, else None."""
+    """The sidecar when it describes the file as it is now, else in-file provenance, else None."""
     clean = key.strip().lstrip("/")
     candidates = [clean] if clean.endswith(".meta.json") else [meta_sidecar_key(clean)]
+    if not clean.endswith(".meta.json") and not await file_meta_usable(storage, scope_obj, clean):
+        candidates = []  # none, or about the file that was here before
     for cand in candidates:
         try:
             doc = json_of(await storage.get_bytes(scope_obj, cand))

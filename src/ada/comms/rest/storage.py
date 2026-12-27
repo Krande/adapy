@@ -318,6 +318,12 @@ class StreamResult:
     content_encoding: str | None
 
 
+def _written(result) -> dict:
+    """``{"e_tag": ...}`` of an obstore put, as :meth:`Storage.head` reports it."""
+    etag = result.get("e_tag") if isinstance(result, dict) else getattr(result, "e_tag", None)
+    return {"e_tag": str(etag) if etag else None}
+
+
 class InvalidKey(ValueError):
     """A storage key that could name something outside its scope on a filesystem store."""
 
@@ -640,8 +646,9 @@ class Storage:
         *,
         content_encoding: str | None = None,
         pre_compressed: bool = False,
-    ) -> None:
-        """Store an object, optionally gzipping it first.
+    ) -> dict:
+        """Store an object, optionally gzipping it first. Returns ``{"e_tag": ...}``: the version
+        the store gave the bytes written here, not whatever another writer put there since.
 
         With ``content_encoding="gzip"`` the bytes are compressed and
         the Content-Encoding attribute is best-effort attached to the
@@ -660,21 +667,21 @@ class Storage:
         if content_encoding == "gzip":
             payload = data if pre_compressed else gzip.compress(data)
             try:
-                await obs.put_async(
-                    self._store,
-                    full,
-                    payload,
-                    attributes={"Content-Encoding": "gzip"},
+                return _written(
+                    await obs.put_async(
+                        self._store,
+                        full,
+                        payload,
+                        attributes={"Content-Encoding": "gzip"},
+                    )
                 )
-                return
             except NotImplementedError:
                 # LocalStore (filesystem) has no attribute slot. Fall
                 # through and write the gzipped bytes — get_bytes /
                 # open_stream sniff the magic header on read.
-                await obs.put_async(self._store, full, payload)
-                return
+                return _written(await obs.put_async(self._store, full, payload))
 
-        await obs.put_async(self._store, full, data)
+        return _written(await obs.put_async(self._store, full, data))
 
     async def put_path(
         self,
@@ -706,9 +713,9 @@ class Storage:
           keeps the ergonomics identical to ``put_bytes``.
 
         Returns a timing/size dict — ``{"compress_ms": int | None, "upload_ms": int,
-        "stored_bytes": int}`` — so the worker can record the compression-vs-upload
+        "stored_bytes": int, "e_tag": str | None}`` — so the worker can record the compression-vs-upload
         split per conversion in the audit log. ``compress_ms`` is None when no gzip
-        pass ran (plain or ``pre_compressed``).
+        pass ran (plain or ``pre_compressed``). ``e_tag`` is as for :meth:`put_bytes`.
         """
         if content_encoding is not None and content_encoding != "gzip":
             raise ValueError(f"unsupported content_encoding: {content_encoding!r}")
@@ -724,23 +731,23 @@ class Storage:
                 compress_ms = round((time.monotonic() - t0) * 1000)
                 stored_bytes = gz_path.stat().st_size
                 t1 = time.monotonic()
-                await self._put_file_stream(full, gz_path, content_encoding="gzip")
+                written = await self._put_file_stream(full, gz_path, content_encoding="gzip")
                 upload_ms = round((time.monotonic() - t1) * 1000)
             finally:
                 try:
                     gz_path.unlink()
                 except OSError:
                     pass
-            return {"compress_ms": compress_ms, "upload_ms": upload_ms, "stored_bytes": stored_bytes}
+            return {"compress_ms": compress_ms, "upload_ms": upload_ms, "stored_bytes": stored_bytes, **written}
 
         t1 = time.monotonic()
-        await self._put_file_stream(full, src_path, content_encoding=content_encoding)
+        written = await self._put_file_stream(full, src_path, content_encoding=content_encoding)
         upload_ms = round((time.monotonic() - t1) * 1000)
         try:
             stored_bytes = src_path.stat().st_size
         except OSError:
             stored_bytes = 0
-        return {"compress_ms": None, "upload_ms": upload_ms, "stored_bytes": stored_bytes}
+        return {"compress_ms": None, "upload_ms": upload_ms, "stored_bytes": stored_bytes, **written}
 
     async def _put_file_stream(
         self,
@@ -748,7 +755,7 @@ class Storage:
         path: pathlib.Path,
         *,
         content_encoding: str | None = None,
-    ) -> None:
+    ) -> dict:
         """Upload a local file at ``full`` (already scope-prefixed) from an open handle.
 
         obstore picks the transfer from the file's length: a file larger than one part
@@ -763,20 +770,21 @@ class Storage:
         if content_encoding is not None:
             try:
                 with open(path, "rb") as fh:
-                    await obs.put_async(
-                        self._store,
-                        full,
-                        fh,
-                        attributes={"Content-Encoding": content_encoding},
+                    return _written(
+                        await obs.put_async(
+                            self._store,
+                            full,
+                            fh,
+                            attributes={"Content-Encoding": content_encoding},
+                        )
                     )
-                return
             except NotImplementedError:
                 # LocalStore has no attribute slot — fall through and write
                 # the bytes plain. The gzip magic header still lets the read
                 # path recognise compressed content.
                 pass
         with open(path, "rb") as fh:
-            await obs.put_async(self._store, full, fh)
+            return _written(await obs.put_async(self._store, full, fh))
 
     async def put_stream(
         self,

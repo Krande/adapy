@@ -44,7 +44,7 @@ export interface LocalEngineDeps {
     serverRangeFetcher(scope: string, sourceKey: string): FeaRangeFetcher;
     server: CaseEngine;
     /** POST one case file to the server's case cache. */
-    upload?(scope: string, sourceKey: string, name: string, bytes: ArrayBuffer): Promise<void>;
+    upload?(scope: string, sourceKey: string, name: string, bytes: ArrayBuffer, sourceEtag?: string): Promise<void>;
     warn?(message: string, err?: unknown): void;
 }
 
@@ -118,7 +118,7 @@ export function makeLocalCaseEngine(deps: LocalEngineDeps): LocalEngine {
         for (const name of [...new Set(names), CASE_OVERLAY_NAME]) {
             const bytes = await client.readFile(sourceId, bv, `cases/${dir}/${name}`);
             if (!bytes) throw new Error(`case file ${name} vanished before upload`);
-            await deps.upload(req.scope, req.sourceKey, `cases/${dir}/${name}`, bytes);
+            await deps.upload(req.scope, req.sourceKey, `cases/${dir}/${name}`, bytes, req.manifest.source_etag);
         }
     }
 
@@ -232,11 +232,12 @@ export async function defaultLocalEngineDeps(server: CaseEngine): Promise<LocalE
                 return viewerApi.getBlobRange(scope as never, `${prefix}${filename.replace(/^\/+/, "")}`, start, end);
             };
         },
-        async upload(scope, sourceKey, name, bytes) {
+        async upload(scope, sourceKey, name, bytes, sourceEtag) {
             const [{authedFetch}, {runtime}] = await Promise.all([import("../api/client"), import("@/runtime/config")]);
             const url =
                 `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/fea/artefact` +
-                `?source=${encodeURIComponent(sourceKey)}&name=${encodeURIComponent(name)}`;
+                `?source=${encodeURIComponent(sourceKey)}&name=${encodeURIComponent(name)}` +
+                (sourceEtag ? `&source_etag=${encodeURIComponent(sourceEtag)}` : "");
             const r = await authedFetch(url, {method: "POST", body: bytes});
             if (!r.ok) throw new Error(`POST ${name}: ${r.status}`);
         },

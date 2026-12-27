@@ -132,7 +132,11 @@ def _source(client, tmp_path) -> str:
 
 
 def _post(client, src: str, name: str, body: bytes):
-    return client.post("/api/scopes/shared/fea/artefact", params={"source": src, "name": name}, content=body)
+    etag = client.get("/api/scopes/shared/derived", params={"source": src, "target": "fea_artefacts"}).json()[
+        "source_etag"
+    ]
+    params = {"source": src, "name": name, "source_etag": etag or ""}
+    return client.post("/api/scopes/shared/fea/artefact", params=params, content=body)
 
 
 def test_an_uploaded_case_is_served_by_the_case_route(client, tmp_path):

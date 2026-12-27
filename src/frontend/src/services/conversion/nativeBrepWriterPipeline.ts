@@ -21,7 +21,7 @@ import {
     nativeBrepWriterOpfsAvailable,
     type BrepDir,
 } from "@/utils/nativeConvert/brepWriterConverter";
-import {storeDerived, type BackgroundStore} from "./derivedCache";
+import {sourceVersion, storeDerived, type BackgroundStore} from "./derivedCache";
 
 const WASM_IMAGE_TAG = "wasm:native-brepwriter";
 
@@ -105,10 +105,10 @@ export async function convertViaWasmBrepAndUpload(
         let streamUrl: {url: string; size: number} | null = null;
         // The source revision this run reads: the server refuses the product if the source has
         // changed by the time it is stored (the caller's, when it looked the revision up first).
-        let sourceEtag = opts?.sourceEtag ?? null;
+        let sourceEtag = await sourceVersion(scope, sourceKey, targetFormat, opts?.sourceEtag);
         try {
             const dl = await viewerApi.requestDownloadUrl(scope, sourceKey);
-            sourceEtag ??= dl.etag ?? null;
+            sourceEtag ??= dl.etag ?? null; // also from before the bytes are read
             if (dl.size >= OPFS_STREAM_THRESHOLD && (await nativeBrepWriterOpfsAvailable())) {
                 streamUrl = {url: dl.url, size: dl.size};
             }

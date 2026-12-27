@@ -143,9 +143,9 @@ async function pollEnqueueGet<T>(
             );
         }
         const job = onPartial ? preliminaryJob(r) : null;
-        if (job === null || !job) return (await r.json()) as T;
+        if (job === null || !job) return await _body<T>(r);
         // Opened while the bake runs: show what is there, follow the job for the rest.
-        await _partial(onPartial!, (await r.json()) as T, job);
+        await _partial(onPartial!, await _body<T>(r), job);
         queued = {job_id: job, stage: "baking"};
     } else if (r.status !== 202) {
         throw new ApiError(
@@ -228,8 +228,8 @@ async function pollEnqueueGet<T>(
                 try {
                     const rp = await deps.fetcher(url, {signal: deps.signal});
                     if (rp.status === 200) {
-                        if (preliminaryJob(rp) === null) return (await rp.json()) as T; // final already
-                        await _partial(onPartial, (await rp.json()) as T, queued.job_id);
+                        if (preliminaryJob(rp) === null) return await _body<T>(rp); // final already
+                        await _partial(onPartial, await _body<T>(rp), queued.job_id);
                     }
                 } catch (err) {
                     if (deps.signal?.aborted) throw err;
@@ -247,7 +247,14 @@ async function pollEnqueueGet<T>(
             await _readDetail(r2),
         );
     }
-    return (await r2.json()) as T;
+    return await _body<T>(r2);
+}
+
+/** The answer's document, with the version of the source it was made from when the server says it. */
+async function _body<T>(r: Response): Promise<T> {
+    const doc = (await r.json()) as T;
+    const etag = r.headers?.get?.("X-Fea-Source-Etag");
+    return etag ? {...doc, source_etag: etag} : doc;
 }
 
 async function _partial<T>(
