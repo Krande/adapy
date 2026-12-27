@@ -17,8 +17,10 @@ const { setDialogHost } = await import("@/plugins/dialogs");
 const { useMeStore } = await import("@/state/meStore");
 const { useViewerHistoryStore } = await import("@/state/viewerHistoryStore");
 const { getViewerRuntime } = await import("@/state/viewerRuntime");
+const { setActiveViewport } = await import("@/viewport/api/viewportApi");
 const { useFeedbackConfig, useFeedbackDraft } = await import("@/utils/feedback/draftStore");
 const { useFeedbackSend } = await import("@/utils/feedback/sendFeedback");
+type ViewportApi = import("@/viewport/api/viewportApi").ViewportApi;
 type El = InstanceType<typeof dom.MiniElement>;
 
 const g = globalThis as Record<string, unknown>;
@@ -349,6 +351,35 @@ const capture = async () => {
   await press("Capture view");
   await appears("[data-markup-editor]");
 };
+
+test("a capture takes the picture of the viewport on screen, whichever renderer draws it", async () => {
+  withView();
+  const rt = getViewerRuntime() as unknown as Record<string, { current: unknown }>;
+  // No three.js view: the viewport on screen draws its own picture.
+  rt.renderer.current = rt.scene.current = rt.camera.current = null;
+  const sizes: number[][] = [];
+  let picture: unknown = { toDataURL: () => "data:image/png;base64,AAAA" };
+  const leave = setActiveViewport({ kind: "native", picture: (w: number, h: number) => (sizes.push([w, h]), picture) } as unknown as ViewportApi);
+  try {
+    await openPanel();
+    await fill();
+    await capture();
+    assert.deepEqual(sizes, [[960, 540]]);
+    await escape();
+
+    // On screen, but it can't be drawn: that is what the message says, not that there is no view.
+    picture = null;
+    await press("Capture view");
+    await settle(10);
+    assert.ok(one("[data-feedback-problem]").textContent.startsWith("The 3D view could not be captured."));
+  } finally {
+    leave();
+  }
+  await import("@/utils/takeScreenshot"); // loaded on demand: its first load can take a while
+  await press("Capture view");
+  await settle(10);
+  assert.equal(one("[data-feedback-problem]").textContent, "There is no 3D view to capture.");
+});
 
 test("leaving a capture: at once with nothing drawn, after a question otherwise, never closing the dialog", async () => {
   withView();

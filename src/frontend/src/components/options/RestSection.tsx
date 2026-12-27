@@ -1,9 +1,9 @@
 import React, {useState} from "react";
 import {runtime} from "@/runtime/config";
-import {useScopeStore, ScopeOption, scopeUrlPart} from "@/state/scopeStore";
+import {scopeUrlPart} from "@/state/scopeStore";
 import {CORE_PANEL_IDS, reveal} from "@/layout/panelActions";
 import {getUser, isAuthEnabled, signIn, signOut} from "@/services/auth/oidc";
-import {applyScopeChange} from "@/utils/scope/scopeChange";
+import {scopeOptionLabel, useScopeChoice} from "@/utils/scope/useScopeChoice";
 import { useIsAdmin } from "@/state/role";
 import {ViewAsUserToggle} from "@/components/auth/ViewAsUser";
 
@@ -110,14 +110,9 @@ const SignedInRow: React.FC = () => {
 };
 
 const ScopeSelector: React.FC = () => {
-    const {current, available} = useScopeStore();
+    const {available, value, pick} = useScopeChoice();
     if (available.length <= 1) return null;
-    const value = current ? scopeUrlPart(current) : "";
-    const onChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-        const picked = available.find((s) => scopeUrlPart(s) === e.target.value);
-        if (!picked) return;
-        applyScopeChange(picked as ScopeOption);
-    };
+    const onChange = (e: React.ChangeEvent<HTMLSelectElement>) => void pick(e.target.value);
     return (
         <label className="block text-xs">
             <div className="text-gray-400 mb-1">Active scope</div>
@@ -128,7 +123,7 @@ const ScopeSelector: React.FC = () => {
             >
                 {available.map((s) => (
                     <option key={scopeUrlPart(s)} value={scopeUrlPart(s)}>
-                        {s.kind === "providers" ? s.name : `${s.name} (${s.kind})`}
+                        {scopeOptionLabel(s)}
                     </option>
                 ))}
             </select>

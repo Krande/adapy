@@ -49,6 +49,11 @@ _POOL_MIN_SOLIDS = 500
 _STARTUP_DEATH_LIMIT = 4
 # Between those replacements: 0.5 s, doubling, at most this long.
 _STARTUP_DEATH_MAX_DELAY_S = 4.0
+# A worker still not ready this long after it was given its first solid hangs on start. It counts
+# as a startup death, and its solid goes to another worker: the solid was never looked at.
+_STARTUP_TIMEOUT_S = 120.0
+# What a worker sends once, before its first result: from here on its time is a solid's time.
+_WORKER_READY = "__ready__"
 
 # Exit codes worth a name in the log: Windows NTSTATUS crash codes (as the unsigned exit code
 # Windows reports) and the POSIX signals multiprocessing reports as a negative exit code.
@@ -225,7 +230,7 @@ def _maybe_capture_empty_solid(geom) -> None:
         import pickle
 
         blob = pickle.dumps(geom)
-        tag = hashlib.sha1(blob).hexdigest()[:12]
+        tag = hashlib.sha1(blob, usedforsecurity=False).hexdigest()[:12]
         os.makedirs(out_dir, exist_ok=True)
         with open(os.path.join(out_dir, f"empty_{tag}.pkl"), "wb") as fh:
             fh.write(blob)
@@ -247,7 +252,7 @@ def _maybe_capture_timeout_solid(geom) -> None:
         import pickle
 
         blob = pickle.dumps(geom)
-        tag = hashlib.sha1(blob).hexdigest()[:12]
+        tag = hashlib.sha1(blob, usedforsecurity=False).hexdigest()[:12]
         os.makedirs(out_dir, exist_ok=True)
         with open(os.path.join(out_dir, f"timeout_{tag}.pkl"), "wb") as fh:
             fh.write(blob)
@@ -380,6 +385,15 @@ def _tessellate_geom_worker(geom, settings: "TessSettings | None" = None):
         del occ, mesh
 
 
+def _load_kernel(settings: "TessSettings | None") -> None:
+    """Load the CAD kernel the solids are tessellated with, which otherwise happens on the first solid."""
+    if settings is None:
+        from ada.cad.tess_settings import TessSettings
+
+        settings = TessSettings.current()
+    settings.cad_backend()
+
+
 def _pool_worker_loop(task_q, result_conn, stream_index, settings: "TessSettings | None" = None) -> None:
     """Long-lived pool worker: open the per-process pread pool ONCE from the shared
     (pickled) ``StreamIndex``, then for each ``(seq, rid)`` build the solid's ada.geom AND
@@ -388,6 +402,9 @@ def _pool_worker_loop(task_q, result_conn, stream_index, settings: "TessSettings
 
     A ``"__drop__"`` status means the reader couldn't build that root; the parent keeps it
     out of the stats, exactly as the serial reader silently drops it.
+
+    ``_WORKER_READY`` goes out first, once the imports are done and the CAD kernel is loaded: the
+    parent's per-solid time limit starts there, not while this process is still starting.
 
     ``result_conn`` is this worker's OWN pipe, not a queue shared by the pool: the parent
     kills workers (soft/hard memory cap, per-solid timeout), and a shared
@@ -405,6 +422,11 @@ def _pool_worker_loop(task_q, result_conn, stream_index, settings: "TessSettings
     skipped: collections.Counter = collections.Counter()  # worker-local reader-skips (not reported)
     _DROP = ("__drop__", None, None, None, None, None, None, None, None)
     try:
+        try:
+            _load_kernel(settings)
+        except Exception:  # noqa: BLE001 - each solid reports it as its own error
+            pass
+        result_conn.send((_WORKER_READY,))
         n = 0
         while True:
             task = task_q.get()
@@ -844,6 +866,7 @@ def _tessellate_stream(source: StepStreamSource, graph, bt, sink) -> dict:
                 "mem_retried": False,
                 # Results delivered by THIS process: 0 when it dies means it died starting up.
                 "delivered": 0,
+                "ready": False,
             }
 
         def _respawn(i):
@@ -980,6 +1003,11 @@ def _tessellate_stream(source: StepStreamSource, graph, bt, sink) -> dict:
                             _prof["qmax"] = max(_prof["qmax"], len(ready) - 1)
                             _prof["backlog_sum"] += len(ready) - 1
                             _t_get = _time.monotonic()
+                        if result[0] == _WORKER_READY:
+                            slot["ready"] = True
+                            if slot["busy"]:  # its solid waited for it to start: the time counts from now
+                                slot["since"] = _time.monotonic()
+                            continue
                         slot["delivered"] += 1
                         startup_deaths.delivered()
                         if slot["busy"]:
@@ -1082,6 +1110,18 @@ def _tessellate_stream(source: StepStreamSource, graph, bt, sink) -> dict:
                                     gid,
                                 )
                                 requeue.append((task_inflight[0], task_inflight[1], True))
+                            continue
+                        if not slot["ready"]:
+                            if now - slot["since"] > _STARTUP_TIMEOUT_S:
+                                requeue.append((*slot["task"], slot["mem_retried"]))
+                                slot["proc"].kill()
+                                slot["proc"].join(timeout=2)
+                                busy -= 1
+                                logger.warning(
+                                    "scene_from_step_stream: a tessellation worker was not ready after %.0fs; killed",
+                                    _STARTUP_TIMEOUT_S,
+                                )
+                                _replace_dead(i)
                             continue
                         if slot["since"] and (now - slot["since"]) > timeout_s:
                             gid = slot["gid"]

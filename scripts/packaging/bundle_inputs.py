@@ -113,7 +113,7 @@ def _strip_version(rel: str, data: bytes) -> str | None:
     if isinstance(doc.get("packages"), dict) and isinstance(doc["packages"].get(""), dict):
         doc["packages"][""].pop("version", None)
     canon = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.sha1(canon).hexdigest()
+    return hashlib.sha1(canon, usedforsecurity=False).hexdigest()
 
 
 def dockerfile_pins(root: pathlib.Path) -> dict[str, str]:

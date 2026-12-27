@@ -103,13 +103,8 @@ def abaqus_token_status(timeout_s: float = 60.0) -> Optional[AbaqusTokens]:
     except FileNotFoundError:
         return None
     try:
-        out = subprocess.run(
-            [exe, "licensing", "ru"],
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            shell=exe.lower().endswith((".bat", ".cmd")),
-        )
+        # No shell, for a .bat/.cmd either: Windows starts those itself, and elsewhere shell=True drops the arguments.
+        out = subprocess.run([exe, "licensing", "ru"], capture_output=True, text=True, timeout=timeout_s)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.debug(f"abaqus licensing ru failed: {exc}")
         return None
