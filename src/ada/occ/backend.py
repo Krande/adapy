@@ -97,7 +97,13 @@ class OccBackend:
         # Import lazily so this class can be referenced (e.g. by tests
         # checking `name`) in environments where pythonocc-core isn't
         # installable. Raise on first instantiation if unavailable.
-        from OCC.Core.Bnd import Bnd_Box
+        try:
+            from OCC.Core.Bnd import Bnd_Box
+        except ImportError:
+            from ada.cad.adacpp_backend import AdacppBackend
+
+            AdacppBackend()  # raises NoCadKernelError where there is no kernel at all
+            raise
         from OCC.Core.BRep import BRep_Tool
         from OCC.Core.BRepAdaptor import BRepAdaptor_Surface
         from OCC.Core.BRepAlgoAPI import (

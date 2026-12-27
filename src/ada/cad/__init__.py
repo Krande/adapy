@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from ada.cad.no_kernel import NoCadKernelError  # noqa: E402 - stdlib-only
 from ada.cad.plan import (  # noqa: E402 - plan imports only registry + stdlib at module scope
     ConversionPlan,
     PlanError,
@@ -455,17 +456,14 @@ def select_backend(prefer: str | None = None) -> CadBackend:
     if choice is not None:
         raise ValueError(f"Unknown ADAPY_CAD_BACKEND: {choice!r}")
 
-    last_err: Exception | None = None
+    no_kernel: ImportError | None = None
     for cls in (AdacppBackend, OccBackend):
         try:
             return cls()
         except ImportError as e:
-            last_err = e
-    raise ImportError(
-        "No CAD backend available — install `adacpp` (preferred for "
-        "pyodide) or `pythonocc-core`. "
-        f"Last error: {last_err}"
-    )
+            if no_kernel is None or isinstance(e, NoCadKernelError):
+                no_kernel = e  # adacpp's: pythonocc is not needed, so its absence explains nothing
+    raise no_kernel
 
 
 _ACTIVE_BACKEND: CadBackend | None = None

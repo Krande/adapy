@@ -27,6 +27,7 @@ from ada.cad import (
     check_similarity_matrix,
     tessellate_batch_via_loop,
 )
+from ada.cad.no_kernel import NoCadKernelError
 from ada.cad.registry import DEFAULT_STREAM_TESS_ANGULAR_DEG
 from ada.cad.step_members import rewrite_names
 from ada.config import logger
@@ -224,7 +225,10 @@ class AdacppBackend:
     name = "adacpp"
 
     def __init__(self) -> None:
-        from adacpp import cad
+        try:
+            from adacpp import cad
+        except ImportError as e:
+            raise NoCadKernelError.from_adacpp(e) from e
 
         self._cad = cad
 
