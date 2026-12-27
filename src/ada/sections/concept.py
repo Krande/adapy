@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from typing import TYPE_CHECKING
 
 from ada.base.root import Root
@@ -328,6 +328,9 @@ class Section(Root):
                 if self.__dict__[key] is not None:
                     if key[1:] in vals:
                         self.__dict__[key] *= scale_factor
+            if self._genprops is not None:
+                # given (a GENERAL section has no other) or calculated in the old unit
+                self._genprops = self._genprops.scaled(scale_factor)
             self._units = value
 
     @property
@@ -456,6 +459,31 @@ class SectionParts:
     BTN_FLANGE = "btn_fl"
 
 
+#: The power of length in each of the ``GeneralProperties``: what a change of length unit scales it by.
+GENERAL_PROP_LENGTH_POWERS = {
+    "Ax": 2,
+    "Ix": 4,
+    "Iy": 4,
+    "Iz": 4,
+    "Iyz": 4,
+    "Wxmin": 3,
+    "Wymin": 3,
+    "Wzmin": 3,
+    "Shary": 2,
+    "Sharz": 2,
+    "Shceny": 1,
+    "Shcenz": 1,
+    "Sy": 3,
+    "Sz": 3,
+    "Sfy": 0,
+    "Sfz": 0,
+    "Cy": 1,
+    "Cz": 1,
+    "Cgy": 1,
+    "Cgz": 1,
+}
+
+
 @dataclass
 class GeneralProperties:
     parent: Section = field(default=None, compare=False, repr=False)
@@ -507,6 +535,18 @@ class GeneralProperties:
                 self.Cgy,
                 self.Cgz,
             )
+        )
+
+    def scaled(self, factor: float) -> GeneralProperties:
+        """A copy with every length scaled by ``factor``, and every property by its power of it."""
+        values = {name: getattr(self, name) for name in GENERAL_PROP_LENGTH_POWERS}
+        return replace(
+            self,
+            **{
+                name: value * factor ** GENERAL_PROP_LENGTH_POWERS[name]
+                for name, value in values.items()
+                if value is not None
+            },
         )
 
     @property
