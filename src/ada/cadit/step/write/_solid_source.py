@@ -92,6 +92,42 @@ def _root_regex() -> re.Pattern:
     return _census_regex
 
 
+# B-splines that leave their knots to be implied by their type. adacpp's reader takes them without an error,
+# and gives an edge without its curve, or a plane for the surface.
+_IMPLIED_KNOTS_ENTITY = re.compile(rb"(?<![A-Za-z0-9_])(?:QUASI_)?(?:BEZIER|UNIFORM)_(?:CURVE|SURFACE)\s*\(")
+_STATEMENT_START = re.compile(rb";\s*(?:/\*.*?\*/\s*)*#\d+\s*=", re.S)
+
+
+def _in_string(data: bytes, pos: int, previous: bytes | memoryview) -> bool:
+    """Whether ``data[pos]`` is inside a string: an odd number of quotes since its statement began (a quote in a
+    string is written as two). ``previous`` is what the file has before ``data``, for a statement that began
+    there; False when it began earlier still."""
+    end = pos
+    while (end := data.rfind(b";", 0, end)) >= 0:
+        if start := _STATEMENT_START.match(data, end, pos):
+            return data.count(b"'", start.end(), pos) % 2 == 1
+    return bool(previous) and _in_string(b"".join((previous, data[:pos])), len(previous) + pos, b"")
+
+
+def _implied_knots_entity(data: bytes, begin: int, limit: int, previous: bytes | memoryview) -> str | None:
+    """An entity that starts in ``data[begin:limit]`` and is a B-spline with implied knots, a statement of its own or
+    a part of a complex one. ``previous`` is what the file has before ``data``."""
+    names = [b"UNIFORM_CURVE", b"UNIFORM_SURFACE"]
+    if b"Z" in data:  # a letter few files have, and one letter is found ten times as fast as a name
+        names += [b"BEZIER_CURVE", b"BEZIER_SURFACE"]
+    for name in names:
+        # Found by name first: the expression alone takes many times as long over a whole file.
+        at = begin - 1
+        while (at := data.find(name, at + 1)) >= 0:
+            start = at - 6 if data.endswith(b"QUASI_", 0, at) else at
+            if start >= limit:
+                break
+            m = _IMPLIED_KNOTS_ENTITY.match(data, start)
+            if m and not _in_string(data, start, previous):
+                return m.group()[:-1].decode("ascii").rstrip()
+    return None
+
+
 class RootCensus(dict):
     """The roots of a STEP file by kind (``{kind: count}``), as :func:`step_root_census` counts them.
 
@@ -106,12 +142,23 @@ class RootCensus(dict):
     #: False when a BOOLEAN_RESULT could not be read for its operands: the counts may then hold
     #: operands, and nothing can be concluded from a native read that yields fewer buffers.
     exact: bool
+    #: The type of a B-spline with implied knots in the file (``QUASI_UNIFORM_CURVE``), if it has one.
+    implied_knots: str | None
 
-    def __init__(self, counts=(), *, statements=None, operands: int = 0, exact: bool = True):
+    def __init__(
+        self,
+        counts=(),
+        *,
+        statements=None,
+        operands: int = 0,
+        exact: bool = True,
+        implied_knots: str | None = None,
+    ):
         super().__init__(counts)
         self.statements = dict(self) if statements is None else statements
         self.operands = operands
         self.exact = exact
+        self.implied_knots = implied_knots
 
 
 _ID_BYTES = frozenset(b"0123456789")
@@ -177,14 +224,17 @@ def step_root_census(src_path: str | pathlib.Path) -> RootCensus | None:
     Roots, not statements: a solid a ``BOOLEAN_RESULT`` names as an operand is left out, as the
     native reader leaves it out of its roots (``BOOLEAN_RESULT('', op, #first, #second)``; it
     yields the boolean tree). For that the pass keeps the id of each counted statement (eight
-    bytes each) and the operand ids, and subtracts at the end. See :class:`RootCensus`."""
+    bytes each) and the operand ids, and subtracts at the end. See :class:`RootCensus`.
+
+    The same pass looks for a B-spline whose knots are implied (``RootCensus.implied_knots``)."""
     from array import array
 
     regex = _root_regex()
     ids: dict[str, array] = {}
     operand_ids: set[int] = set()
     exact = True
-    carry = b""
+    implied_knots = None
+    previous = carry = b""
     first = True
     overlap = min(_CENSUS_OVERLAP, _CENSUS_CHUNK // 2)  # never the whole chunk
     try:
@@ -198,6 +248,8 @@ def step_root_census(src_path: str | pathlib.Path) -> RootCensus | None:
                 # for the statement's id).
                 limit = len(data) if at_end else len(data) - overlap
                 begin = 0 if first else _CENSUS_LOOKBEHIND
+                if implied_knots is None:
+                    implied_knots = _implied_knots_entity(data, begin, limit, previous)
                 for m in regex.finditer(data):
                     if not begin <= m.start() < limit:
                         continue
@@ -215,6 +267,7 @@ def step_root_census(src_path: str | pathlib.Path) -> RootCensus | None:
                                 operand_ids.add(int(ref.group(1)))
                 if at_end:
                     break
+                previous = memoryview(data)[: limit - _CENSUS_LOOKBEHIND]  # not copied: it is rarely looked at
                 carry = data[limit - _CENSUS_LOOKBEHIND :]
                 first = False
     except OSError:
@@ -228,8 +281,29 @@ def step_root_census(src_path: str | pathlib.Path) -> RootCensus | None:
             operands += used
             counts[kind] -= used
     return RootCensus(
-        {kind: n for kind, n in counts.items() if n}, statements=statements, operands=operands, exact=exact
+        {kind: n for kind, n in counts.items() if n},
+        statements=statements,
+        operands=operands,
+        exact=exact,
+        implied_knots=implied_knots,
     )
+
+
+_last_census: tuple | None = None
+
+
+def file_census(src_path: str | pathlib.Path) -> RootCensus | None:
+    """:func:`step_root_census` of a file, taken once: a native route that refuses a file and the Python route it
+    falls back to both ask for it, one after the other. Taken again when the file's size or time has changed."""
+    global _last_census
+    try:
+        stat = pathlib.Path(src_path).stat()
+    except OSError:
+        return None
+    key = (str(pathlib.Path(src_path).absolute()), stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    if _last_census is None or _last_census[0] != key:
+        _last_census = (key, step_root_census(src_path))
+    return _last_census[1]
 
 
 def roots_native_cannot_read(census: dict[str, int] | None) -> dict[str, int]:
@@ -239,6 +313,19 @@ def roots_native_cannot_read(census: dict[str, int] | None) -> dict[str, int]:
         return {}
     python_only = _python_root_kinds() - NATIVE_ROOT_KINDS
     return {kind: n for kind, n in sorted(census.items()) if kind in python_only and n}
+
+
+def implied_knots_in(census: dict[str, int] | None) -> str | None:
+    """The B-spline entity with implied knots the census met, which the native reader reads wrongly."""
+    return getattr(census, "implied_knots", None)
+
+
+def what_native_cannot_read(census: dict[str, int] | None) -> str | None:
+    """What in the file calls for the pure-Python reader, in words for a log line; None when nothing does."""
+    what = [f"{n} {kind}" for kind, n in roots_native_cannot_read(census).items()]
+    if entity := implied_knots_in(census):
+        what.append(f"B-splines whose knots are implied ({entity})")
+    return ", ".join(what) or None
 
 
 @dataclass
@@ -356,6 +443,35 @@ def report_native_losses(
     return losses
 
 
+def report_python_losses(src_path: str | pathlib.Path, census: dict[str, int] | None = None) -> dict[str, int]:
+    """Say which roots of the file the pure-Python reader has no builder for: one WARNING with the kinds and counts,
+    and a finding per kind in the conversion report when one is being collected. For every route that gives a file
+    to that reader. Returns the counts by kind; ``census`` is taken here unless the caller has it."""
+    census = file_census(src_path) if census is None else census
+    lost = {kind: n for kind in sorted(NATIVE_ROOT_KINDS - _python_root_kinds()) if (n := (census or {}).get(kind))}
+    if not lost:
+        return lost
+    logger.warning(
+        "pure-Python STEP reader leaves out %d of the roots in %s, of kinds it does not read: %s; "
+        "they are missing from the result",
+        sum(lost.values()),
+        src_path,
+        ", ".join(f"{n} {kind}" for kind, n in lost.items()),
+    )
+    from ada.fem.formats import conversion_report
+
+    if conversion_report.is_collecting():
+        for kind, n in lost.items():
+            conversion_report.current().omitted(
+                "python step reader",
+                kind,
+                str(src_path),
+                "the pure-Python reader does not read this kind of root",
+                count=n,
+            )
+    return lost
+
+
 def _python_solids(src_path) -> Iterator[Geometry]:
     # local_pool=False: random-access two-pass index (valid for any reference order).
     # Strict: ``reader="auto"`` is documented as lossless, so a solid the reader cannot build
@@ -363,6 +479,7 @@ def _python_solids(src_path) -> Iterator[Geometry]:
     # unsupported solids ask for ``reader="tolerant"`` explicitly.
     from ada.cadit.step.read.stream_reader import stream_read_step
 
+    report_python_losses(src_path)
     yield from stream_read_step(src_path, local_pool=False, tolerant=False)
 
 
@@ -373,7 +490,8 @@ def read_solids(src_path: str | pathlib.Path) -> Iterator[Geometry]:
 
     The file's roots are counted first (:func:`step_root_census`). Roots of kinds the native
     reader does not index (CSG primitives, faceted and tessellated bodies, loose curve sets)
-    send the whole file to the pure-Python reader, at any file size. A native stream that
+    send the whole file to the pure-Python reader, at any file size, and so does a B-spline
+    whose knots are implied, which the native reader reads wrongly without an error. A native stream that
     yields nothing gets the same second try. What the native reader passes over *while*
     streaming is known only at the end, when the solids before it have been handed on: it is
     counted and logged at WARNING there (and recorded in the conversion report), as a
@@ -382,12 +500,11 @@ def read_solids(src_path: str | pathlib.Path) -> Iterator[Geometry]:
         yield from _python_solids(src_path)
         return
 
-    census = step_root_census(src_path)
-    not_indexed = roots_native_cannot_read(census)
-    if not_indexed:
+    census = file_census(src_path)
+    if unread := what_native_cannot_read(census):
         logger.info(
             "native STEP reader does not read %s in %s; using the pure-Python reader for the file",
-            ", ".join(f"{n} {kind}" for kind, n in not_indexed.items()),
+            unread,
             src_path,
         )
         yield from _python_solids(src_path)

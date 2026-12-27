@@ -269,6 +269,7 @@ def _step_to_glb_native(src: str, meshopt: bool = True) -> bytes | None:
     import os
 
     from ada.cadit.step.native_step_to_glb import (
+        NativeStepKnotsUnsupported,
         NativeStepUnitUnsupported,
         native_adacpp_available,
         native_step_to_glb,
@@ -281,8 +282,9 @@ def _step_to_glb_native(src: str, meshopt: bool = True) -> bytes | None:
     try:
         try:
             native_step_to_glb(src, out_path, meshopt=meshopt)
-        except NativeStepUnitUnsupported as exc:
-            # Only with an adacpp older than 0.58.5 (the browser's base image ships 0.58.5+): a
+        except (NativeStepUnitUnsupported, NativeStepKnotsUnsupported) as exc:
+            # B-splines whose knots are implied, which the native reader misreads. Or, only with an
+            # adacpp older than 0.58.5 (the browser's base image ships 0.58.5+): a
             # length unit that native writer can't scale (inch, a conversion-based millimetre).
             # The streaming pipeline -- the worker's fallback too -- reads it and keeps the same
             # viewer GLB structure (the OCAF path below has no id_hierarchy).
