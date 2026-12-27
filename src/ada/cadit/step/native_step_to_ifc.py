@@ -48,9 +48,14 @@ def native_step_to_ifc(
     discretize→IfcPolyline fallback for curves with no analytic IFC entity (hyperbola/parabola/...).
     ``num_threads`` 0 = the cgroup-aware streaming allotment. Returns the losslessness audit dict
     (solids_in/out, faces_in/out/dropped, drop_reasons); raises if adacpp is unavailable, no solid
-    converted, or the output is incomplete (dropped faces or fewer solids out than in).
+    converted, or the output is incomplete (dropped faces or fewer solids out than in), and
+    ``NativeStepKnotsUnsupported`` for a file with B-splines whose knots are implied.
     """
     import adacpp
+
+    from ada.cadit.step.native_step_to_glb import _refuse_implied_knots
+
+    _refuse_implied_knots(step_path)
 
     if deflection is None or angular_deg is None:
         from ada.cad.registry import stream_tess_defaults
