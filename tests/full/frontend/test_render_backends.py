@@ -632,13 +632,25 @@ async def test_a_file_link_opens_on_a_viewer_that_just_started(local_viewer, bac
             await browser.close()
 
 
+async def _link_notice(page: Page, file: str) -> str:
+    """What the page says about a link that did not open `file`: in its notice, and nowhere else in the
+    stack of toasts the notice is in."""
+    notice = page.get_by_test_id("notice-toast")
+    await _until(page, notice.is_visible, f"the notice about {file}", 40)
+    said = await notice.locator("span").inner_text()
+    assert await page.get_by_label(f"Dismiss error for {file}").count() == 0, "the activity toast lists it as well"
+    about = notice.locator("xpath=../*").filter(has_text=file)
+    assert await about.count() == 1, f"more than one toast about {file}: {await about.all_inner_texts()}"
+    return said
+
+
 @pytest.mark.parametrize("backend", ["three", NATIVE])
 async def test_a_file_link_that_cannot_be_opened_says_so(local_viewer, backend):
     async with async_playwright() as playwright:
         browser, page = await _start_viewer_at(playwright, local_viewer.url("missing.glb"), backend)
         try:
-            dismiss = page.get_by_label("Dismiss error for missing.glb")
-            await _until(page, dismiss.is_visible, "the message about the file that did not open", 40)
+            said = await _link_notice(page, "missing.glb")
+            assert said.startswith("missing.glb is no longer in storage"), said
         finally:
             await browser.close()
 
@@ -649,12 +661,13 @@ async def test_a_file_the_viewport_cannot_read_is_an_error_and_not_listed_as_loa
     async with async_playwright() as playwright:
         browser, page = await _start_viewer_at(playwright, local_viewer.url("broken.glb"), backend)
         try:
-            dismiss = page.get_by_label("Dismiss error for broken.glb")
-            await _until(page, dismiss.is_visible, "the message about the file that could not be read", 40)
+            said = await _link_notice(page, "broken.glb")
+            opening = "broken.glb could not be opened: "
+            assert said.startswith(opening) and said.removeprefix(opening).strip(" ."), said
             answer = await asyncio.to_thread(wait_for_tab, local_viewer, [])
             assert answer["state"]["loaded_models"] == []
             if backend == NATIVE:
-                assert await page.get_by_text("The renderer could not read this file.").is_visible()
+                assert said == f"{opening}The renderer could not read this file."
             await _assert_backend(page, backend, NATIVE_STATE[backend])  # the viewport itself is fine
         finally:
             await browser.close()

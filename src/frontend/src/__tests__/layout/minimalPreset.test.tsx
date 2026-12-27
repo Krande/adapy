@@ -60,6 +60,7 @@ await import("../fixtures/panelRealm");
   g.MutationObserver ??= class { observe() {} disconnect() {} takeRecords() { return []; } };
 }
 
+const { menuHoldsEscape } = await import("@/components/common/menuEscape");
 const React = (await import("react")).default;
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
@@ -377,7 +378,7 @@ test("minimal: select, read the properties, fit the selection, and the chips -- 
     assert.match(text(page.find("minimal-chip-selected")!), /1 selected/);
 
     clicks = 0;
-    await press(page.find("minimal-properties"), "Properties");
+    await press(page.find("minimal-properties"), "Object info");
     assert.equal(isPanelOpen(CORE_PANEL_IDS.objectInfo), true, "one click on the bar: the properties are open");
     assert.equal(clicks, 1);
     // ...and their list is unfolded: a click on the part and one more, and the properties are there.
@@ -472,7 +473,7 @@ test("minimal on a phone: a tab bar with More, no rail; open, properties and hel
       v.select(["7"]);
     });
     await settle();
-    await press(page.find("minimal-properties"), "Properties");
+    await press(page.find("minimal-properties"), "Object info");
     assert.equal(isPanelOpen(CORE_PANEL_IDS.objectInfo), true);
 
     await press(page.find("minimal-tool-more"), "More");
@@ -560,11 +561,12 @@ test("scope: with a server and two scopes, a pill at the top-left that lists the
 
     // Arrows move; Escape closes.
     const list = page.find("minimal-scope-list") as El;
+    assert.equal(menuHoldsEscape(), true, "the builder and a measurement leave the key to the list");
     assert.equal(await keyOn(list, "ArrowDown"), false);
     assert.equal(page.find("minimal-scope-option-project:p1")!.getAttribute("tabindex"), "0");
     await keyOn(list, "ArrowDown");
     assert.equal(page.find("minimal-scope-option-user:me")!.getAttribute("tabindex"), "0", "wraps around");
-    await keyOn(list, "Escape");
+    await escape();
     assert.equal(page.find("minimal-scope-list") === null, true);
     // ArrowDown on the pill opens it too.
     await keyOn(page.find("minimal-scope"), "ArrowDown");
@@ -1341,7 +1343,7 @@ test("the selected-object panel closes with its button and with Escape, unless s
   try {
     await show();
     assert.equal(page.el.querySelectorAll('[data-testid="minimal-properties-panel"]').length, 1);
-    assert.equal((markup(page.el).match(/Selected Object Info/g) ?? []).length, 1, "the classic box is not drawn beside it");
+    assert.equal((markup(page.el).match(/>Object info<\/h2>/g) ?? []).length, 1, "the classic box is not drawn beside it");
     await press(page.find("minimal-properties-close"), "Close");
     assert.equal(open(), false);
 
@@ -1381,7 +1383,9 @@ test("the selected-object panel closes with its button and with Escape, unless s
     // A sheet of the layout's own goes first.
     await press(page.find("minimal-tool-help"), "Help");
     assert.equal(open(), true);
+    assert.equal(menuHoldsEscape(), true, "the builder and a measurement leave the key to the menu");
     await escape();
+    assert.equal(menuHoldsEscape(), false);
     assert.equal(page.find("minimal-help-menu") === null, true);
     assert.equal(open(), true, "one press, one thing closed");
     await escape();
@@ -1493,9 +1497,9 @@ test("a minimised panel comes back at the first press of its button or command: 
       [tree, "the tree command", () => act(async () => void command(tree).run())],
       [tree, "the command of a tab of it", () => act(async () => void command(`${tree}:tab:files`).run())],
       [tree, "the tree shortcut", () => act(async () => toggleTreeFocus())],
-      [info, "the rail's Properties button", () => press(page.find("minimal-tool-properties"), "Properties")],
-      [info, "the bar's Properties button", () => press(page.find("minimal-properties"), "Properties")],
-      [info, "the Properties command", () => act(async () => void command(info).run())],
+      [info, "the rail's Object info button", () => press(page.find("minimal-tool-properties"), "Object info")],
+      [info, "the bar's Object info button", () => press(page.find("minimal-properties"), "Object info")],
+      [info, "the Object info command", () => act(async () => void command(info).run())],
     ];
     for (const [id, how, run] of presses) {
       const button = () => page.find(id === tree ? "minimal-tool-tree" : "minimal-tool-properties")!.getAttribute("aria-pressed");
@@ -1513,7 +1517,7 @@ test("a minimised panel comes back at the first press of its button or command: 
       assert.equal(button(), "true", how);
     }
     // On screen, a press closes it as before.
-    await press(page.find("minimal-tool-properties"), "Properties");
+    await press(page.find("minimal-tool-properties"), "Object info");
     assert.equal(isPanelOpen(info), false);
     // A phone shows it as its sheet, minimised window or not: a toggle closes that.
     await act(async () => void reveal(info));

@@ -32,6 +32,8 @@ Dockerfile_*
 pyproject_test.toml
 node_modules/
 *.html
+# The interactive pages are sources.
+!docs/explain/*.html
 .pixi/
 audit_repro/
 audit_repro_*/

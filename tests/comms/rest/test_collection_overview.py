@@ -709,7 +709,8 @@ def test_without_a_queue_a_publish_makes_it_and_a_second_one_soon_after(files, r
             assert job["status"] == "done", job
             summary = (files.home / answer["derived_key"]).read_bytes()
             assert json.loads(gzip.decompress(summary))["overviews"] == {"lines": status}
-        before = files.stored("lines")["json"]["file"]
+            if status == "made":  # nothing is put off yet, so nothing replaces it while it is read
+                before = files.stored("lines")["json"]["file"]
         _until(lambda: files.stored("lines").get("json", {}).get("file") not in (None, before))
         _until(lambda: "listed.json" in files.stored("lines"))
     reads.clear()

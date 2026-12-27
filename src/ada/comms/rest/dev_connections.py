@@ -251,7 +251,8 @@ class DevConnections:
         :class:`HostError` for a builder failure, :class:`HostUnavailable` while (re)starting."""
         if self.status in ("starting", "restarting"):
             raise HostUnavailable(f"the library is {self.status}")
-        glb = self._tmp / f"{hashlib.sha1(spec_name.encode()).hexdigest()[:12]}-{time.monotonic_ns()}.glb"
+        tag = hashlib.sha1(spec_name.encode(), usedforsecurity=False).hexdigest()[:12]
+        glb = self._tmp / f"{tag}-{time.monotonic_ns()}.glb"
         with self._lock:
             if not self._host.alive:
                 raise HostUnavailable(f"the library is {self.status}")
@@ -275,9 +276,8 @@ class DevConnections:
         message is "ValueError: the detail has no welds"), :class:`HostUnavailable` while (re)starting."""
         if self.status in ("starting", "restarting"):
             raise HostUnavailable(f"the library is {self.status}")
-        path = (
-            self._tmp / f"{hashlib.sha1(spec_name.encode()).hexdigest()[:12]}-{time.monotonic_ns()}.weld-assembly.json"
-        )
+        tag = hashlib.sha1(spec_name.encode(), usedforsecurity=False).hexdigest()[:12]
+        path = self._tmp / f"{tag}-{time.monotonic_ns()}.weld-assembly.json"
         with self._lock:
             if not self._host.alive:
                 raise HostUnavailable(f"the library is {self.status}")

@@ -1,5 +1,6 @@
 import React from "react";
 
+import {holdLinksOverReload} from "@/hooks/fileUrlSync";
 import {useViewerRefs} from "@/state/AdaViewerContext";
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
 import {useNativeViewport} from "@/viewport/native/nativeModel";
@@ -35,11 +36,12 @@ export function useNativeFallbackReload(nativeFailed: boolean): void {
             const models = modelsShown();
             if (models.length) return void replayModelJournal(models, () => !cancelled);
             if (!result) return;
+            const releaseLinks = holdLinksOverReload();
             void import("@/utils/scene/handlers/load_fea_streaming").then((m) => {
                 // The session that drew through the failed viewport's layers ends; the load starts over.
                 m.clearActiveFeaStreaming();
                 return m.load_fea_with_defaults(result);
-            }).catch((err) => console.error("[adacpp-native] opening the result in the three.js viewport failed:", err));
+            }).catch((err) => console.error("[adacpp-native] opening the result in the three.js viewport failed:", err)).finally(releaseLinks);
         };
         tryLoad();
         return () => {

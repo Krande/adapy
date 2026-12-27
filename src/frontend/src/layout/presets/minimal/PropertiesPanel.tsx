@@ -46,19 +46,19 @@ export function PropertiesPanel({phone, escape}: {phone: boolean; escape: boolea
   return (
     <PanelHeaderActionsProvider actions={movable ? columnActions(panel, doc) : []} panelId={!phone && customisable ? ID : undefined}>
       <section
-        aria-label="Selected object"
+        aria-label="Object info"
         data-testid="minimal-properties-panel"
         className={`flex flex-col ${phone ? PHONE_SHEET : panelClass("card", "pointer-events-auto mx-2 min-h-0 min-w-80 max-h-[80svh] self-start")}`}
         {...panelBodyAttrs}
       >
         <div className="flex shrink-0 items-center gap-2">
-          <h2 className="min-w-0 flex-1 font-bold">Selected Object Info</h2>
+          <h2 className="min-w-0 flex-1 font-bold">Object info</h2>
           {!phone && <PanelHeaderActions />}
           <button
             type="button"
             className={`inline-flex shrink-0 items-center justify-center rounded hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 ${phone ? "h-11 w-11" : "h-7 w-7"}`}
             data-testid="minimal-properties-close"
-            aria-label="Close selected object info"
+            aria-label="Close object info"
             title="Close (Esc)"
             onClick={close}
           >

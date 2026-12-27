@@ -1,6 +1,7 @@
 // The FEA result controls: field, component and step pickers, the transport, the warp and
 // period knobs, and the options (colormap, layer, IP reduction, warp, edge fade, scale).
 
+import {fieldLabels} from "@/utils/scene/fea/readableFieldName";
 import React, { useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { edgeFadeSnapshot, subscribeEdgeFade, useFeaControlActions } from "@/utils/scene/fea/feaControls";
 import { useActiveFeaResultState } from "@/utils/scene/fea/feaViewportRegistry";
@@ -137,6 +138,8 @@ export const FeaModeControls: React.FC<ControlPanelProps & {display?: ResultCont
         ipReductionOptions,
     } = useFeaFieldView({manifest, fieldName, reduction, stepIndex, timeHistory, sourceName});
 
+    const ungroupedLabels = useMemo(() => fieldLabels(fieldHierarchy.ungrouped.map((f) => f.name_canonical)), [fieldHierarchy]);
+
     // The controls' actions (the transport's, the loader's, the pickers'): `useFeaControlActions`,
     // run here or sent to the main window. Core's playback toolbar calls the same ones.
     const onFieldChange = actions.selectField;
@@ -198,6 +201,7 @@ export const FeaModeControls: React.FC<ControlPanelProps & {display?: ResultCont
                             className={inline ? `${FIELD_CONTROL} truncate` : `${FIELD_CONTROL} min-w-0 w-full truncate`}
                             style={inline ? {width: 128} : undefined}
                             value={fieldPickerValue}
+                            title={fieldName ?? undefined}
                             onChange={(e) => onFieldChange(e.target.value)}
                         >
                             {/* Both nodal (AFBL blob) and element
@@ -208,7 +212,7 @@ export const FeaModeControls: React.FC<ControlPanelProps & {display?: ResultCont
                             {fieldHierarchy.positions.map((position) => (
                                 <optgroup key={position.label} label={position.label}>
                                     {position.attributes.map(({label, field}) => (
-                                        <option key={field.name_canonical} value={field.name_canonical}>
+                                        <option key={field.name_canonical} value={field.name_canonical} title={field.name_canonical}>
                                             {label}
                                         </option>
                                     ))}
@@ -217,8 +221,8 @@ export const FeaModeControls: React.FC<ControlPanelProps & {display?: ResultCont
                             {fieldHierarchy.ungrouped.length > 0 && (
                                 <optgroup label={fieldHierarchy.positions.length ? "Other" : "Fields"}>
                                     {fieldHierarchy.ungrouped.map((f) => (
-                                        <option key={f.name_canonical} value={f.name_canonical}>
-                                            {f.name_canonical}
+                                        <option key={f.name_canonical} value={f.name_canonical} title={f.name_canonical}>
+                                            {ungroupedLabels.get(f.name_canonical)}
                                         </option>
                                     ))}
                                 </optgroup>

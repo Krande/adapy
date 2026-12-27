@@ -68,7 +68,7 @@ export const MINIMAL_ICONS: Readonly<Record<MinimalIcon, React.FC>> = {
   measure: MeasureIcon,
   "show-all": ShowAllIcon,
   storage: sized(StorageIcon, "Storage"),
-  simulations: sized(SimulationRunsIcon, "Simulations"),
+  simulations: sized(SimulationRunsIcon, "Simulation runs"),
   settings: SettingsIcon,
   help: HelpIcon,
   "fit-selection": FitSelectionIcon,
