@@ -5,6 +5,7 @@
 
 import {runtime} from "@/runtime/config";
 import {CORE_PANEL_IDS, hide, reveal} from "@/layout/panelActions";
+import {bringBackPanel} from "@/layout/reveal";
 import {getSingletonViewerStores} from "@/state/AdaViewerContext";
 
 import {revealPickInTrees, syncSceneTreeToSelection} from "./revealPick";
@@ -91,7 +92,8 @@ export function toggleTreeFocus(): void {
     const tv = useTreeViewStore.getState();
     const empty = sources ? !current : !tv.treeData || !tv.tree?.firstNode;
     const focused = !!current && !!active && current.contains(active);
-    if (open && (focused || empty)) {
+    const back = open && bringBackPanel(CORE_PANEL_IDS.tree);
+    if (open && !back && (focused || empty)) {
         if (focused) (active as HTMLElement).blur();
         hide(CORE_PANEL_IDS.tree);
         document.querySelector<HTMLElement>("canvas")?.focus();
@@ -123,10 +125,10 @@ export function toggleTreeFocus(): void {
         }
     };
 
-    if (useTreeViewStore.getState().isTreeCollapsed) {
+    if (back || useTreeViewStore.getState().isTreeCollapsed) {
         // Opening the drawer mounts and sizes the tree; reveal once it has laid out, or the scroll
         // runs against a zero-height list.
-        reveal(CORE_PANEL_IDS.tree);
+        if (!back) reveal(CORE_PANEL_IDS.tree);
         requestAnimationFrame(() => requestAnimationFrame(go));
     } else {
         go();

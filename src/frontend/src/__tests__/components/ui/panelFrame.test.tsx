@@ -36,12 +36,12 @@ test("a card and a window's body carry the body marker a shell's palette is scop
 test("PanelCard draws the menu-column card with its heading", () => {
     const legacy = (
         <div className={`${PANEL_CHROME} min-w-80 max-h-[80svh] overflow-y-auto`}>
-            <h2 className="font-bold">Selected Object Info</h2>
+            <h2 className="font-bold">Object info</h2>
             <p>body</p>
         </div>
     );
     const card = (
-        <PanelCard className="min-w-80 max-h-[80svh] overflow-y-auto" heading="Selected Object Info">
+        <PanelCard className="min-w-80 max-h-[80svh] overflow-y-auto" heading="Object info">
             <p>body</p>
         </PanelCard>
     );

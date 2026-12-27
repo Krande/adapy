@@ -74,6 +74,9 @@ def stream_step_to_glb(
     elif cad_config is not None:
         settings = settings.with_cad_config(cad_config)
 
+    from ada.cadit.step.write._solid_source import report_python_losses
+
+    lost = report_python_losses(step_path)
     source = StepStreamSource(
         step_path, tolerant=tolerant, on_progress=on_progress, merge_same_name_siblings=merge_same_name_siblings
     )
@@ -81,6 +84,11 @@ def stream_step_to_glb(
     # (no in-RAM scene / GLB bytes), so peak memory stays a few hundred MB on assemblies
     # that OOM'd the 2-3x in-memory ``scene.export`` path.
     stats = convert_step_stream_to_glb(source, glb_path, settings=settings)
+
+    if lost:  # roots of kinds the reader does not take, which it has not counted
+        stats["total"] = stats.get("total", 0) + sum(lost.values())
+        stats["skipped"] = stats.get("skipped", 0) + sum(lost.values())
+        stats["reasons"] = {**stats.get("reasons", {}), **{f"not read:{kind}": n for kind, n in lost.items()}}
 
     if stats.get("meshed", 0) == 0:
         raise ValueError(f"stream_step_to_glb: no solids tessellated from {step_path} (all skipped)")

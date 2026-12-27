@@ -34,7 +34,7 @@ export function visibleSections(
 }
 
 /**
- * The Selected Object Info panel's content: the selection's name, actions and
+ * The Object info panel's content: the selection's name, actions and
  * every section that describes it -- core's and any a plugin registered
  * (`registerPropertyProvider`), each in its own error boundary. Its frame (the
  * card and heading) is `ObjectInfoBox` below; another host may draw its own.

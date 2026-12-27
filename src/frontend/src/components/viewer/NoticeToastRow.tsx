@@ -15,7 +15,8 @@ export const NoticeToastRow: React.FC = () => {
             data-testid="notice-toast"
             className="bg-gray-800 text-gray-100 rounded-sm shadow-lg px-3 py-2 text-xs border border-gray-700 flex items-center gap-2"
         >
-            <span className="flex-1">{message}</span>
+            {/* A path or an address in it has no spaces to break at. */}
+            <span className="min-w-0 flex-1 max-h-40 overflow-y-auto [overflow-wrap:anywhere]">{message}</span>
             <button
                 type="button"
                 aria-label="Dismiss"

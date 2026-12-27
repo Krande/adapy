@@ -84,7 +84,7 @@ test("every class of the menu-column frames is one Tailwind generates, from a fi
 
   const frames = read("components/simulations/SimulationsFrame.tsx");
   const objectInfo = /<PanelCard className="([^"]+)" heading="Object info">/.exec(read("components/info_box_selected_object/ObjectInfoBoxComponent.tsx"));
-  assert.ok(objectInfo, "the Selected Object Info card's classes");
+  assert.ok(objectInfo, "the Object info card's classes");
   const chrome = read("components/ui/panelChrome.ts");
   const classes = new Set(
     [

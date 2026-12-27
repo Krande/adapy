@@ -561,6 +561,8 @@ async def test_a_draco_compressed_model_loads_from_the_bundle_alone(backend):
             try:
                 if query != "three":
                     probe = await browser.new_page(viewport=VIEWPORT)
+                    # On the viewer's page: a blank one is no secure context and never has WebGPU.
+                    await probe.goto(empty_url, timeout=30000)
                     has_adapter = await probe.evaluate(HAS_ADAPTER)
                     await probe.close()
                     if not has_adapter:

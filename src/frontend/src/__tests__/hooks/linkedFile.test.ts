@@ -71,3 +71,20 @@ test("the messages name the file, not its path, and what happened", () => {
     assert.match(linkProblemText("viewport", "a/c.step", "shared"), /^c\.step was not opened: the 3D view did not start/);
     assert.match(linkProblemText("convert", "a/c.step", "shared"), /^c\.step was not opened: .*does not convert files/);
 });
+
+test("a failed link says why, when that is known", () => {
+    const said = (error?: unknown) => linkProblemText("failed", "a/c.glb", "shared", error);
+    assert.equal(said(new Error("cannot read it")), "c.glb could not be opened: cannot read it.");
+    assert.equal(said("cannot read it."), "c.glb could not be opened: cannot read it.");
+    assert.equal(said("cannot\n read it...  "), "c.glb could not be opened: cannot read it.");
+    const trace = 'Traceback (most recent call last):\n  File "a.py", line 1, in f\nValueError: no solids\n';
+    assert.equal(said(trace), "c.glb could not be opened: ValueError: no solids.");
+    assert.equal(said(`the conversion failed\n${trace}`), "c.glb could not be opened: the conversion failed.");
+    assert.equal(said("is it a model?"), "c.glb could not be opened: is it a model?");
+    for (const unknown of [undefined, "", " . ", new Error(""), {}]) {
+        assert.equal(said(unknown), "c.glb could not be opened. It is still in storage: open it from there to see what is wrong.");
+    }
+    for (const problem of ["scope", "gone", "refused", "viewport", "convert"] as const) {
+        assert.equal(linkProblemText(problem, "c.glb", "shared", "HTTP 500"), linkProblemText(problem, "c.glb", "shared"));
+    }
+});

@@ -9,14 +9,26 @@ import {isStreamingFEAResult} from "@/utils/scene/fileKinds";
 
 export type LinkProblem = "scope" | "gone" | "refused" | "viewport" | "convert" | "failed";
 
-/** The one line shown for a link that did not open its file. */
-export function linkProblemText(problem: LinkProblem, file: string, scope: string): string {
+/** What a failed load gave as its reason, as the end of a sentence; empty when it gave none. Of a
+ *  Python traceback (a conversion's), the message before it, or else its last line. */
+function reasonText(error: unknown): string {
+    const said = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+    const [before, trace] = said.split("Traceback (most recent call last)", 2);
+    const line = (trace === undefined || before.trim() ? before : (trace.trim().split("\n").pop() ?? "")).replace(/\s+/g, " ").trim();
+    return /[!?\u2026]$/.test(line) ? line : line.replace(/[\s.]+$/, "").replace(/.$/, "$&.");
+}
+
+/** The one line shown for a link that did not open its file. ``error``: what its load failed with, said
+ *  when the problem is only that it failed. */
+export function linkProblemText(problem: LinkProblem, file: string, scope: string, error?: unknown): string {
     const name = file.split("/").pop() || file;
     if (problem === "scope") return `This link is to a scope you can't open (${scope}). Ask for access to it, or check the link.`;
     if (problem === "gone") return `${name} is no longer in storage: it was deleted, moved or renamed since the link was made.`;
     if (problem === "refused") return `You don't have permission to open ${name}.`;
     if (problem === "viewport") return `${name} was not opened: the 3D view did not start. Open the link again to retry.`;
     if (problem === "convert") return `${name} was not opened: it needs a conversion, and this server does not convert files.`;
+    const reason = reasonText(error);
+    if (reason) return `${name} could not be opened: ${reason}`;
     return `${name} could not be opened. It is still in storage: open it from there to see what is wrong.`;
 }
 

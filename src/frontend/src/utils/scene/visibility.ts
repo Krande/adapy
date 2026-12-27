@@ -11,7 +11,7 @@
  *
  * These helpers are the single source of truth for the hide / unhide
  * behaviour: the Shift+H / Shift+U keyboard shortcuts and the
- * Selected Object Info panel buttons both call them, so kbd and tap
+ * Object info panel buttons both call them, so kbd and tap
  * paths stay symmetric.
  */
 

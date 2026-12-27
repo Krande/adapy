@@ -453,7 +453,7 @@ export function setupPointerHandler(
     return () => listeners.abort();
 }
 
-/** Select a picked FEM concept and show it in the Selected Object Info panel. A plain click
+/** Select a picked FEM concept and show it in the Object info panel. A plain click
  *  replaces the whole selection, geometry included; an additive one toggles the concept in. */
 /** Is the equipment box hit at the depth `boxDepth` in front of the geometry under the cursor? */
 async function femBoxInFront(

@@ -81,9 +81,9 @@ async function linkedScope(part: string, available: readonly ScopeOption[]): Pro
     return (await scopeReadable(part)) === "yes" ? other : null;
 }
 
-async function say(problem: LinkProblem, file: string, scope: string): Promise<void> {
+async function say(problem: LinkProblem, file: string, scope: string, error?: unknown): Promise<void> {
     const {showNotice} = await import("@/state/noticeToast");
-    showNotice(linkProblemText(problem, file, scope), {stay: true});
+    showNotice(linkProblemText(problem, file, scope, error), {stay: true});
 }
 
 export function useUrlParamLoad(): void {
@@ -187,7 +187,7 @@ export function useUrlParamLoad(): void {
             const problem = await whyNotOpened(scopeKey, file, error, derived);
             // (a restore that was stopped leaves the file out without an error)
             if (link.byRestore && error === undefined && problem === "failed") return;
-            await say(problem, file, scopeKey);
+            await say(problem, file, scopeKey, error);
         };
         let decide: () => void = () => undefined;
         if (link) {

@@ -29,7 +29,7 @@ test("on a phone the frame is a bottom sheet; from sm up, the card it was", () =
     assert.ok(c.has(k), k);
   }
   // It clips on desktop too: a frame that does not is never shrunk below its content, and squeezed
-  // the column's other panels (Selected Object Info) to a sliver beside it.
+  // the column's other panels (Object info) to a sliver beside it.
   assert.ok(![...c].some((k) => /^sm:overflow-(?:visible|auto|scroll)$/.test(k)), "no overflow but hidden from sm up");
 });
 

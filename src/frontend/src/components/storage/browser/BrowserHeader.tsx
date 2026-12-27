@@ -382,7 +382,7 @@ const BrowserHeader: React.FC<BrowserHeaderProps> = ({
                     {/* Clear: unload every loaded source. This is a
                         teardown action (drops the meshes from the
                         scene), distinct from per-element visibility
-                        which lives in the Selected Object Info
+                        which lives in the Object info
                         panel. There's no symmetric "Load all" — the
                         user picks the files they want via per-row
                         checkboxes; loading every file at once would

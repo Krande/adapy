@@ -47,6 +47,23 @@ class NativeStepUnitUnsupported(RuntimeError):
     """The file's length unit is one this adacpp's native STEP->GLB does not convert to metres."""
 
 
+class NativeStepKnotsUnsupported(RuntimeError):
+    """The file has B-splines whose knots are implied by their type, which adacpp's native STEP reader misreads."""
+
+
+def _refuse_implied_knots(step_path) -> None:
+    """adacpp's STEP reader takes BEZIER_, UNIFORM_ and QUASI_UNIFORM_ curves and surfaces without an error, but
+    makes the edges straight and the surfaces planes. Refuse such a file before the native writer starts, so
+    that the callers' fallbacks (the pure-Python reader) convert it."""
+    from ada.cadit.step.write._solid_source import file_census, implied_knots_in
+
+    if entity := implied_knots_in(file_census(step_path)):
+        raise NativeStepKnotsUnsupported(
+            f"{pathlib.Path(step_path).name}: has B-splines whose knots are implied ({entity}); adacpp's native STEP "
+            "reader would write straight edges and planes for them, and report nothing as left out"
+        )
+
+
 @functools.lru_cache(maxsize=1)
 def _native_resolves_conversion_based_units() -> bool:
     """True when the installed adacpp converts every declared length unit to metres itself.
@@ -146,11 +163,13 @@ def native_step_to_glb(
 
     Raises :class:`NativeStepUnitUnsupported` for a file whose length unit is a
     ``CONVERSION_BASED_UNIT`` when the installed adacpp predates 0.58.5 (adacpp#113) and so
-    would not scale it to metres; from 0.58.5 the kernel reads every length unit itself.
+    would not scale it to metres; from 0.58.5 the kernel reads every length unit itself. Raises
+    :class:`NativeStepKnotsUnsupported` for a file with B-splines whose knots are implied.
     """
     import adacpp
 
     _refuse_conversion_based_length_unit(step_path)
+    _refuse_implied_knots(step_path)
 
     from ada.cad.registry import DEFAULT_STREAM_TESS_ADAPTIVE_NATIVE
     from ada.cad.tess_settings import TessSettings
