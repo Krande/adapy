@@ -364,6 +364,94 @@ def _zone(pf, segments):
     return zone
 
 
+def _faceted(pf):
+    corners = [pf.point(c) for c in ((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1))]
+    faces = []
+    for face in ((0, 2, 1), (0, 1, 3), (1, 2, 3), (0, 3, 2)):
+        loop = pf.f.create_entity("IfcPolyLoop", [corners[i] for i in face])
+        faces.append(pf.f.create_entity("IfcFace", [pf.f.create_entity("IfcFaceOuterBound", loop, True)]))
+    return pf.f.create_entity("IfcFacetedBrep", pf.f.create_entity("IfcClosedShell", faces))
+
+
+def _child_zone(pf, zone):
+    """A zone in ``zone``, with one element that is no pipe segment"""
+    child = pf.f.create_entity("IfcSpatialZone", create_guid(), Name="child")
+    pf.aggregate(zone, child)
+    box = pf.product("box", pf.extrusion(None, 1.0), ifc_class="IfcBuildingElementProxy")
+    pf.contain(child, [box])
+    return child, box
+
+
+def _tree(part):
+    """The names of what ``part`` holds, by kind, and the same of its child parts"""
+    held = {kind: sorted(o.name for o in getattr(part, kind)) for kind in ("pipes", "shapes")}
+    return {**{k: v for k, v in held.items() if v}, **{p.name: _tree(p) for p in part.parts.values()}}
+
+
+def test_zone_with_another_zone_in_it_stays_a_part_with_the_pipe_in_it(tmp_path):
+    pf = PipeFile()
+    zone = _zone(pf, [pf.product("s1", pf.extrusion(None, 1.0))])
+    child, box = _child_zone(pf, zone)
+    expected = {"storey": {"run": {"pipes": ["run"], "child": {"shapes": ["box"]}}}}
+
+    first = pf.read(tmp_path)
+
+    assert _tree(first) == expected
+    part = first.get_by_name("storey").parts["run"]
+    assert (part.guid, part.parts["child"].guid) == (zone.GlobalId, child.GlobalId)
+    assert part.parts["child"].shapes[0].guid == box.GlobalId
+    (pipe,) = part.pipes
+    assert pipe.guid != zone.GlobalId
+    assert pf.read(tmp_path).get_by_name("storey").parts["run"].pipes[0].guid == pipe.guid
+
+    first.to_ifc(tmp_path / "second.ifc")
+    guids = [e.GlobalId for e in ifcopenshell.open(str(tmp_path / "second.ifc")).by_type("IfcRoot")]
+    assert len(guids) == len(set(guids))
+    second = ada.from_ifc(tmp_path / "second.ifc")
+    assert _tree(second) == expected
+    part = second.get_by_name("storey").parts["run"]
+    assert (part.guid, part.pipes[0].guid) == (zone.GlobalId, pipe.guid)
+    assert [s.name for s in part.pipes[0].segments] == ["s1"]
+
+
+def test_pipes_of_nested_zones(tmp_path):
+    pf = PipeFile()
+    zone = _zone(pf, [pf.product("s1", pf.extrusion(None, 1.0))])
+    inner = pf.f.create_entity("IfcSpatialZone", create_guid(), Name="inner")
+    pf.aggregate(zone, inner)
+    pf.contain(inner, [pf.product("s2", pf.extrusion(None, 1.0))])
+
+    assert _tree(pf.read(tmp_path)) == {"storey": {"run": {"pipes": ["inner", "run"]}}}
+
+
+def test_element_aggregated_by_a_zone_of_segments_is_kept(tmp_path):
+    pf = PipeFile()
+    zone = _zone(pf, [pf.product("s1", pf.extrusion(None, 1.0))])
+    pf.aggregate(zone, pf.product("box", pf.extrusion(None, 1.0), ifc_class="IfcBuildingElementProxy"))
+
+    assert _tree(pf.read(tmp_path)) == {"storey": {"run": {"pipes": ["run"], "shapes": ["box"]}}}
+
+
+@pytest.mark.parametrize("with_child", [False, True], ids=["alone", "with_a_child_zone"])
+@pytest.mark.parametrize("with_pipe", [False, True], ids=["no_pipe", "with_a_pipe"])
+def test_segments_of_a_zone_that_are_shapes(tmp_path, with_pipe, with_child):
+    pf = PipeFile()
+    segments = [pf.product(name, _faceted(pf), ifc_class="IfcPipeFitting") for name in ("f1", "f2")]
+    if with_pipe:
+        segments.append(pf.product("s1", pf.extrusion(None, 1.0)))
+    zone = _zone(pf, segments)
+    if with_child:
+        _child_zone(pf, zone)
+
+    a = pf.read(tmp_path)
+
+    read = {"shapes": ["f1", "f2"], **({"pipes": ["run"]} if with_pipe else {})}
+    if with_child:
+        read["child"] = {"shapes": ["box"]}
+    # Only a pipe with nothing else in its zone takes the place of the zone
+    assert _tree(a) == {"storey": read if with_pipe and not with_child else {"run": read}}
+
+
 def _local_placement(pf, origin, relative_to=None):
     return pf.f.create_entity("IfcLocalPlacement", relative_to, pf.position(origin))
 

@@ -5,6 +5,8 @@ Every file holds one cube of 1 m placed at x = 2 m, stated in the file's own len
 
 from __future__ import annotations
 
+import pickle
+
 import ifcopenshell
 import ifcopenshell.guid
 import numpy as np
@@ -110,8 +112,13 @@ class _File:
         ]
 
     def write(self, items, path, kind="Brep"):
+        self.product(items, kind)
+        self.f.write(str(path))
+        return path
+
+    def product(self, items, kind="Brep", name="cube"):
         body = self.new("IfcShapeRepresentation", self.context, "Body", kind, items)
-        product = self.new("IfcBuildingElementProxy", self.guid(), Name="cube")
+        product = self.new("IfcBuildingElementProxy", self.guid(), Name=name)
         # a placement in a placement: 0.5 m and 1.5 m
         outer = self.new("IfcLocalPlacement", None, self.axes((0.5, 0, 0)))
         product.ObjectPlacement = self.new("IfcLocalPlacement", outer, self.axes((1.5, 0, 0)))
@@ -122,8 +129,6 @@ class _File:
             RelatedElements=[product],
             RelatingStructure=self.site,
         )
-        self.f.write(str(path))
-        return path
 
 
 def _cube_file(kind: str, unit: str, path):
@@ -230,6 +235,33 @@ def test_brep_in_the_models_unit_keeps_its_stored_buffer(lazy_store, tmp_path):
 
     assert shape.ngeom_blob() is not None
     assert len(shape._shape_store) == 1
+
+
+def test_scaled_breps_are_stored_once_each(lazy_store, tmp_path):
+    f = _File("mm")
+    for i in range(3):
+        f.product([f.faceted()], name=f"cube{i}")
+    f.f.write(str(tmp_path / "cubes.ifc"))
+
+    def read(unit):
+        shapes = list(
+            ada.from_ifc(tmp_path / "cubes.ifc", units=unit, reader="ifcopenshell").get_all_physical_objects()
+        )
+        assert len({id(s._shape_store) for s in shapes}) == 1
+        return shapes, shapes[0]._shape_store
+
+    _, unscaled = read("mm")
+    shapes, store = read("m")
+
+    assert len(store) == len(unscaled) == 3
+    assert store.nbytes == unscaled.nbytes
+    for shape in shapes:
+        _assert_cube(shape, "m")
+    copy = pickle.loads(pickle.dumps(store))
+    assert (len(copy), copy.nbytes) == (3, store.nbytes)
+    for i in range(3):
+        body = active_backend().build(copy.geometry(i))
+        assert active_backend().volume(body) == pytest.approx(1.0, rel=1e-6)
 
 
 @MODEL_UNITS

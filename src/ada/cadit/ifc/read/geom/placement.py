@@ -21,9 +21,31 @@ def shared_parent_placements():
         _PARENT_MATRICES.reset(token)
 
 
+def rigid_axis2placement(placement) -> np.ndarray:
+    """``ifcopenshell.util.placement.get_axis2placement`` with axes that are a rotation.
+
+    In a file ``Axis`` states the z axis exactly, and ``RefDirection`` only the side of it x is on: x is its projection
+    onto the plane across z. ifcopenshell takes ``RefDirection`` itself, so directions written with a few decimals
+    give a skewed matrix, which a CAD kernel refuses, and an axis along x without a ``RefDirection`` gives NaN.
+    """
+    if not placement.is_a("IfcAxis2Placement3D") or not placement.Location.is_a("IfcCartesianPoint"):
+        return get_axis2placement(placement)
+    axis, ref = placement.Axis, placement.RefDirection
+    z = np.asarray(axis.DirectionRatios if axis is not None else (0.0, 0.0, 1.0), dtype=float)
+    z = z / np.linalg.norm(z)
+    x = np.asarray(ref.DirectionRatios if ref is not None else _default_ref_direction(z), dtype=float)
+    x = x / np.linalg.norm(x)
+    x = x - z * float(x @ z)
+    x = x / np.linalg.norm(x)
+    m = np.eye(4)
+    m[:3, 0], m[:3, 1], m[:3, 2], m[:3, 3] = x, np.cross(z, x), z, placement.Location.Coordinates
+    return m
+
+
 def get_local_placement(placement) -> np.ndarray:
-    """``ifcopenshell.util.placement.get_local_placement``, with the world matrix of each PARENT placement kept
-    inside :func:`shared_parent_placements`: the storey, building and site a product stands in are shared by many."""
+    """``ifcopenshell.util.placement.get_local_placement`` of rigid axes, with the world matrix of each PARENT
+    placement kept inside :func:`shared_parent_placements`: the storey, building and site a product stands in are shared
+    by many."""
     if placement is None:
         return np.eye(4)
     rel_to = placement.PlacementRelTo
@@ -36,7 +58,7 @@ def get_local_placement(placement) -> np.ndarray:
             parent = get_local_placement(rel_to)
             if known is not None:
                 known[rel_to.id()] = parent
-    return np.dot(parent, get_axis2placement(placement.RelativePlacement))
+    return np.dot(parent, rigid_axis2placement(placement.RelativePlacement))
 
 
 def placement_from_ifc_4x4(matrix) -> Placement:

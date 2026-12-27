@@ -17,7 +17,12 @@ from .read_materials import MaterialImporter
 from .read_parts import PartImporter
 
 if TYPE_CHECKING:
+    from ada import Part
     from ada.cadit.ifc.store import IfcStore
+
+
+def _holds_anything(part: Part) -> bool:
+    return bool(part.parts or part.welds) or any(True for _ in part.get_all_physical_objects(sub_elements_only=True))
 
 
 @dataclass
@@ -40,7 +45,7 @@ class IfcReader:
         add it to the spatial element the system services. Any other IfcSystem of such segments is
         read the same way, and a segment in more than one system belongs to the first. Earlier
         versions wrote a Pipe as an IfcSpatialZone containing them: that zone is the Pipe, and not a
-        Part as well."""
+        Part as well, unless its Part holds anything else."""
         from .read_pipe import PIPE_SEGMENT_CLASSES, contained_elements, is_pipe_zone
 
         f = self.ifc_store.f
@@ -69,13 +74,16 @@ class IfcReader:
                 continue
             part = assembly.get_by_guid(zone.GlobalId)
             parent = getattr(part, "parent", None) or assembly
-            pipe = self._load_pipe(zone, seg_products, parent)
-            if pipe is not None and part is not None:
-                parent.parts.pop(part.name, None)
+            self._load_pipe(zone, seg_products, parent, part)
 
-    def _load_pipe(self, group, seg_products, parent):
+    def _load_pipe(self, group, seg_products, parent, part=None):
         """The segments ``group`` (a system or a zone) stands for as one Pipe in ``parent``, and those that cannot
-        be read as segments as plain shapes beside it. None if there is no Pipe."""
+        be read as segments as plain shapes beside it.
+
+        ``part`` is the Part of a zone. The Pipe takes its place and its GlobalId. A Part that holds anything else
+        stays, as does one no Pipe comes of, and what is read here goes into it."""
+        from ada.core.guid import create_guid
+
         from .read_pipe import common_placement, import_pipe_segment, pipe_from_segments
 
         # Segments with a placement in common keep their coordinates, and the pipe has the placement.
@@ -84,6 +92,7 @@ class IfcReader:
         to_world = placement is None
 
         segments = []
+        unread = []
         for sp in seg_products:
             name = sp.Name or sp.GlobalId
             try:
@@ -92,14 +101,23 @@ class IfcReader:
                 logger.warning(
                     f'Pipe segment "{name}" of "{group.Name}" not read ("{e}"); importing as a generic shape'
                 )
-                self._load_segment_as_shape(sp, name, parent)
-        if not segments:
-            return None
+                unread.append((sp, name))
 
-        name = group.Name or group.GlobalId
-        units = self.ifc_store.assembly.units
-        pipe = pipe_from_segments(name, segments, units, guid=group.GlobalId, placement=placement)
-        return parent.add_pipe(pipe)
+        guid = group.GlobalId
+        if part is not None:
+            if segments and not _holds_anything(part):
+                parent.parts.pop(part.name, None)
+            else:
+                parent = part
+                # The Part keeps the GlobalId of the zone. A segment is in one pipe only, so its own tells pipes apart.
+                guid = create_guid(f"pipe {group.GlobalId} {seg_products[0].GlobalId}")
+
+        for sp, name in unread:
+            self._load_segment_as_shape(sp, name, parent)
+        if segments:
+            name = group.Name or group.GlobalId
+            units = self.ifc_store.assembly.units
+            parent.add_pipe(pipe_from_segments(name, segments, units, guid=guid, placement=placement))
 
     def _load_segment_as_shape(self, product, name, parent):
         from .read_openings import attach_openings

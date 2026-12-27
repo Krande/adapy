@@ -3,11 +3,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
-from ifcopenshell.util.placement import get_local_placement
 
 from ada import ArcSegment, Direction, Node, Pipe, PipeSegElbow, PipeSegStraight, Point
 
-from .geom.placement import axis3d, placement_from_ifc_4x4
+from .geom.placement import axis3d, get_local_placement, placement_from_ifc_4x4
 from .geom.solids import revolved_solid_area
 from .read_beam_section import import_section_from_ifc
 from .read_materials import read_material

@@ -85,10 +85,7 @@ def import_ifc_shape(product: ifcopenshell.entity_instance, name, ifc_store: Ifc
                 mat = np.array(meta.transforms[0], dtype=float).reshape(4, 4, order="F")
                 mat[:3, 3] *= unit_scale
                 common["placement"] = placement_from_ifc_4x4(mat)
-            idx = store.add_blob(blob, gid=product.GlobalId, color=color)
-            if unit_scale != 1.0:
-                # shares the buffer, and scales the body when it is hydrated
-                idx = store.add_scaled(idx, unit_scale)
+            idx = store.add_blob(blob, gid=product.GlobalId, color=color, scale=unit_scale)
         return ShapeProxy(name, store, idx, **common)
 
     shape = Shape(name, geom=geom, **common)
