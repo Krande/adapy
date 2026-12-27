@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     import trimesh
 
     from ada import FEM, Boolean, Point
+    from ada.api.bounding_box import BoundingBox
     from ada.cad import ShapeHandle
     from ada.cadit.ifc.store import IfcStore
     from ada.fem import Elem
@@ -32,6 +33,9 @@ class BackendGeom(Root):
     #: the session then meshes everything at once, so the object conforms to its neighbours. See
     #: ``ada.fem.meshing.overrides``. ``None`` (the default) keeps the default meshing.
     mesh_override: Callable[[GmshSession, BackendGeom, GeomRepr], None] | None = None
+
+    #: The bounding box of the objects that keep one; built by ``bbox()``
+    _bbox: BoundingBox | None = None
 
     def __init__(
         self,
@@ -64,6 +68,26 @@ class BackendGeom(Root):
         self.color = color
         self._elem_refs = []
 
+    def _geometry_changed(self) -> None:
+        """Called by every setter that changes the geometry of this object, after the change: drops what was built
+        from the old one -- its bounding box, its CAD bodies and the distances measured from them."""
+        from ada.cad.shape_cache import invalidate
+
+        self._bbox = None
+        invalidate(self.guid)
+
+    def _shared_inputs(self) -> tuple:
+        """What the bodies of this object are built from but can change without a setter of this object being called
+        (compare :meth:`_geometry_changed`). The body cache compares it on each look-up, so it holds plain values.
+
+        Here: a cut placed in the world stays there when the object, or a part it is in, moves."""
+        if not self._booleans:
+            return ()
+        operands = [b.primitive.world_matrix() for b in self._booleans]
+        if all(m is None for m in operands):
+            return (None,) * len(operands)
+        return tuple(None if m is None else m.tobytes() for m in (self.world_matrix(), *operands))
+
     def add_boolean(
         self,
         boolean: BackendGeom,
@@ -89,9 +113,7 @@ class BackendGeom(Root):
         if self.change_type in (ChangeAction.NOCHANGE, ChangeAction.NOTDEFINED):
             self.change_type = ChangeAction.MODIFIED
         # A body built before this cut (for a bbox, cut surfaces, a clash) must not be served after it.
-        from ada.cad.shape_cache import invalidate
-
-        invalidate(self.guid)
+        self._geometry_changed()
 
         if add_to_layer is not None:
             a = self.get_assembly()
@@ -260,6 +282,7 @@ class BackendGeom(Root):
     @placement.setter
     def placement(self, value: Placement):
         self._placement = value
+        self._geometry_changed()
 
     def _repr_html_(self):
         from ada.visit.config import JUPYTER_GEOM_RENDERER

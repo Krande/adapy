@@ -197,8 +197,7 @@ def pinned_backend(backend, monkeypatch):
 # and a mark registered only there warns `PytestUnknownMarkWarning` once per use in that run.
 _MARKERS = (
     # REST tests whose assertions specifically exercise the adacpp NGEOM streaming tessellator
-    # (tessellate_stream). Run under the viewer-api-tests-adacpp env (`test-rest-adacpp`); they
-    # also pass under OCC via the object-path fallback in the plain viewer-api-tests leg.
+    # (tessellate_stream). `test-rest-adacpp` runs them once more in the packages the server ships with.
     "adacpp_stream: REST test exercising the adacpp streaming tessellation path",
     # Needs the pythonocc kernel: either as the subject under test, or as the other half of a
     # cross-kernel comparison. Applied automatically from the fixtures a test asks for

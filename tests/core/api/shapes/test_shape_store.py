@@ -11,6 +11,7 @@ import gc
 import pickle
 import weakref
 
+import numpy as np
 import pytest
 
 import ada.geom.curves as cu
@@ -66,6 +67,29 @@ def test_ngeom_blob_roundtrip_byte_parity():
     hydrated = store.geometry(idx)
     assert hydrated.id == "solid1"
     assert serialize_geometries([(hydrated.id, hydrated.geometry)]) == blob
+
+
+@pytest.mark.parametrize("compress", [False, True])
+def test_blob_added_with_a_scale_is_one_record_like_a_scaled_one(compress):
+    blob = _ngeom_blob(_shell_geometry())
+    move = np.eye(4)
+    move[:3, 3] = (1000.0, 0.0, 500.0)
+    reference = ShapeStore(compress=compress)
+    unscaled = reference.add_blob(blob, gid="a", transforms=[move])
+    expected = reference.add_scaled(unscaled, 0.001)
+
+    store = ShapeStore(compress=compress)
+    idx = store.add_blob(blob, gid="a", transforms=[move], scale=0.001)
+
+    assert len(store) == 1
+    assert store.nbytes * 2 == reference.nbytes
+    np.testing.assert_allclose(store.record(idx).transforms[0][:3, 3], (1.0, 0.0, 0.5))
+    np.testing.assert_array_equal(move[:3, 3], (1000.0, 0.0, 500.0))  # the caller's matrix is not changed
+    for st in (store, pickle.loads(pickle.dumps(store))):
+        assert st.record(idx).scale == 0.001
+        assert st.ngeom_blob(idx) is None  # the buffer is in another unit
+        assert pickle.dumps(st.geometry(idx).geometry) == pickle.dumps(reference.geometry(expected).geometry)
+        np.testing.assert_array_equal(st.geometry(idx).transforms, reference.geometry(expected).transforms)
 
 
 def test_add_blob_rejects_non_ngeom():
