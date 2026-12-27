@@ -14,15 +14,16 @@ so you can go from a diagram straight to the code.
 
 | Page | Covers |
 |---|---|
+| [One file, from upload to the picture on the screen](../explain/file_to_screen.html) (interactive) | One recorded model step by step: upload, stored files, who converts, the way back to the browser, the viewport |
 | [Core object model](core_model.md) | `Assembly` / `Part` / physical objects, base classes, sections, materials, placement, `Config` |
 | [Topology engine](topology_engine.md) | `ada.topology`: spaces to a cell graph, blueprints, systems and routing, penetrations and design rules, `ProceduralBuilder`, catalogs |
 | [Geometry & visualisation](geometry_and_visualisation.md) | `ada.geom`, the `ada.cad` backend layer (adacpp / pythonocc), tessellation, the GLB scene pipeline |
 | [Interoperability](interop.md) | `ada.factories`, `ada.cadit` (IFC, STEP, SAT, Genie XML, DEXPI, …), NGEOM, FE deck formats |
 | [FEA](fea.md) | `FEM`, concepts, meshing, the array-backed mesh store, solver integration, results, the viewer bake, verification |
-| [Viewer platform](platform.md) | WebSocket and REST servers, jobs and workers, storage, database, auth, assets, clash, plugins, deployment |
+| [Viewer platform](platform.md) | The REST server (hosted or on one's own machine), jobs and workers, storage, database, auth, assets, clash, plugins, deployment |
 | [Frontend](frontend.md) | The React/three.js viewer, model and FEA loading, in-browser conversion, the embeddable and notebook viewers |
 | [A viewer without three.js](threejs_free_viewport.md) | The three render paths of the viewer, the three.js-free viewport's first slice, and what the next slices have to settle |
-| [Docs pipeline](docs_pipeline.md) | How this site is built: Zensical, notebook conversion, the FEA verification report |
+| [Docs pipeline](docs_pipeline.md) | How this site is built: Zensical, notebook conversion, the FEA verification report, interactive pages |
 
 ## System context
 
