@@ -40,7 +40,7 @@ const lastEnabled = (planes: SectionPlane[]): string | null =>
 let _seq = 0;
 const nextId = () => `sp_${++_seq}`;
 
-interface SectionState {
+export interface SectionState {
     planes: SectionPlane[];
     activeId: string | null;        // plane the drag gizmo is attached to
     gizmoVisible: boolean;          // show/hide the drag gizmo (navigate safely)

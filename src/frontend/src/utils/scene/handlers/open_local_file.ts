@@ -27,7 +27,7 @@ async function openInScene(file: File, placement: "replace" | "overlay"): Promis
     const {loadModel} = await import("@/components/viewer/sceneHelpers/loadModel");
     const bytes = new Uint8Array(await file.arrayBuffer());
     // Nothing of it is stored: a saved group of its elements has no source to refer to.
-    markLocalSource(file.name);
+    markLocalSource(file.name, file.size);
     await loadModel({sourceName: file.name, bytes: {from: "bytes", bytes}, placement});
 }
 
