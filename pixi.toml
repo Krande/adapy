@@ -771,9 +771,9 @@ python = "3.14.*"
 viewer-api = { cmd = "python -m ada.comms.rest", env = { "PYTHONPATH" = "/opt/adacpp-overlay:$PIXI_PROJECT_ROOT/src" } }
 viewer-worker = { cmd = "python -m ada.comms.rest.worker", env = { "PYTHONPATH" = "/opt/adacpp-overlay:$PIXI_PROJECT_ROOT/src" } }
 test-rest = { cmd = "pytest tests/comms/rest --durations=0", env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src" } }
-# Streaming-path REST coverage against the native ada-cpp backend: forces ADAPY_CAD_BACKEND=adacpp so
-# merge-preview generate exercises tessellate_stream (NGEOM libtess2), not the OCC object-path fallback
-# that test-rest hits in the (adacpp-less) viewer-api-tests env. Run in the viewer-api-tests-adacpp env.
+# The adacpp_stream-marked REST tests in the closure the server ships with (viewer-api-tests-adacpp, the
+# `viewer` solve-group); test-rest runs them too, in viewer-api-tests. ADAPY_CAD_BACKEND=adacpp keeps it on
+# ada-cpp, so merge-preview goes through tessellate_stream (NGEOM libtess2) whatever else is installed.
 # No Postgres needed — these tests use an in-memory fake store.
 test-rest-adacpp = { cmd = "pytest tests/comms/rest -m adacpp_stream --durations=0", env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src", "ADAPY_CAD_BACKEND" = "adacpp" } }
 audit-fetch = { cmd = "python scripts/viewer/audit_fetch.py", env = { "PYTHONPATH" = "$PIXI_PROJECT_ROOT/src" } }

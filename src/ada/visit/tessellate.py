@@ -12,8 +12,9 @@ import numpy as np
 
 from ada.base.physical_objects import BackendGeom
 from ada.base.types import GeomRepr
-from ada.cad import active_backend, is_shape_handle
+from ada.cad import active_backend, backend_for_body, edge_polylines, is_shape_handle
 from ada.cad.exceptions import UnableToCreateTesselationFromSolidOCCGeom
+from ada.cad.no_kernel import NoCadKernelError
 from ada.config import logger
 from ada.geom import Geometry
 from ada.geom.curves import CURVE_GEOM_TUPLE as _CURVE_GEOM_TUPLE
@@ -26,9 +27,10 @@ from ada.visit.render_params import RenderParams
 
 if TYPE_CHECKING:
     import trimesh
-    from OCC.Core.TopoDS import TopoDS_Edge, TopoDS_Shape
+    from OCC.Core.TopoDS import TopoDS_Shape
 
     from ada.api.spatial import Part
+    from ada.cad import ShapeHandle
     from ada.cad.tess_settings import TessSettings
     from ada.cadit.ifc.store import IfcStore
 
@@ -422,29 +424,21 @@ def _thicken_face_mesh(positions: np.ndarray, faces: np.ndarray, thickness: floa
     return pos2, idx2
 
 
-def tessellate_edges(shape: TopoDS_Edge, deflection=0.01) -> LineMesh:
-    """Discretize an edge / wire (or any shape's edges) into a GL_LINES mesh.
+def _has_faces(shape: ShapeHandle) -> bool:
+    return bool((backend_for_body(shape) or active_backend()).faces(shape))
+
+
+def tessellate_edges(shape: ShapeHandle, deflection=0.01) -> LineMesh:
+    """Discretize an edge / wire (or any shape's edges) into a GL_LINES mesh, on any CAD backend.
+
+    Raises ``ada.cad.exceptions.UnableToSampleEdges`` when the backend cannot sample the edges.
 
     Indices are emitted as endpoint PAIRS (``i0,i1, i1,i2, ...``) — the glTF store reshapes
     them to ``(n/2, 2)`` segments — not a sequential strip, so a wire of several edges renders
     as one connected polyline rather than disjoint hops."""
-    from OCC.Core.TopAbs import TopAbs_EDGE
-    from OCC.Extend.TopologyUtils import TopologyExplorer, discretize_edge
-
-    if shape.ShapeType() == TopAbs_EDGE:
-        edges = [shape]
-    else:
-        # A shape with no edges at all (e.g. an empty compound from a
-        # geometry-less STEP product) has nothing to discretize — passing the
-        # shape itself would trip discretize_edge's TopoDS_Edge assert.
-        edges = list(TopologyExplorer(shape).edges())
-
     verts: list = []
     indices: list = []
-    for edge in edges:
-        pts = discretize_edge(edge, deflection=deflection)
-        if len(pts) < 2:
-            continue
+    for pts in edge_polylines(shape, deflection):
         base = len(verts) // 3
         verts.extend(c for p in pts for c in (float(p[0]), float(p[1]), float(p[2])))
         for i in range(len(pts) - 1):
@@ -836,17 +830,14 @@ class BatchTessellator:
                 if fixed is not None:
                     tess_shape = tessellate_shape(fixed, self.quality, self.render_edges, self.parallel)
                     indices = tess_shape.faces
-            if len(indices) == 0:
+            if len(indices) == 0 and not _has_faces(occ_geom):
                 # Wire-only body (e.g. a GEOMETRIC_CURVE_SET STEP wireframe read
                 # back through the OCC fallback reader): there is no face to
                 # mesh, but the edges are real geometry — downgrade to line
-                # rendering instead of returning an empty mesh. Guarded so a
-                # non-OCC handle just keeps the empty result.
-                try:
-                    edge_tess = tessellate_edges(occ_geom)
-                except Exception:  # noqa: BLE001
-                    edge_tess = None
-                if edge_tess is not None and len(edge_tess.positions):
+                # rendering instead of returning an empty mesh. A body with faces
+                # that mesh to nothing stays empty: the caller recovers or reports it.
+                edge_tess = tessellate_edges(occ_geom)
+                if len(edge_tess.positions):
                     tess_shape = edge_tess
                     indices = edge_tess.indices
                     mesh_type = MeshType.LINES
@@ -1249,13 +1240,14 @@ class BatchTessellator:
 
         An object whose geometry cannot be built or meshed is skipped and recorded
         (:func:`record_tessellation_failure`), so one bad profile never sinks the rest of the model.
-        Strict mode's :class:`TessellationFallbackError` still fails the whole conversion."""
+        Strict mode's :class:`TessellationFallbackError` still fails the whole conversion, and so does
+        :class:`~ada.cad.no_kernel.NoCadKernelError`: without a CAD kernel no object can be built."""
         for obj in objects:
             try:
                 matrix = obj.world_matrix() if isinstance(obj, BackendGeom) else None
                 # Whole object or nothing: a failure part-way leaves none of its meshes behind.
                 meshes = list(self._batch_tessellate_local([obj], render_override, graph_store))
-            except TessellationFallbackError:
+            except (TessellationFallbackError, NoCadKernelError):
                 raise
             except Exception as e:  # noqa: BLE001 - recorded with the object's identity, then skipped
                 record_tessellation_failure(obj, "geometry", e)
@@ -1373,6 +1365,8 @@ class BatchTessellator:
                             if thick_geom is not None:
                                 try:
                                     shape = active_backend().build(thick_geom)
+                                except NoCadKernelError:
+                                    raise
                                 except Exception as e:  # noqa: BLE001 - backend can't build this shell
                                     logger.debug(
                                         "PlateCurved %r: thick-shell build failed (%s); using prism fallback",
@@ -1384,6 +1378,8 @@ class BatchTessellator:
                         ms_curved = self.tessellate_occ_geom(shape, node_ref, obj.color)
                     except UnableToCreateTesselationFromSolidOCCGeom as e:
                         logger.error(e)
+                    except NoCadKernelError:
+                        raise
                     except Exception as e:
                         # A backend that can't build this curved face's wire
                         # (e.g. adacpp ``build_advanced_face: wire build failed``)
@@ -1522,7 +1518,9 @@ class BatchTessellator:
                     # still stuffs a backend body into ``_geom`` keeps
                     # working.
                     legacy = getattr(obj, "_geom", None)
-                    if is_shape_handle(legacy):
+                    # No kernel is asked about a parametric geometry (or none): meshes and lines
+                    # are drawn without one.
+                    if legacy is not None and not isinstance(legacy, Geometry) and is_shape_handle(legacy):
                         raw = legacy
                 # STEP/SAT-imported bodies are raw OCC TopoDS_Shapes from the
                 # OCC DocBackend reader. Under a non-OCC active backend (adacpp)
@@ -1533,7 +1531,7 @@ class BatchTessellator:
                         raw = active_backend().adopt_occ_shape(raw)
                     except (NotImplementedError, AttributeError):
                         raw = None
-                if geom_repr == GeomRepr.SOLID and is_shape_handle(raw):
+                if geom_repr == GeomRepr.SOLID and raw is not None and is_shape_handle(raw):
                     # NGEOM pipeline requested: prefer serializing the object's ada.geom +
                     # streaming it through the selected kernel — the raw OCC body (_occ_cache,
                     # set by primitives + raw-OCC imports) alone can't drive a non-OCC kernel.
@@ -1564,21 +1562,18 @@ class BatchTessellator:
                     # A face-less raw body (wire/edge-only — e.g. a SAT wire body or a STEP
                     # GEOMETRIC_CURVE_SET reload) has nothing to triangulate; render its
                     # edges as GL_LINES instead of yielding an empty triangle mesh (which
-                    # downstream treats as a crash-y zero-vertex Trimesh). isinstance-free
-                    # sniff guarded for non-OCC handles.
-                    raw_mesh_type = MeshType.TRIANGLES
+                    # downstream treats as a crash-y zero-vertex Trimesh).
+                    raw_mesh_type = MeshType.TRIANGLES if _has_faces(raw) else MeshType.LINES
                     try:
-                        from OCC.Core.TopAbs import TopAbs_FACE
-                        from OCC.Core.TopExp import TopExp_Explorer
-
-                        if not TopExp_Explorer(raw, TopAbs_FACE).More():
-                            raw_mesh_type = MeshType.LINES
-                    except Exception:  # noqa: BLE001 - opaque non-OCC handle: keep triangles
-                        pass
-                    try:
-                        yield self.tessellate_occ_geom(raw, node_ref, obj.color, raw_mesh_type)
+                        ms_raw = self.tessellate_occ_geom(raw, node_ref, obj.color, raw_mesh_type)
                     except UnableToCreateTesselationFromSolidOCCGeom as e:
                         record_tessellation_failure(obj, "tessellate", e)
+                        continue
+                    if len(ms_raw.indices) == 0:
+                        empty = ValueError("tessellation produced an empty mesh")
+                        record_tessellation_failure(obj, "tessellate", empty)
+                        continue
+                    yield ms_raw
                     continue
                 try:
                     if geom_repr == GeomRepr.SOLID:
@@ -1611,6 +1606,8 @@ class BatchTessellator:
                 ms = self.tessellate_geom(geom, ada_obj, graph_store=graph_store, mesh_type=mesh_type)
             except TessellationFallbackError:
                 raise  # strict mode: a kernel fallback must fail the conversion, not skip a shape
+            except NoCadKernelError:
+                raise  # nothing can be built without a kernel: not a fault of this shape
             except Exception as e:  # noqa: BLE001
                 # A single unbuildable shape (e.g. a B-rep face whose trim wire
                 # won't reconstruct) must not sink the whole export — record it
