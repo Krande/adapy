@@ -364,3 +364,22 @@ def test_the_derivatives_of_a_b_spline_surface_are_those_of_its_points(weights):
     assert np.allclose(pts, surface.points(uv))
     for slope, d in zip(slopes, ([h, 0], [0, h])):
         assert np.allclose(slope, (surface.points(uv + d) - surface.points(uv - d)) / (2 * h), atol=1e-7)
+
+
+@pytest.mark.parametrize("off", [2e-7, -2e-7])
+@pytest.mark.parametrize("ends, middle", [(True, False), (False, True)], ids=["ends", "middle"])
+def test_two_copies_of_an_edge_are_one_where_rounding_tells_them_apart(ends, middle, off):
+    """An inner edge whose way back is a hair beside its way there, either side of a rounding border."""
+    from tests.core.cadit.sat.curved_faces import _line_edge
+
+    from ada.cad.lines_on_face import add_lines_to_face
+
+    y0, y1 = (0.250005, 0.750005) if ends else (0.25, 0.7501)
+    a = [(0.0, y - off / 2, 0.5) for y in (y0, y1)]
+    b = [(0.0, y + off / 2, 0.5) for y in (y1, y0)]
+    face = _upright_face()
+    face.bounds.append(
+        type(face.bounds[0])(bound=type(face.bounds[0].bound)([_line_edge(*a), _line_edge(*b)]), orientation=True)
+    )
+    got = add_lines_to_face(face, [_line_edge((0.0, 0.25, 0.8), (0.0, 0.75, 0.8))])
+    assert got.lines == [[[None] * 4, [None, None], [0, 0]]]
