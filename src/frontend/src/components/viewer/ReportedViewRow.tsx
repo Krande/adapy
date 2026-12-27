@@ -46,7 +46,7 @@ export const ReportedViewRow: React.FC = () => {
                         {notes.map((n) => (
                             <p key={n}>{n}</p>
                         ))}
-                        {borrowed && <p>The display settings are the reporter&apos;s. Changes to them aren&apos;t kept until you go back to yours.</p>}
+                        {borrowed && <p>{"The display settings are the reporter's. Changes to them aren't kept until you go back to yours."}</p>}
                     </div>
                     <div className="flex flex-wrap gap-2">
                         {back}
