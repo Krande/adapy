@@ -16,6 +16,7 @@ import {useExecutionPolicyStore, useExecutionPreferenceStore} from "@/state/exec
 import {useModelSessionStore} from "@/state/modelSession";
 import {useViewerHistoryStore, type ViewerHistoryEntry} from "@/state/viewerHistoryStore";
 import {VIEWER_CORE_API_VERSION} from "@/viewer-core";
+import {activeViewport} from "@/viewport/api/viewportApi";
 
 /** At most this many console entries go with a report: the latest warnings and errors. */
 export const REPORT_CONSOLE_MAX = 50;
@@ -97,11 +98,11 @@ export async function captureSequence(): Promise<{text: string; name: string; du
     return {text: serialiseSequence(doc), name: doc.name, duration: doc.duration};
 }
 
-/** A screenshot of the view as a PNG data URL (960 x 540, enough to see what is wrong), or null. */
+/** A screenshot of the view on screen, whichever renderer draws it, as a PNG data URL (960 x 540, enough to see what is wrong), or null. */
 export async function captureScreenshot(): Promise<string | null> {
     try {
-        const {screenshotCanvas} = await import("@/utils/takeScreenshot");
-        const canvas = screenshotCanvas(960, 540);
+        const viewport = activeViewport();
+        const canvas = viewport?.picture ? viewport.picture(960, 540) : (await import("@/utils/takeScreenshot")).screenshotCanvas(960, 540);
         return canvas ? canvas.toDataURL("image/png") : null;
     } catch (err) {
         console.warn("issue report: no screenshot", err);
