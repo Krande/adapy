@@ -24,7 +24,7 @@ import {
 } from "./commands";
 import {installShortcutDispatcher} from "./shortcutDispatch";
 import {bindCoreShortcuts, coreShortcutKeys} from "./shortcuts";
-import {isPanelOpen, toggle} from "./reveal";
+import {isPanelToggledOn, toggle} from "./reveal";
 import {shellModesVersion, subscribeShellModes} from "./shellModes";
 
 // ---------------------------------------------------------------------------
@@ -63,7 +63,7 @@ function useCommands(): RegisteredCommand[] {
   const v = useSyncExternalStore(subscribeCommands, commandsVersion, commandsVersion);
   const m = useSyncExternalStore(subscribeShellModes, shellModesVersion, shellModesVersion);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  return useMemo(() => listCommands({toggle: (id) => void toggle(id), isOpen: isPanelOpen}), [v, m]);
+  return useMemo(() => listCommands({toggle: (id) => void toggle(id), isOpen: isPanelToggledOn}), [v, m]);
 }
 
 /** Run one command, registered or core's (a panel's or a mode's). */

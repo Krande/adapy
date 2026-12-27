@@ -128,6 +128,9 @@ export interface ViewportApi {
      *  for `core:show-complement`. Paired with `showComplement`; absent on a viewport that does
      *  not implement it. */
     hasHidden?(): boolean;
+    /** How many objects are hidden now, each counted once (however many meshes draw it). Optional:
+     *  a viewport without it has no count to give. */
+    hiddenCount?(): number;
     /** Optional O(|hidden|) lookup of hidden object IDs belonging to `model` (avoids scanning every object). */
     hiddenIdsForModel?(model: string): ReadonlySet<string>;
     /** Hide `refs` (one undo step where the viewport has undo); the selection is cleared, as its
