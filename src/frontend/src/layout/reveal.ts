@@ -68,6 +68,36 @@ export function setRevealElsewhere(fn: ((id: PanelId) => boolean) | null): void 
   _elsewhere = fn;
 }
 
+/** Panels that are open yet not on screen, in a layout that has no other place to show them. */
+export interface PutAwayPanels {
+  has(id: PanelId): boolean;
+  /** Put it back on screen, with the focus in it. */
+  bringBack(id: PanelId): void;
+}
+
+let _putAway: PutAwayPanels | null = null;
+
+/**
+ * Installed by a layout whose panels can be open and out of sight (minimised, with no tray to
+ * show them): there a toggle brings such a panel back rather than closing it unseen, and its
+ * toggle is not drawn as on. Without one (`null`, the classic layout) open is all that counts.
+ */
+export function setPutAwayPanels(panels: PutAwayPanels | null): void {
+  _putAway = panels;
+}
+
+/** Whether a panel's toggle is on: open, and not put away. */
+export function isPanelToggledOn(id: PanelId): boolean {
+  return isPanelOpen(id) && !_putAway?.has(id);
+}
+
+/** Bring a put-away panel back; false (and nothing done) when it is not one. */
+export function bringBackPanel(id: PanelId): boolean {
+  if (!_putAway?.has(id)) return false;
+  _putAway.bringBack(id);
+  return true;
+}
+
 /** Show a panel. Unknown ids and unbound panels are a warned no-op returning false. */
 export function reveal(id: PanelId): boolean {
   if (_elsewhere?.(id)) return true;
@@ -83,8 +113,9 @@ export function hide(id: PanelId): boolean {
   return ok;
 }
 
-/** Flip a panel, the way its top-bar toggle does. */
+/** Flip a panel, the way its top-bar toggle does; one that is put away comes back. */
 export function toggle(id: PanelId): boolean {
+  if (bringBackPanel(id)) return true;
   return isPanelOpen(id) ? hide(id) : reveal(id);
 }
 

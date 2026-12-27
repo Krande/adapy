@@ -335,7 +335,8 @@ def _written_and_read(part: ada.Part, segs: list[ada.Beam], path) -> None:
     for seg in segs:
         part.add_beam(seg)
     (ada.Assembly("a") / part).to_genie_xml(path, embed_sat=True)
-    again = {b.name: b for b in ada.from_genie_xml(path).get_all_physical_objects(by_type=ada.Beam)}
+    kinds = (ada.Beam, ada.BeamRevolve, BeamCurved)
+    again = {b.name: b for b in ada.from_genie_xml(path).get_all_physical_objects(by_type=kinds)}
 
     assert sorted(again) == sorted(s.name for s in segs)
     for seg in segs:
@@ -356,6 +357,6 @@ def test_segments_keep_their_position_when_written_and_read_again(kind, section,
 
 @pytest.mark.parametrize("vertical", [False, True], ids=["in plan", "upwards"])
 def test_a_bent_beam_keeps_its_position_when_written_and_read_again(vertical, tmp_path):
-    """The ends of every segment; an arc that lies on no plate is written as its chord."""
+    """The ends of every segment, the arc between the straight ones too."""
     beams, *_ = _bent(50.0, vertical, _offset(*OFFSETS["varying"], True))
     _written_and_read(beams[0].parent, beams, tmp_path / "out.xml")
