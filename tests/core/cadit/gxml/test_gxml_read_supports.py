@@ -41,7 +41,6 @@ def _read(path: pathlib.Path):
 
 
 def _copy(example_files, tmp_path, fixture) -> pathlib.Path:
-    # Read a copy: the reader writes a .sat beside the XML it is given.
     dst = tmp_path / fixture
     shutil.copy(example_files / "fem_files" / "sesam" / fixture, dst)
     return dst

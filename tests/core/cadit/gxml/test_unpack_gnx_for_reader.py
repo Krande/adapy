@@ -58,6 +58,17 @@ def _with_surfaces(xml: bytes, sat: bytes, tag: bytes = b"sat_embedded", inner: 
     return xml.replace(b"</structure_domain>", b"<extra>" + surface * 2 + b"</extra></structure_domain>")
 
 
+def _store(unpacked) -> GxmlStore:
+    """The reader's store of an unpacked workspace, as ``from_gnx`` makes it."""
+    sat = unpacked.with_suffix(".sat")
+    return GxmlStore(unpacked, sat_file=sat if sat.exists() else None)
+
+
+def _sat_bytes(unpacked) -> bytes:
+    store = _store(unpacked)  # its file may go with it
+    return store.sat_file.read_bytes()
+
+
 def _member(path, name) -> bytes:
     with zipfile.ZipFile(path) as z:
         return z.read(name)
@@ -134,8 +145,7 @@ def test_the_reader_gets_what_the_embedded_xml_gives_it(workspaces, tmp_path, ki
     unpacked = unpack_gnx_for_reader(gnx, tmp_path / "new")
     assert unpacked == tmp_path / "new" / embedded.name
 
-    store = GxmlStore(unpacked)
-    assert store.sat_file == unpacked.with_suffix(".sat")
+    store = _store(unpacked)
     written = store.sat_file.read_bytes()
     assert b"\r" not in written
     assert written.decode("utf-8") == get_sat_text_from_xml(embedded)
@@ -176,11 +186,11 @@ def test_the_pieces_a_member_is_copied_in_do_not_show(workspaces, tmp_path, monk
     whole = {}
     for kind in ("text", "own body and member", "surfaces in the xml", "not utf-8 in the body"):
         xml = unpack_gnx_for_reader(workspaces[kind], tmp_path)
-        whole[kind] = GxmlStore(xml).sat_file.read_bytes()
+        whole[kind] = _sat_bytes(xml)
     monkeypatch.setattr(write_gnx, "_COPY_CHARS", size)
     for kind, expected in whole.items():
         (tmp_path / kind).mkdir()
-        assert GxmlStore(unpack_gnx_for_reader(workspaces[kind], tmp_path / kind)).sat_file.read_bytes() == expected
+        assert _sat_bytes(unpack_gnx_for_reader(workspaces[kind], tmp_path / kind)) == expected
 
 
 def test_what_was_refused_still_is(workspaces, tmp_path):

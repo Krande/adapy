@@ -14,13 +14,12 @@ from ada.geom.brep.diff import store_equivalence
 
 
 @pytest.fixture
-def curved_plates_store(fem_files):
-    xml = (fem_files / "sesam/curved_plates.xml").resolve().absolute()
-    sat_path = xml.with_suffix(".sat")
-    if not sat_path.exists():
-        from ada.cadit.gxml.sat_helpers import write_xml_sat_text_to_file
+def curved_plates_store(fem_files, tmp_path):
+    from ada.cadit.gxml.sat_helpers import write_xml_sat_text_to_file
 
-        write_xml_sat_text_to_file(xml_file=xml, out_file=sat_path)
+    xml = (fem_files / "sesam/curved_plates.xml").resolve().absolute()
+    sat_path = tmp_path / "source.sat"
+    write_xml_sat_text_to_file(xml_file=xml, out_file=sat_path)
     f = SatReaderFactory(sat_path)
     f.load_sat_data_from_file()
     return sat_store_to_brep(f.sat_store)

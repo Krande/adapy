@@ -18,10 +18,7 @@ from ada.fem.concept.constraints import ConstraintConceptDofType, ConstraintConc
 
 @pytest.fixture
 def segments_part(example_files, tmp_path):
-    # Read a copy: the reader writes a .sat beside the XML it is given.
-    src = example_files / "fem_files" / "sesam" / "genie_loads_segments.xml"
-    dst = tmp_path / src.name
-    shutil.copy(src, dst)
+    dst = shutil.copy(example_files / "fem_files" / "sesam" / "genie_loads_segments.xml", tmp_path)
     (part,) = ada.from_genie_xml(dst).get_all_subparts()
     return part
 
