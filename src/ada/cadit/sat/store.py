@@ -272,10 +272,7 @@ class SatReaderFactory:
         ``None`` (those plates go out as ``curved_shell`` and carry the flag
         itself, so no vector is needed).
         """
-        if self._face_name_map is None:
-            self._face_name_map = self._named("face")
-
-        face_rec = self._face_name_map.get(face_ref)
+        face_rec = self.named_faces().get(face_ref)
         if face_rec is None:
             return None
         surf_rec = face_rec.sat_store.get(face_rec.chunks[10])
@@ -379,8 +376,17 @@ class SatReaderFactory:
         by_store = {id(st): pf for st, pf in zip(self.sat_stores, self._plate_factories)}
         return by_store[id(record.sat_store)]
 
-    def iter_flat_plates(self) -> Iterable[tuple[str, list[tuple[float, float, float]], list]]:
-        for face_record in self.iter_faces():
+    def named_faces(self) -> dict[str, AcisRecord]:
+        """The face records of every body, by their name."""
+        if self._face_name_map is None:
+            self._face_name_map = self._named("face")
+        return self._face_name_map
+
+    def iter_flat_plates(
+        self, faces: Iterable[AcisRecord] | None = None
+    ) -> Iterable[tuple[str, list[tuple[float, float, float]], list]]:
+        """The faces that make a flat plate: of ``faces``, or of every body."""
+        for face_record in self.iter_faces() if faces is None else faces:
             yield from self._flat_plate(face_record)
 
     def _flat_plate(self, face_record: AcisRecord) -> tuple:
@@ -523,14 +529,16 @@ class SatReaderFactory:
                     top_str,
                 )
 
-    def read_flat_and_curved(self) -> tuple[list[tuple], dict[str, Geometry]]:
-        """All of :meth:`iter_flat_plates` and, by name, of :meth:`iter_curved_face`. Each face is read both ways
+    def read_flat_and_curved(
+        self, faces: Iterable[AcisRecord] | None = None
+    ) -> tuple[list[tuple], dict[str, Geometry]]:
+        """All of :meth:`iter_flat_plates` and, by name, of :meth:`iter_curved_face`, of ``faces`` or of every body. Each face is read both ways
         before the next: the two walk the same loops, edges and points, which one pass after the other would have
         split anew."""
         flat = []
 
         def read_flat_first():
-            for face_record in self.iter_faces():
+            for face_record in self.iter_faces() if faces is None else faces:
                 flat.extend(self._flat_plate(face_record))
                 yield face_record
 
