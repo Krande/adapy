@@ -531,7 +531,7 @@ def _cached(root: pathlib.Path, run_id: str, geometry: str, ignored: str) -> tup
     srcs += [run_dir / n for n in ("report.json", "input_all.json", "input_regularised.json")]
     stamps = "|".join(f"{s.name}:{s.stat().st_size}-{s.stat().st_mtime_ns}" for s in srcs if s.is_file())
     stamps += "|" + "|".join(f"{p.file}:{p.keep[0] if p.keep else '*'}" for p in parts) + f"|v{_CACHE_VERSION}"
-    key = f"{geometry}.{ignored}.{hashlib.sha1(stamps.encode()).hexdigest()[:16]}"
+    key = f"{geometry}.{ignored}.{hashlib.sha1(stamps.encode(), usedforsecurity=False).hexdigest()[:16]}"
     folder = root / "cache" / "export" / run_id
     step_out, check_out = folder / f"{key}.step", folder / f"{key}.check.json"
     if step_out.is_file() and check_out.is_file():
@@ -623,7 +623,7 @@ def _cached_partition_sat(root: pathlib.Path, run_id: str) -> tuple[pathlib.Path
         )
     src = sat_src if sat_src.is_file() else step_src
     stamps = f"{src.name}:{src.stat().st_size}-{src.stat().st_mtime_ns}|sat|v{_CACHE_VERSION}"
-    key = f"partitioned.exclude.{hashlib.sha1(stamps.encode()).hexdigest()[:16]}"
+    key = f"partitioned.exclude.{hashlib.sha1(stamps.encode(), usedforsecurity=False).hexdigest()[:16]}"
     folder = root / "cache" / "export" / run_id
     sat_out, check_out = folder / f"{key}.sat", folder / f"{key}.check.json"
     if sat_out.is_file() and check_out.is_file():

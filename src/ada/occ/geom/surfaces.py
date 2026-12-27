@@ -954,7 +954,7 @@ def _maybe_capture_dropped_face(cfs_face, ex) -> None:
         elif "no face" in reason or "did not complete" in reason:
             slug = "noface"
         blob = pickle.dumps(cfs_face)
-        tag = hashlib.sha1(blob).hexdigest()[:12]
+        tag = hashlib.sha1(blob, usedforsecurity=False).hexdigest()[:12]
         _os_cap.makedirs(out_dir, exist_ok=True)
         with open(_os_cap.path.join(out_dir, f"{surf}_{slug}_{tag}.pkl"), "wb") as fh:
             fh.write(blob)

@@ -375,7 +375,7 @@ def _node_id_for_full_name(full_name: str) -> str:
     (``fn-`` + 20 hex of the SHA-1 of the trimmed full name)."""
     import hashlib
 
-    return "fn-" + hashlib.sha1(full_name.strip().encode("utf-8")).hexdigest()[:20]
+    return "fn-" + hashlib.sha1(full_name.strip().encode("utf-8"), usedforsecurity=False).hexdigest()[:20]
 
 
 # --- the model ----------------------------------------------------------------------------------
