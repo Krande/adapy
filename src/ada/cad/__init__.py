@@ -44,6 +44,7 @@ from ada.cad.plan import (  # noqa: E402 - plan imports only registry + stdlib a
     Serializer,
     Tessellator,
 )
+from ada.cad.polylines import edge_polylines  # noqa: E402 - as partition
 from ada.cad.registry import (  # noqa: E402 - registry is stdlib-only, no ada.cad cycle
     PYTHONOCC_BACKEND_NAMES,
     CadBackendName,
@@ -687,6 +688,7 @@ __all__ = [
     "ShapeHandle",
     "active_backend",
     "build_solids",
+    "edge_polylines",
     "is_shape_handle",
     "minimal_distance_between_shapes",
     "reset_active_backend",
