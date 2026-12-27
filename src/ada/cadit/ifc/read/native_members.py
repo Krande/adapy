@@ -139,18 +139,6 @@ def _geo_curve(curve: dict | None):
     return geo_cu.IndexedPolyCurve(segments)
 
 
-def _scaled_params(params: dict, unit_scale: float) -> dict:
-    """The section parameter bag in metres: its LENGTH keys are stated in the file's unit."""
-    from ada.cadit.ifc.sections_props import SECTION_PARAM_KEYS
-
-    if unit_scale == 1.0:
-        return dict(params)
-    return {
-        k: (float(v) * unit_scale if k in SECTION_PARAM_KEYS and isinstance(v, (int, float)) else v)
-        for k, v in params.items()
-    }
-
-
 def _section_from_curves(member: dict, name, params: dict | None):
     from ada.cadit.ifc.read.read_beam_section import _curve_to_points2d
     from ada.sections.from_geometry import section_from_polyline
@@ -182,7 +170,11 @@ def _section_for(member: dict):
     """
     from ada import Section
     from ada.api.curves import CurvePoly2d
-    from ada.cadit.ifc.sections_props import ADA_SECTION_PSET, section_from_param_dict
+    from ada.cadit.ifc.sections_props import (
+        ADA_SECTION_PSET,
+        scale_section_params,
+        section_from_param_dict,
+    )
     from ada.sections.categories import BaseTypes
 
     name = member.get("profile_name") or None
@@ -190,7 +182,7 @@ def _section_for(member: dict):
 
     bag = (member.get("profile_properties") or {}).get(ADA_SECTION_PSET)
     if bag:
-        params = _scaled_params(bag, unit_scale)
+        params = scale_section_params(bag, unit_scale)
         if params.get("sec_type") == BaseTypes.POLY.value:
             sec = _section_from_curves(member, name, params)
             if sec is not None:

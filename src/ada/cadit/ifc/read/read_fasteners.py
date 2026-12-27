@@ -49,9 +49,10 @@ def import_ifc_fastener(product, name, ifc_store: IfcStore) -> Weld:
         weld = Weld(name, weld_type=weld_type, members=(), profile=profile, xdir=xdir, bead=bead, **line)
         # The solid is written in the fastener's local system (an ObjectPlacement only when it is not the world's).
         if product.ObjectPlacement is not None:
-            from ifcopenshell.util.placement import get_local_placement
-
-            from ada.cadit.ifc.read.geom.placement import placement_from_ifc_4x4
+            from ada.cadit.ifc.read.geom.placement import (
+                get_local_placement,
+                placement_from_ifc_4x4,
+            )
 
             weld.geometry.placement = placement_from_ifc_4x4(get_local_placement(product.ObjectPlacement))
     weld.guid = product.GlobalId

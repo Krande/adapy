@@ -208,6 +208,16 @@ class SurfaceMap:
         rel[..., 0] = self._wrap(rel[..., 0])
         return surrounds(rel, self.period)
 
+    def encloses_each(self, segments: np.ndarray, pts: np.ndarray) -> np.ndarray:
+        """The same for each of ``pts``."""
+        flat, at = self.flat(segments), self.flat(pts)
+        out = np.zeros(len(at), dtype=bool)
+        for n, p in enumerate(at):
+            rel = flat - p
+            rel[..., 0] = self._wrap(rel[..., 0])
+            out[n] = surrounds(rel, self.period)
+        return out
+
     def area(self, segments: np.ndarray) -> float | None:
         """The area a loop encloses, negative where it is a hole; None for one round the cylinder."""
         flat = self.flat(segments)

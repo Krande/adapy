@@ -7,10 +7,11 @@ from ada.config import logger
 from .exceptions import NoIfcAxesAttachedError, UnableToConvertBoolResToBeamException
 from .read_beams import import_ifc_beam
 from .read_fasteners import import_ifc_fastener
-from .read_pipe import import_pipe_segment
+from .read_pipe import PIPE_SEGMENT_CLASSES, import_pipe_segment, is_pipe_zone
 from .read_plates import import_ifc_plate
 from .read_shapes import _has_body_representation, import_ifc_shape, import_ifc_sphere
 from .read_wall import import_ifc_wall
+from .reader_utils import get_parent
 
 if TYPE_CHECKING:
     from ada.cadit.ifc.store import IfcStore
@@ -73,12 +74,16 @@ def _import_physical_ifc_elem(product, name, ifc_store: IfcStore):
         logger.info(f'skipping opening element "{product}"')
         return None
 
-    if product.is_a() in ("IfcPipeSegment", "IfcPipeFitting"):
-        # Segments grouped by an IfcDistributionSystem are reconstructed as a Pipe in
-        # load_systems(); skip them here so they aren't also imported as loose segments.
-        if _belongs_to_system(product):
+    if product.is_a() in PIPE_SEGMENT_CLASSES:
+        # Segments grouped by an IfcSystem (or by a zone of their own) are
+        # reconstructed as a Pipe in load_systems(); skip them here so they aren't also
+        # imported as loose segments.
+        if _belongs_to_system(product) or is_pipe_zone(get_parent(product)):
             return None
-        return import_pipe_segment(product, name, ifc_store)
+        try:
+            return import_pipe_segment(product, name, ifc_store, to_world=True)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f'Pipe segment import of "{name}" failed ("{e}"); importing as a generic shape')
 
     # Non-physical products (alignment, annotation, grid, positioning) carry only
     # curve/axis representations, never body geometry. Feeding their IfcCurveSegments to the

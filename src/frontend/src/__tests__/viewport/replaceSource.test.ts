@@ -333,7 +333,7 @@ test("loadModel.ts / nativeModel.ts: the native-viewport path checks the ticket 
   const body = native.slice(native.indexOf("export async function showInNativeViewport("));
   const fetchAt = body.indexOf("await fetchModelBytes(");
   const checkAt = body.indexOf("isAbandoned?.()");
-  const swapAt = body.indexOf("useNativeViewport.setState(");
+  const swapAt = body.indexOf("handOver({");
   assert.ok(fetchAt >= 0 && checkAt > fetchAt, "checked again after the fetch, not only on entry");
-  assert.ok(checkAt > 0 && checkAt < swapAt, "checked BEFORE the swap: a late fetch must not reach setState at all");
+  assert.ok(checkAt > 0 && checkAt < swapAt, "checked BEFORE the swap: a late fetch must not reach the hand-over at all");
 });
