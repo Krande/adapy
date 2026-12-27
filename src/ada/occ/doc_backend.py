@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from ada.cad.doc import XCAF_DOC
+from ada.cad.doc import XCAF_DOC, AdacppDocBackend
 
 if TYPE_CHECKING:
     from ada.occ.step.store import StepStore
@@ -28,7 +28,11 @@ class OccDocBackend:
         # Probe OCAF availability so selection fails cleanly where pythonocc
         # (or its STEPCAF/RWGltf modules) isn't installable — mirrors
         # OccBackend's lazy-import-on-init pattern.
-        from OCC.Core.RWGltf import RWGltf_CafWriter  # noqa: F401
+        try:
+            from OCC.Core.RWGltf import RWGltf_CafWriter  # noqa: F401
+        except ImportError:
+            AdacppDocBackend()  # raises NoCadKernelError where there is no kernel at all
+            raise
         from OCC.Core.STEPCAFControl import STEPCAFControl_Writer  # noqa: F401
 
     def step_writer(self, schema: str | None = None) -> "StepWriter":

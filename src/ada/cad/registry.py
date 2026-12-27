@@ -152,6 +152,34 @@ class CadBackendName(str, Enum):
     ADACPP = "adacpp"  # the adacpp extension (NGEOM / libtess2 + linked OCCT/CGAL/ifc kernels)
 
 
+# The names a CAD backend can be asked for by, in ``select_backend`` and ``ADAPY_CAD_BACKEND``.
+PYTHONOCC_BACKEND_NAMES = ("occ", "pythonocc-core", "pyocc")
+CAD_BACKEND_NAMES = ("adacpp", *PYTHONOCC_BACKEND_NAMES)
+
+
+def cad_backend_from_env() -> str | None:
+    """The name in ``ADAPY_CAD_BACKEND``, or None when it is not set, empty or only white space."""
+    return (os.environ.get("ADAPY_CAD_BACKEND") or "").strip() or None
+
+
+def unknown_cad_backend(source: str, name: str) -> ValueError:
+    """The error for a ``name`` that is not in ``CAD_BACKEND_NAMES``; ``source`` says where it stands."""
+    return ValueError(f"Unknown {source}: {name!r}; valid names: {', '.join(CAD_BACKEND_NAMES)}")
+
+
+def check_settings_backend(name: str | None) -> None:
+    """Raise ValueError when ``name``, a ``TessSettings.backend``, is not a valid name.
+
+    The settings may be older than the variable's present value or made by hand, so the message
+    names the settings, and the variable only as what ``from_env()`` reads."""
+    if name and name not in CAD_BACKEND_NAMES:
+        raise unknown_cad_backend(
+            "CAD backend in the tessellation settings "
+            "(TessSettings.backend, which TessSettings.from_env() takes from ADAPY_CAD_BACKEND)",
+            name,
+        )
+
+
 @dataclass(frozen=True)
 class TessTrack:
     """One selectable tessellation track: a (backend, algorithm) pair plus how to describe it.

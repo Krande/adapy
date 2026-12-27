@@ -1,0 +1,25 @@
+name: Scope of a pull request
+description: >-
+  Says whether a job of pr-tests.yml has something to do for the pull request (.github/scripts/pr_scope.py has
+  the lists). Needs a checkout of the pull request, which may be shallow. The steps after it take
+  `if: steps.scope.outputs.run != 'false'`, so a missing answer runs them.
+inputs:
+  job:
+    description: The job's name in .github/scripts/pr_scope.py.
+    required: true
+outputs:
+  run:
+    description: "false when nothing the pull request changes can matter to the job, else true"
+    value: ${{ steps.decide.outputs.run }}
+runs:
+  using: composite
+  steps:
+    # The runner's own Python: `python3` on Linux and macOS, `python` on Windows.
+    - id: decide
+      shell: bash
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        JOB: ${{ inputs.job }}
+      run: |
+        if [ "$RUNNER_OS" = Windows ]; then python=python; else python=python3; fi
+        "$python" .github/scripts/pr_scope.py "$JOB"
