@@ -8,6 +8,8 @@
 import {create} from "zustand";
 import {persist} from "zustand/middleware";
 
+import {browserStorage} from "@/state/browserStorage";
+
 /** The localStorage entry the setting is kept under. */
 export const PROJECTION_STORAGE_KEY = "ada:camera-projection";
 
@@ -27,6 +29,7 @@ export const useProjectionStore = create<ProjectionState>()(
         {
             name: PROJECTION_STORAGE_KEY,
             version: 1,
+            storage: browserStorage(),
             partialize: (s) => ({orthographic: s.orthographic}),
         },
     ),

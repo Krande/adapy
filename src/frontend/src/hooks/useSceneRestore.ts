@@ -2,6 +2,7 @@ import {useEffect, useRef} from "react";
 
 import {holdAddress} from "@/hooks/fileUrlSync";
 import {noteRestoreMounted, pageLink, settleRestore} from "@/hooks/pageRestore";
+import {pageReport} from "@/hooks/reportLink";
 import {viewportUp} from "@/hooks/viewportUp";
 import {runtime} from "@/runtime/config";
 import {capabilities} from "@/services/capabilities";
@@ -31,6 +32,11 @@ export function useSceneRestore(): void {
         if (!runtime.isRestMode() || !capabilities.files.supports("blobUrl")) return;
         if (available.length === 0) return;
         started.current = true;
+        if (pageReport()) {
+            // A page opened on a report shows that alone, and leaves the record of the user's own scene as it is.
+            settleRestore();
+            return;
+        }
         startSceneRecording();
         const release = holdAddress();
 

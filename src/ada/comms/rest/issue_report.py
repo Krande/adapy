@@ -212,7 +212,9 @@ def validate_report(body: dict) -> ValidReport:
     trail = _trail(body.get("trail"))
     console_errors = _console(body.get("console_errors"))
     env = _small_dict(body.get("env"), "env")
-    model = _small_dict(body.get("model"), "model") or None
+    # What only the server writes there (:mod:`ada.comms.rest.report_model`) is not taken from a client.
+    model = _small_dict(body.get("model"), "model")
+    model = {k: v for k, v in model.items() if k not in ("refs", "view")} or None
 
     screenshot = None
     if body.get("screenshot"):

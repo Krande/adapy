@@ -12,6 +12,7 @@ import {applyViewParams} from "@/hooks/viewParams";
 import {VIEW_PARAM, parseView} from "@/hooks/fileLink";
 import {expectLinkedFile, holdAddress, linkedFileSettled, pageLinkRead, startFileUrlSync} from "@/hooks/fileUrlSync";
 import {type LinkProblem, linkProblemText, loadLinkedFile, scopeReadable, takeQueueError, whyNotOpened} from "@/hooks/linkedFile";
+import {followOpenedModels} from "@/utils/feedback/openModels";
 import {type PageLink, hasRestore, setPageLink, whenRestored} from "@/hooks/pageRestore";
 import {viewportUp} from "@/hooks/viewportUp";
 
@@ -93,7 +94,10 @@ export function useUrlParamLoad(): void {
     // The address follows the stored file the scene shows (fileUrlSync.ts).
     useEffect(() => {
         if (!runtime.isRestMode()) return;
-        return startFileUrlSync();
+        const stop = startFileUrlSync();
+        // (after it: a model's scope is known before its version is noted)
+        followOpenedModels();
+        return stop;
     }, []);
 
     useEffect(() => {

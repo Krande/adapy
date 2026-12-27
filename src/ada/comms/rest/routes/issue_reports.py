@@ -9,6 +9,8 @@
   ``require_admin``): a member gets a 403.
 * ``GET /api/admin/issue-reports/{id}/assets/{name}`` -- an attachment (screenshot, recorded
   sequence) or the whole record as JSON.
+* ``GET /api/admin/issue-reports/{id}/models`` -- per model the report refers to, whether this admin
+  can open it now, and if not why (:func:`ada.comms.rest.report_model.model_states`).
 * ``POST /api/admin/issue-reports/{id}/post`` -- post it to the tracker again (after configuring
   one, or after a failure).
 """
@@ -27,6 +29,7 @@ from ada.config import logger
 from .. import auth as auth_module
 from .. import db as db_module
 from .. import issue_report as ir
+from .. import report_model as rm
 from ..auth import User
 from ..scope import Scope
 from .deps import RestContext, require_pool, rest_context
@@ -235,6 +238,18 @@ async def _row_or_404(pool, report_id: str) -> dict:
 async def admin_get_issue_report(report_id: str, request: Request) -> JSONResponse:
     pool = require_pool(request)
     return JSONResponse(await _row_or_404(pool, report_id))
+
+
+@admin_router.get("/issue-reports/{report_id}/models")
+async def admin_issue_report_models(
+    report_id: str,
+    request: Request,
+    user: User = Depends(auth_module.current_user),
+    ctx: RestContext = Depends(rest_context),
+) -> JSONResponse:
+    pool = require_pool(request)
+    row = await _row_or_404(pool, report_id)
+    return JSONResponse({"models": await rm.model_states(row.get("model"), user, ctx.storage, pool)})
 
 
 @admin_router.get("/issue-reports/{report_id}/assets/{name}")

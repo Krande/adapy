@@ -1,5 +1,6 @@
 import {VIEW_PARAM} from "@/hooks/fileLink";
 import {PROCEDURAL_PARAM} from "@/hooks/proceduralDeepLink";
+import {REPORT_PARAM} from "@/hooks/reportLink";
 
 // The query params useUrlParamLoad reads once and takes out of the address: they say how the page
 // was opened, not what it shows. ``?file``, ``?scope`` and ``?derived`` stay and follow the scene
@@ -9,7 +10,7 @@ import {PROCEDURAL_PARAM} from "@/hooks/proceduralDeepLink";
 // in whichever mode won that race.
 // A module of its own so it is testable without the hook's imports.
 
-export const READ_ONCE_PARAMS = [VIEW_PARAM, PROCEDURAL_PARAM] as const;
+export const READ_ONCE_PARAMS = [VIEW_PARAM, PROCEDURAL_PARAM, REPORT_PARAM] as const;
 
 /** ``search`` without those params ("" when none remain); as it is written when it has none. */
 export function withoutReadParams(search: string): string {
