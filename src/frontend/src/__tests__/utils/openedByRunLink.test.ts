@@ -23,6 +23,12 @@ test("a procedural or file link is a run's link; a plain or scope-only page is n
   assert.equal(isRunLinkSearch(""), false);
 });
 
+test("the file the page put in its own address is no link: a reload of it is a plain reload", () => {
+  assert.equal(isRunLinkSearch("?file=a.glb&scope=shared", "a.glb"), false);
+  assert.equal(isRunLinkSearch("?file=b.glb&scope=shared", "a.glb"), true);
+  assert.equal(isRunLinkSearch("?procedural=m&file=a.glb", "a.glb"), true);
+});
+
 test.after(() => {
   globals.location = savedLocation;
 });

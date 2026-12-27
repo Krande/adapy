@@ -184,7 +184,7 @@ async function loadCollection(page, a) {
     await page.send("Page.navigate", { url });
     await page.waitFor(`document.documentElement.dataset.nativeViewport === "active" && !!window.__adaBench`, 120000, "the WebGPU viewport and its bench hook");
     const text = (t) => `[...document.querySelectorAll("button,[role=tab],div,span")].find(e => e.textContent.trim() === ${JSON.stringify(t)})`;
-    await page.evaluate(`document.querySelector('[title^="Show selection tree"]')?.click()`);
+    await page.evaluate(`document.querySelector('[title^="Selection tree"]')?.click()`);
     await page.waitFor(`!!(${text("Sources")})`, 30000, "the Sources tab");
     await page.evaluate(`(${text("Sources")}).click()`);
     await page.waitFor(`[...document.querySelectorAll("select")].some(s => s.getAttribute("aria-label") === "Collection")`, 30000, "the collection picker");

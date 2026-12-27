@@ -59,7 +59,7 @@ export function toolbarMenuItems(
     return items;
 }
 
-export function ToolbarButtonMenu({at, close}: {at: {x: number; y: number; panelId: string | null}; close(): void}) {
+export function ToolbarButtonMenu({at, close}: {at: {x: number; y: number; panelId: string | null; owner?: HTMLElement}; close(): void}) {
     const hidden = useToolbarButtonsStore((s) => s.hidden);
     const panels = listToolbarPanels();
     const byId = new Map(panels.map((p) => [p.id, p]));
@@ -75,5 +75,5 @@ export function ToolbarButtonMenu({at, close}: {at: {x: number; y: number; panel
             close();
         },
     });
-    return <PositionedMenu items={items} anchor={{kind: "point", x: at.x, y: at.y}} onClose={close} />;
+    return <PositionedMenu items={items} anchor={{kind: "point", x: at.x, y: at.y}} onClose={close} owner={at.owner} />;
 }

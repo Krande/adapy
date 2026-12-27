@@ -38,6 +38,7 @@ import type {
     FeaManifestField,
     FeaManifestHistory,
 } from "@/services/viewerApi";
+import {readableFieldName} from "@/utils/scene/fea/readableFieldName";
 
 const ROW_HEIGHT_PX = 24;
 
@@ -98,7 +99,7 @@ const FeaNodalDataPanel: React.FC = () => {
                 />
                 <div className="text-sm text-gray-700 mt-3 space-y-2">
                     <p>
-                        <span className="font-semibold">{activeField.name_canonical}</span>{" "}
+                        <span className="font-semibold" title={activeField.name_canonical}>{readableFieldName(activeField.name_canonical)}</span>{" "}
                         is an element field — its values live on integration
                         points inside elements, not on nodes. The mesh is
                         coloured using the active layer + IP reduction shown
@@ -163,8 +164,7 @@ const FeaTableHeader: React.FC<{
             </div>
             <div>
                 <span className="text-gray-500">Field:</span>{" "}
-                {field.name_canonical}
-                <span className="text-gray-400"> ({field.name_native})</span>
+                <span title={field.name_native || field.name_canonical}>{readableFieldName(field.name_canonical)}</span>
                 {" · "}
                 <span className="text-gray-500">Step:</span> {stepLabel}
                 {" · "}

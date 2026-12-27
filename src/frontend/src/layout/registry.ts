@@ -36,7 +36,7 @@ export interface PanelOverride {
    * Preferred when present; `title` is the static fallback shown when it is absent, or when the
    * core this override runs against is old enough that `view()` below does not read this key yet
    * (an unknown override key is silently dropped, never copied) -- so a shell can set `titleFor`
-   * before a core release reads it. E.g. the Selected Object Info panel titled differently in a
+   * before a core release reads it. E.g. the Object info panel titled differently in a
    * plugin mode than elsewhere.
    */
   titleFor?: (mode: string | null) => string;

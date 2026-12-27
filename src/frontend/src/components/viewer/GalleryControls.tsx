@@ -28,6 +28,7 @@ import {
 import {useTreeViewStore} from "@/state/treeViewStore";
 import {searchExportApi, type ExportDoc} from "@/services/api/searchExport";
 import {sortProjectsBy} from "@/utils/sortProjects";
+import EndWalkButton from "./EndWalkButton";
 import GalleryProvenance from "./GalleryProvenance";
 
 // Gallery HUD. Three "walk" types (dropdown):
@@ -82,7 +83,7 @@ const GalleryControls: React.FC = () => {
     const isGeomWalk = walk === "geoms";
 
     // ---- Files walk -------------------------------------------------------
-    // A folder filter ("Open in gallery" on a folder or an export run) narrows the walk to the files
+    // A folder filter ("Walk this folder" on a folder or an export run) narrows the walk to the files
     // under that folder -- sidecars never -- in the order its `_export.json` lists them when it has
     // one (`galleryFolderOrder`). It applies only while the scope it was opened for is current; with
     // none the walk is the whole scope, as it always was.
@@ -763,6 +764,8 @@ const GalleryControls: React.FC = () => {
                     >
                         Next ›
                     </button>
+                    {/* The card is also a phone's on its side: a finger gets the full size. */}
+                    <EndWalkButton className="ml-auto h-6 w-6 pointer-coarse:h-10 pointer-coarse:w-10" />
                 </div>
                 {geomControls}
                 <button
@@ -822,6 +825,7 @@ const GalleryControls: React.FC = () => {
                     >
                         ›
                     </button>
+                    <EndWalkButton className="ml-1 h-10 w-10 text-xl" />
                 </div>
                 {geomControls}
                 {jointBar}

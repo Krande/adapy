@@ -22,6 +22,7 @@ import {activeViewport, onActiveViewportChange, type ObjectRef, type ViewportApi
 import {bindMeasureDrawing, setExtraMeasureViewports} from "./measureDrawing";
 import {featureGraph, snapPoint, type FeatureGraph, type Projector, type SnapResult} from "./snap";
 import type {Vec3} from "./measureMath";
+import {menuHoldsEscape} from "@/components/common/menuEscape";
 
 export const MEASURE_OWNER = "core:measure";
 
@@ -184,6 +185,7 @@ function bindHover(): () => void {
         const target = e.target as HTMLElement | null;
         if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
         if (e.key === "Escape") {
+            if (menuHoldsEscape()) return;
             // The measurement being made ends; with none, the tool is put down.
             if (!endPendingMeasurement()) disarmMeasureTool();
         } else if (e.key === "Enter" && useMeasureStore.getState().tool === "path") {

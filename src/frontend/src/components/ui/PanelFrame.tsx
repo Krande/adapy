@@ -38,6 +38,7 @@ import {
   windowHeaderClass,
   type PanelCardVariant,
 } from "./panelChrome";
+import {useMenuEscape} from "@/components/common/menuEscape";
 
 export interface PanelCardProps extends React.HTMLAttributes<HTMLDivElement> {
   /** `"card"` (default): rounded and padded. `"surface"`: colours, border and shadow only. */
@@ -184,6 +185,7 @@ export function PanelContextMenu({at, items, onClose}: {at: ContextMenuAt; items
     m.style.left = `${Math.max(4, Math.min(at.x, window.innerWidth - w - 4))}px`;
     m.style.top = `${Math.max(4, Math.min(at.y, window.innerHeight - h - 4))}px`;
   }, [at, expanded]);
+  useMenuEscape(true, onClose);
   useEffect(() => {
     list()[0]?.focus();
     const away = (e: PointerEvent) => {
@@ -203,7 +205,7 @@ export function PanelContextMenu({at, items, onClose}: {at: ContextMenuAt; items
     else if (e.key === "ArrowUp") go(i - 1);
     else if (e.key === "Home") go(0);
     else if (e.key === "End") go(all.length - 1);
-    else if (e.key === "Escape" || e.key === "Tab") onClose();
+    else if (e.key === "Tab") onClose();
     else return;
     e.preventDefault();
     e.stopPropagation();
@@ -359,6 +361,7 @@ export function WindowHeaderMenuButton({action}: {action: PanelAction}) {
     if (!m || !r || r.bottom + 4 + m.offsetHeight <= window.innerHeight) return;
     m.style.top = `${Math.max(4, r.top - 4 - m.offsetHeight)}px`;
   }, [at]);
+  useMenuEscape(at !== null, () => close(false), button);
   useEffect(() => {
     if (!at) return;
     items()[0]?.focus();
@@ -381,7 +384,6 @@ export function WindowHeaderMenuButton({action}: {action: PanelAction}) {
     else if (e.key === "ArrowUp") go(i - 1);
     else if (e.key === "Home") go(0);
     else if (e.key === "End") go(list.length - 1);
-    else if (e.key === "Escape") close(true);
     else if (e.key === "Tab") return close(false);
     else return;
     e.preventDefault();

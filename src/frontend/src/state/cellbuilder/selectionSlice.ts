@@ -193,7 +193,7 @@ export const createSelectionSlice: CellBuilderSlice<SelectionSlice> = (set, get)
   return {
     mode: "idle",
     selection: null,
-    // Clicking a cell/equipment selects it (the Selected Object Info panel then
+    // Clicking a cell/equipment selects it (the Object info panel then
     // shows its procedural detail). Selection is NOT editing: with faceDragResize
     // off, a tap selects and a drag orbits — moving/resizing geometry only
     // happens through the explicit translate/resize gizmos. A click that misses
@@ -221,7 +221,7 @@ export const createSelectionSlice: CellBuilderSlice<SelectionSlice> = (set, get)
     setMode: (mode) => set({ mode }),
     // Switching to a different cell (or clearing) drops the active gizmo so it
     // never lingers on a cell you're no longer editing. Selecting a cell does
-    // NOT force the Selected Object Info panel open — the user opens it when
+    // NOT force the Object info panel open — the user opens it when
     // they want it; the cell/system details render there once it's visible.
     selectCells: (ids) =>
       set((s) => {

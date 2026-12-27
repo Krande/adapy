@@ -38,6 +38,8 @@ import {applyRecordedView, captureView} from "@/utils/scene/sceneViewRestore";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
 import {beginOperation, type Operation} from "@/services/operationTracking";
 import {loadedByShellSwitch} from "@/plugins/uiShells";
+import {isStreamingFEAResult} from "@/utils/scene/fileKinds";
+import {loadQueuedFile} from "@/utils/scene/loadQueuedFile";
 
 /** The bulk-load session's project name: it saves no loading view, so the name is only a label. */
 const RESTORE_SESSION = "scene-restore";
@@ -231,31 +233,8 @@ async function storedKeys(scope: string): Promise<Set<string> | null> {
     }
 }
 
-/** Load one stored file through the storage browser's queue; true when it is in the scene. */
-async function loadFile(m: Extract<RecordedModel, {kind: "file"}>): Promise<boolean> {
-    const {useLoadQueueStore} = await import("@/state/loadQueueStore");
-    const settled = () => {
-        const q = useLoadQueueStore.getState();
-        return q.current?.name !== m.name && !q.queued.some((t) => t.name === m.name);
-    };
-    await new Promise<void>((resolve) => {
-        const unsub = useLoadQueueStore.subscribe(() => {
-            if (!settled()) return;
-            unsub();
-            resolve();
-        });
-        useLoadQueueStore.getState().enqueue(m.streamer ? {name: m.name, streamer: true} : {name: m.name});
-        if (settled()) {
-            unsub();
-            resolve();
-        }
-    });
-    if (useLoadQueueStore.getState().errors.some((e) => e.name === m.name)) return false;
-    return useModelState.getState().loadedSourceNames.has(m.name);
-}
-
 function loadRecorded(scope: string, m: RecordedModel, op?: Operation): Promise<boolean> {
-    if (m.kind === "file") return loadFile(m);
+    if (m.kind === "file") return loadQueuedFile(m.streamer ? {name: m.name, streamer: true} : {name: m.name});
     return m.kind === "assets" ? loadGroup(scope, m, op) : loadAsset(scope, m, op);
 }
 
@@ -359,7 +338,8 @@ export async function restoreProcedural(rec: SceneRecord, scope: string): Promis
 }
 
 /** Load the current scope's recorded models, once per page. `skip`: scene names something else
- *  is loading. Never throws. */
+ *  is loading, or has loaded: a link's file. The camera is then that file's, and a recorded result
+ *  that would replace the scene, and the file with it, is left for another time. Never throws. */
 export async function restoreScene(skip: ReadonlySet<string> = new Set()): Promise<void> {
     if (restoreStarted) return;
     restoreStarted = true;
@@ -392,7 +372,10 @@ export async function restoreScene(skip: ReadonlySet<string> = new Set()): Promi
             for (const name of gone) reloadable.delete(name);
         }
         const leftOut = gone.length ? `${gone.length} model${gone.length === 1 ? " is" : "s are"} no longer in storage and left out` : null;
-        const plan = restorePlan(rec, live, skip).filter((m) => !gone.includes(recordedSourceName(m)));
+        const plan = restorePlan(rec, live, skip).filter(
+            (m) => !gone.includes(recordedSourceName(m)) && !(skip.size && m.kind === "file" && isStreamingFEAResult(m.name)),
+        );
+        const camera = skip.size ? null : (rec.camera ?? null);
         if (!plan.length) {
             const viewNote = await restoreView(rec.view, scope);
             const note = [leftOut, proceduralNote, viewNote].filter(Boolean).join("; ") || null;
@@ -412,7 +395,8 @@ export async function restoreScene(skip: ReadonlySet<string> = new Set()): Promi
         // One bulk load: the camera goes to where it was before the reload, and no model's own
         // fit moves it afterwards. Without a saved camera the first model is framed.
         const session = beginBulkLoad(scope, RESTORE_SESSION, {
-            view: rec.camera ?? null,
+            view: camera,
+            hold: skip.size > 0,
             save: false,
             progress: {total: plan.length, label: `Restoring scene · ${plan.length} model${plan.length === 1 ? "" : "s"}`, opKey: op.key},
         });
@@ -447,7 +431,7 @@ export async function restoreScene(skip: ReadonlySet<string> = new Set()): Promi
             endBulkLoad(session);
             // The three.js-free viewport frames the first model into an empty scene itself (its loader
             // does not ask the bulk session), so the camera is put back once the models are in.
-            if (rec.camera) applyLoadingView(rec.camera);
+            if (camera) applyLoadingView(camera);
             if (progress.failed) op.fail(`${progress.failed} of ${progress.total} models could not be loaded; kept for the next reload`);
             if (!progress.failed) op.stage("restoring hidden objects and selection");
         }

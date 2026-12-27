@@ -67,6 +67,8 @@ export const CORE_COMMAND_IDS = {
   sceneExtentsDetect: "core:scene-extents.detect",
   sceneExtentsEdit: "core:scene-extents.edit",
   gallery: "core:gallery",
+  /** Copy a link to the stored file the scene shows (REST viewer). */
+  copyLink: "core:copy-link",
   fullscreen: "core:fullscreen",
   shortcuts: "core:shortcuts",
   /** The About dialog: the viewer's and the server's versions, links to the documentation. */

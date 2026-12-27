@@ -49,6 +49,7 @@ import SelectionOpening from "./SelectionOpening";
 import PartitionPanes, { viewerDrawsWebGpu } from "./PartitionPanes";
 import PartitionToolbar from "./PartitionToolbar";
 import { CheckLegend, TechniqueLegend } from "./PartitionTabs";
+import {useMenuEscape} from "@/components/common/menuEscape";
 
 /** The element the Studio view fills (its canvas's container), whichever viewport is up. */
 export function studioViewArea(doc: Document = document): HTMLElement | null {
@@ -61,6 +62,7 @@ export default function PaneStage({ editable }: { editable: boolean }) {
   const colourBy = usePartitionStore((s) => s.colourBy);
   const [host, setHost] = useState<HTMLElement | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; face?: TopoRef | null; cell?: number | null } | null>(null);
+  useMenuEscape(menu !== null, () => setMenu(null));
 
   // Right-click in the panes: what is under the pointer is selected (unless it is already), then a
   // menu to Ignore / Un-ignore the selected bodies -- a picked cell names its body. Never the
@@ -97,16 +99,13 @@ export default function PaneStage({ editable }: { editable: boolean }) {
     const close = (e: PointerEvent) => {
       if (!(e.target as HTMLElement | null)?.closest?.("[data-partition-menu]")) setMenu(null);
     };
-    const escape = (e: KeyboardEvent) => e.key === "Escape" && setMenu(null);
     area.addEventListener("pointerdown", press, { capture: true });
     area.addEventListener("contextmenu", open, { capture: true });
     window.addEventListener("pointerdown", close, { capture: true });
-    window.addEventListener("keydown", escape);
     return () => {
       area.removeEventListener("pointerdown", press, { capture: true });
       area.removeEventListener("contextmenu", open, { capture: true });
       window.removeEventListener("pointerdown", close, { capture: true });
-      window.removeEventListener("keydown", escape);
     };
   }, [host]);
 

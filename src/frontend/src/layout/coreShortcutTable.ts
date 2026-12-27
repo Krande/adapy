@@ -126,9 +126,9 @@ export const CORE_SHORTCUTS: readonly CoreShortcutDef[] = [
   { id: "core:pan-right", keys: "Ctrl+Shift+ArrowRight", label: "Camera: pan right", group: CAMERA },
   { id: "core:pan-up", keys: "Ctrl+Shift+ArrowUp", label: "Camera: pan up", group: CAMERA },
   { id: "core:pan-down", keys: "Ctrl+Shift+ArrowDown", label: "Camera: pan down", group: CAMERA },
-  { id: "core:toggle-options", keys: "Shift+Q", label: "Toggle the Options menu", group: VIEWER, keepDefault: true },
-  { id: "core:toggle-gallery", keys: "Shift+W", label: "Toggle gallery mode", group: VIEWER },
-  { id: "core:toggle-admin", keys: "Shift+P", label: "Toggle the Admin panel (administrators only)", group: VIEWER },
+  { id: "core:toggle-options", keys: "Shift+Q", label: "Options: show or hide", group: VIEWER, keepDefault: true },
+  { id: "core:toggle-gallery", keys: "Shift+W", label: "Gallery walk: start or stop", group: VIEWER },
+  { id: "core:toggle-admin", keys: "Shift+P", label: "Admin panel: show or hide (administrators only)", group: VIEWER },
   { id: "core:render-profiling", keys: "Shift+R", label: "Start / end a render-profiling session (administrators only)", group: VIEWER },
   {
     id: "core:tree-focus",

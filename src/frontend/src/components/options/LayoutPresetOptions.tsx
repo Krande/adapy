@@ -43,7 +43,7 @@ const LayoutPresetOptions: React.FC<{className?: string}> = ({className}) => {
                 </p>
             ) : chosen !== startupPreset() ? (
                 <div className="flex items-start gap-2" role="status" data-testid="layout-preset-pending">
-                    <p className="flex-1 text-xs text-gray-400">Applies after a reload, which closes the loaded models unless session restore reopens them.</p>
+                    <p className="flex-1 text-xs text-gray-400">Applies after a reload. The stored file in the address opens again; other loaded models only if session restore reopens them.</p>
                     <button
                         type="button"
                         className="shrink-0 bg-gray-700 hover:bg-gray-600 text-white text-sm py-1 px-2 rounded-sm"

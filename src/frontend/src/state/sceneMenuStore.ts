@@ -15,6 +15,8 @@ export interface SceneMenuState {
     y: number;
     /** The tree's own node for `row`, when the tree is mounted: what expanding works on. */
     node?: NodeApi<TreeNodeData>;
+    /** The element it was opened from (the tree's panel, the 3D view): the menu closes with it. */
+    owner?: HTMLElement;
 }
 
 interface SceneMenuStore {

@@ -33,7 +33,7 @@ interface FemConceptsState {
     takeoffModel: boolean;
     selectedScenario: number; // index into `scenarios`, or -1 for "none"
     selectedConstraint: number; // index into `constraints`, or -1 for "none"
-    /** The concepts picked in the view or the panel; the Selected Object Info panel describes them. */
+    /** The concepts picked in the view or the panel; the Object info panel describes them. */
     selection: FemConceptRef[];
     /** Draw-range ids (``E{n}``) of the beams that only carry a mass to its COG (sets with
      *  the ``dummy_mass`` role). Not structure: hidden unless `showDummyMasses`. */

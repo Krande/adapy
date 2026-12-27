@@ -416,7 +416,7 @@ export const resolveClickSelection = (ctx: CellBuilderScene, target: {cellId: st
 
     // Explicit selection: the panel's select-mode fully decides what a
     // click picks — no implicit border-proximity edge override. setSelection
-    // surfaces the details in the Selected Object Info panel.
+    // surfaces the details in the Object info panel.
     if (st.selectMode === "edge") {
         // Nearest border edge of the clicked face (Infinity tolerance =
         // always resolve to the closest of the face's four borders).
