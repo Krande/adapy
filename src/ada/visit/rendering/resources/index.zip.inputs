@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # `pixi run wbuild` rebuilds the bundle and rewrites this. Only main's release workflow commits the two.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 dbafef8d835288e618eabc21e53ff1f0e85ec7a447c1dc6a67d261ade543f561
-bundle-sha256 768db244078b3e63a7a7039de06f7735edc1332d9fcfbd7081eed0a110e3bc60
+inputs-sha256 71e0e3254bd2a5cd32af2e94b38adeabc10aa23d561749827318cdc9d4207abb
+bundle-sha256 9a211494f186b84a94828817fdea53b77f7a6131981e05cbf4d1431de9e2caf1
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.62.0
 pin:ADACPP_RENDER_REF 03138da43239c5176d8bfee4492d4f98dc3cc4ed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -536,7 +536,7 @@ src/frontend/src/components/ui/ObjectColourDialog.tsx c9f7e1fbbfd59870b6bc267bd8
 src/frontend/src/components/ui/OverlayPortal.tsx 99b146d6c3ed003e9f284420359569442cdb819d
 src/frontend/src/components/ui/PanelBodyPalette.tsx 217638697c98d9011e0438d47330de35ca89a24a
 src/frontend/src/components/ui/PanelFrame.tsx 7c7eab4fb66fd605359a728524d77fffaeffcf56
-src/frontend/src/components/ui/ReportIssueDialog.tsx 14d3e8f3ff927f0ae0e3cdc43557e2c9bff8185f
+src/frontend/src/components/ui/ReportIssueDialog.tsx b3a681936e3185ecd6cec01bab3e20902a2400a1
 src/frontend/src/components/ui/SheetHandle.tsx 96f22acd2e70e00f4d68aae49d6e46215db5a649
 src/frontend/src/components/ui/fieldStyle.ts 7363cfc04fa152b18c194cc3c8b2746e71267afc
 src/frontend/src/components/ui/panelChrome.ts f952fb48e7b6eb35cd7f36540783dccde7a1ac30
@@ -1356,7 +1356,7 @@ src/frontend/src/utils/feedback/draftDb.ts 873eedde77d4f82e151d70395593e215251c0
 src/frontend/src/utils/feedback/draftKeeper.ts d60f51e38cdfbc516f8449aff039a2765767e61e
 src/frontend/src/utils/feedback/draftStore.ts 9e9cba517174b6e95ffe8be8e725ac8aca6e6d11
 src/frontend/src/utils/feedback/feedbackModel.ts 26af541e25a8a2939ad04df0a4a34c7dbbff8092
-src/frontend/src/utils/feedback/recording.ts 9a6a2ea0619790a922ae49d3a3b0c2f06f1848e1
+src/frontend/src/utils/feedback/recording.ts 5c8faf909dda5a8ba8b7d6422a96b926cae3022f
 src/frontend/src/utils/feedback/recordingState.ts 9705a8a393daba2ddf88fef6c3607a45886ae82e
 src/frontend/src/utils/feedback/screenRecorder.ts 5050ecaa56d82fdf2e293f1d6c3037067b1fbfa1
 src/frontend/src/utils/feedback/sendFailure.ts d442b1812ccf99422465d6bed064d3b42854f591
@@ -1400,8 +1400,9 @@ src/frontend/src/utils/groups/selectGroup.ts bdfbb5770d49a86f46e23cd55618a1d7818
 src/frontend/src/utils/groups/selectionNodes.ts b0ea059e5b7397361ec76bb3b8fb01b83f95bf73
 src/frontend/src/utils/gunzipToBlob.ts f919270d8d6c0a147ccdc1fa7c6bd5181f2811cb
 src/frontend/src/utils/history/stack.ts f6a0a8b512366a0b01978035bde2fd305788a074
-src/frontend/src/utils/issueReport/collectReport.ts 6f2092f658b11a6c429b41fd13674d7e76cccf93
+src/frontend/src/utils/issueReport/collectReport.ts 9f23b18a9f3f328d3fa21d1e229c202e5e068598
 src/frontend/src/utils/issueReport/reportGate.ts 7eceb5b826c71e0267fc7fdbcd67384200d8a2f4
+src/frontend/src/utils/issueReport/viewFacts.ts 80fc726ecdac64287437cade425422b6142965ed
 src/frontend/src/utils/keyboard/undoRedoKeys.ts 31a16c17ad001fb08932fde737a925f0fd7982f3
 src/frontend/src/utils/lineage/registerLineageFromExtension.ts e1ca69479b0becb0f7bd422c097be8e8bf388191
 src/frontend/src/utils/measure/measureController.ts 358770cf35123ef8c3fda36c12102f8e9ce341a2
