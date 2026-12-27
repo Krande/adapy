@@ -181,7 +181,7 @@ def set_list_first_position_elem(array: list, element) -> list:
 
 def get_md5_hash_for_file(filepath: str | pathlib.Path) -> hashlib._Hash:
     with open(filepath, "rb") as f:
-        file_hash = hashlib.md5()
+        file_hash = hashlib.md5(usedforsecurity=False)
         while chunk := f.read(8192):
             file_hash.update(chunk)
         return file_hash

@@ -4,9 +4,9 @@ from .model_definition import NoBoundaryConditionsApplied, UnsupportedFeature
 from .optional_deps import MeshioNotAvailable
 
 __all__ = [
-    FEASolverNotInstalled,
-    IncompatibleElements,
-    NoBoundaryConditionsApplied,
-    MeshioNotAvailable,
-    UnsupportedFeature,
+    "FEASolverNotInstalled",
+    "IncompatibleElements",
+    "NoBoundaryConditionsApplied",
+    "MeshioNotAvailable",
+    "UnsupportedFeature",
 ]

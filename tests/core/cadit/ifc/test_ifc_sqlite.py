@@ -1,3 +1,4 @@
+import ifcopenshell.util.element  # noqa: F401  (Ifc2SqlPatcher uses it without importing it)
 import pytest
 
 import ada
@@ -34,3 +35,48 @@ def test_ifc_to_sqlite_roundtrip(tmp_path):
         assert any(rel.is_a("IfcRelContainedInSpatialStructure") for rel in ifc_beam.ContainedInStructure)
     finally:
         store.db.close()
+
+
+@pytest.fixture
+def two_beam_store(tmp_path):
+    beams = [ada.Beam(name, (0, y, 0), (1, y, 0), "IPE300") for y, name in enumerate(("bm1", "bm2"))]
+    a = ada.Assembly("MyAssembly") / (ada.Part("MyPart") / beams)
+    ifc_fp = tmp_path / "model.ifc"
+    sql_fp = tmp_path / "model.sqlite"
+    a.to_ifc(ifc_fp)
+    Ifc2SqlPatcher(ifc_fp, logger, dest_sql_file=sql_fp).patch()
+    store = IfcSqlModel(sql_fp)
+    yield store, beams
+    store.db.close()
+
+
+@pytest.mark.ifcgeom
+def test_by_guid_takes_the_guid_as_a_value(two_beam_store):
+    store, beams = two_beam_store
+    assert len(store.by_type("IfcBeam")) == 2  # by_guid gives an entity that was read before as it is
+    for beam in beams:
+        assert store.by_guid(beam.guid).GlobalId == beam.guid
+
+    assert store.by_guid("x' OR '1'='1") is None
+    assert store.by_guid("it's") is None
+
+
+@pytest.mark.ifcgeom
+@pytest.mark.parametrize(
+    "ifc_type, include_subtypes, count",
+    [
+        ("IfcBeam", True, 2),
+        ("IfcBeam", False, 2),
+        ("IfcBuiltElement", True, 2),
+        ("IfcBuiltElement", False, 0),
+    ],
+)
+def test_by_type_from_the_database_equals_the_class_map(two_beam_store, ifc_type, include_subtypes, count):
+    store, _ = two_beam_store
+    from_map = {e.id() for e in store.by_type(ifc_type, include_subtypes)}
+    assert len(from_map) == count
+
+    store.class_map = {}  # the database is only asked when this is empty
+    from_database = [e.id() for e in store.by_type(ifc_type, include_subtypes)]
+    assert len(from_database) == count
+    assert set(from_database) == from_map
