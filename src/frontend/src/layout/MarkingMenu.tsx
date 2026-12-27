@@ -34,7 +34,7 @@ import {
   type MarkingSubmenu,
 } from "./markingMenuModel";
 import {setMarkingMenuOpener, useServedMarkingMenu} from "./markingMenuState";
-import {isPanelOpen, toggle} from "./reveal";
+import {isPanelToggledOn, toggle} from "./reveal";
 import {activeShellMode} from "./shellModes";
 import {bindCoreShortcuts} from "./shortcuts";
 
@@ -302,7 +302,7 @@ function MarkingMenuRuntime({config}: {config?: MarkingMenuConfig}) {
   /** The wheel for now, centred on (x, y) (clamped into the window). */
   const levelAt = useCallback(
     (x: number, y: number, defs?: {items: readonly MarkingMenuItemDef[]; more: readonly string[]; caption?: string}): Level => {
-      const byId = new Map(listCommands({toggle: (id) => void toggle(id), isOpen: isPanelOpen}).map((c) => [c.id, c]));
+      const byId = new Map(listCommands({toggle: (id) => void toggle(id), isOpen: isPanelToggledOn}).map((c) => [c.id, c]));
       byIdRef.current = byId;
       let items = defs?.items;
       let moreIds = defs?.more;

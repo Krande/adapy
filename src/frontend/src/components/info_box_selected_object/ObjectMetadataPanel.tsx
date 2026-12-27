@@ -15,6 +15,7 @@ import {capabilities} from '@/services/capabilities';
 import {fetchElementProps, type FeaElementProps} from '@/services/feaElementProps';
 import {elementNodes} from '@/services/fea/feaFieldDetail';
 import {useFeaAnimationStore} from '@/state/feaAnimationStore';
+import {propertiesOpenByDefault} from './propertiesDefault';
 import {elementLabelNumber} from '@/utils/scene/fea/elementValues';
 import {feaSourceScope} from '@/utils/scene/fea/streaming/session';
 
@@ -440,8 +441,9 @@ const ObjectMetadataPanel: React.FC<Props> = ({data, flat = false, menuSummary =
     // compact and the chevron tells the user where the data lives.
     // Open from the start on an FEA result, though: there the properties ARE what a click
     // on an element is for -- its section, thickness and material.
-    // Flat: always open, there is no heading to fold it under.
-    const [expandedState, setExpanded] = useState(() => !!useFeaAnimationStore.getState().manifest);
+    // Flat: always open, there is no heading to fold it under. A layout may unfold it by default
+    // (./propertiesDefault).
+    const [expandedState, setExpanded] = useState(() => propertiesOpenByDefault() || !!useFeaAnimationStore.getState().manifest);
     const expanded = flat || expandedState;
     // The link is derived live from the lineage store and the current
     // selection (file + name) — keeps it reactive to file load/unload

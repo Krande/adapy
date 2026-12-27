@@ -38,6 +38,9 @@ import {CORE_COMMAND_IDS as ID} from "./coreCommandIds";
 import {customisablePanels, customisablePanelsRequired, setCustomisablePanels} from "./customisable";
 import {cleanPanelsOn, setCleanPanels} from "./cleanPanels";
 import {CORE_PANEL_IDS, reveal as revealPanel} from "./panelActions";
+import {LAYOUT_PRESETS, setStoredPreset, startupPreset, storedPreset, type PresetChoice} from "./presets/presetFlag";
+import {RAIL_COMMAND_ID, useRailStore} from "./presets/minimal/railStore";
+import {layoutChoiceApplies, railServed} from "./presets/minimal/served";
 import type {SettingsSectionId} from "@/components/settings/settingsSections";
 import {settingsHost, showSettingsTab} from "@/components/settings/settingsTab";
 import {revealInScroller} from "@/utils/dom/revealInScroller";
@@ -316,6 +319,14 @@ export function optionDescriptors(): OptionDescriptor[] {
     {kind: "open", id: "compute-memory", title: "Calculations: memory limit…", group: "Calculations", keywords: ["compute", "ram", "gb", ...GEN],
       setters: ["setMemoryLimitGb"], focus: "compute-memory"},
     // --- Layout ---
+    {kind: "choice", id: "layout-preset", title: "Layout", group: "Layout", keywords: ["preset", "classic", "minimal", "rail", "toolbar", ...GEN],
+      setters: ["setStoredPreset"], choices: LAYOUT_PRESETS, get: () => storedPreset(),
+      set: (v) => {
+        setStoredPreset(v as PresetChoice);
+        // The page keeps its layout until a reload: Options says so, and has the button.
+        if (v !== startupPreset()) openOption("layout-preset", "Theme");
+      },
+      when: layoutChoiceApplies},
     {kind: "toggle", id: "customisable-panels", title: "Customisable panels", group: "Layout", keywords: ["float", "dock", "windows", "layout", ...GEN],
       setters: ["setCustomisablePanels"], get: () => customisablePanels(), set: (v) => setCustomisablePanels(v),
       when: () => !customisablePanelsRequired()},
@@ -337,6 +348,7 @@ export const EXISTING_COVERAGE: Readonly<Record<string, string>> = {
   setPreset: "core:theme.<preset>",
   setMarkingMenuOn: ID.toggleMarkingMenu,
   setUiFrozen: ID.toggleUiFreeze,
+  setRailHidden: RAIL_COMMAND_ID,
   toggleColorLegend: ID.colorLegend,
 };
 
@@ -405,6 +417,11 @@ export function optionCommandSpecs(): CommandSpec[] {
   // Commands that are not a setting's value but belong with them.
   const mouse = ["3d mouse", "3dconnexion", "spacemouse", "space mouse", "hid", "gamepad", "joystick"];
   out.push(
+    {
+      id: RAIL_COMMAND_ID, label: "Hide / show the tool rail", group: "Layout", keywords: ["layout", "toolbar", "minimal", "tools", "left", ...GEN],
+      when: railServed,
+      run: () => useRailStore.getState().setRailHidden(!useRailStore.getState().hidden),
+    },
     {
       id: "core:option.spacemouse-connect", label: "Connect 3D mouse (SpaceMouse)…", group: "3D mouse", keywords: [...mouse, "device", "pair", "choose"],
       disabledReason: needWebHid,
