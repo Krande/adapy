@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from ada.comms.rest.app import create_app  # noqa: E402
 
+from .stored_results import record_local_result  # noqa: E402
 from .test_fea_lazy_cases import _Jobs, _Queue  # noqa: E402
 from .test_fea_manifest import _settings, _upload  # noqa: E402
 
@@ -50,10 +51,12 @@ def client(tmp_path: pathlib.Path):
         yield c
 
 
-def _stage_index(tmp_path: pathlib.Path, src: str, data: bytes) -> None:
+def _stage_index(tmp_path: pathlib.Path, src: str, data: bytes, *, recorded: bool = True) -> None:
     target = tmp_path / "shared" / f"_derived/{src}.fea/fea.sin_index.bin"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(data)
+    if recorded:
+        record_local_result(tmp_path, src, f"_derived/{src}.fea/fea.sin_index.bin")
 
 
 def test_the_route_names_the_file_a_bake_writes():
@@ -84,6 +87,19 @@ def test_this_sources_index_is_served(client, tmp_path, deck):
     assert r.status_code == 200, r.text
     assert r.json() == {"key": f"_derived/{src}.fea/fea.sin_index.bin", "url": "fea.sin_index.bin", "bytes": len(index)}
     assert client.jobs.requests == []
+
+
+def test_an_index_from_before_the_source_was_replaced_is_rebuilt(client, tmp_path, deck):
+    """Also when the identity in it, a few of the source's numbers, does not tell the two apart."""
+    data, index = deck
+    src = f"models/{uuid.uuid4().hex}.SIN"
+    _upload(client, src, data)
+    _stage_index(tmp_path, src, index, recorded=False)
+    (stored,) = tmp_path.rglob(f"{src}.fea/fea.sin_index.bin")
+    os.utime(stored, (1, 1))
+    r = client.get("/api/scopes/shared/fea/source-index", params={"key": src})
+    assert r.status_code == 202, r.text
+    assert len(client.jobs.requests) == 1
 
 
 def test_another_versions_index_is_rebuilt(client, tmp_path, deck):

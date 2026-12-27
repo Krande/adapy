@@ -795,6 +795,18 @@ def test_a_kept_session_bakes_cases_without_opening_the_source_again(large_deck,
     assert not wasm_convert._SESSION
 
 
+def test_a_kept_session_is_not_used_for_a_source_replaced_by_one_of_the_same_size(large_deck, small_page_cache):
+    """The version (``session``: the source's ETag) tells the two apart; the size does not."""
+    prog = wasm_convert.ConversionProgress(lambda *_: None)
+    same_size = _FileFetcher(large_deck.path)
+    try:
+        wasm_convert.run_stream("fea", "sin", "glb", same_size, upload=_Sink(), src_key="d", session="v1")
+        assert wasm_convert._session_reader("d", same_size, prog, "v1") is not None
+        assert wasm_convert._session_reader("d", same_size, prog, "v2") is None
+    finally:
+        wasm_convert.close_session()
+
+
 def test_the_background_pass_holds_one_case_at_a_time_in_a_bounded_heap(large_deck):
     """The background pass bakes every remaining stored case from one kept reader, one case
     per job (k = 1): its page cache never holds more than the browser's cap, and no case's

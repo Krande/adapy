@@ -64,6 +64,11 @@
           "size": 1528
         },
         {
+          "key": "_derived/small_frame.ifc.glb.madefrom.json",
+          "encoding": "none",
+          "size": 136
+        },
+        {
           "key": "_derived/small_frame.ifc.{job_id}.log",
           "encoding": "gzip"
         },

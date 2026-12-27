@@ -88,7 +88,9 @@ const worker = new Function(
   syncRangeFetch: (src: string | RenewableUrl, headers?: Record<string, string>) => (o: number, n: number) => Uint8Array;
   asyncRangeFetch: (src: string | RenewableUrl, headers?: Record<string, string>) => (o: number, n: number) => Promise<Uint8Array>;
 };
-const openSourceCache = worker.openSourceCache;
+// The store names the source's version, as a presigned URL's answer does; a test of another one says so.
+const openSourceCache: typeof worker.openSourceCache = (storage, key, size, fetchRange, opts = { etag: '"v1"' }) =>
+  worker.openSourceCache(storage, key, size, fetchRange, opts);
 
 // ── a presigned-URL store: URLs expire, and an expired one fails like a CORS error ──
 // `?v=<n>` names a URL's generation; generations below `store.minValid` have expired.
@@ -447,6 +449,22 @@ describe("a download cut short resumes", () => {
     other.read(PAGE, PAGE);
     assert.equal(other.stats.cacheBytes, 0);
     await other.close();
+  });
+
+  it("a file changed only in its middle is read anew when its version is not known, then or now", async () => {
+    for (const [then, now] of [[null, '"v2"'], ['"v1"', null], [null, null]]) {
+      root = new MemDir();
+      const size = 4 * PAGE;
+      const s = source(size);
+      const first = (await openSourceCache(storage, "middle.sin", size, s.fetch, { etag: then }))!;
+      await readAll(first, size);
+      await first.close();
+      s.bytes[PAGE + 7] ^= 0xff; // the head and the tail are as they were
+      const again = (await openSourceCache(storage, "middle.sin", size, s.fetch, { etag: now }))!;
+      // Not deepEqual: the difference of two megabytes takes more memory than there is.
+      assert.ok(Buffer.from(await readAll(again, size)).equals(Buffer.from(s.bytes)), `${then} -> ${now}`);
+      await again.close();
+    }
   });
 });
 

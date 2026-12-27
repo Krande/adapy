@@ -49,8 +49,10 @@ from .. import clash_details, clash_inspect
 from ..auth import User
 from ..browser_jobs import job_fields
 from ..clash_runs import write_run_and_index
+from ..derived_cache import is_recorded, result_state
 from ..job_transport import JobRequest
 from ..scope import Scope
+from ..storage_ops import derived_source_of
 from .clash_check import _route_with_reader, _spec_capability
 from .deps import RestContext, optional_pool, rest_context, scope_from_path
 
@@ -255,6 +257,12 @@ async def api_clash_contacts(
     ctx.jobs.require("clash_check")
     if not await ctx.storage.exists(scope_obj, glb_key):
         raise HTTPException(status_code=404, detail=f"no GLB at {glb_key!r} -- convert the model first")
+    made_from = (derived_source_of(glb_key) or ("",))[0]
+    if is_recorded(made_from, glb_key):
+        state = await result_state(ctx.storage, scope_obj, made_from, glb_key)
+        if not state.usable and state.source_head is not None:
+            detail = f"{glb_key!r} is {state.reason} -- convert the model again first"
+            raise HTTPException(status_code=409, detail=detail)
 
     run_id = uuid.uuid4().hex
     key = run_key(target, run_id)

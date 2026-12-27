@@ -32,6 +32,7 @@ from ada.comms.rest.converter import (  # noqa: E402
     fea_case_stale_reason,
 )
 
+from .stored_results import record_local_result  # noqa: E402
 from .test_fea_manifest import _settings, _stage_manifest, _upload  # noqa: E402
 
 HASH = "ab12cd34" + "0" * 56
@@ -95,10 +96,12 @@ def client(tmp_path: pathlib.Path):
         yield c
 
 
-def _stage_case(tmp_path: pathlib.Path, src: str, overlay: dict) -> pathlib.Path:
+def _stage_case(tmp_path: pathlib.Path, src: str, overlay: dict, *, recorded: bool = True) -> pathlib.Path:
     target = tmp_path / "shared" / f"_derived/{src}.fea/cases/101-{HASH[:8]}/fea.case.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(overlay))
+    if recorded:
+        record_local_result(tmp_path, src, target.relative_to(tmp_path / "shared").as_posix())
     return target
 
 
@@ -147,13 +150,17 @@ def test_a_materialised_case_is_served_with_its_prefix(client: TestClient, tmp_p
 def test_a_case_older_than_its_base_bake_is_rebuilt(client: TestClient, tmp_path: pathlib.Path):
     src = _source(client, tmp_path)
     case = _stage_case(
-        tmp_path, src, {"bake_version": EXPECTED_FEA_BAKE_VERSION, "case": {"n": 101, "recipe_hash": HASH}}
+        tmp_path,
+        src,
+        {"bake_version": EXPECTED_FEA_BAKE_VERSION, "case": {"n": 101, "recipe_hash": HASH}},
+        recorded=False,
     )
     past = time.time() - 3600
     os.utime(case, (past, past))
     r = client.get("/api/scopes/shared/fea/case", params={"key": src, "case": 101})
     assert r.status_code == 202, r.text
-    assert client.jobs.requests[0].force_rebuild is True
+    # Not forced: the worker sees itself that the stored case is not this base bake's.
+    assert client.jobs.requests[0].force_rebuild is False
 
 
 def test_case_guards(client: TestClient, tmp_path: pathlib.Path):
@@ -192,8 +199,15 @@ def test_envelope_route(client: TestClient, tmp_path: pathlib.Path):
             {"bake_version": EXPECTED_FEA_BAKE_VERSION, "field": field, "cases": [101], "scalar_range": {"X": [0, 1]}}
         )
     )
+    record_local_result(tmp_path, src, env_key)
     r = client.get("/api/scopes/shared/fea/envelope", params={"key": src, "field": field})
     assert r.status_code == 200 and r.json()["cases"] == [101]
+    # Without a record, and from before the source and its base bake.
+    target.with_name(target.name + ".madefrom.json").unlink()
+    os.utime(target, (1, 1))
+    r = client.get("/api/scopes/shared/fea/envelope", params={"key": src, "field": field})
+    assert r.status_code == 202, r.text
+    assert len(client.jobs.requests) == 2
     assert client.get("/api/scopes/shared/fea/envelope", params={"key": src, "field": "nope"}).status_code == 404
 
 

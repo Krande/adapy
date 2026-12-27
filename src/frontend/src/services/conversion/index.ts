@@ -423,17 +423,12 @@ export async function resolveResultMeta(scope: ScopeUrl, sourceKey: string): Pro
 }
 
 /** The stored bake manifest of ``sourceKey`` (``_derived/<source>.fea/fea.manifest.json``,
- * where both bakes write it), baked in the browser first when there is none. */
+ * where both bakes write it), baked in the browser first when there is none of the source as it
+ * is now (the server says: a finished bake, not one of a file replaced since). */
 async function browserBakedManifest(scope: ScopeUrl, sourceKey: string, ctx: AttemptContext): Promise<FeaManifest> {
     const key = `_derived/${sourceKey.replace(/^\/+|\/+$/g, "")}.fea/fea.manifest.json`;
     const read = async () => JSON.parse(new TextDecoder().decode(await viewerApi.getBlob(scope, key))) as FeaManifest;
-    try {
-        const stored = await read();
-        // A preliminary manifest stored is the leftover of a bake that did not finish.
-        if (!stored.preliminary) return stored;
-    } catch {
-        // Not stored yet: bake it.
-    }
+    if ((await lookupStoredDerived(scope, sourceKey, "fea_artefacts"))?.valid) return read();
     const {convertViaPyodideFeaBake} = await import("./pyodidePipeline");
     await convertViaPyodideFeaBake(scope, sourceKey, {execution: executionAudit(ctx)});
     return read();

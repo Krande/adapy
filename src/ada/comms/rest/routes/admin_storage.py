@@ -22,6 +22,7 @@ from ada.config import logger
 
 from .. import auth as auth_module
 from ..auth import User
+from ..derived_cache import disown_leftovers
 from ..overview_requests import ask_for_overviews_of_keys
 from ..scope import Scope
 from ..scope import can_access as scope_can_access
@@ -48,7 +49,7 @@ async def admin_storage_list(
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     from ..converter import is_derived_key, supported_targets_for
-    from ..converters.keys import is_derived_data_key
+    from ..converters.keys import is_derived_data_key, is_record_key
 
     files = await ctx.storage.list(scope_obj)
     sources: dict[str, dict] = {}
@@ -59,6 +60,8 @@ async def admin_storage_list(
             # Derived or system data other than the convert cache (utility overlays, the
             # connection tool's joints, staging, ...): not user files, not a source's products.
             continue
+        if is_record_key(f.key):
+            continue  # what a result was made from: bookkeeping, not a result
         if is_derived_key(f.key):
             parsed = derived_source_of(f.key)
             if parsed is None:
@@ -313,6 +316,7 @@ async def admin_keys_copy_from(
             # overwrite=True for the same S3 reason as rename above (the safe
             # default raises ``copy-if-not-exists not supported``); the
             # application-layer dst_keys pre-check is the real collision guard.
+            await disown_leftovers(ctx.storage, scope_obj, key, dst_keys)
             await ctx.storage.copy(src_scope, key, scope_obj, key, overwrite=True)
         except Exception:
             # Full detail is logged; return a generic reason so backend/stack-trace

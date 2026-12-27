@@ -69,16 +69,3 @@ export function preliminaryManifestFeed<T extends {preliminary?: boolean}>(
         },
     };
 }
-
-/** Whether ``bytes`` are a finished bake's manifest: a PRELIMINARY one stored is the
- * leftover of a bake that did not finish (a closed tab), not a bake. */
-export function isFinishedManifest(bytes: ArrayBuffer | Uint8Array): boolean {
-    try {
-        const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-        // ``preliminary`` sits right after the stamps at the top of the manifest (bake.py write_partial).
-        const head = new TextDecoder().decode(u8.subarray(0, 4096));
-        return !/"preliminary"\s*:\s*true/.test(head);
-    } catch {
-        return false;
-    }
-}
