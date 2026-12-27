@@ -91,21 +91,21 @@ def add_lines_to_face(face, lines: list, tol: float = 1e-5, surface=None) -> Fac
     runs: dict[int, geo_cu.OrientedEdge] = {}
     line_of: dict[int, int | None] = {}
     curves: list = []
-    index: dict[tuple, int] = {}
+    between: dict[tuple[int, int], list[int]] = {}  # the curves between two corners
 
     def add(oe, line: int | None) -> None:
         curve = curve_of(oe)
         if curve is None:
             raise LoopsNotFound("an edge on a curve this cannot evaluate")
-        ka, kb = (tuple(np.round(p, 5) + 0.0) for p in (curve.start, curve.end))
-        key = (min(ka, kb), max(ka, kb), tuple(np.round(curve.points([0.5])[0], 4) + 0.0))
-        k = index.setdefault(key, len(curves))
+        a, b = corner(curve.start), corner(curve.end)
+        same_ends, middle = between.setdefault((min(a, b), max(a, b)), []), curve.points([0.5])[0]
+        k = next((n for n in same_ends if np.abs(curves[n].points([0.5])[0] - middle).max() <= 10 * tol), len(curves))
         if k == len(curves):
             curves.append(curve)
+            same_ends.append(k)
         same_way = np.abs(curve.start - curves[k].start).max() <= tol
         step = 0.5 if is_line(curve) else 1e-4
         near_a, near_b = curve.points([step, 1.0 - step])
-        a, b = corner(curve.start), corner(curve.end)
         leaves, back = angle_about(normals[a], near_a - curve.start), angle_about(normals[b], near_b - curve.end)
         halves.append(HalfEdge(k, bool(same_way), a, b, leaves, back))
         runs[id(halves[-1])] = oe
