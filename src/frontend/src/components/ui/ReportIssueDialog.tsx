@@ -97,7 +97,7 @@ export const ReportIssueForm: React.FC<{
                     {c?.sequence ? `Recorded sequence "${c.sequence.name}" (${c.sequence.duration.toFixed(1)} s)` : "Recorded sequence (none on the timeline)"}
                 </label>
                 <p className="text-gray-500">
-                    Always included: versions, the execution path, {c ? c.console.length : "…"} console warning(s) and error(s)
+                    Always included: versions, the graphics card, the execution path, {c ? c.console.length : "…"} console warning(s) and error(s)
                     {c?.model ? ", the open models" : ""}. Everything stays on this server, visible to its administrators; the
                     issue tracker only gets the summary and a link.
                 </p>
