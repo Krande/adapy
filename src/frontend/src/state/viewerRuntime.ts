@@ -161,9 +161,9 @@ export async function waitForViewport(otherReady: () => boolean, timeoutMs = 30_
     for (;;) {
         if (getViewerRuntime().scene.current || otherReady()) return;
         if (Date.now() >= deadline) throw new Error(`no viewport ready after ${timeoutMs} ms`);
-        await new Promise<void>((resolve) =>
-            typeof requestAnimationFrame === "function" ? requestAnimationFrame(() => resolve()) : setTimeout(resolve, 16),
-        );
+        // A timer, not an animation frame: a tab opened in the background gets no frames, and a link
+        // opened there loads before the tab is looked at.
+        await new Promise<void>((resolve) => setTimeout(resolve, 16));
     }
 }
 

@@ -26,7 +26,7 @@ import {bindSceneExtents} from "./sceneExtentsBinding";
 import {bindGroundGrid} from "@/utils/scene/groundGridPlacement";
 import {createNativeViewportApi} from "./nativeViewportApi";
 import {bindNativeHistory} from "./nativeViewportHistory";
-import {nativeLoadOptions, useNativeViewport} from "./nativeModel";
+import {answerForModel, attachNativeViewport, modelGivenUp, nativeLoadOptions, useNativeViewport} from "./nativeModel";
 import {loadClock, loadPhase} from "@/utils/scene/loadTimeline";
 import {glbBufferViews} from "@/utils/glb/glbBufferView";
 import {takeConceptClick} from "@/utils/fem/conceptPicking";
@@ -51,6 +51,7 @@ const NativeViewport: React.FC = () => {
         let release: (() => void) | null = null;
         const fail = (reason: string) => useNativeViewport.setState({state: "failed", error: reason});
         useNativeViewport.setState({state: "starting", error: null, loadError: null, objectCount: 0});
+        const detach = attachNativeViewport();
         NativeScene.create(host, ensureViewportInput(host)).then((scene) => {
             if (cancelled) return scene.dispose();
             scene.onChange = () => {
@@ -193,6 +194,7 @@ const NativeViewport: React.FC = () => {
         });
         return () => {
             cancelled = true;
+            detach();
             release?.();
             sceneRef.current?.dispose();
             sceneRef.current = null;
@@ -212,15 +214,26 @@ const NativeViewport: React.FC = () => {
     React.useEffect(() => {
         const scene = sceneRef.current;
         if (!scene || !model || state !== "active") return;
+        if (modelGivenUp(model)) return answerForModel(model);
+        const key = `native-${model.seq}`;
+        const options = nativeLoadOptions(model, scene.objectCount > 0);
+        const added = options.add;
+        let t = loadClock();
         try {
-            const key = `native-${model.seq}`;
-            const options = nativeLoadOptions(model, scene.objectCount > 0);
-            const added = options.add;
-            let t = loadClock();
             scene.load(model.bytes, key, {...options, prepared: model.takePrepared?.()});
-            loadPhase("native:scene", t, model.sourceName);
-            t = loadClock();
-            useNativeViewport.setState({loadError: null, objectCount: scene.objectCount});
+        } catch (err) {
+            // What the renderer throws is a C++ exception, which this module exports no way to read.
+            const error = err instanceof Error ? err : new Error("The renderer could not read this file.");
+            console.error("[adacpp-native] loading", model.sourceName, "failed:", err);
+            useNativeViewport.setState({loadError: error.message, objectCount: scene.objectCount});
+            // The load that handed it over fails with this, and says so where it reports its failures.
+            answerForModel(model, error);
+            return;
+        }
+        loadPhase("native:scene", t, model.sourceName);
+        t = loadClock();
+        useNativeViewport.setState({loadError: null, objectCount: scene.objectCount});
+        try {
             // The Scene tree and the object info list and name this model from here on.
             // The scene read the file's JSON to find the objects without a colour: its extras are
             // handed on parsed, so the panels' side does not parse them a second time.
@@ -230,10 +243,12 @@ const NativeViewport: React.FC = () => {
                 sceneExtras: extras ? "" : scene.sceneExtras, ...(extras ? {extras} : {}),
                 adaExtData: scene.adaExtData, bufferView: glbBufferViews(model.bytes),
             });
-            loadPhase("native:panels", t, model.sourceName);
         } catch (err) {
-            useNativeViewport.setState({loadError: err instanceof Error ? err.message : String(err)});
+            // The model is on screen; what lists it is not.
+            console.error("[adacpp-native] listing the model failed:", err);
         }
+        loadPhase("native:panels", t, model.sourceName);
+        answerForModel(model);
     }, [model, state]);
 
     // Its state, model and load errors are shown under Performance > Renderer, not over the panels.
