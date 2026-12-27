@@ -90,6 +90,11 @@ class BeamHinge:
         return BeamHinge(name, dofs)
 
 
+def _dimensions(sec: Section) -> tuple:
+    """What can change in a section in place. The units stand for the outline of a section given by curves."""
+    return sec.units, sec.h, sec.w_top, sec.w_btn, sec.t_w, sec.t_ftop, sec.t_fbtn, sec.r, sec.r_inner, sec.wt
+
+
 class Beam(BackendGeom):
     """
     The base Beam object
@@ -100,6 +105,8 @@ class Beam(BackendGeom):
     :param mat: Material. Str or Material object. String: ['S355' & 'S420'] (default is 'S355' if None is parsed)
     :param name: Name of beam
     """
+
+    _bbox_inputs: tuple | None = None
 
     def __init__(
         self,
@@ -360,10 +367,20 @@ class Beam(BackendGeom):
 
     def bbox(self) -> BoundingBox:
         """Bounding Box of beam"""
-        if self._bbox is None:
+        inputs = self._axis_and_section()
+        if self._bbox is None or self._bbox_inputs != inputs:
             self._bbox = BoundingBox(self)
+            self._bbox_inputs = inputs
 
         return self._bbox
+
+    def _axis_and_section(self) -> tuple:
+        """The node positions and section dimensions. Nodes and sections are shared between beams, and change
+        without a setter of the beam being called."""
+        return tuple(self.n1.p.tolist()), tuple(self.n2.p.tolist()), _dimensions(self.section)
+
+    def _shared_inputs(self) -> tuple:
+        return self._axis_and_section() + super()._shared_inputs()
 
     def line_occ(self):
         from ada.cad import active_backend
@@ -442,9 +459,7 @@ class Beam(BackendGeom):
             pen.units = value
 
         self._units = value
-        from ada.cad.shape_cache import invalidate
-
-        invalidate(self.guid)  # a body built in the old units
+        self._geometry_changed()
         # Todo: incorporate change_type
         # self.change_type = ChangeAction.MODIFIED
 
@@ -460,6 +475,7 @@ class Beam(BackendGeom):
         self._section = value
         self._section.refs.append(self)
         old.refs.remove(self)
+        self._geometry_changed()
 
     @property
     def material(self) -> Material:
@@ -488,6 +504,7 @@ class Beam(BackendGeom):
     @orientation.setter
     def orientation(self, value: Placement):
         self._orientation = value
+        self._geometry_changed()
 
     @property
     def member_type(self):
@@ -542,6 +559,7 @@ class Beam(BackendGeom):
     @up.setter
     def up(self, value: Direction):
         self._init_orientation(up=value)
+        self._geometry_changed()
 
     @property
     def xvec_e(self) -> Direction:
@@ -587,6 +605,7 @@ class Beam(BackendGeom):
         self._n1.remove_obj_from_refs(self)
         self._n1 = new_node  # .get_main_node_at_point()
         self._n1.add_obj_to_refs(self)
+        self._geometry_changed()
 
     @property
     def n2(self) -> Node:
@@ -597,6 +616,7 @@ class Beam(BackendGeom):
         self._n2.remove_obj_from_refs(self)
         self._n2 = new_node  # .get_main_node_at_point()
         self._n2.add_obj_to_refs(self)
+        self._geometry_changed()
 
     @property
     def e1(self) -> Direction:
@@ -605,6 +625,7 @@ class Beam(BackendGeom):
     @e1.setter
     def e1(self, value: Iterable):
         self._e1 = Direction(*value)
+        self._geometry_changed()
 
     @property
     def e2(self) -> Direction:
@@ -613,6 +634,7 @@ class Beam(BackendGeom):
     @e2.setter
     def e2(self, value: Iterable):
         self._e2 = Direction(*value)
+        self._geometry_changed()
 
     @property
     def justification(self) -> Justification:
@@ -623,6 +645,7 @@ class Beam(BackendGeom):
         if isinstance(value, str):
             value = Justification.from_str(value)
         self._justification = value
+        self._geometry_changed()
 
     @property
     def offset_helper(self) -> OffsetHelper:
@@ -639,6 +662,7 @@ class Beam(BackendGeom):
     @angle.setter
     def angle(self, value: float):
         self._init_orientation(value)
+        self._geometry_changed()
 
     @property
     def hinge1(self) -> BeamHinge:
