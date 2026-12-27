@@ -8,7 +8,7 @@ of the two is installable.
 
 Selection order (in `select_backend()`):
 1. Explicit `prefer` argument
-2. `ADAPY_CAD_BACKEND` env var ("adacpp" or "occ")
+2. `ADAPY_CAD_BACKEND` env var ("adacpp" or "occ"); empty is the same as not set
 3. adacpp if importable
 4. pythonocc-core if importable
 5. raise ImportError
@@ -33,11 +33,11 @@ process to the OCC backend.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from ada.cad.no_kernel import NoCadKernelError  # noqa: E402 - stdlib-only
 from ada.cad.plan import (  # noqa: E402 - plan imports only registry + stdlib at module scope
     ConversionPlan,
     PlanError,
@@ -45,6 +45,7 @@ from ada.cad.plan import (  # noqa: E402 - plan imports only registry + stdlib a
     Tessellator,
 )
 from ada.cad.registry import (  # noqa: E402 - registry is stdlib-only, no ada.cad cycle
+    PYTHONOCC_BACKEND_NAMES,
     CadBackendName,
     CadConfig,
     StepReader,
@@ -52,6 +53,9 @@ from ada.cad.registry import (  # noqa: E402 - registry is stdlib-only, no ada.c
     available_backends,
     available_paths,
     backend_available,
+    cad_backend_from_env,
+    check_settings_backend,
+    unknown_cad_backend,
 )
 
 if TYPE_CHECKING:
@@ -447,33 +451,35 @@ class CadBackend(Protocol):
 def select_backend(prefer: str | None = None) -> CadBackend:
     """Pick a CAD backend.
 
-    `prefer` overrides everything; "adacpp" or "occ"/"pythonocc-core".
-    Otherwise consults ADAPY_CAD_BACKEND, then auto-detects (adacpp first
-    because pyodide-capable; pythonocc-core as native fallback)."""
+    `prefer` overrides everything; "adacpp" or "occ"/"pythonocc-core"/"pyocc".
+    Otherwise consults ADAPY_CAD_BACKEND (the same names; empty or only white
+    space is the same as not set), then auto-detects (adacpp first because
+    pyodide-capable; pythonocc-core as native fallback).
+
+    Raises ValueError for any other name, saying which of the two it came from,
+    and ImportError when no backend can be imported."""
     # OccBackend lives in ada.occ (the OCC backend's home); import lazily so
     # ada.cad never pulls the OCC closure at module load.
     from ada.cad.adacpp_backend import AdacppBackend
     from ada.occ.backend import OccBackend
 
-    choice = prefer or os.environ.get("ADAPY_CAD_BACKEND")
+    choice = prefer or cad_backend_from_env()
     if choice in ("adacpp",):
         return AdacppBackend()
-    if choice in ("occ", "pythonocc-core", "pyocc"):
+    if choice in PYTHONOCC_BACKEND_NAMES:
         return OccBackend()
     if choice is not None:
-        raise ValueError(f"Unknown ADAPY_CAD_BACKEND: {choice!r}")
+        source = "CAD backend in the `prefer` argument" if prefer else "ADAPY_CAD_BACKEND"
+        raise unknown_cad_backend(source, choice)
 
-    last_err: Exception | None = None
+    no_kernel: ImportError | None = None
     for cls in (AdacppBackend, OccBackend):
         try:
             return cls()
         except ImportError as e:
-            last_err = e
-    raise ImportError(
-        "No CAD backend available — install `adacpp` (preferred for "
-        "pyodide) or `pythonocc-core`. "
-        f"Last error: {last_err}"
-    )
+            if no_kernel is None or isinstance(e, NoCadKernelError):
+                no_kernel = e  # adacpp's: pythonocc is not needed, so its absence explains nothing
+    raise no_kernel
 
 
 _ACTIVE_BACKEND: CadBackend | None = None
@@ -503,6 +509,8 @@ _SCOPED_BACKENDS: dict[str, CadBackend] = {}
 
 
 def _scoped_backend(name: str) -> CadBackend:
+    """The backend a ``TessSettings.backend`` names, made once per name."""
+    check_settings_backend(name)
     be = _SCOPED_BACKENDS.get(name)
     if be is None:
         be = _SCOPED_BACKENDS[name] = select_backend(prefer=name)
