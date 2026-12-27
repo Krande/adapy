@@ -681,7 +681,7 @@ def _count_step_instances(path: str | Path) -> int:
     return sum(len(g.transforms) if g.transforms else 1 for g in ada.iter_from_step(path, reader="tolerant"))
 
 
-def _count_step_product_instances(path: str | Path) -> int | None:
+def _count_step_product_instances(path: str | Path, point_masses: frozenset[str] = frozenset()) -> int | None:
     """Placed *product* instances in a STEP file — the round-trip count that matches
     how the source object model and the IFC leg count elements.
 
@@ -692,18 +692,26 @@ def _count_step_product_instances(path: str | Path) -> int | None:
     share their owning product's representation are grouped before counting. Roots
     without assembly metadata (flat/baked files) group by their own id, i.e. count
     exactly as :func:`_count_step_instances`. None when the native parser is
-    unavailable (caller falls back to the reload count)."""
+    unavailable (caller falls back to the reload count).
+
+    A body with one of the names in ``point_masses`` that is a sphere is a point mass and not counted. The name alone
+    is not enough: a beam or a plate may have it too."""
     from ada.cadit.step.read.native_reader import native_adacpp_step_available
 
     if not native_adacpp_step_available():
         return None
     import adacpp
 
+    from ada.cad.step_members import step_text
+
     groups: dict[tuple, int] = {}
-    for _nbytes, meta in adacpp.cad.StepNgeomStream(str(path)):
+    for nbytes, meta in adacpp.cad.StepNgeomStream(str(path)):
         ip = meta.instance_paths
         # the deepest path level is the solid's own (rep_id, product_name)
         key = tuple(ip[0][-1]) if (ip and ip[0]) else ("root", meta.id)
+        # the native reader gives a name as the file codes it, but for its quotes
+        if point_masses and step_text(str(key[1]).replace("'", "''")) in point_masses and _is_sphere(nbytes):
+            continue
         n = len(meta.transforms) or 1
         groups[key] = max(groups.get(key, 0), n)
     # The native StepNgeomStream is solid-only but GROUPS a multi-face solid (OCC's to_stp splits a
@@ -1054,27 +1062,51 @@ def _unrepresentable_reason(fmt: str, assembly: "Assembly") -> str | None:
 
 
 # ── Genie-XML produced-files parity (count-based, zero re-derivation) ────────
-def _count_gxml_objects(path: "str | Path") -> int:
-    """Reader-visible object count of a Genie-XML file WITHOUT loading any geometry.
-
-    Mirrors ``GxmlStore``'s iteration: one plate per ``<face>`` under each
-    ``flat_plate``/``curved_shell`` (inline ``<polygon>`` sheets when no faces), plus one
-    beam per ``straight_beam``/``curved_beam``. A pure ElementTree pass — the SAT blob is
-    never touched, so a 16 MB hull counts in well under a second."""
+def _count_gxml_objects(path: "str | Path") -> tuple[int, frozenset[str]]:
+    """The beams and plates the reader makes of a Genie XML file, without making them, and the names of its point
+    masses. A flat plate divided into several faces is one plate, a beam of several segments is several beams
+    (:func:`ada.cadit.gxml.read.count.count_beams_and_plates`)."""
+    from ada.cadit.gxml.read.count import count_beams_and_plates
+    from ada.cadit.gxml.store import UNUSED_SECTION_PATHS
     from ada.cadit.gxml.xml_parse import read_genie_xml_root
 
-    root = read_genie_xml_root(path)
-    n = 0
-    for tag in ("flat_plate", "curved_shell"):
-        for el in root.iter(tag):
-            faces = el.findall(".//face")
-            if faces:
-                n += len(faces)
-            else:
-                n += len(el.findall(".//polygon"))
-    for tag in ("straight_beam", "curved_beam"):
-        n += sum(1 for _ in root.iter(tag))
-    return n
+    root = read_genie_xml_root(path, skip_sections=UNUSED_SECTION_PATHS)
+    return sum(count_beams_and_plates(root)), _point_mass_names(root)
+
+
+def _source_point_mass_names(path: "str | Path") -> frozenset[str]:
+    """The names of the point masses in a Genie XML or in the XML of a GeniE workspace (``.gnx``)."""
+    import zipfile
+
+    from ada.cadit.gxml.store import UNUSED_SECTION_PATHS
+    from ada.cadit.gxml.xml_parse import genie_xml_root_from_bytes, read_genie_xml_root
+
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as z:
+            root = genie_xml_root_from_bytes(z.read("modelData.xml"), "modelData.xml")
+    else:
+        root = read_genie_xml_root(path, skip_sections=UNUSED_SECTION_PATHS)
+    return _point_mass_names(root)
+
+
+def _point_mass_names(xml_root) -> frozenset[str]:
+    return frozenset(el.get("name", "") for el in xml_root.iter("point_mass"))
+
+
+def _is_sphere(ngeom: bytes) -> bool:
+    """Whether a body of a STEP file, as the native reader gives it, is one whole sphere: the body of a point mass."""
+    from ada.cadit.ngeom.deserialize import deserialize_geometries
+    from ada.geom.solids import Sphere
+    from ada.geom.surfaces import SphericalSurface
+
+    decoded = deserialize_geometries(ngeom)
+    if len(decoded) != 1:
+        return False
+    geom = decoded[0][1]
+    if isinstance(geom, Sphere):
+        return True
+    faces = getattr(geom, "cfs_faces", None) or []
+    return bool(faces) and all(isinstance(getattr(f, "face_surface", None), SphericalSurface) for f in faces)
 
 
 def _count_ifc_products(path: "str | Path") -> int:
@@ -1084,9 +1116,8 @@ def _count_ifc_products(path: "str | Path") -> int:
     fraction of the parse cost (a 90 MB hull IFC scans in ~1 s). ``IfcBuildingElementProxy``
     is deliberately NOT counted: for a Genie-XML source the IFC writer emits every structural
     object typed (IfcPlate/IfcBeam — including thick curved shells), while proxies carry
-    CONCEPT objects (point/ballast masses) that the xml face-count and the STEP solid-count
-    structurally cannot represent — counting them flagged every mass-carrying model as an
-    ifc-leg surplus. The shared cross-format basis is the structural set."""
+    CONCEPT objects (point/ballast masses), which the xml and the STEP count leave out too.
+    The shared cross-format basis is the structural set: beams and plates."""
     kinds = ("=IFCPLATE(", "=IFCBEAM(", "=IFCMEMBER(", "=IFCPIPESEGMENT(")
     n = 0
     with open(path, "r", errors="ignore") as f:
@@ -1097,7 +1128,9 @@ def _count_ifc_products(path: "str | Path") -> int:
     return n
 
 
-def parity_gxml_from_produced_files(source_key: str, produced: dict[str, "Path | None"]) -> ParityResult:
+def parity_gxml_from_produced_files(
+    source_key: str, produced: dict[str, "Path | None"], source_path: "str | Path | None" = None
+) -> ParityResult:
     """Cross-format COUNT parity for a Genie-XML source over already-produced output blobs.
 
     Genie-XML kept the old re-derive path (load + export via parity's own Python writers +
@@ -1105,18 +1138,23 @@ def parity_gxml_from_produced_files(source_key: str, produced: dict[str, "Path |
     curved shells the re-derive tripled, dominating the sweep. This is the produced-files
     fix, but count-based rather than geometry-based: the historical gxml invariant is the
     per-object count (it caught e.g. an ifc leg silently dropping 9 of 5470 plates, which a
-    bbox gate can miss), and every produced format has a cheap counter — xml via a text/ET
-    structure scan, ifc via an SPF line scan, step via the native C++ stream index. No
-    loading, no export, no tessellation: the whole check is a few seconds.
+    bbox gate can miss), and every produced format has a cheap counter of its beams and plates —
+    xml by the reader's own rules on its elements, ifc via an SPF line scan, step via the native
+    C++ stream index without the point masses. No loading, no export, no tessellation: the whole
+    check is a matter of seconds.
 
     ``expected`` (the persisted baseline) is the produced-xml round-trip count when present
     (the identity format), else the max across formats. Mesh formats (glb/obj/stl) carry no
-    product granularity and are recorded as skipped."""
+    product granularity and are recorded as skipped.
+
+    ``source_path``: the source model, which names the point masses when there is no produced XML to do it."""
     counts: dict[str, int] = {}
     errors: dict[str, str] = {}
     skipped: dict[str, str] = {}
 
-    for fmt in sorted(produced):
+    # The XML first: it names the point masses, which are bodies in the STEP file and must not count as beams or plates.
+    point_masses: frozenset[str] | None = None
+    for fmt in sorted(produced, key=lambda f: (f != "xml", f)):
         path = produced[fmt]
         if path is None:
             skipped[fmt] = "no produced blob (conversion failed or was skipped)"
@@ -1125,13 +1163,15 @@ def parity_gxml_from_produced_files(source_key: str, produced: dict[str, "Path |
             if fmt == "ifc":
                 counts[fmt] = _count_ifc_products(path)
             elif fmt == "step":
-                n = _count_step_product_instances(path)
+                if point_masses is None and source_path is not None:
+                    point_masses = _source_point_mass_names(source_path)
+                n = _count_step_product_instances(path, point_masses or frozenset())
                 if n is None:
                     skipped[fmt] = "native step counter unavailable"
                 else:
                     counts[fmt] = n
             elif fmt == "xml":
-                counts[fmt] = _count_gxml_objects(path)
+                counts[fmt], point_masses = _count_gxml_objects(path)
             else:  # glb / obj / stl — merged meshes, no per-product granularity
                 skipped[fmt] = "mesh format has no product granularity"
         except Exception as ex:  # noqa: BLE001 - record and continue with the other formats
