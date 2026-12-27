@@ -71,6 +71,16 @@ class ShapeRecord:
     scale: float = 1.0
 
 
+def _scaled_transforms(transforms: list[np.ndarray] | None, factor: float) -> list[np.ndarray] | None:
+    """Each instance transform ``M`` as ``S @ M @ S^-1``, for a shape scaled by ``factor`` about its local origin."""
+    if not transforms or factor == 1.0:
+        return transforms
+    import numpy as np
+
+    s, s_inv = np.diag([factor, factor, factor, 1.0]), np.diag([1 / factor, 1 / factor, 1 / factor, 1.0])
+    return [s @ np.asarray(m, dtype=float) @ s_inv for m in transforms]
+
+
 class ShapeStore:
     """Holds many shapes' geometry as compact blobs; hydrates on demand.
 
@@ -111,11 +121,15 @@ class ShapeStore:
         color: Color | None = None,
         transforms: list[np.ndarray] | None = None,
         instance_paths: list[tuple] | None = None,
+        scale: float = 1.0,
     ) -> int:
         """Retain an NGEOM buffer (bytes/memoryview/uint8 ndarray) as-arrived.
 
         The buffer object itself is stored — no copy — unless ``compress`` is on
         (compression inherently copies; that is the flag's accepted trade-off).
+
+        ``scale`` takes the buffer's length unit to the model's. ``transforms`` are in the
+        buffer's unit too, and scaled with it, as :meth:`add_scaled` does for a stored shape.
         """
         head = bytes(memoryview(blob)[:8])
         if head != _NGEOM_MAGIC:
@@ -130,9 +144,10 @@ class ShapeStore:
                 gid=gid,
                 kind="ngeom",
                 color=color,
-                transforms=transforms,
+                transforms=_scaled_transforms(transforms, scale),
                 instance_paths=instance_paths,
                 compressed=compressed,
+                scale=float(scale),
             )
         )
         return len(self._records) - 1
@@ -171,23 +186,17 @@ class ShapeStore:
         instance ``transforms`` ``M`` become ``S @ M @ S^-1`` now (matching
         :func:`ada.geom.scaling.scale_geometry`) and the geometry is scaled when it
         hydrates. NGEOM kind only -- a pickle record is scaled by re-storing its tree."""
-        import numpy as np
-
         rec = self._records[index]
         if rec.kind != "ngeom":
             raise ValueError(f"add_scaled: only NGEOM records scale lazily (got {rec.kind!r} for {rec.gid!r})")
         factor = float(factor)
-        transforms = rec.transforms
-        if transforms:
-            s, s_inv = np.diag([factor, factor, factor, 1.0]), np.diag([1 / factor, 1 / factor, 1 / factor, 1.0])
-            transforms = [s @ np.asarray(m, dtype=float) @ s_inv for m in transforms]
         self._blobs.append(self._blobs[index])
         self._records.append(
             ShapeRecord(
                 gid=rec.gid,
                 kind=rec.kind,
                 color=rec.color,
-                transforms=transforms,
+                transforms=_scaled_transforms(rec.transforms, factor),
                 instance_paths=rec.instance_paths,
                 compressed=rec.compressed,
                 curve=rec.curve,

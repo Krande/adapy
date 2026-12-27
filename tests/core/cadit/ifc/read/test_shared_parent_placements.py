@@ -27,8 +27,8 @@ def _chain():
 def test_same_matrices_as_ifcopenshell(monkeypatch):
     f, storey, products = _chain()
     calls = []
-    original = mod.get_axis2placement
-    monkeypatch.setattr(mod, "get_axis2placement", lambda p: calls.append(p.id()) or original(p))
+    original = mod.rigid_axis2placement
+    monkeypatch.setattr(mod, "rigid_axis2placement", lambda p: calls.append(p.id()) or original(p))
 
     with mod.shared_parent_placements():
         got = [mod.get_local_placement(p) for p in products]

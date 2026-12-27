@@ -1,29 +1,28 @@
 import {useEffect, useRef} from "react";
 import {type ScopeOption, scopeFromUrlPart, scopeUrlPart, useScopeStore} from "@/state/scopeStore";
-import {useViewerRefs} from "@/state/AdaViewerContext";
 import {useSceneRestoreStore} from "@/state/sceneRestoreStore";
 import {runtime} from "@/runtime/config";
 import {capabilities} from "@/services/capabilities";
 import {dispatchPluginUrlParams} from "@/plugins/urlParams";
 import {loadedByShellSwitch} from "@/plugins/uiShells";
-import {pollUntilTerminal} from "@/hooks/useJobPoll";
 import {useModelState} from "@/state/modelState";
 import {PROCEDURAL_PARAM, openProceduralFromUrl} from "@/hooks/proceduralDeepLink";
 import {withoutReadParams} from "@/hooks/deepLinkParams";
 import {applyViewParams} from "@/hooks/viewParams";
 import {VIEW_PARAM, parseView} from "@/hooks/fileLink";
 import {expectLinkedFile, holdAddress, linkedFileSettled, pageLinkRead, startFileUrlSync} from "@/hooks/fileUrlSync";
-import {type LinkProblem, linkProblemText, loadLinkedFile, scopeReadable, whyNotOpened} from "@/hooks/linkedFile";
+import {type LinkProblem, linkProblemText, loadLinkedFile, scopeReadable, takeQueueError, whyNotOpened} from "@/hooks/linkedFile";
 import {type PageLink, hasRestore, setPageLink, whenRestored} from "@/hooks/pageRestore";
+import {viewportUp} from "@/hooks/viewportUp";
 
 // Consume ``?scope=...&file=...`` query params on viewer mount.
 //
 // Counterpart to the /convert page's "View in 3D" deep-link. The
 // /convert UI hands off the converted source name through the URL;
 // this hook waits for both the scope list (populated by AuthGate's
-// /api/me call) and the three.js scene (mounted by ThreeCanvas) to
-// be ready, then switches scope if requested and dispatches the
-// regular `overlay_file_in_scene` load.
+// /api/me call) and a viewport of either kind to be ready, then
+// switches scope if requested and dispatches the regular
+// `overlay_file_in_scene` load.
 //
 // Params consumed:
 //   ?file   — source key under the active scope (e.g. ``cantilever.step``)
@@ -57,9 +56,6 @@ function dropReadParams(): void {
     if (next !== search) window.history.replaceState(window.history.state, "", `${pathname}${next}${hash}`);
 }
 
-const SCENE_WAIT_INTERVAL_MS = 100;
-const SCENE_WAIT_MAX_MS = 15000;
-
 /** The page's link has been taken up. Of the page, not of the hook: a remount opens nothing again. */
 let consumed = false;
 
@@ -91,9 +87,6 @@ async function say(problem: LinkProblem, file: string, scope: string): Promise<v
 }
 
 export function useUrlParamLoad(): void {
-    // The scene of the provider this hook is mounted under — the one whose
-    // canvas the deep-linked file is about to be loaded into.
-    const {scene: sceneRef} = useViewerRefs();
     const pluginParamsOffered = useRef(false);
     const available = useScopeStore((s) => s.available);
 
@@ -165,23 +158,18 @@ export function useUrlParamLoad(): void {
             const camera = view ? {v: 1 as const, translation: null, ...view} : null;
             let error: unknown;
             let cancelled = false;
+            try {
+                // On a cold load neither kind of viewport has mounted yet.
+                await viewportUp();
+            } catch (err) {
+                console.warn("[useUrlParamLoad] no viewport came up; giving up on", file, err);
+                await say("viewport", file, scopeKey);
+                return;
+            }
             if (link.byRestore) {
                 await whenRestored();
+                if (!loaded()) error = await takeQueueError(file);
             } else if (!loaded()) {
-                // Wait for the three.js scene to be mounted before dispatching: ThreeCanvas sets
-                // ``sceneRef.current`` in its ``onCreated``, a few render ticks into a cold load.
-                const waited = await pollUntilTerminal({
-                    fetch: async () => sceneRef.current,
-                    terminal: (scene) => scene != null,
-                    fetchFirst: true,
-                    intervalMs: SCENE_WAIT_INTERVAL_MS,
-                    deadlineMs: SCENE_WAIT_MAX_MS,
-                });
-                if (waited.outcome !== "terminal") {
-                    // eslint-disable-next-line no-console
-                    console.warn("[useUrlParamLoad] scene never mounted; giving up on", file);
-                    return;
-                }
                 // Placed by the session: the loader's own fit comes a frame after the model, and would
                 // move the camera away from where the link puts it.
                 const {beginBulkLoad, endBulkLoad} = await import("@/utils/scene/loadingView");
@@ -195,8 +183,11 @@ export function useUrlParamLoad(): void {
                 if (camera) (await import("@/utils/scene/loadingView")).applyLoadingView(camera);
                 return;
             }
-            const problem = await whyNotOpened(scopeKey, file, error);
-            if (!(cancelled && problem === "failed")) await say(problem, file, scopeKey);
+            if (cancelled) return;
+            const problem = await whyNotOpened(scopeKey, file, error, derived);
+            // (a restore that was stopped leaves the file out without an error)
+            if (link.byRestore && error === undefined && problem === "failed") return;
+            await say(problem, file, scopeKey);
         };
         let decide: () => void = () => undefined;
         if (link) {
@@ -214,5 +205,5 @@ export function useUrlParamLoad(): void {
                     release();
                 });
             });
-    }, [available, sceneRef]);
+    }, [available]);
 }

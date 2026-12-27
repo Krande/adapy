@@ -37,6 +37,8 @@ let kept: {file: string; under: string | null} | null = null;
 /** The page's own link is held until it has been read. */
 let linkRead = false;
 let holds = 0;
+/** Reloads of what the scene shows, running now (`holdLinksOverReload`). */
+let reloads = 0;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let following = 0;
 let offStores: (() => void) | null = null;
@@ -72,7 +74,8 @@ const listedKeys = () => new Set(useServerInfoStore.getState().serverFileObjects
 
 function followModels(names: ReadonlySet<string>): void {
     const scope = currentScope();
-    const fresh = new Map<string, SourceOrigin>();
+    // (a reload takes the models out first: they come back from where they were)
+    const fresh = new Map<string, SourceOrigin>(reloads > 0 ? origins : []);
     for (const name of names) {
         const known = origins.get(name);
         if (known) fresh.set(name, known);
@@ -115,6 +118,21 @@ export function holdAddress(): () => void {
     };
 }
 
+/** The models on screen are about to be loaded again, into another viewport: until the returned release
+ *  is called the address stays, and a model that leaves the scene keeps the link it had. */
+export function holdLinksOverReload(): () => void {
+    reloads += 1;
+    const release = holdAddress();
+    let held = true;
+    return () => {
+        if (!held) return;
+        held = false;
+        reloads -= 1;
+        if (offStores) followModels(useModelState.getState().loadedSourceNames);
+        release();
+    };
+}
+
 /** Start following the scene's files; returns the stop. */
 export function startFileUrlSync(): () => void {
     following += 1;
@@ -151,6 +169,7 @@ export function resetFileUrlSync(): void {
     offStores = null;
     following = 0;
     holds = 0;
+    reloads = 0;
     linkRead = false;
     expected = null;
     kept = null;
