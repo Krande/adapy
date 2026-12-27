@@ -223,7 +223,7 @@ def _maybe_capture_empty_solid(geom) -> None:
         import pickle
 
         blob = pickle.dumps(geom)
-        tag = hashlib.sha1(blob).hexdigest()[:12]
+        tag = hashlib.sha1(blob, usedforsecurity=False).hexdigest()[:12]
         os.makedirs(out_dir, exist_ok=True)
         with open(os.path.join(out_dir, f"empty_{tag}.pkl"), "wb") as fh:
             fh.write(blob)
@@ -245,7 +245,7 @@ def _maybe_capture_timeout_solid(geom) -> None:
         import pickle
 
         blob = pickle.dumps(geom)
-        tag = hashlib.sha1(blob).hexdigest()[:12]
+        tag = hashlib.sha1(blob, usedforsecurity=False).hexdigest()[:12]
         os.makedirs(out_dir, exist_ok=True)
         with open(os.path.join(out_dir, f"timeout_{tag}.pkl"), "wb") as fh:
             fh.write(blob)

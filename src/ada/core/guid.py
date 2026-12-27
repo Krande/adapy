@@ -68,7 +68,7 @@ def get_guid(name=None):
         return new()
     if not isinstance(name, bytes):
         name = name.encode()
-    return compress(hashlib.md5(name).hexdigest())
+    return compress(hashlib.md5(name, usedforsecurity=False).hexdigest())
 
 
 def create_guid(name=None):
