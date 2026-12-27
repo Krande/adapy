@@ -79,6 +79,11 @@ export function parseElementProps(buf: ArrayBuffer): FeaElementPropsTable {
 // source kept for every result ever opened in a session is a leak, not a cache.
 let cached: {key: string; pending: Promise<FeaElementPropsTable | null>} | null = null;
 
+/** Forget it: another bake is about to be read under the same key. */
+export function clearFeaElementPropsCache(): void {
+    cached = null;
+}
+
 /** The sidecar for `cacheKey` (one per loaded source), fetched once. Null when the
  *  bake has none or it cannot be read: the panel then shows what it can without it. */
 export function fetchElementProps(

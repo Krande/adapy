@@ -39,6 +39,8 @@ from ada.comms.rest.converter import (  # noqa: E402
     fea_manifest_stale_reason,
 )
 
+from .stored_results import record_local_result  # noqa: E402
+
 
 def _settings(tmp_path: pathlib.Path) -> Settings:
     return Settings(
@@ -78,6 +80,8 @@ def _stage_manifest(tmp_path: pathlib.Path, source_key: str, manifest: dict) -> 
     target = tmp_path / "shared" / f"_derived/{source_key}.fea/fea.manifest.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(manifest))
+    if (tmp_path / "shared" / source_key).exists():
+        record_local_result(tmp_path, source_key, f"_derived/{source_key}.fea/fea.manifest.json")
 
 
 @pytest.fixture
@@ -271,10 +275,9 @@ def test_fea_manifest_serves_stale_when_nothing_can_bake(
 def test_fea_manifest_treats_reuploaded_source_as_stale(
     app_client: TestClient, tmp_path: pathlib.Path, no_local_bake: None
 ):
-    """Re-uploading a deck under the same name outdates its bake. With the
-    queue disabled the stale bake still serves (previous test's rule); the
-    staleness decision itself is what this pins, via the same code path the
-    enqueue branch uses."""
+    """Re-uploading a deck under the same name outdates its bake. Unlike a bake that
+    is only of an older version (previous test), it is not served even where nothing
+    can bake: it shows another file's results."""
 
     import os
     import time
@@ -296,9 +299,7 @@ def test_fea_manifest_treats_reuploaded_source_as_stale(
     _upload(app_client, src, b"re-solved-bytes")
 
     r = app_client.get("/api/scopes/shared/fea/manifest", params={"key": src})
-    # Nothing to rebake with → the stale manifest is served rather than 503; the
-    # freshness verdict is covered directly:
-    assert r.status_code == 200, r.text
+    assert r.status_code == 503, r.text
 
     from datetime import datetime, timezone
 

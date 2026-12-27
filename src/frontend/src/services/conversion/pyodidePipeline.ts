@@ -29,7 +29,7 @@ import {
 import {preliminaryManifestFeed} from "./preliminaryManifests";
 import {detectWasmFormat, isWasmFeaSource, wasmSupportsConversion} from "./wasmSupport";
 import {BROWSER_BANDS, BROWSER_HINT, browserJobProgress, currentJob} from "./browserProgress";
-import {storeDerived, type BackgroundStore} from "./derivedCache";
+import {sourceVersion, storeDerived, type BackgroundStore} from "./derivedCache";
 import {
     abortable,
     CANCELLED_BY_USER,
@@ -118,6 +118,7 @@ export async function convertViaPyodideAndUpload(
         // URL (local-disk deployments 503), fall back to the buffered path.
         // A presigned URL that then fails mid-convert is NOT retried buffered:
         // re-downloading a huge file would just OOM.
+        const sourceEtag = await sourceVersion(scope, sourceKey, targetFormat, opts?.sourceEtag);
         let downloadUrl: {url: string; size: number} | null = null;
         if (format === "fea_glb" && ext === "sin") {
             try {
@@ -165,7 +166,7 @@ export async function convertViaPyodideAndUpload(
         // putDerivedBlob computes the canonical derived key server-side
         // (and skips its own auto-audit via managed_audit=1). Opened for
         // viewing, the upload runs in the background after the model is shown.
-        const derivedKey = await storeDerived(scope, sourceKey, targetFormat, outBytes, opts);
+        const derivedKey = await storeDerived(scope, sourceKey, targetFormat, outBytes, {...opts, sourceEtag});
 
         store.setJob(storeKey, {
             ...currentJob(storeKey, job),
@@ -299,6 +300,7 @@ export async function convertViaPyodideFeaBake(
         // wasm32 ceiling outright). Falls back to the buffered getBlob path
         // when presign is unavailable (local-disk backends 503). Other FEA
         // sources (.rmed/.med/.sif) stay buffered for now.
+        const sourceEtag = await sourceVersion(scope, sourceKey, "fea_artefacts");
         let downloadUrl: StreamedSource | null = null;
         if (ext === "sin") {
             try {
@@ -320,7 +322,7 @@ export async function convertViaPyodideFeaBake(
             // page as it lands: the model draws long before the bake ends. With a
             // presigned URL the source is range-streamed too (fully bounded);
             // without one (local-disk backends) it is buffered.
-            const target = viewerApi.feaArtefactUploadTarget(scope, sourceKey);
+            const target = viewerApi.feaArtefactUploadTarget(scope, sourceKey, sourceEtag);
             let sourceBuf: ArrayBuffer | undefined;
             let sourceIndex: SourceIndexRef | null = null;
             if (downloadUrl) {
@@ -383,7 +385,7 @@ export async function convertViaPyodideFeaBake(
             progress.stage(`uploading artefacts${BROWSER_HINT}`, BROWSER_BANDS.upload);
             progress.dispose();
 
-            await viewerApi.uploadFeaArtefacts(scope, sourceKey, zip);
+            await viewerApi.uploadFeaArtefacts(scope, sourceKey, zip, sourceEtag);
             writeBytes = zip.byteLength;
         }
 
@@ -486,7 +488,8 @@ export async function bakeFeaCaseInBrowser(
             readBytes = bytes.byteLength;
             source = {bytes};
         }
-        const target = viewerApi.feaArtefactUploadTarget(scope, sourceKey);
+        // The base bake's source: the server combines a case with that base only.
+        const target = viewerApi.feaArtefactUploadTarget(scope, sourceKey, manifest.source_etag ?? null);
         const clean = sourceKey.replace(/^\/+|\/+$/g, "");
         // The source's record index the base bake wrote beside its manifest: the SIN is
         // opened from it, and only this case's records are fetched (no scan of the file).
@@ -571,7 +574,7 @@ function sourceIndexDeps(scope: ScopeUrl, sourceKey: string, onProgress?: (stage
             const s = await viewerApi.convertStatus(jobId);
             return {status: String(s.status), error: s.error ?? null, stage: s.stage ?? null};
         },
-        read: (key) => ({url: viewerApi.blobUrl(scope, key), headers: viewerApi.feaArtefactUploadTarget(scope, sourceKey).headers}),
+        read: (key) => ({url: viewerApi.blobUrl(scope, key), headers: viewerApi.feaArtefactUploadTarget(scope, sourceKey, null).headers}),
         plan: () => sourceIndexPlan(sourceKey),
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         now: () => Date.now(),

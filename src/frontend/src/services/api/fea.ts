@@ -341,6 +341,9 @@ export interface FeaManifest {
   pending_fields?: string[];
   /** With ``preliminary``: the job producing it. */
   bake_job_id?: string;
+  /** Not in the stored manifest: the version of the source it was made from, as the server said
+   *  when it was fetched (``X-Fea-Source-Etag``; services/feaManifestPoll.ts). */
+  source_etag?: string;
   /** Freshness stamp of the bake that produced this tree (not the manifest
    * FORMAT version above). The server compares it against its expected value
    * and re-bakes older trees; the frontend never needs to read it. */
@@ -588,6 +591,10 @@ export interface FeaManifestHistory {
   series: FeaHistorySeries[];
 }
 
+function sourceEtagParam(etag: string | null): string {
+  return etag ? `&source_etag=${encodeURIComponent(etag)}` : "";
+}
+
 export const feaApi = {
   /** Upload a browser-baked FEA artefact tree (a zip of fea.manifest.json
    * + fea.mesh.glb + fea.*.bin) produced by the in-browser FEM stack. The
@@ -597,10 +604,13 @@ export const feaApi = {
     scope: ScopeUrl,
     sourceKey: string,
     zip: BodyInit,
+    /** The version of the source the bake read: the server refuses the tree (409) when the source
+     * has changed since, and does not use a tree that names none. */
+    sourceEtag: string | null,
   ): Promise<string> {
     const url =
       `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/fea/artefacts` +
-      `?source=${encodeURIComponent(sourceKey)}`;
+      `?source=${encodeURIComponent(sourceKey)}${sourceEtagParam(sourceEtag)}`;
     const r = await authedFetch(url, {
       method: "POST",
       body: zip,
@@ -622,10 +632,12 @@ export const feaApi = {
   feaArtefactUploadTarget(
     scope: ScopeUrl,
     sourceKey: string,
+    /** The version of the source the bake reads, as for uploadFeaArtefacts. */
+    sourceEtag: string | null,
   ): { url: string; headers: Record<string, string> } {
     const url =
       `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/fea/artefact` +
-      `?source=${encodeURIComponent(sourceKey)}`;
+      `?source=${encodeURIComponent(sourceKey)}${sourceEtagParam(sourceEtag)}`;
     return { url, headers: authHeader() };
   },
 

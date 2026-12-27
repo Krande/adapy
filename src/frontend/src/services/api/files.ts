@@ -424,7 +424,8 @@ export const filesApi = {
   async derivedStatus(
     scope: ScopeUrl,
     sourceKey: string,
-    target: TargetFormat,
+    /** ``fea_artefacts``: the source's streaming-viewer bake. */
+    target: TargetFormat | "fea_artefacts",
   ): Promise<DerivedStatus> {
     const url =
       `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/derived` +
