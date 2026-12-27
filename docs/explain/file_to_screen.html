@@ -112,7 +112,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
 <ol id="words">
   <li data-parts="the-file upload-through-server upload-by-link">Someone picks a file, here an IFC file. A smaller one goes to the API server, which compresses it and writes it to the store. A large one goes directly to the object store, by a link the server signed.</li>
   <li data-parts="stored-file">The original stays in the store as it was uploaded, under its own key. Uploading converts nothing, unless <b>Auto-convert uploads</b> is on.</li>
-  <li data-parts="is-it-there">A browser draws triangles, not IFC. So when someone opens the file, the viewer needs a GLB. It first asks whether a stored one is still good: no older than the file it was made from. If so, nothing is converted.</li>
+  <li data-parts="is-it-there">A browser draws triangles, not IFC. So when someone opens the file, the viewer needs a GLB. It first asks whether a stored one is still good: made from the file as it is now. A record beside the GLB says which version of the file it was made from. A GLB from before there were records has none, and must be newer than the file. If the stored GLB is good, nothing is converted. When that can't be told, the file is converted again.</li>
   <li data-parts="who-converts native pyodide ask-the-server">Otherwise one of three engines converts: a native WebAssembly module in the browser, Python in the browser (Pyodide), or a worker. The execution policy gives the order, and when one fails, the next one tries. A hosted server puts the browser first, a server on the user's own machine puts its worker first.</li>
   <li data-parts="queue-and-worker local-process">A worker is asked through the server. On a hosted server the job waits in a queue until a worker pod takes it. Without a queue, the server starts a process for it.</li>
   <li data-parts="stored-glb">The GLB is stored under the file's key with <code>_derived/</code> before it and <code>.glb</code> after it, for the next person. What the browser converted itself is shown at once and stored afterwards.</li>
@@ -209,15 +209,18 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
         {"say": "The object store.", "proof": ["src/ada/comms/rest/storage.py::Storage"]}
       ],
       "kept": [
-        {"say": "Under the scope and the file's own key, here `shared/{rec:steps.upload.stored.key}`. A new upload to the same key replaces it.", "proof": ["src/ada/comms/rest/storage.py::Storage.put_bytes", "src/ada/comms/rest/scope.py::Scope"]}
+        {"say": "Under the scope and the file's own key, here `shared/{rec:steps.upload.stored.key}`. A new upload to the same key replaces it.", "proof": ["src/ada/comms/rest/storage.py::Storage.put_bytes", "src/ada/comms/rest/scope.py::Scope"]},
+        {"say": "A GLB made from the old file stays, but it is not used any more. It makes way when the file is converted again.", "proof": ["src/ada/comms/rest/derived_cache.py::result_state", "src/ada/comms/rest/derived_cache.py::make_way", "src/ada/comms/rest/derived_cache.py::store_result"]}
       ]
     },
     {
       "id": "is-it-there", "title": "Is a GLB stored already?", "note": "asked when the file is opened", "place": "server", "at": [4, 1, 6], "recorded": true,
       "does": [
         {"say": "A browser draws triangles, not IFC. The viewer needs a GLB: the model as triangles, with the names of its objects.", "proof": ["src/frontend/src/services/conversion/index.ts::ensureConvertedGlb"]},
-        {"say": "Before it converts anything, the viewer asks whether someone's earlier GLB is still good: it is stored, and it is no older than the file it was made from.", "proof": ["src/frontend/src/services/conversion/derivedCache.ts::lookupStoredDerived", "src/ada/comms/rest/derived_cache.py::derived_cache_state"]},
-        {"say": "If so, nothing is converted.", "proof": ["src/frontend/src/services/conversion/index.ts::ensureConverted"]}
+        {"say": "Before it converts anything, the viewer asks whether someone's earlier GLB is still good. If so, nothing is converted.", "proof": ["src/frontend/src/services/conversion/derivedCache.ts::lookupStoredDerived", "src/frontend/src/services/conversion/index.ts::ensureConverted"]},
+        {"say": "A record beside the GLB says which version of the file it was made from, and which GLB it was written for. Both must be the ones stored now. The version is a mark the store gives a file, and another file under the same key gets another one.", "proof": ["src/ada/comms/rest/derived_cache.py::result_state", "src/ada/comms/rest/derived_cache.py::version_of"]},
+        {"say": "A GLB from before there were records has none. It is good only if it is newer than the file.", "proof": ["src/ada/comms/rest/derived_cache.py::result_state"]},
+        {"say": "When it can't be told, the GLB is not used, and the file is converted again.", "proof": ["src/ada/comms/rest/derived_cache.py::result_state", "src/frontend/src/services/conversion/index.ts::ensureConverted"]}
       ],
       "in": [
         {"say": "`GET /api/scopes/{scope}/derived` with the file's key.", "proof": ["src/ada/comms/rest/routes/storage.py::GET /api/scopes/{scope}/derived"]}
@@ -292,7 +295,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
       "id": "ask-the-server", "title": "Worker", "note": "{rank:shared:worker} hosted, {rank:own:worker} own machine", "place": "server", "at": [6, 5, 6], "recorded": true,
       "does": [
         {"say": "The viewer asks the server to convert, and then asks every second how far it is.", "proof": ["src/frontend/src/services/conversion/serverPipeline.ts::convertViaServer"]},
-        {"say": "If a GLB is stored under the key, the server answers at once and starts nothing. Here it only looks whether one exists, not whether the file has changed since.", "proof": ["src/ada/comms/rest/routes/convert.py::POST /api/scopes/{scope}/convert"]},
+        {"say": "The server first asks the same question as above. If the stored GLB is still good, it answers at once and starts nothing.", "proof": ["src/ada/comms/rest/routes/convert.py::POST /api/scopes/{scope}/convert", "src/ada/comms/rest/derived_cache.py::is_usable"]},
         {"say": "Otherwise it hands the job on: to a queue when one is set up, else to a process of its own.", "proof": ["src/ada/comms/rest/job_transport.py::build_transport"]}
       ],
       "in": [
@@ -310,13 +313,14 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
       "does": [
         {"say": "The job goes into a NATS queue. The message is only the job's id; the job itself and its progress are in a table beside the queue.", "proof": ["src/ada/comms/rest/queue.py::JobQueue.publish", "src/ada/comms/rest/queue.py::JobQueue.enqueue"]},
         {"say": "Each kind of work has its own queue subject, and a worker takes only what it can do.", "proof": ["src/ada/comms/rest/queue.py::capability_token", "src/ada/comms/rest/queue.py::JobQueue.resolve_capability"]},
-        {"say": "The worker converts in a separate process, so a crash ends the job and not the worker. For IFC it uses adacpp, and adapy's own reader when that fails.", "proof": ["src/ada/comms/rest/subprocess_convert.py::run_isolated_convert", "src/ada/comms/rest/converters/step_stream.py::_via_ifc_stream_to_glb"]}
+        {"say": "The worker converts in a separate process, so a crash ends the job and not the worker. For IFC it uses adacpp, and adapy's own reader when that fails.", "proof": ["src/ada/comms/rest/subprocess_convert.py::run_isolated_convert", "src/ada/comms/rest/converters/step_stream.py::_via_ifc_stream_to_glb"]},
+        {"say": "It notes the file's version before it reads the file, and looks again when it stores the GLB. If the file was replaced meanwhile, it starts over with the new one. After a few times it gives up.", "proof": ["src/ada/comms/rest/worker/process.py::_process_one", "src/ada/comms/rest/derived_cache.py::read_versions", "src/ada/comms/rest/derived_cache.py::store_result"]}
       ],
       "in": [
         {"say": "The job's id, and the stored file.", "proof": ["src/ada/comms/rest/queue.py::JobQueue.publish", "src/ada/comms/rest/worker/blobs.py::fetch_source"]}
       ],
       "out": [
-        {"say": "The GLB, written to the store.", "proof": ["src/ada/comms/rest/formats/convert.py::ConvertHandler"]}
+        {"say": "The GLB and its record, written to the store.", "proof": ["src/ada/comms/rest/formats/convert.py::ConvertHandler", "src/ada/comms/rest/derived_cache.py::store_result"]}
       ],
       "runs": [
         {"say": "A worker pod (Python, and C++ for the conversion).", "proof": ["src/ada/comms/rest/worker/process.py::_process_one", "src/ada/comms/rest/converters/step_stream.py::_via_ifc_stream_to_glb"]}
@@ -328,14 +332,14 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
     {
       "id": "local-process", "title": "Local process", "note": "own machine", "place": "worker", "at": [7, 5, 6], "recorded": true,
       "does": [
-        {"say": "Without a queue the server starts a Python process for the job. It runs the same steps as a worker, so the result is the same kind of file under the same key.", "proof": ["src/ada/comms/rest/job_transport.py::LocalJobTransport", "src/ada/comms/rest/local_jobs.py::start_worker_job", "src/ada/comms/rest/local_runner.py::PipeQueue"]},
+        {"say": "Without a queue the server starts a Python process for the job. It runs the same steps as a worker, the look at the file's version included, so the result is the same kind of file under the same key.", "proof": ["src/ada/comms/rest/job_transport.py::LocalJobTransport", "src/ada/comms/rest/local_jobs.py::start_worker_job", "src/ada/comms/rest/local_runner.py::PipeQueue", "src/ada/comms/rest/worker/process.py::_process_one"]},
         {"say": "A crash there ends the job and not the server. The recording took this way.", "proof": ["src/ada/comms/rest/local_jobs.py::start_worker_job", "tests/comms/rest/file_to_screen_recording.py::record"]}
       ],
       "in": [
         {"say": "The job, and the stored file.", "proof": ["src/ada/comms/rest/local_jobs.py::start_worker_job", "src/ada/comms/rest/worker/blobs.py::fetch_source"]}
       ],
       "out": [
-        {"say": "The GLB, written to the store, and progress for the server to pass on.", "proof": ["src/ada/comms/rest/formats/convert.py::ConvertHandler", "src/ada/comms/rest/local_runner.py::PipeQueue"]}
+        {"say": "The GLB and its record, written to the store, and progress for the server to pass on.", "proof": ["src/ada/comms/rest/formats/convert.py::ConvertHandler", "src/ada/comms/rest/derived_cache.py::store_result", "src/ada/comms/rest/local_runner.py::PipeQueue"]}
       ],
       "runs": [
         {"say": "A process the API server starts (Python, and C++ for the conversion). Its job ids start with `{rec:steps.poll.job_id_prefix}`.", "proof": ["src/ada/comms/rest/local_jobs.py::start_worker_job", "src/ada/comms/rest/converters/step_stream.py::_via_ifc_stream_to_glb"]}
@@ -345,13 +349,13 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
       "id": "stored-glb", "title": "The stored GLB", "note": "{rec:steps.poll.stored.0.encoding}, {rec:steps.poll.stored.0.size|size}", "place": "store", "at": [8, 1, 6], "recorded": true,
       "does": [
         {"say": "The result that saves the next person the wait. Whoever made it, browser or worker, it lies under the same key.", "proof": ["src/ada/comms/rest/converters/keys.py::derived_key_for", "src/ada/comms/rest/routes/storage.py::PUT /api/scopes/{scope}/derived"]},
-        {"say": "The key is the file's own key with `_derived/` before it and `.glb` after it. It has no version in it, which is why the question above compares the two dates.", "proof": ["src/ada/comms/rest/converters/keys.py::derived_key_for", "src/ada/comms/rest/derived_cache.py::derived_cache_state"]}
+        {"say": "The key is the file's own key with `_derived/` before it and `.glb` after it. It has no version in it, which is why a record beside the GLB names the version of the file it was made from.", "proof": ["src/ada/comms/rest/converters/keys.py::derived_key_for", "src/ada/comms/rest/derived_cache.py::write_record"]}
       ],
       "in": [
         {"say": "A GLB of {rec:steps.fetch.glb.size|size}.", "proof": ["src/ada/comms/rest/formats/convert.py::ConvertHandler"]}
       ],
       "out": [
-        {"say": "{rec:steps.poll.stored.0.size|size}, compressed with gzip by the worker. Beside it: the quantities ({rec:steps.poll.stored.2.size|size}) and the job's log.", "proof": ["src/ada/comms/rest/storage.py::Storage.put_path", "src/ada/comms/rest/converters/keys.py::stats_sidecar_key", "src/ada/comms/rest/formats/convert.py::ConvertHandler"]}
+        {"say": "{rec:steps.poll.stored.0.size|size}, compressed with gzip by the worker. Beside it: the record ({rec:steps.poll.stored.1.size|size}), the quantities ({rec:steps.poll.stored.3.size|size}) and the job's log.", "proof": ["src/ada/comms/rest/storage.py::Storage.put_path", "src/ada/comms/rest/derived_cache.py::record_key", "src/ada/comms/rest/converters/keys.py::stats_sidecar_key", "src/ada/comms/rest/formats/convert.py::ConvertHandler"]}
       ],
       "runs": [
         {"say": "The object store.", "proof": ["src/ada/comms/rest/storage.py::Storage"]}
@@ -448,7 +452,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
     {"from": "upload-through-server", "to": "stored-file"},
     {"from": "upload-by-link", "to": "stored-file"},
     {"from": "stored-file", "to": "is-it-there"},
-    {"from": "is-it-there", "to": "who-converts", "label": "no", "say": "when there is none, or the file is newer", "proof": ["src/frontend/src/services/conversion/index.ts::ensureConverted"]},
+    {"from": "is-it-there", "to": "who-converts", "label": "no", "say": "when there is none, or it may be from another version of the file", "proof": ["src/frontend/src/services/conversion/index.ts::ensureConverted", "src/ada/comms/rest/derived_cache.py::result_state"]},
     {"from": "is-it-there", "to": "stored-glb", "side": "right", "label": "yes", "say": "when it is still good", "proof": ["src/frontend/src/services/conversion/index.ts::ensureConverted"]},
     {"from": "who-converts", "to": "native"},
     {"from": "who-converts", "to": "pyodide"},
@@ -537,6 +541,11 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
           "key": "_derived/small_frame.ifc.glb",
           "encoding": "gzip",
           "size": 1528
+        },
+        {
+          "key": "_derived/small_frame.ifc.glb.madefrom.json",
+          "encoding": "none",
+          "size": 136
         },
         {
           "key": "_derived/small_frame.ifc.{job_id}.log",

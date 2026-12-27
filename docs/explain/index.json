@@ -9,7 +9,7 @@
       {"path": "src/ada/comms/rest/app.py", "symbols": ["create_app", "_static_cache_control"]},
       {"path": "src/ada/comms/rest/converters/keys.py", "symbols": ["derived_key_for", "stats_sidecar_key"]},
       {"path": "src/ada/comms/rest/converters/step_stream.py", "symbols": ["_via_ifc_stream_to_glb"]},
-      {"path": "src/ada/comms/rest/derived_cache.py", "symbols": ["derived_cache_state"]},
+      {"path": "src/ada/comms/rest/derived_cache.py", "symbols": ["result_state", "version_of", "is_usable", "derived_cache_state", "read_versions", "record_key", "write_record", "store_result", "make_way"]},
       {"path": "src/ada/comms/rest/execution_policy.py", "symbols": ["DEFAULT_POLICY", "default_policy", "require_execution_policy"]},
       {"path": "src/ada/comms/rest/formats/convert.py", "symbols": ["ConvertHandler"]},
       {"path": "src/ada/comms/rest/job_transport.py", "symbols": ["build_transport", "LocalJobTransport"]},
