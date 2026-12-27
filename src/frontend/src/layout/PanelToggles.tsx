@@ -12,7 +12,7 @@ import {usePanelStates} from "./LayoutHost";
 import type {PanelId, RegisteredPanel} from "./panel";
 import {getPanel, listToolbarPanels} from "./registry";
 import {toggle} from "./reveal";
-import {CLASSIC_TOOLBAR} from "./presets/classicRules";
+import {CLASSIC_TOOLBAR, toolbarNames} from "./presets/classicRules";
 import {PANEL_TOGGLE_ATTR} from "./zoneKeys";
 
 export interface PanelTogglesProps {
@@ -37,15 +37,15 @@ export function PanelToggles({ids, buttonClass = (open) => navBtnClass(open)}: P
         // Not offered here: unavailable, hosted-only on the desktop, or a status menu rather than a toggle.
         if (!s?.available || (p.constraints?.requiresRest && env.restMode !== true) || recipe?.statusMenu) return null;
         const Icon = p.icon;
-        const title = recipe?.title(s.open) ?? p.hint ?? p.title;
+        const names = toolbarNames(p);
         return (
           <button
             key={p.id}
             type="button"
             className={buttonClass(s.open)}
             onClick={() => void toggle(p.id)}
-            title={title}
-            aria-label={recipe?.ariaLabel?.(s.open) ?? title}
+            title={recipe ? names.title : (p.hint ?? names.title)}
+            aria-label={names.ariaLabel}
             aria-pressed={s.open}
             {...{[PANEL_TOGGLE_ATTR]: p.id}}
           >

@@ -444,8 +444,8 @@ def _iter_native_solids(src_path, left_out: Counter):
     from ada.cadit.step.read.native_reader import NativeReadStats, decode_step_root_meta
     from ada.cadit.step.write._solid_source import (
         NATIVE_DECODE_ERRORS,
+        file_census,
         native_losses,
-        step_root_census,
     )
 
     stats = NativeReadStats()
@@ -472,7 +472,7 @@ def _iter_native_solids(src_path, left_out: Counter):
     except NATIVE_DECODE_ERRORS as exc:
         raise _NativeReadFailed(str(exc)) from exc
 
-    losses = native_losses(stats, step_root_census(src_path))
+    losses = native_losses(stats, file_census(src_path))
     if losses.skipped:
         left_out["not resolved"] += losses.skipped
     for kind, n in losses.not_indexed.items():
@@ -486,7 +486,7 @@ def _iter_python_solids(src_path, left_out: Counter):
     """The same per solid of the pure-Python reader, always fully hydrated. The solids it cannot
     build are added to ``left_out``, by reason, when it is through."""
     from ada.cadit.step.read.stream_reader import stream_read_step
-    from ada.cadit.step.write._solid_source import step_root_census
+    from ada.cadit.step.write._solid_source import report_python_losses
 
     skipped: Counter = Counter()
     # local_pool=False: valid for any order of the statements
@@ -498,14 +498,8 @@ def _iter_python_solids(src_path, left_out: Counter):
 
     for reason, n in skipped.items():
         left_out[f"not built:{reason}"] += n
-    # The kinds of root only the native reader takes. A CSG_SOLID is read with the boolean it wraps.
-    census = step_root_census(src_path) or {}
-    for kind, n in (
-        ("SWEPT_DISK_SOLID", census.get("SWEPT_DISK_SOLID", 0)),
-        ("BOOLEAN_RESULT", census.get("BOOLEAN_RESULT", 0) - census.get("CSG_SOLID", 0)),
-    ):
-        if n > 0:
-            left_out[f"not read:{kind}"] += n
+    for kind, n in report_python_losses(src_path).items():  # the kinds of root only the native reader takes
+        left_out[f"not read:{kind}"] += n
 
 
 def _declare_length_unit(f, metres_per_unit: float) -> None:
@@ -550,13 +544,23 @@ def stream_step_to_ifc(
 
     The file declares the length unit of the source, and has the coordinates, radii and placements in it.
 
-    The solids come from the native reader, or from the pure-Python one without it. When the native reader
+    The solids come from the native reader, or from the pure-Python one without it or for a file with
+    B-splines whose knots are implied, which the native one reads wrongly. When the native reader
     fails on the way, the file is started again with the pure-Python reader: the two number, name and order
     the solids each in its own way, so one cannot go on where the other stopped."""
     from ada.cadit.step.read.native_reader import native_adacpp_step_available
+    from ada.cadit.step.write._solid_source import file_census, implied_knots_in
 
     prog = on_progress or (lambda *_: None)
-    if native_adacpp_step_available():
+    native = native_adacpp_step_available()
+    if native and (entity := implied_knots_in(file_census(src_path))):
+        logger.info(
+            "native STEP reader does not read B-splines whose knots are implied (%s) in %s; "
+            "using the pure-Python reader for the file",
+            entity,
+            src_path,
+        )
+    elif native:
         try:
             return _write_ifc(src_path, out_path, _iter_native_solids, prog)
         except _NativeReadFailed as exc:

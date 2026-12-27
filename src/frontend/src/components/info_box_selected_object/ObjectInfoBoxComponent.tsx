@@ -34,7 +34,7 @@ export function visibleSections(
 }
 
 /**
- * The Selected Object Info panel's content: the selection's name, actions and
+ * The Object info panel's content: the selection's name, actions and
  * every section that describes it -- core's and any a plugin registered
  * (`registerPropertyProvider`), each in its own error boundary. Its frame (the
  * card and heading) is `ObjectInfoBox` below; another host may draw its own.
@@ -68,7 +68,7 @@ export const ObjectInfoBody: React.FC<ObjectInfoBodyProps> = ({onShowInData, sec
 
 /** The classic frame: the menu-column card, capped in height so a long record scrolls inside. */
 const ObjectInfoBox = () => (
-    <PanelCard className="min-w-80 max-h-[80svh] overflow-y-auto" heading="Selected Object Info">
+    <PanelCard className="min-w-80 max-h-[80svh] overflow-y-auto" heading="Object info">
         <ObjectInfoBody/>
     </PanelCard>
 );

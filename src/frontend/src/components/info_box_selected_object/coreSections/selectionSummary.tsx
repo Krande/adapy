@@ -5,7 +5,7 @@
 // sections (it alone was most of that file's length), and self-contained once it has the options
 // context and the two selection hooks.
 
-import React, {useState} from "react";
+import React, {useEffect, useRef, useState} from "react";
 import type {SelectionSnapshot} from "@/plugins/propertyProviders";
 import {useViewerStores} from "@/state/AdaViewerContext";
 import {useCellBuilderStore} from "@/state/cellBuilderStore";
@@ -19,6 +19,7 @@ import {meshStatsLine, useSelectionMeshStats} from "../MeshStatsSection";
 import DownloadSelectionButton from "../DownloadSelectionButton";
 import {ObjectInfoOptions} from "../objectInfoOptions";
 import {useSelectedRangeCount} from "../useSelectionSnapshot";
+import {useMenuEscape} from "@/components/common/menuEscape";
 
 // 1500 ms is the smallest hold that still feels intentional vs a
 // reflexive tap-and-release; long enough that "Copied" lingers on
@@ -34,12 +35,24 @@ const COPIED_FEEDBACK_MS = 1500;
 const SummaryMenu: React.FC<{onShowInData: (() => void) | null; cellCtx: boolean}> = ({onShowInData, cellCtx}) => {
     const [open, setOpen] = useState(false);
     const [copied, setCopied] = useState(false);
+    const root = useRef<HTMLDivElement>(null);
+    const button = useRef<HTMLButtonElement>(null);
+    useMenuEscape(open, () => setOpen(false), button);
+    useEffect(() => {
+        if (!open) return;
+        const away = (e: Event) => {
+            if (!root.current?.contains(e.target as Node)) setOpen(false);
+        };
+        document.addEventListener("pointerdown", away, true);
+        return () => document.removeEventListener("pointerdown", away, true);
+    }, [open]);
     const position = useClickedPosition();
     const mesh = useSelectionMeshStats();
     const item = "block w-full text-left text-[11px] text-white px-2 py-1 rounded-sm hover:bg-gray-600 disabled:opacity-40 disabled:hover:bg-transparent";
     return (
-        <div className="relative h-0" data-summary-menu="">
+        <div ref={root} className="relative h-0" data-summary-menu="">
             <button
+                ref={button}
                 type="button"
                 className="absolute right-0 -top-0.5 z-10 rounded-sm px-1.5 leading-5 text-gray-300 hover:bg-white/10 hover:text-white"
                 aria-label="Selection actions"

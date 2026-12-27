@@ -47,12 +47,16 @@ def native_step_to_mesh(
     Returns the triangle count; raises if adacpp is unavailable or the conversion fails, and
     ``NativeStepUnitUnsupported`` for a ``CONVERSION_BASED_UNIT`` length unit when the installed
     adacpp predates 0.58.5 (that native writer would not scale it to metres; the per-solid Python
-    writer does)."""
+    writer does), or ``NativeStepKnotsUnsupported`` for B-splines whose knots are implied."""
     import adacpp
 
-    from ada.cadit.step.native_step_to_glb import _refuse_conversion_based_length_unit
+    from ada.cadit.step.native_step_to_glb import (
+        _refuse_conversion_based_length_unit,
+        _refuse_implied_knots,
+    )
 
     _refuse_conversion_based_length_unit(step_path)
+    _refuse_implied_knots(step_path)
 
     fmt = fmt.lower().lstrip(".")
     if fmt not in ("stl", "obj"):

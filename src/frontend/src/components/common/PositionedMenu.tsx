@@ -18,7 +18,9 @@
 import React, {useCallback, useLayoutEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 
+import {watchMenuOwner} from "./menuOwner";
 import {computeFlyoutPlacement, nextOpenKeyOnHover, nextOpenKeyOnKeyDown} from "./positionedMenuFlyout";
+import {useMenuEscape} from "./menuEscape";
 
 export interface KebabMenuItem {
     /** Stable React key + identity. Disabled / hidden state is per
@@ -73,6 +75,9 @@ interface PositionedMenuProps {
     /** Elements whose clicks should NOT dismiss the menu (e.g. the
      *  kebab button that toggles it — toggling handles its own close). */
     ignoreOutsideRef?: React.RefObject<HTMLElement | null>;
+    /** The panel (or view) the menu was opened from: the menu closes when that element leaves the
+     *  page or is hidden. Without one, a menu under a button follows the button. */
+    owner?: HTMLElement | null;
 }
 
 export const PositionedMenu: React.FC<PositionedMenuProps> = ({
@@ -81,6 +86,7 @@ export const PositionedMenu: React.FC<PositionedMenuProps> = ({
     onClose,
     header,
     ignoreOutsideRef,
+    owner,
 }) => {
     const menuRef = useRef<HTMLDivElement>(null);
     const [style, setStyle] = useState<React.CSSProperties>(() =>
@@ -104,6 +110,10 @@ export const PositionedMenu: React.FC<PositionedMenuProps> = ({
         for (const node of flyoutNodesRef.current) if (node.contains(target)) return true;
         return false;
     }, []);
+
+    // Esc closes the menu and nothing else: not the selection, the tree or dialog the menu was
+    // opened from, or a step of the builder.
+    const giveFocusBack = useMenuEscape(true, onClose, ignoreOutsideRef);
 
     useLayoutEffect(() => {
         const place = () => {
@@ -153,14 +163,8 @@ export const PositionedMenu: React.FC<PositionedMenuProps> = ({
             if (anchor.kind === "rect") place();
             else onClose();
         };
-        // Escape closes it, as any menu: the Scene's right-click menu over the 3D view had no
-        // other way out than a click elsewhere.
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key !== "Escape") return;
-            e.preventDefault();
-            onClose();
-        };
-        document.addEventListener("keydown", onKey);
+        // A menu under a button belongs to that button: it goes when the button does.
+        const stopOwnerWatch = watchMenuOwner(owner ?? ignoreOutsideRef?.current, onClose);
         // mousedown not click so the menu dismisses before any
         // background click handler (e.g. the row's onClick) fires.
         document.addEventListener("mousedown", onClickOutside);
@@ -172,7 +176,7 @@ export const PositionedMenu: React.FC<PositionedMenuProps> = ({
         // when a scrollable ancestor scrolls, not only the window.
         window.addEventListener("scroll", onScroll, true);
         return () => {
-            document.removeEventListener("keydown", onKey);
+            stopOwnerWatch();
             document.removeEventListener("mousedown", onClickOutside);
             document.removeEventListener("touchstart", onClickOutside);
             window.removeEventListener("resize", place);
@@ -183,6 +187,10 @@ export const PositionedMenu: React.FC<PositionedMenuProps> = ({
 
     const run = (fn: () => void) => (e: React.MouseEvent) => {
         e.stopPropagation();
+        // The item leaves the page with the menu: without this the focus would be on nothing, and
+        // a dialog the action opens would have nowhere to return it to.
+        const inside = document.activeElement;
+        if (inside && isInsideMenu(inside)) giveFocusBack();
         onClose();
         fn();
     };

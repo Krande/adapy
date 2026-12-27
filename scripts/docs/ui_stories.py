@@ -202,12 +202,12 @@ def open_model(page: Page, key: str = MODEL) -> None:
 def open_fea(page: Page, key: str = FEA) -> None:
     """A result file opens in the streaming FEA viewer from its baked artefacts."""
     page.goto(f"/?scope={SCOPE}&file={key}")
-    page.get_by_title("Toggle animation controls").wait_for(timeout=60_000)
+    page.get_by_title("Simulation", exact=True).wait_for(timeout=60_000)
     settle(page, 4000)
 
 
 def open_tree(page: Page) -> None:
-    page.get_by_role("button", name="Show selection tree").click()
+    page.get_by_role("button", name="Selection tree", exact=True).click()
     page.get_by_role("treeitem").first.wait_for()
 
 
@@ -243,8 +243,8 @@ def _select(page: Page) -> None:
     open_model(page)
     open_tree(page)
     drill(page).click()
-    page.get_by_title("Toggle object info").click()
-    page.get_by_text("Selected Object Info").first.wait_for()
+    page.get_by_title("Object info", exact=True).click()
+    page.get_by_role("heading", name="Object info").wait_for()
     settle(page)
 
 
@@ -269,7 +269,7 @@ def _fea_modes(page: Page) -> None:
 @story("clash", "A clash check: every joint in the model, grouped by type")
 def _clash(page: Page) -> None:
     open_model(page)
-    page.get_by_role("button", name="Toggle scene info").click()
+    page.get_by_role("button", name="Scene info", exact=True).click()
     page.get_by_role("tab", name="Clashes").click()
     page.get_by_role("button", name="Run clash check").click()
     page.get_by_test_id("clash-origin-filter").wait_for(timeout=120_000)

@@ -38,7 +38,7 @@ MAX_GROUP_NAME = 24
 
 def _short_id(original: str) -> str:
     """Stable ≤MAX_GROUP_NAME id derived from the SHA1 of the original."""
-    digest = hashlib.sha1(original.encode("utf-8")).hexdigest()
+    digest = hashlib.sha1(original.encode("utf-8"), usedforsecurity=False).hexdigest()
     return f"g_{digest[:12]}"  # 14 chars, well under the 24-char ceiling
 
 

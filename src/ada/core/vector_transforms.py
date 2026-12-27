@@ -583,8 +583,8 @@ RIGID_TOLERANCE = 1e-6
 
 
 def nearest_rigid_transform(matrix: np.ndarray, tol: float = RIGID_TOLERANCE) -> np.ndarray:
-    """``matrix`` (4x4) with its linear part replaced by the nearest rotation times its uniform scale, when it is
-    within ``tol`` of one; otherwise ``matrix`` unchanged.
+    """``matrix`` (4x4) with its linear part replaced by the nearest rotation (or reflection) times its uniform
+    scale, when it is within ``tol`` of one; otherwise ``matrix`` unchanged.
 
     For a CAD kernel, which takes only a rigid or uniform-scale transform and refuses one a rounding away from it.
     What is further away (a real stretch or shear) is passed on as it is, so the kernel still refuses it.
@@ -599,11 +599,7 @@ def nearest_rigid_transform(matrix: np.ndarray, tol: float = RIGID_TOLERANCE) ->
     if off == 0.0 or off > tol:
         return m
     u, _, vt = np.linalg.svd(lin)
-    rot = u @ vt
-    if np.linalg.det(rot) < 0.0:
-        # keep a reflection a reflection (the sign of the input's determinant)
-        u[:, -1] = -u[:, -1]
-        rot = u @ vt
+    rot = u @ vt  # has the sign of the input's determinant: a reflection stays one
     # a scale a rounding away from 1 is none (a placement's): the result is a rotation, not one scaled by 1 + 1e-9
     scale = 1.0 if abs(scale2 - 1.0) <= tol else np.sqrt(scale2)
     out = m.copy()

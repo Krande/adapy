@@ -7,9 +7,7 @@ from ada.fem.exceptions.element_support import IncompatibleElements
 from ada.fem.formats.general import FEATypes
 from ada.fem.utils import get_beam_end_nodes
 
-from .test_model_fixtures import beam_model_line
-
-__all__ = [beam_model_line]
+from .test_model_fixtures import beam_model_line  # noqa: F401
 
 
 @pytest.fixture
@@ -18,7 +16,7 @@ def isotropic_mass():
 
 
 @pytest.mark.parametrize("fem_format", [str(x.value) for x in FEATypes.get_solvers_only()])
-def test_beam_with_isotropic_mass(beam_model_line, isotropic_mass: Mass, fem_format, tmp_path):
+def test_beam_with_isotropic_mass(beam_model_line, isotropic_mass: Mass, fem_format, tmp_path):  # noqa: F811
     bm = beam_model_line.get_by_name("Bm")
     fix_nodes = get_beam_end_nodes(bm)
     fs_fix = bm.parent.fem.add_set(FemSet("FixSet", fix_nodes, FemSet.TYPES.NSET))

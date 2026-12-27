@@ -9,6 +9,7 @@ import type {BoxSelectMode} from "@/utils/bboxSelection/boxMath";
 import {applyBoxSelection} from "@/utils/bboxSelection/applyBoxSelection";
 
 import {BoxRequestSection} from "./BoxRequestSection";
+import {useMenuEscape} from "@/components/common/menuEscape";
 
 const MODES: {mode: BoxSelectMode; label: string; title: string}[] = [
     {mode: "partial", label: "Partially within", title: "Select every element the box touches"},
@@ -30,6 +31,7 @@ const BBoxSelectionMenu: React.FC<{box: SelectionBox; x: number; y: number; onCl
     const [style, setStyle] = useState<React.CSSProperties>({top: y, left: x, visibility: "hidden"});
     const update = useBBoxSelectionStore((s) => s.update);
     const remove = useBBoxSelectionStore((s) => s.remove);
+    useMenuEscape(true, onClose);
 
     useLayoutEffect(() => {
         const el = ref.current;
@@ -39,16 +41,11 @@ const BBoxSelectionMenu: React.FC<{box: SelectionBox; x: number; y: number; onCl
         const outside = (e: Event) => {
             if (!ref.current?.contains(e.target as Node)) onClose();
         };
-        const escape = (e: KeyboardEvent) => {
-            if (e.key === "Escape") onClose();
-        };
         document.addEventListener("mousedown", outside);
         document.addEventListener("touchstart", outside);
-        document.addEventListener("keydown", escape);
         return () => {
             document.removeEventListener("mousedown", outside);
             document.removeEventListener("touchstart", outside);
-            document.removeEventListener("keydown", escape);
         };
     }, [x, y, onClose]);
 

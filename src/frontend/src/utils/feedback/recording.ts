@@ -11,6 +11,7 @@ import {useModelSessionStore} from "@/state/modelSession";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
 
 import {captureEnv, captureModel} from "../issueReport/collectReport";
+import {viewFacts} from "../issueReport/viewFacts";
 import {RECORDING_MAX_MS, TraceBuilder, type CameraPose, type TraceDoc} from "./traceBuilder";
 import {setRecordingState as set} from "./recordingState";
 import type {ScreenRecording} from "./screenRecorder";
@@ -29,14 +30,8 @@ export function deviceInfo(): Record<string, unknown> {
     if (typeof window !== "undefined") {
         out.viewport = {width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1};
     }
-    try {
-        const canvas = typeof document !== "undefined" ? (document.querySelector("canvas") as HTMLCanvasElement | null) : null;
-        const gl = (canvas?.getContext("webgl2") ?? null) as WebGL2RenderingContext | null;
-        const dbg = gl?.getExtension("WEBGL_debug_renderer_info");
-        if (gl && dbg) out.gpu_renderer = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "").slice(0, 200);
-    } catch {
-        // no GPU facts
-    }
+    const {gpu} = viewFacts();
+    if (gpu) out.gpu_renderer = gpu;
     return out;
 }
 

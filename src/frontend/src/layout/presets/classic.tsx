@@ -117,7 +117,7 @@ export const ObjectInfoBoundary: React.FC<{children: React.ReactNode}> = ({child
   const infoName = useObjectInfoStore((s) => s.name);
   const cbSelectionKey = useCellBuilderStore((s) => s.selection?.cellId ?? null);
   return (
-    <ErrorBoundary label="Selected object info" resetKeys={[infoName, cbSelectionKey]}>
+    <ErrorBoundary label="Object info" resetKeys={[infoName, cbSelectionKey]}>
       {children}
     </ErrorBoundary>
   );
@@ -198,7 +198,7 @@ function PluginColumnFrame({panelId, customisable, doc, children}: {panelId: Pan
 }
 
 // THE COLUMN STAYS ON THE SCREEN. The top bar and the panel column are one absolutely placed box over
-// the viewport, sized by what is in it. Each panel caps its own height (the Selected Object Info
+// the viewport, sized by what is in it. Each panel caps its own height (the Object info
 // card at 80svh, the Connections panel at the window less the top bar), but two of them stacked --
 // a clash marker clicked opens both -- made the box taller than the window, and the page does not
 // scroll (`html, body { overflow: hidden }`). A row brought into view in such a panel

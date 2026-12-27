@@ -61,6 +61,16 @@ def test_a_uniform_scale_is_kept_and_snapped():
     assert np.abs(lin.T @ lin / scale2 - np.eye(3)).max() < 1e-12
 
 
+def test_a_rounded_reflection_stays_a_reflection():
+    """Snapped to a rotation, a mirrored placement would put its members somewhere else."""
+    x, y = np.array([0.6, 0.8, 0.0]), np.array([-0.8, 0.6, 0.0])
+    m = np.eye(4)
+    m[:3, :3] = np.column_stack([-x, y, (0.0, 0.0, 1.0)]) + 1e-8
+    lin = nearest_rigid_transform(m)[:3, :3]
+    np.testing.assert_allclose(lin, m[:3, :3], atol=1e-7)
+    assert np.abs(lin.T @ lin - np.eye(3)).max() < 1e-12
+
+
 def test_a_real_stretch_is_left_for_the_kernel_to_refuse():
     m = np.diag([1.0, 1.001, 1.0, 1.0])
     np.testing.assert_array_equal(nearest_rigid_transform(m), m)

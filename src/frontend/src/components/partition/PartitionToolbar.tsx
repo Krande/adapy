@@ -28,6 +28,7 @@ import { toggleIgnoreSelected, useIgnoreTargets } from "./ignoreActions";
 import { toggleSide, useSideHidden } from "./sidePanel";
 import { currentScope } from "@/utils/systems/systems";
 import { OverflowRow, type OverflowItem } from "@/layout/OverflowRow";
+import {useMenuEscape} from "@/components/common/menuEscape";
 
 // The Studio binding (renderer code) is loaded on use: this toolbar stays light.
 const binding = () => import("./studioBinding");
@@ -279,17 +280,16 @@ interface ToolAction {
 export function ToolsMenu({ actions, place }: { actions: readonly ToolAction[]; place: "row" | "panel" }) {
   const [at, setAt] = useState<{ left: number; top: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  useMenuEscape(at !== null, () => setAt(null), button);
   useEffect(() => {
     if (!at) return;
     const close = (e: PointerEvent) => {
       if (!ref.current?.contains(e.target as Node)) setAt(null);
     };
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setAt(null);
     window.addEventListener("pointerdown", close, { capture: true });
-    window.addEventListener("keydown", esc);
     return () => {
       window.removeEventListener("pointerdown", close, { capture: true });
-      window.removeEventListener("keydown", esc);
     };
   }, [at]);
   const list = (onDone: () => void) =>
@@ -315,6 +315,7 @@ export function ToolsMenu({ actions, place }: { actions: readonly ToolAction[]; 
   return (
     <div ref={ref}>
       <button
+        ref={button}
         className={btn}
         aria-haspopup="menu"
         aria-expanded={!!at}

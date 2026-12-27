@@ -356,7 +356,7 @@ const SystemsTab: React.FC = () => {
                     {Row}
                 </Tree>
             </div>
-            {menu && <PositionedMenu items={menuItems} anchor={{kind: "point", x: menu.x, y: menu.y}} onClose={() => setMenu(null)} header={menu.node.name} />}
+            {menu && <PositionedMenu items={menuItems} anchor={{kind: "point", x: menu.x, y: menu.y}} onClose={() => setMenu(null)} header={menu.node.name} owner={bodyRef.current} />}
         </div>
     );
 };

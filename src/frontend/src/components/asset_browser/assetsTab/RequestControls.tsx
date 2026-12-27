@@ -6,6 +6,7 @@ import { providerIdTitle } from "@/assets/providerNames";
 import { useProviderName } from "@/state/providerNamesStore";
 import type { NodeRequestControl } from "./loads";
 import { BTN_PRIMARY, BTN_QUIET, BTN_SECONDARY } from "./chrome";
+import {useMenuEscape} from "@/components/common/menuEscape";
 
 export const REQUEST_TITLE = "Ask a provider for this node's geometry, then publish it here";
 
@@ -24,6 +25,7 @@ export const RequestPicker: React.FC<{
         () => new Set(requests.filter((r) => !r.blocked && !r.busy).map((r) => r.provider)),
     );
     const [pos, setPos] = useState<React.CSSProperties>({ left: anchor.x, top: anchor.y, visibility: "hidden" });
+    useMenuEscape(true, onClose);
     React.useLayoutEffect(() => {
         const el = ref.current;
         const w = el?.offsetWidth ?? 240;
@@ -34,12 +36,9 @@ export const RequestPicker: React.FC<{
         const outside = (e: Event) => {
             if (ref.current && !ref.current.contains(e.target as Node)) onClose();
         };
-        const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
         document.addEventListener("mousedown", outside);
-        document.addEventListener("keydown", onKey);
         return () => {
             document.removeEventListener("mousedown", outside);
-            document.removeEventListener("keydown", onKey);
         };
     }, [anchor.x, anchor.y, anchor.above, onClose]);
 
