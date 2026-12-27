@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 from playwright.async_api import Page, async_playwright
 
+from ._browser_record import watch_page
 from .test_render_backends import (
     BASE_LOOK,
     CHROMIUM_ARGS,
@@ -568,6 +569,7 @@ async def test_a_draco_compressed_model_loads_from_the_bundle_alone(backend):
 
                 async def open_page(url: str):
                     page = await browser.new_page(viewport=VIEWPORT)
+                    await watch_page(page)
                     await page.add_init_script(BASE_LOOK)
                     await page.goto(url, timeout=30000)
                     await _until(page, lambda: _viewport_ready(page, 300000), "the viewport")
@@ -587,6 +589,7 @@ async def test_a_draco_compressed_model_loads_from_the_bundle_alone(backend):
                         None if r.url.startswith(("http://localhost", "blob:", "data:")) else elsewhere.append(r.url)
                     ),
                 )
+                await watch_page(page)
                 await page.add_init_script(BASE_LOOK)
                 await page.goto(cube_url, timeout=30000)
 
