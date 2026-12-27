@@ -50,6 +50,8 @@ class Plate(BackendGeom):
     :param normal: Explicitly define normal direction of plate. If not set
     """
 
+    _bbox_inputs: tuple | None = None
+
     def __init__(
         self,
         name: str,
@@ -147,10 +149,20 @@ class Plate(BackendGeom):
 
     def bbox(self) -> BoundingBox:
         """Bounding Box of plate"""
-        if self._bbox is None:
+        inputs = self._outline()
+        if self._bbox is None or self._bbox_inputs != inputs:
             self._bbox = BoundingBox(self)
+            self._bbox_inputs = inputs
 
         return self._bbox
+
+    def _outline(self) -> tuple:
+        """Where the outline is. The curve can be moved without a setter of the plate being called."""
+        poly = self._poly
+        return np.asarray(poly.points3d, dtype=float).tobytes(), tuple(poly.normal.tolist())
+
+    def _shared_inputs(self) -> tuple:
+        return self._outline() + super()._shared_inputs()
 
     def line_occ(self):
         return self._poly.occ_wire()
@@ -288,6 +300,7 @@ class Plate(BackendGeom):
     @t.setter
     def t(self, value: float):
         self._t = value
+        self._geometry_changed()
 
     @property
     def material(self) -> Material:
@@ -348,9 +361,7 @@ class Plate(BackendGeom):
                 pen.units = value
             self.material.units = value
             self._units = value
-            from ada.cad.shape_cache import invalidate
-
-            invalidate(self.guid)  # a body built in the old units
+            self._geometry_changed()
             # Todo: incorporate change_type
             # self.change_type = ChangeAction.MODIFIED
 

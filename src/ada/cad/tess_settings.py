@@ -175,7 +175,9 @@ class TessSettings:
     def cad_backend(self) -> "CadBackend":
         """The CAD backend these settings name (the active one when unnamed)."""
         from ada.cad import _scoped_backend, active_backend
+        from ada.cad.registry import check_settings_backend
 
+        check_settings_backend(self.backend)  # before active_backend, which may refuse the variable
         be = active_backend()
         if self.backend is None or _same_backend(be.name, self.backend):
             return be

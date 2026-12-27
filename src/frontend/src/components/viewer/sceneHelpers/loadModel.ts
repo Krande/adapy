@@ -450,6 +450,7 @@ async function loadAndRegisterInFrame(source: LoadModelSource, ticket?: ReplaceT
 
     let group: THREE.Group | undefined;
     let objectUrl: string | null = null;
+    const native = isNativeViewportActive();
     try {
         if (bytes.from === "storage") {
             group = await loadStoredBlob({...source, bytes}, metrics, treatAsReplace, ticket);
@@ -501,7 +502,9 @@ async function loadAndRegisterInFrame(source: LoadModelSource, ticket?: ReplaceT
     if (treatAsReplace && sourceName) ms.setLoadedSourceName(sourceName);
     if (group && sourceName) ms.registerLoadedSource(sourceName, group);
     // The three.js-free viewport took the model and built no group: the source is loaded all the same.
-    else if (!group && sourceName && isNativeViewportActive()) ms.registerLoadedSourceName(sourceName);
+    // (Asked before the load as well: if that viewport failed meanwhile, the three.js one that comes up
+    // loads what is listed.)
+    else if (!group && sourceName && (native || isNativeViewportActive())) ms.registerLoadedSourceName(sourceName);
     // Whoever places this model's nodes places them in the model that is here now.
     refreshModelPoses();
     // A model opened directly lands opaque; give it the current Topology view (a no-op in Default).

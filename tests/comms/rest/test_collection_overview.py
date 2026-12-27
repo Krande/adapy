@@ -5,11 +5,9 @@ import asyncio
 import gzip
 import json
 import os
-import re
 import shutil
 import tempfile
 import time
-from pathlib import Path
 from types import SimpleNamespace
 
 os.environ.setdefault("ADA_VIEWER_STORAGE_KIND", "local")
@@ -102,16 +100,21 @@ class _Files:
 
     def stored(self, collection=PLANT) -> dict[str, dict]:
         """The stored overview by kind of file, its times left out."""
+        # A server at work replaces the overview meanwhile: it writes the new one and then deletes the old one's
+        # files, so one that was listed can be gone. All are then listed and read anew, never half of two states.
+        for _ in range(20):
+            try:
+                return self._read_stored(collection)
+            except FileNotFoundError:
+                time.sleep(0.01)
+        return self._read_stored(collection)
+
+    def _read_stored(self, collection: str) -> dict[str, dict]:
         out = {}
         for path in sorted((self.home / co.ROLLUP_PREFIX / collection).glob("*")):
-            # The server may be at work: the local store writes <name>#<n> and renames it, and an
-            # outdated overview is deleted, so what was listed need not be a whole file or still there.
-            if re.search(r"#\d+$", path.name):
-                continue
-            try:
-                raw = path.read_bytes()
-            except FileNotFoundError:
-                continue
+            if "#" in path.name:
+                continue  # "<name>#1", what the store is still writing: renamed to <name> when it is whole
+            raw = path.read_bytes()
             doc = json.loads(gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw)
             doc.get("stats", {}).pop("computed_ms", None)
             out[path.name.partition(".")[2]] = doc | {"file": path.name}
@@ -213,23 +216,6 @@ def _first_reads(files: _Files, collection=PLANT) -> tuple[dict, dict]:
         rollup = client.get(f"/api/scopes/user:me/assets/geometry/{collection}")
         assert rollup.status_code == 200, rollup.text
         return listed["sources"][collection], rollup.json()
-
-
-def test_stored_leaves_out_what_is_being_written_or_deleted(files, monkeypatch):
-    for name, data in {"t1.json": b"{}", "t1.listed.json": b"{}", "t2.json#1": b'{"half'}.items():
-        files.put(f"{co.ROLLUP_PREFIX}/{PLANT}/{name}", data)
-    real = Path.read_bytes
-
-    def deleted_first(path):
-        if path.name == "t1.listed.json":
-            path.unlink()
-        return real(path)
-
-    monkeypatch.setattr(Path, "read_bytes", deleted_first)
-    assert files.stored() == {"json": {"file": "t1.json"}}
-    files.put(f"{co.ROLLUP_PREFIX}/{PLANT}/t1.json", b'{"half')
-    with pytest.raises(json.JSONDecodeError):
-        files.stored()
 
 
 # -- the same answer, whoever makes it ------------------------------------------------------------

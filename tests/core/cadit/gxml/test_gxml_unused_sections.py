@@ -82,7 +82,9 @@ def _read(path, **kwargs):
         plates=[(p.name, [tuple(n) for n in p.poly.points3d], p.t, p.material.name) for p in part.plates],
         sets={name: [m.name for m in group.members] for name, group in part.groups.items()},
     )
-    return store, model, report.to_dict()
+    report_dict = report.to_dict()
+    del report_dict["generated"]  # the time to the second, which can differ between two reads
+    return store, model, report_dict
 
 
 def test_unused_sections_are_emptied(xml_pair):
