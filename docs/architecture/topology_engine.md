@@ -281,8 +281,8 @@ pixi run -e prod topo-model-demo
 
 The task builds the model, prints the missing-I/O report, exports a GLB,
 uploads it to your personal viewer scope (when `ADAPY_BASE_URL` /
-`ADAPY_API_TOKEN` are configured in `.env`; skipped otherwise) and streams
-the scene to the websocket viewer via `assembly.show()`. Use `--no-upload`
+`ADAPY_API_TOKEN` are configured in `.env`; skipped otherwise) and opens
+the model in the local viewer with `assembly.show()`. Use `--no-upload`
 / `--no-show` to opt out of either side effect.
 
 ## Compiling a whole model with `ProceduralBuilder`

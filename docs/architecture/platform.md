@@ -205,6 +205,9 @@ listings are then deleted.
 
 ## Jobs
 
+A server conversion, as one kind of job. [One file, from upload to the picture on the screen](../explain/file_to_screen.html)
+shows what comes before and after it, with the formats and sizes of a recorded model.
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -215,8 +218,10 @@ sequenceDiagram
     participant S as Object storage
 
     B->>A: POST /api/scopes/{scope}/convert (source key, target)
-    A->>A: job_transport.build_transport()
-    alt QueueJobTransport
+    alt the derived file exists (not for a re-conversion)
+        A-->>B: 200, cached, its key: no job, fetch it
+    else QueueJobTransport
+        A-->>B: 202, job_id
         A->>Q: KV put job status = queued
         A->>Q: publish job_id on ada.viewer.jobs.convert.CAP
         W->>Q: pull from capability pool
@@ -225,17 +230,18 @@ sequenceDiagram
         W->>S: write _derived/… artefacts
         W->>Q: KV put job status = done
     else LocalJobTransport (no NATS)
+        A-->>B: 202, job_id
         A->>A: LocalJobRegistry starts a job process<br/>(python -m ada.comms.rest.local_runner)
         A->>S: (job process) read source
         A->>A: (job process) worker pipeline → formats[kind]
         A->>S: (job process) write _derived/…
         A->>A: progress / verdict over the job process's stdout
     end
-    loop until done
+    loop until done (a job was started)
         B->>A: GET /api/convert/{job_id}
         A->>Q: KV get status
     end
-    B->>S: fetch artefacts (presigned URLs)
+    B->>S: fetch artefacts (presigned URLs, else through the API)
 ```
 
 - **Transport** (`job_transport.py`): `QueueJobTransport` (NATS) or `LocalJobTransport`

@@ -139,3 +139,45 @@ When you add a diagram:
   `diagrams.js` prefixes the page's own path to the root (`base` in the theme's `#__config`).
   Code links are `https://github.com/Krande/adapy/blob|tree/main/...`.
 - Keep labels to two or three short lines. Detail belongs in the table under the diagram.
+
+## Interactive pages
+
+`docs/explain/` holds pages that explain a system interactively, such as
+[One file, from upload to the picture on the screen](../explain/file_to_screen.html). The site build copies the folder
+as it is. Text pages like this one link to them.
+
+Each page is **one HTML file with everything inside**: styles, script, data and icons. It loads nothing, so it also
+opens from the disk with a double click, and it is at most 3 MB. Links that are followed, such as those to the source on
+GitHub, are fine. The file is the source, edited by hand; there is no build step. Give it a content security policy like
+the first page's, and the browser refuses whatever is not in the file.
+
+`docs/explain/index.json` is a list with one object per page:
+
+| Key | Holds |
+|---|---|
+| `id` | A short name of `a-z`, `0-9` and `_`. |
+| `title` | The page's title. |
+| `summary` | One plain sentence. |
+| `file` | `<id>.html`, relative to `docs/explain`. |
+| `system` | The system the page explains. |
+| `sources` | The files and symbols it rests on: `[{"path": "src/ada/…", "symbols": ["name", "Class.method"]}]`. `symbols` may be empty. |
+
+**Data and proofs.** A page keeps its data in JSON blocks, `<script type="application/json" id="…">`. Any object in them
+may have a `proof`: a list of places in the code, each a `path`, `path::symbol` or `path::METHOD /route`. A string that
+is only `METHOD /route` is checked too. `sources` and the proofs must name the same files.
+
+```bash
+python scripts/docs/explain_pages.py            # what no longer holds
+python scripts/docs/explain_pages.py --proofs   # each statement with the file and line behind it
+
+# file_to_screen.html: record again when the service answers differently
+pixi run -e viewer-api-tests python scripts/docs/record_file_to_screen.py
+```
+
+**What the tests catch.** `tests/core/test_docs_explain.py` checks every page: the form of the index, a page that is
+missing, unlisted or too large, anything loaded from outside, and a file, symbol or route that is gone. For
+`file_to_screen.html` it also checks the engine order, the upload limit and that each `{value}` in a text exists.
+`tests/comms/rest/test_file_to_screen_recording.py` records again and fails when steps, formats or keys differ, or a
+size by more than its margin. It compares with a copy of the recording beside it, because its CI job does not run for a
+change in `docs/`; the first test holds the page to that copy. No test can tell whether a sentence is still true, so
+read a part's texts when the code behind it changes.
