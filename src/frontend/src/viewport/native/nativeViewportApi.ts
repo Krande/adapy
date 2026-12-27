@@ -92,6 +92,7 @@ export function createNativeViewportApi(scene: NativeScene): ViewportApi {
             const picture = scene.capture(SCREENSHOT_WIDTH, SCREENSHOT_HEIGHT);
             if (picture) downloadCanvas(picture, fileName);
         },
+        picture: (width, height) => scene.capture(width, height),
         // An export's frames: the WebGPU drawing buffer held at the export's size, each frame drawn
         // by the loop first (the clock's tracks, effects and overlays at the moment), then drawn
         // again and copied in one task.
