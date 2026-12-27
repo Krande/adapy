@@ -19,6 +19,7 @@ from playwright.async_api import async_playwright
 
 import ada
 
+from ._browser_record import watch_page
 from ._live import add_model, capture_console, wait_for_tab
 
 # WebGPU in headless Chromium, with or without a GPU in the machine: Vulkan on the bundled software
@@ -42,15 +43,6 @@ BACKENDS = ["three"]
 NATIVE_STATE = {"three": "off", NATIVE: "active"}
 # and the render backend the viewer stores for it (src/frontend/src/state/perfStore.ts).
 STORED = {"three": "three", NATIVE: "adacpp-native"}
-
-COUNT_WEBGL = """
-window.__webglContexts = 0;
-const getContext = HTMLCanvasElement.prototype.getContext;
-HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
-    if (String(kind).startsWith("webgl")) window.__webglContexts++;
-    return getContext.call(this, kind, ...rest);
-};
-"""
 
 HAS_ADAPTER = "async () => !!navigator.gpu && !!(await navigator.gpu.requestAdapter())"
 
@@ -194,7 +186,7 @@ async def _open_viewer(
     browser = await playwright.chromium.launch(headless=True, args=CHROMIUM_ARGS)
     page = await browser.new_page(viewport=VIEWPORT)
     console = capture_console(page)
-    await page.add_init_script(COUNT_WEBGL)
+    await watch_page(page)
     await page.add_init_script(BASE_LOOK)
     if init_script:
         await page.add_init_script(init_script)
@@ -609,7 +601,7 @@ async def _start_viewer_at(playwright, url: str, backend: str, init_script: str 
     no adapter here."""
     browser = await playwright.chromium.launch(headless=True, args=CHROMIUM_ARGS)
     page = await browser.new_page(viewport=VIEWPORT)
-    await page.add_init_script(COUNT_WEBGL)
+    await watch_page(page)
     await page.add_init_script(BASE_LOOK)
     if init_script:
         await page.add_init_script(init_script)
