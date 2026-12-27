@@ -120,6 +120,27 @@ def test_audit_issue_body_is_redacted_and_links_back():
 # â”€â”€ The tracker issue â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 
+@pytest.mark.parametrize(
+    "gpu, is_quoted",
+    [
+        ("intel gen-11", True),
+        ("ANGLE (Vendor, Card 1 (0x00001234) Direct3D11 vs_5_0 ps_5_0, D3D11)", True),
+        ("card `x`", False),
+        ("card\n# heading", False),
+        ("x" * 121, False),
+        (None, False),
+    ],
+)
+def test_issue_body_names_the_renderer_and_the_graphics_card(gpu, is_quoted):
+    report = _report()
+    report["env"] = {**report["env"], "renderer": "webgpu", "gpu": gpu}
+    facts = ir.ReportFacts.of(ir.validate_report(report))
+    body = ir.report_issue_body(report_id="1", created_at=None, facts=facts, link=None)
+    assert "- Renderer: `webgpu`" in body
+    assert ("Graphics card" in body) == is_quoted
+    assert not is_quoted or f"- Graphics card: `{gpu}`" in body
+
+
 def test_issue_body_links_back_and_carries_nothing_private():
     report = ir.validate_report(_report(screenshot=base64.b64encode(PNG).decode(), sequence=SEQUENCE))
     rid = "11111111-2222-3333-4444-555555555555"
