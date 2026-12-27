@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useState} from "react";
+import React, {useCallback, useEffect, useRef, useState} from "react";
 
 import {
     issueReportsApi,
@@ -7,7 +7,12 @@ import {
     SEQUENCE_ASSET,
     type IssueReport,
     type IssueReportListRow,
+    type ReportedModel,
 } from "@/services/api/issueReports";
+import {reportViewerUrl} from "@/hooks/reportLink";
+import {hide} from "@/layout/reveal";
+import {modelName} from "@/utils/feedback/modelChoice";
+import {canOpen, ENGINE_WORDS, stateInWords, whyNoneOpens} from "@/utils/feedback/reportedModels";
 
 // Admin > Reports: the issues users reported from the viewer (Help > Report an issue), newest first.
 // An entry shows the user's account, the action trail that led up to it, console errors, versions,
@@ -38,6 +43,54 @@ const Section: React.FC<{title: string; children: React.ReactNode}> = ({title, c
     </section>
 );
 
+/** The models a report refers to, each with whether it can be opened, and the button that opens them. */
+export const ReportedModels: React.FC<{
+    models: readonly ReportedModel[];
+    engine: unknown;
+    opening: boolean;
+    problem: string | null;
+    onOpen: () => void;
+}> = ({models, engine, opening, problem, onOpen}) => {
+    const none = whyNoneOpens(models);
+    const theirs = typeof engine === "string" ? ENGINE_WORDS[engine] : undefined;
+    return (
+        <div className="space-y-2 text-xs" data-reported-models="">
+            <ul className="space-y-1">
+                {models.map((m, i) => (
+                    <li key={`${m.path}-${i}`} data-model-state={m.state} className="[overflow-wrap:anywhere]">
+                        <span className="font-semibold" title={m.path}>
+                            {modelName(m)}
+                        </span>{" "}
+                        <span className={m.state === "ok" ? "text-green-300" : canOpen(m) ? "text-amber-300" : "text-red-300"}>{stateInWords(m)}.</span>
+                        {m.path !== modelName(m) && <div className="text-gray-400">{m.path}</div>}
+                    </li>
+                ))}
+            </ul>
+            {theirs && <p className="text-gray-400">Seen with the {theirs} engine.</p>}
+            <button
+                type="button"
+                className="min-h-6 rounded-sm bg-blue-700 px-3 py-1 hover:bg-blue-600 disabled:bg-gray-700 disabled:text-gray-300 pointer-coarse:min-h-11"
+                disabled={none !== null || opening}
+                aria-describedby={none ? "reported-models-why" : undefined}
+                onClick={onOpen}
+                data-open-as-reported=""
+            >
+                {opening ? "Opening…" : "Open as reported"}
+            </button>
+            {none && (models.length > 0 || !problem) && (
+                <p id="reported-models-why" className="text-gray-300">
+                    {models.length === 1 ? "The only model can't be opened." : none}
+                </p>
+            )}
+            {problem && (
+                <p role="alert" className="text-red-300">
+                    {problem}
+                </p>
+            )}
+        </div>
+    );
+};
+
 /** One report in full. Exported for its markup test. */
 export const IssueReportDetail: React.FC<{
     report: IssueReport;
@@ -45,7 +98,9 @@ export const IssueReportDetail: React.FC<{
     onDownload: (name: string) => void;
     onReplay: (() => void) | null;
     onRepost: () => void;
-}> = ({report, screenshotUrl, onDownload, onReplay, onRepost}) => {
+    /** What the report says of the models in words (`ReportedModels`), above the data itself. */
+    models?: React.ReactNode;
+}> = ({report, screenshotUrl, onDownload, onReplay, onRepost, models}) => {
     const seq = report.assets[SEQUENCE_ASSET];
     return (
         <div className="space-y-4 text-sm" data-report={report.id}>
@@ -84,6 +139,7 @@ export const IssueReportDetail: React.FC<{
                     <p className="whitespace-pre-wrap">{report.steps}</p>
                 </Section>
             )}
+            {models && <Section title="Models and view">{models}</Section>}
             <Section title={`Action trail (${report.trail.length})`}>
                 {report.trail.length ? (
                     <ol className="list-decimal pl-5 text-xs">
@@ -148,6 +204,9 @@ const IssueReportsTab: React.FC<{initialReportId?: string; embedded?: boolean}> 
     const [screenshotUrl, setScreenshotUrl] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [linkable, setLinkable] = useState(true);
+    const [models, setModels] = useState<ReportedModel[]>([]);
+    const [opening, setOpening] = useState(false);
+    const [openProblem, setOpenProblem] = useState<string | null>(null);
 
     const refresh = useCallback(() => {
         issueReportsApi
@@ -164,8 +223,15 @@ const IssueReportsTab: React.FC<{initialReportId?: string; embedded?: boolean}> 
     useEffect(() => {
         setReport(null);
         setScreenshotUrl(null);
+        setModels([]);
+        setOpenProblem(null);
         if (!selected) return;
         let live = true;
+        issueReportsApi
+            .models(selected)
+            .then((r) => live && setModels(r.models))
+            // The report itself still shows.
+            .catch((e) => live && setOpenProblem(`Whether its models can be opened is not known: ${String(e?.message ?? e)}`));
         let url: string | null = null;
         issueReportsApi
             .get(selected)
@@ -204,6 +270,27 @@ const IssueReportsTab: React.FC<{initialReportId?: string; embedded?: boolean}> 
                       .catch((e) => setError(String(e?.message ?? e)))
             : null;
 
+    const shown = useRef(selected);
+    useEffect(() => void (shown.current = selected), [selected]);
+    /** In the viewer in place; from a page of its own, the viewer on an address with the report's id alone. */
+    const openAsReported = () => {
+        if (!report) return;
+        if (!embedded) return window.location.assign(reportViewerUrl(report.id));
+        const id = report.id;
+        setOpening(true);
+        setOpenProblem(null);
+        void import("@/utils/feedback/openReport")
+            .then(({openReport}) => openReport(id))
+            .then(({opened, problem}) => {
+                // (another report may be looked at by now)
+                if (shown.current === id) setOpenProblem(problem);
+                // On a phone this window covers the view.
+                if (opened && window.innerWidth < 640) hide("core:admin");
+            })
+            .catch((e) => shown.current === id && setOpenProblem(String(e?.message ?? e)))
+            .finally(() => setOpening(false));
+    };
+
     const repost = () =>
         report &&
         issueReportsApi
@@ -213,8 +300,8 @@ const IssueReportsTab: React.FC<{initialReportId?: string; embedded?: boolean}> 
             .catch((e) => setError(String(e?.message ?? e)));
 
     return (
-        <div className="flex h-full min-h-0">
-            <aside className="w-72 shrink-0 overflow-y-auto border-r border-gray-800">
+        <div className="flex h-full min-h-0 flex-col sm:flex-row">
+            <aside className="max-h-40 w-full shrink-0 overflow-y-auto border-b border-gray-800 sm:max-h-none sm:w-72 sm:border-b-0 sm:border-r">
                 {!linkable && (
                     <p className="p-2 text-xs text-amber-300">
                         No public URL configured (Issues tab, or ADA_VIEWER_PUBLIC_URL): tracker issues carry the report id but no link.
@@ -242,7 +329,18 @@ const IssueReportsTab: React.FC<{initialReportId?: string; embedded?: boolean}> 
             <main className="flex-1 min-w-0 overflow-y-auto p-4">
                 {error && <p className="mb-2 text-sm text-red-300">{error}</p>}
                 {report ? (
-                    <IssueReportDetail report={report} screenshotUrl={screenshotUrl} onDownload={download} onReplay={replay} onRepost={repost} />
+                    <IssueReportDetail
+                        report={report}
+                        screenshotUrl={screenshotUrl}
+                        onDownload={download}
+                        onReplay={replay}
+                        onRepost={repost}
+                        models={
+                            (models.length > 0 || openProblem) && (
+                                <ReportedModels models={models} engine={report.env.renderer} opening={opening} problem={openProblem} onOpen={openAsReported} />
+                            )
+                        }
+                    />
                 ) : (
                     <p className="text-sm text-gray-400">{selected ? "Loading…" : "Pick a report."}</p>
                 )}

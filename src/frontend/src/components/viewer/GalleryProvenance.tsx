@@ -157,7 +157,7 @@ const GalleryProvenance: React.FC<{
                 continue;
             }
             searchExportApi
-                .blobObjectUrl(scope, t, ctl.signal)
+                .blobObjectUrl(scope, t, s.file, ctl.signal)
                 .then((u) => {
                     if (u) live.current.add(u);
                     setUrls((m) => new Map(m).set(k, u));

@@ -6,7 +6,8 @@
   never which repository.
 * ``POST /api/feedback`` -- file a feedback item: 404 while the panel is off, 422 naming what is
   missing, 413 / 429 for size / rate. Stored in the admin-only issue-report log (attachments in its
-  corpus), posted to the forge in the background.
+  corpus) with the version of each stored model it refers to, posted to the forge in the background.
+  The answer never says whether a model it refers to exists.
 * ``GET  /api/feedback/mine`` -- the caller's own feedback and the automatic failure reports their
   conversions raised, each with its issue's status read from the forge (cached). ``?all=1``: an
   admin sees everyone's.
@@ -31,6 +32,7 @@ from .. import db as db_module
 from .. import feedback as fb
 from .. import issue_client
 from .. import issue_report as ir
+from .. import report_model as rm
 from ..auth import User
 from .deps import RestContext, require_pool, rest_context
 from .issue_reports import (
@@ -46,6 +48,8 @@ from .issue_reports import (
 router = APIRouter()
 admin_router = APIRouter()
 
+#: What a refusal may name beside the report's own fields.
+_FIELDS = frozenset({"images", "video", "trace", "category", "models", "view"})
 _TRUE = ("1", "true", "yes", "on")
 #: Server-set marker in a row's ``env``: filed from the Feedback panel (its issue body differs).
 ORIGIN = "feedback"
@@ -203,7 +207,7 @@ async def post_feedback_issue(pool, row: dict, client=None, cfg: dict | None = N
         )
         category = row.get("category") or "bug"
         created = await client.create_issue(
-            title=fb.issue_title(category, report_id, row["summary"]),
+            title=fb.issue_title(category, report_id, row["summary"], row.get("model")),
             body=fb.issue_body(
                 report_id=report_id,
                 category=category,
@@ -217,6 +221,7 @@ async def post_feedback_issue(pool, row: dict, client=None, cfg: dict | None = N
                     "video": any(n in assets for n in fb.VIDEO_NAMES.values()),
                 },
                 text=text,
+                model=row.get("model"),
             ),
             labels=fb.issue_labels(category),
         )
@@ -259,10 +264,10 @@ async def file_feedback(
     try:
         item = fb.validate_feedback(body)
     except ir.ReportRejected as exc:
-        if set(exc.fields) & {"images", "video", "trace", "category"}:
+        if set(exc.fields) & _FIELDS:
             error_id = _error_id()
             logger.info("feedback: refused (error id %s): %s", error_id, exc)
-            bad = sorted(set(exc.fields) & {"images", "video", "trace", "category"})
+            bad = sorted(set(exc.fields) & _FIELDS)
             return JSONResponse(
                 {
                     "detail": f"not accepted: {', '.join(bad)} (error id {error_id})",
@@ -307,6 +312,12 @@ async def file_feedback(
         await ctx.storage.put_bytes(scope, key, data)
         assets[name] = {"key": key, "size": len(data), **meta}
 
+    model = dict(report.model or {})
+    if item.models:
+        model["refs"] = await rm.stamp_models(item.models, user, ctx.storage, pool)
+    if item.view:
+        model["view"] = item.view
+
     row = await db_module.insert_issue_report(
         pool,
         report_id=report_id,
@@ -321,7 +332,7 @@ async def file_feedback(
         trail=report.trail,
         console_errors=report.console_errors,
         env=env,
-        model=report.model,
+        model=model or None,
         assets=assets,
         category=item.category,
     )

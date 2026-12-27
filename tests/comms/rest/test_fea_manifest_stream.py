@@ -28,6 +28,7 @@ from ada.comms.rest.converter import (  # noqa: E402
 )
 from ada.comms.rest.routes import fea as fea_routes  # noqa: E402
 
+from .stored_results import record_local_result  # noqa: E402
 from .test_fea_manifest import (  # noqa: F401  (env shim runs on import)
     _settings,
     _upload,
@@ -68,13 +69,18 @@ def _manifest(src: str, bake_version: int | None, pad: int = 0) -> dict:
     return m
 
 
-def _stage(tmp_path: pathlib.Path, src: str, manifest: dict, *, stamp: dict | None = None) -> bytes:
-    """Store ``manifest`` gzip-at-rest (as the worker does) and optionally a stamp."""
+def _stage(
+    tmp_path: pathlib.Path, src: str, manifest: dict, *, stamp: dict | None = None, recorded: bool = True
+) -> bytes:
+    """Store ``manifest`` gzip-at-rest (as the worker does) and optionally a stamp. ``recorded=False``:
+    a bake from before there were records, for a test that dates it."""
     d = _bake_dir(tmp_path, src)
     raw = json.dumps(manifest, separators=(",", ":")).encode()
     (d / "fea.manifest.json").write_bytes(gzip.compress(raw))
     if stamp is not None:
         (d / "fea.stamp.json").write_bytes(gzip.compress(json.dumps(stamp).encode()))
+    if recorded:
+        record_local_result(tmp_path, src, f"_derived/{src}.fea/fea.manifest.json")
     return raw
 
 
@@ -152,7 +158,7 @@ def test_stamp_older_than_its_manifest_is_ignored(app_client, tmp_path, no_manif
     stamp-less writer put over it: the head of the manifest decides then."""
     src = f"models/{uuid.uuid4().hex}.rmed"
     _upload(app_client, src, b"rmed")
-    _stage(tmp_path, src, _manifest(src, 3), stamp={"bake_version": EXPECTED_FEA_BAKE_VERSION})
+    _stage(tmp_path, src, _manifest(src, 3), stamp={"bake_version": EXPECTED_FEA_BAKE_VERSION}, recorded=False)
     d = _bake_dir(tmp_path, src)
     _date(d / "fea.stamp.json", 7200)
     _date(d / "fea.manifest.json", 3600)
@@ -319,7 +325,7 @@ def test_preliminary_manifest_without_its_stamp_yet_is_recognised_from_its_head(
     _upload(app_client, src, b"sin")
     jobs["job-9"] = "running"
     stamp = {"bake_version": EXPECTED_FEA_BAKE_VERSION, "preliminary": True, "job_id": "job-9"}
-    raw = _stage(tmp_path, src, _preliminary(src, "job-9"), stamp=stamp)
+    raw = _stage(tmp_path, src, _preliminary(src, "job-9"), stamp=stamp, recorded=False)
     d = _bake_dir(tmp_path, src)
     _date(tmp_path / "shared" / src, 9000)
     _date(d / "fea.stamp.json", 7200)

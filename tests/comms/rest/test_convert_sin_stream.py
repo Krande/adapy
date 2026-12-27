@@ -22,6 +22,8 @@ import pytest
 
 from ada.core.file_system import new_temp_path
 
+from .stored_results import record_result  # noqa: E402
+
 SIN_PATH = pathlib.Path(__file__).resolve().parents[3] / (
     "files/fem_files/cantilever/sesam/static/shell/STATIC_SHELL_CANTILEVER_SESAMR1.SIN"
 )
@@ -307,10 +309,13 @@ async def test_the_worker_hands_the_converter_the_stored_index(tmp_path):
     job = _job()
 
     assert await sin_index_files(storage, scope, job, src, None) == (None, None)
+    await storage.put_bytes(scope, "fem/deck.SIN", b"deck")
     index_in, index_out = await sin_index_files(storage, scope, job, src, "http://store/deck.SIN")
     assert index_in is None and index_out is not None and index_out.parent == src.parent
 
-    await storage.put_bytes(scope, "_derived/fem/deck.SIN.fea/fea.sin_index.bin", b"ASIX-stored")
+    index_key = "_derived/fem/deck.SIN.fea/fea.sin_index.bin"
+    await storage.put_bytes(scope, index_key, b"ASIX-stored")
+    await record_result(storage, scope, "fem/deck.SIN", index_key)
     index_in, index_out = await sin_index_files(storage, scope, job, src, None)
     assert index_in.read_bytes() == b"ASIX-stored" and index_out is None
     # Not a SIN -> glb job: nothing.

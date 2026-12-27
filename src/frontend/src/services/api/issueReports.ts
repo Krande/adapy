@@ -59,6 +59,19 @@ export interface IssueReport extends Omit<IssueReportListRow, "trail_len" | "con
     model: Record<string, unknown> | null;
 }
 
+/** A model a report refers to, and whether this admin can open it now. */
+export interface ReportedModel {
+    kind: "stored" | "local" | "other";
+    path: string;
+    state: "ok" | "changed" | "gone" | "refused";
+    /** Why it was refused. */
+    reason?: string;
+    /** The scope as the routes take it; only when it may be read. */
+    scope?: string;
+    /** The server could not read its version when the report came in. */
+    unverified?: boolean;
+}
+
 /** A report the server held back: the fields it lacks. */
 export class ReportRefused extends Error {
     constructor(message: string, readonly missing: string[]) {
@@ -96,6 +109,12 @@ export const issueReportsApi = {
     async get(id: string): Promise<IssueReport> {
         const r = await authedFetch(`${base()}/admin/issue-reports/${encodeURIComponent(id)}`);
         return jsonOrThrow(r, "issue report");
+    },
+
+    /** The models it refers to, each with whether this admin can open it; none in an older report. */
+    async models(id: string): Promise<{models: ReportedModel[]}> {
+        const r = await authedFetch(`${base()}/admin/issue-reports/${encodeURIComponent(id)}/models`);
+        return jsonOrThrow(r, "the report's models");
     },
 
     /** An attachment's bytes (screenshot, sequence, or the whole record). */

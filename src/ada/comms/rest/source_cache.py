@@ -148,6 +148,10 @@ class SourceBlobCache:
                     await storage.stream_to_path(scope, key, tmp)
                 except FileNotFoundError:
                     raise  # source genuinely missing — worker handles this
+                if (await self._version_token(storage, scope, key))[0] != version:
+                    # Replaced since the entry was named: these bytes are not that version's.
+                    self._materialize(tmp, dest_path)
+                    return MODE_DIRECT
                 disk_size = tmp.stat().st_size
                 os.replace(tmp, entry)
                 self._write_meta(entry, disk_size)

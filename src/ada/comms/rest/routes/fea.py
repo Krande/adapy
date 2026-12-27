@@ -48,6 +48,18 @@ from ..converter import (
     is_fea_result_key,
     is_fea_show_source,
 )
+from ..derived_cache import (
+    MadeFrom,
+    ResultState,
+    SourceReplaced,
+    derived_cache_state,
+    ensure_current,
+    is_usable,
+    read_versions,
+    result_state,
+    store_result,
+    uploaded_from,
+)
 from ..fea_case_upload import (
     CASE_OVERLAY_NAME,
     CaseFile,
@@ -72,6 +84,44 @@ from .deps import (
 router = APIRouter()
 
 
+async def _bake_upload_from(request: Request, ctx: RestContext, scope_obj: Scope, source: str) -> MadeFrom:
+    """The versions an uploaded bake was made from: the query's ``source_etag`` (409 when that is no
+    longer the stored source). Without one it is not known, and the bake is stored but not used -- but
+    for a result shown from Python, whose uploader has just stored the source itself."""
+    manifest_key = fea_artefact_manifest_key_for(source)
+    etag = (request.query_params.get("source_etag") or "").strip() or None
+    try:
+        made_from = await uploaded_from(ctx.storage, scope_obj, source, manifest_key, etag)
+    except SourceReplaced as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if made_from is not None and etag is None and is_fea_show_source(source):
+        made_from = await read_versions(ctx.storage, scope_obj, source, manifest_key)
+    if made_from is None:
+        raise HTTPException(status_code=404, detail=f"source not found in scope: {source}")
+    return made_from
+
+
+async def _store_bake_file(
+    ctx: RestContext, scope_obj: Scope, source: str, made_from: MadeFrom, name: str, data: bytes
+):
+    """One uploaded ``fea.*`` file, compressed as the worker does: gzip only the JSON; the .bin blobs
+    (and the mesh GLB) stay identity so the viewer can HTTP-Range a single field step. The manifest
+    and the record index are recorded as made from ``made_from``."""
+    key = fea_artefact_prefix_for(source) + name
+    encoding = "gzip" if name.lower().endswith(".json") else None
+
+    def put():
+        return ctx.storage.put_bytes(scope_obj, key, data, content_encoding=encoding)
+
+    try:
+        if name in ("fea.manifest.json", INDEX_NAME):
+            await store_result(ctx.storage, scope_obj, source, key, made_from, put)
+        else:
+            await put()
+    except SourceReplaced as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.post("/scopes/{scope}/fea/artefacts")
 async def api_scope_fea_artefacts_upload(
     request: Request,
@@ -90,7 +140,8 @@ async def api_scope_fea_artefacts_upload(
     the mesh GLB is stored as-is), so the existing streaming-FEA
     reader consumes it unchanged.
 
-    Query: ``source`` (existing source key in the scope).
+    Query: ``source`` (existing source key in the scope), ``source_etag``
+    (the version of it the bake read, see :func:`_bake_upload_from`).
     """
     source = (request.query_params.get("source") or "").strip().lstrip("/")
     if not source:
@@ -101,8 +152,7 @@ async def api_scope_fea_artefacts_upload(
     # convert-registry target and the browser path runs worker-free.
     if not is_fea_artefact_source(source):
         raise HTTPException(status_code=415, detail=f"not a FEA artefact source: {source}")
-    if not await ctx.storage.exists(scope_obj, source):
-        raise HTTPException(status_code=404, detail=f"source not found in scope: {source}")
+    made_from = await _bake_upload_from(request, ctx, scope_obj, source)
 
     cl = request.headers.get("content-length")
     if cl is not None:
@@ -136,7 +186,6 @@ async def api_scope_fea_artefacts_upload(
     if "fea.manifest.json" not in names:
         raise HTTPException(status_code=400, detail="zip missing fea.manifest.json")
 
-    prefix = fea_artefact_prefix_for(source)
     written = 0
     # The manifest goes up after everything it names, and the stamp after the
     # manifest it vouches for (a stamp older than its manifest is ignored --
@@ -145,18 +194,7 @@ async def api_scope_fea_artefacts_upload(
     entries.sort(key=lambda n: tail.get(posixpath.basename(n), 0))
     try:
         for n in entries:
-            base = posixpath.basename(n)
-            payload = zf.read(n)
-            # Mirror the worker's compression policy exactly: gzip only
-            # the manifest JSON; store .bin blobs (and the mesh GLB)
-            # identity so the viewer can HTTP-Range a single field step.
-            content_encoding = "gzip" if base.lower().endswith(".json") else None
-            await ctx.storage.put_bytes(
-                scope_obj,
-                prefix + base,
-                payload,
-                content_encoding=content_encoding,
-            )
+            await _store_bake_file(ctx, scope_obj, source, made_from, posixpath.basename(n), zf.read(n))
             written += 1
     except HTTPException:
         raise
@@ -188,7 +226,8 @@ async def api_scope_fea_artefact_upload_one(
     route, so the streaming-FEA reader consumes the result unchanged.
 
     Query: ``source`` (existing source key) + ``name`` (the bare
-    ``fea.*`` filename). Body: the raw file bytes.
+    ``fea.*`` filename) + ``source_etag`` (the version of the source the
+    bake read, see :func:`_bake_upload_from`). Body: the raw file bytes.
 
     ``name`` may also be ``cases/<n>-<recipeHash8>/fea.*``: one file of a
     load combination the browser materialised, validated against the base
@@ -216,8 +255,7 @@ async def api_scope_fea_artefact_upload_one(
     if base != name or not base or base.startswith(".") or not base.startswith("fea."):
         raise HTTPException(status_code=400, detail=f"illegal artefact name: {name!r}")
 
-    if not await ctx.storage.exists(scope_obj, source):
-        raise HTTPException(status_code=404, detail=f"source not found in scope: {source}")
+    made_from = await _bake_upload_from(request, ctx, scope_obj, source)
 
     cl = request.headers.get("content-length")
     if cl is not None:
@@ -236,11 +274,10 @@ async def api_scope_fea_artefact_upload_one(
         raise HTTPException(status_code=400, detail="empty body")
 
     prefix = fea_artefact_prefix_for(source)
-    # gzip only the manifest JSON; .bin blobs stay identity so the
-    # viewer can HTTP-Range a single field step (see the blobs route).
-    content_encoding = "gzip" if base.lower().endswith(".json") else None
     try:
-        await ctx.storage.put_bytes(scope_obj, prefix + base, data, content_encoding=content_encoding)
+        await _store_bake_file(ctx, scope_obj, source, made_from, base, data)
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception("fea artefact file upload failed for %s/%s", source, base)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -286,7 +323,8 @@ async def api_scope_result_meta(
 
     meta_key = fea_meta_key_for(source_key)
     try:
-        cached = await storage.get_bytes(scope_obj, meta_key)
+        usable = await is_usable(storage, scope_obj, source_key, meta_key)
+        cached = await storage.get_bytes(scope_obj, meta_key) if usable else None
     except FileNotFoundError:
         cached = None
     except Exception:
@@ -384,6 +422,9 @@ class _CachedManifest:
     manifest_key: str
     #: Why it must be re-baked, or None when it is current.
     stale: str | None
+    #: Whether it was made from the source as it is now (``derived_cache``). When not, it is never
+    #: served; a bake of the right source that is ``stale`` for another reason may be.
+    state: ResultState
     source_head: dict | None
     manifest_head: dict | None
     #: The stored object, opened (and its head buffered) when the check had to
@@ -459,29 +500,24 @@ async def _check_cached_manifest(
     handed back instead of dropped."""
     storage = ctx.storage
     manifest_key = fea_artefact_manifest_key_for(source_key)
-    try:
-        man_head = await storage.head(scope_obj, manifest_key)
-    except Exception:
-        logger.exception("fea-manifest: head failed for %s", manifest_key)
-        man_head = None
-    if man_head is None:
-        return None
-    try:
-        src_head = await storage.head(scope_obj, source_key)
-    except Exception:
-        logger.exception("fea-manifest: head failed for %s", source_key)
-        src_head = None
-    # The source check is timestamp-only, so an unreadable source head simply
-    # leaves that signal inconclusive -- the same posture as before.
+    state = await result_state(storage, scope_obj, source_key, manifest_key)
+    src_head, man_head = state.source_head, state.result_head
+    if not state.usable:
+        # Also with no manifest yet, when a running bake has already said it is making one.
+        if man_head is None and state.being_made_by() is None:
+            return None
+        return _CachedManifest(manifest_key, state.reason, state, src_head, man_head)
 
     stamp = await _read_stamp(ctx, scope_obj, source_key, man_head)
     if stamp is not None:
-        stale = fea_manifest_stale_reason(stamp, src_head, man_head)
+        stale = fea_manifest_stale_reason(stamp, None, None)
         job_id = None
         if stale is None and stamp.get("preliminary"):
             job_id = str(stamp.get("job_id") or "")
             stale = await _preliminary_stale_reason(ctx, job_id)
-        return _CachedManifest(manifest_key, stale, src_head, man_head, preliminary_job=job_id if not stale else None)
+        return _CachedManifest(
+            manifest_key, stale, state, src_head, man_head, preliminary_job=job_id if not stale else None
+        )
 
     # No stamp: a bake older than bake_version 6 (so stale by version unless the
     # bake queue is off), or a stamp-less writer. Its head says which. (Also the
@@ -495,8 +531,8 @@ async def _check_cached_manifest(
         head, stream = await _peek_manifest_head(stream)
     except Exception:
         logger.exception("fea-manifest: cached manifest unreadable for %s; rebuilding", manifest_key)
-        return _CachedManifest(manifest_key, "unreadable manifest", src_head, man_head)
-    stale = fea_manifest_stale_reason({"bake_version": fea_bake_version_from_head(head)}, src_head, man_head)
+        return _CachedManifest(manifest_key, "unreadable manifest", state, src_head, man_head)
+    stale = fea_manifest_stale_reason({"bake_version": fea_bake_version_from_head(head)}, None, None)
     job_id = None
     if stale is None and _PRELIMINARY_RE.search(head):
         m = _BAKE_JOB_RE.search(head)
@@ -505,11 +541,23 @@ async def _check_cached_manifest(
     return _CachedManifest(
         manifest_key,
         stale,
+        state,
         src_head,
         man_head,
         stream if keep_stream else None,
         preliminary_job=job_id if not stale else None,
     )
+
+
+async def bake_cache_state(ctx: RestContext, scope_obj: Scope, source_key: str) -> dict:
+    """``GET /derived`` for a source's bake: ``valid`` when ``/fea/manifest`` would serve it as the
+    final one -- made from the source as it is now, finished, and of the current bake version."""
+    state = await derived_cache_state(ctx.storage, scope_obj, source_key, fea_artefact_manifest_key_for(source_key))
+    if state["valid"]:
+        cached = await _check_cached_manifest(ctx, scope_obj, source_key, keep_stream=False)
+        reason = "not stored" if cached is None else cached.stale or (cached.preliminary_job and "still being baked")
+        state.update(valid=not reason, reason=reason or None)
+    return state
 
 
 _PRELIMINARY_RE = re.compile(rb'"preliminary"\s*:\s*true')
@@ -550,6 +598,11 @@ async def _manifest_response(ctx: RestContext, scope_obj: Scope, cached: _Cached
             # Deleted between the check and now (a re-bake replacing it).
             raise HTTPException(status_code=503, detail="manifest is being replaced; retry") from exc
     headers = {"Cache-Control": "no-cache"}
+    source_etag = (cached.source_head or {}).get("e_tag")
+    if source_etag:
+        # The version of the source it was made from: the client tells by it whether what it holds of
+        # an earlier opening is still right, and names it with what it uploads for this bake.
+        headers["X-Fea-Source-Etag"] = str(source_etag)
     if stream.content_encoding:
         # As /blobs: the browser inflates a gzip-at-rest body itself, and a
         # compressed body has no byte ranges a client could ask for.
@@ -626,8 +679,9 @@ async def api_scope_fea_manifest(
     cached = await _check_cached_manifest(ctx, scope_obj, source_key, keep_stream=True)
     if is_fea_show_source(source_key):
         # Shown from Python: its bake was uploaded, and there is nothing here to bake it from again.
-        # An outdated bake still shows the results it holds.
-        if cached is not None and cached.stale != "unreadable manifest":
+        # A bake made by an older version still shows the results it holds; one of the result that
+        # was shown under this name before does not.
+        if cached is not None and cached.state.usable and cached.stale != "unreadable manifest":
             return await _manifest_response(ctx, scope_obj, cached)
         raise HTTPException(
             status_code=409,
@@ -637,12 +691,20 @@ async def api_scope_fea_manifest(
         stale = cached.stale
         if stale is None:
             return await _manifest_response(ctx, scope_obj, cached)
-        # A cached entry exists but is stale or unusable. The worker's
-        # already-cached short-circuit keys on the manifest's existence,
-        # so a plain enqueue would no-op straight back here; force the
-        # rebake through it.
-        force_rebake = True
-        if not ctx.jobs.supports("bake") and stale != "unreadable manifest":
+        baking = cached.state.being_made_by()
+        if baking and await _preliminary_stale_reason(ctx, baking) is None:
+            # A bake of this version of the source is on its way to its next manifest: wait for it
+            # rather than start another.
+            return JSONResponse(
+                {"job_id": baking, "source_key": source_key, "manifest_key": manifest_key, "status": "running"},
+                status_code=202,
+            )
+        # The right source's bake, stale for another reason, passes the worker's
+        # already-cached short-circuit: a plain enqueue would no-op straight back
+        # here, so force the rebake through it. One of another version does not
+        # pass, and unforced a second request's job ends at the first one's bake.
+        force_rebake = cached.state.usable
+        if cached.state.usable and not ctx.jobs.supports("bake") and stale != "unreadable manifest":
             # No worker to rebake with. A stale manifest still describes
             # real (older) results; serving it beats a 503 — log so the
             # operator sees why the deck lacks the newer bake output.
@@ -795,13 +857,14 @@ async def api_scope_fea_source_index(
     if meta is None:
         raise HTTPException(status_code=404, detail=f"source not found: {source_key}")
     index_key = fea_artefact_prefix_for(source_key) + INDEX_NAME
-    index_meta = await storage.head(scope_obj, index_key)
+    state = await result_state(storage, scope_obj, source_key, index_key)
+    index_meta = state.result_head
     force = False
-    if index_meta is not None:
+    if state.usable:
         theirs = await _index_identity(storage, scope_obj, index_key)
         if theirs is not None and theirs == await _source_identity(storage, scope_obj, source_key, int(meta["size"])):
             return JSONResponse({"key": index_key, "url": INDEX_NAME, "bytes": int(index_meta["size"])})
-        # Another version of the source (re-solved under the same name), or an unreadable index.
+        # An unreadable index, or one put there for another file.
         force = True
         logger.info("fea-source-index: the stored index of %s is not this source's; rebuilding", source_key)
 
@@ -839,8 +902,8 @@ async def api_scope_fea_source_index(
 # else 202 with a job to poll on /convert/{job_id}, then ask again.
 
 
-async def _fresh_base_manifest(ctx: RestContext, scope_obj: Scope, source_key: str) -> tuple[dict, dict | None]:
-    """The base manifest of ``source_key`` and its head, or an HTTPException.
+async def _fresh_base_manifest(ctx: RestContext, scope_obj: Scope, source_key: str) -> dict:
+    """The base manifest of ``source_key``, or an HTTPException.
 
     409 when there is no fresh base bake to combine from: the viewer then asks
     for the manifest, which (re)bakes it."""
@@ -879,7 +942,7 @@ async def _fresh_base_manifest(ctx: RestContext, scope_obj: Scope, source_key: s
     except Exception as exc:
         logger.exception("fea-case: base manifest unreadable for %s", source_key)
         raise HTTPException(status_code=409, detail="base bake unreadable; request the manifest again") from exc
-    return manifest, {"source": cached.source_head, "manifest": cached.manifest_head}
+    return manifest
 
 
 #: The most stored (gzip) bytes a base manifest may weigh for the combination
@@ -888,24 +951,19 @@ async def _fresh_base_manifest(ctx: RestContext, scope_obj: Scope, source_key: s
 _BASE_MANIFEST_MAX_STORED = 16 * 1024 * 1024
 
 
-async def _cached_json(ctx: RestContext, scope_obj: Scope, key: str) -> tuple[dict | None, dict | None]:
+async def _cached_json(ctx: RestContext, scope_obj: Scope, key: str) -> dict | None:
     try:
         raw = await ctx.storage.get_bytes(scope_obj, key)
     except FileNotFoundError:
-        return None, None
+        return None
     except Exception:
         logger.exception("fea-case: cache read failed for %s", key)
-        return None, None
+        return None
     try:
-        doc = json.loads(raw.decode("utf-8"))
+        return json.loads(raw.decode("utf-8"))
     except Exception:
         logger.exception("fea-case: cache parse failed for %s; rebuilding", key)
-        return None, None
-    try:
-        head = await ctx.storage.head(scope_obj, key)
-    except Exception:
-        head = None
-    return doc, head
+        return None
 
 
 async def _submit_lazy_job(
@@ -971,7 +1029,7 @@ async def api_scope_fea_case(
     source_key = (key or "").strip().lstrip("/")
     if not source_key:
         raise HTTPException(status_code=400, detail="key required")
-    manifest, heads = await _fresh_base_manifest(ctx, scope_obj, source_key)
+    manifest = await _fresh_base_manifest(ctx, scope_obj, source_key)
     entry = next((e for e in manifest.get("combination_steps") or [] if int(e.get("n", -1)) == int(case)), None)
     if entry is None or not entry.get("recipe_hash"):
         raise HTTPException(status_code=404, detail=f"case {case} is not a lazy combination of {source_key}")
@@ -980,14 +1038,15 @@ async def api_scope_fea_case(
 
     prefix = fea_case_prefix_for(source_key, f"{int(entry['n'])}-{str(entry['recipe_hash'])[:8]}")
     case_key = prefix + "fea.case.json"
-    cached, case_head = await _cached_json(ctx, scope_obj, case_key)
+    cached = await _cached_json(ctx, scope_obj, case_key)
     force = False
     if cached is not None:
-        stale = fea_case_stale_reason(cached, heads["source"], case_head, heads["manifest"])
+        state = await result_state(ctx.storage, scope_obj, source_key, case_key)
+        stale = state.reason or fea_case_stale_reason(cached, None, None, None)
         if stale is None and (cached.get("case") or {}).get("recipe_hash") == entry["recipe_hash"]:
             return JSONResponse({**cached, "prefix": prefix})
         logger.info("fea-case: cached case %s of %s is stale (%s) -- rebuilding", case, source_key, stale)
-        force = True
+        force = state.usable
     job = await _submit_lazy_job(
         request,
         ctx,
@@ -1020,16 +1079,26 @@ async def _upload_case_file(
     upload, wins. 404/409/422 as for ``GET .../fea/case`` and
     :mod:`~ada.comms.rest.fea_case_upload`.
     """
-    manifest, heads = await _fresh_base_manifest(ctx, scope_obj, source_key)
+    manifest = await _fresh_base_manifest(ctx, scope_obj, source_key)
     try:
         entry = combination_entry(manifest, cf)
     except CaseUploadError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
 
     prefix = fea_case_prefix_for(source_key, cf.case_dir)
-    cached, case_head = await _cached_json(ctx, scope_obj, prefix + CASE_OVERLAY_NAME)
-    if cached is not None and fea_case_stale_reason(cached, heads["source"], case_head, heads["manifest"]) is None:
-        if (cached.get("case") or {}).get("recipe_hash") == entry["recipe_hash"]:
+    overlay_key = prefix + CASE_OVERLAY_NAME
+    try:
+        made_from = await uploaded_from(
+            ctx.storage, scope_obj, source_key, overlay_key, request.query_params.get("source_etag")
+        )
+    except SourceReplaced as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    cached = await _cached_json(ctx, scope_obj, overlay_key)
+    if cached is not None and fea_case_stale_reason(cached, None, None, None) is None:
+        if (
+            await is_usable(ctx.storage, scope_obj, source_key, overlay_key)
+            and (cached.get("case") or {}).get("recipe_hash") == entry["recipe_hash"]
+        ):
             raise HTTPException(status_code=409, detail=f"case {cf.n} is already cached")
 
     cl = request.headers.get("content-length")
@@ -1056,7 +1125,17 @@ async def _upload_case_file(
 
     key = prefix + cf.file
     try:
-        await ctx.storage.put_bytes(scope_obj, key, payload, content_encoding=encoding)
+
+        def put():
+            return ctx.storage.put_bytes(scope_obj, key, payload, content_encoding=encoding)
+
+        if cf.is_overlay:
+            await store_result(ctx.storage, scope_obj, source_key, key, made_from, put)
+        else:
+            await ensure_current(ctx.storage, scope_obj, source_key, made_from)
+            await put()
+    except SourceReplaced as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("fea case upload failed for %s/%s", source_key, cf.file)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -1087,20 +1166,21 @@ async def api_scope_fea_envelope(
     source_key = (key or "").strip().lstrip("/")
     if not source_key:
         raise HTTPException(status_code=400, detail="key required")
-    manifest, heads = await _fresh_base_manifest(ctx, scope_obj, source_key)
+    manifest = await _fresh_base_manifest(ctx, scope_obj, source_key)
     if not manifest.get("combination_steps"):
         raise HTTPException(status_code=404, detail=f"{source_key} has no lazy combinations")
     if field not in {f.get("name_canonical") for f in manifest.get("fields") or []}:
         raise HTTPException(status_code=404, detail=f"no field {field!r} in {source_key}")
     prefix = f"{fea_artefact_prefix_for(source_key)}envelopes/{_envelope_dir(field)}/"
     env_key = prefix + "fea.envelope.json"
-    cached, env_head = await _cached_json(ctx, scope_obj, env_key)
+    cached = await _cached_json(ctx, scope_obj, env_key)
     force = False
     if cached is not None:
-        stale = fea_case_stale_reason(cached, heads["source"], env_head, heads["manifest"])
+        state = await result_state(ctx.storage, scope_obj, source_key, env_key)
+        stale = state.reason or fea_case_stale_reason(cached, None, None, None)
         if stale is None:
             return JSONResponse({**cached, "prefix": prefix})
-        force = True
+        force = state.usable
     job = await _submit_lazy_job(
         request,
         ctx,

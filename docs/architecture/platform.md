@@ -218,7 +218,7 @@ sequenceDiagram
     participant S as Object storage
 
     B->>A: POST /api/scopes/{scope}/convert (source key, target)
-    alt the derived file exists (not for a re-conversion)
+    alt a derived file made from the source as it is now is stored (not for a re-conversion)
         A-->>B: 200, cached, its key: no job, fetch it
     else QueueJobTransport
         A-->>B: 202, job_id

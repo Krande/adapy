@@ -17,6 +17,7 @@ import {dragCarriesFiles, dragDepthStep, type DragDepthEvent} from "@/utils/file
 
 import {ModalButton, ModalFrame} from "../ui/ModalFrame";
 import {PanelBodyPalette} from "../ui/PanelBodyPalette";
+import {FeedbackAbout} from "./FeedbackAbout";
 import {FeedbackForm} from "./FeedbackForm";
 import {FeedbackLogTab} from "./FeedbackLog";
 import {ALERT_CLASS, NOTE_CLASS} from "./feedbackStyles";
@@ -47,7 +48,7 @@ export const FeedbackPrivacyNote: React.FC<{notesToTracker?: boolean}> = ({notes
         {notesToTracker
             ? "Your title and notes go to the issue tracker, where the maintainers see them. Don't write secrets, customer or project names you would not put there. "
             : "Your title goes to the issue tracker, where the maintainers see it; your notes stay on this server. Keep secrets and customer or project names out of the title. "}
-        Images, recordings, console lines and the open models stay on this server, visible to you and its administrators.
+        Images, recordings, console lines and the model&apos;s name and path stay on this server, visible to you and its administrators.
     </p>
 );
 
@@ -256,7 +257,7 @@ const FeedbackPanel: React.FC<{onClose: () => void; tab?: FeedbackTab; category?
     const onClear = async () => {
         const yes = await confirmDialog({
             title: "Clear this draft?",
-            body: "The text, the images and the recording are removed.",
+            body: "The text, the images, the recording and what you changed of the model are removed.",
             confirmLabel: "Clear",
             cancelLabel: "Keep",
             tone: "danger",
@@ -379,6 +380,13 @@ const FeedbackPanel: React.FC<{onClose: () => void; tab?: FeedbackTab; category?
                 touched={touched}
                 refused={send.phase === "failed" ? (send.failure.fields ?? []) : []}
                 locked={sending}
+                about={
+                    <FeedbackAbout
+                        choice={draft.about}
+                        hasPictures={draft.images.length > 0 || (draft.category === "bug" && !!draft.video)}
+                        onChange={(about) => draft.set({about})}
+                    />
+                }
                 problems={problems}
                 withScreen={withScreen}
                 dropping={dragDepth > 0 && canAttach}

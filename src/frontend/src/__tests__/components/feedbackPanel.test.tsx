@@ -167,7 +167,7 @@ test("attachment problems are an alert right under the images, before the record
 const text = (html: string) => html.replace(/<[^>]*>/g, "").replace(/&#x27;/g, "'");
 
 test("the privacy note follows the server's setting, word for word", () => {
-  const kept = "Images, recordings, console lines and the open models stay on this server, visible to you and its administrators.";
+  const kept = "Images, recordings, console lines and the model's name and path stay on this server, visible to you and its administrators.";
   assert.equal(
     text(renderToStaticMarkup(<FeedbackPrivacyNote notesToTracker />)),
     `Your title and notes go to the issue tracker, where the maintainers see them. Don't write secrets, customer or project names you would not put there. ${kept}`,

@@ -24,6 +24,8 @@ export interface FeedbackFormProps extends Omit<FeedbackAttachmentsProps, "bug" 
     refused: readonly string[];
     /** Being sent: nothing can be changed. */
     locked: boolean;
+    /** The models and the view it is about (`./FeedbackAbout`), under what the user writes. */
+    about?: React.ReactNode;
     onChange: (patch: Partial<FormDraft>) => void;
 }
 
@@ -126,6 +128,8 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = (p) => {
                     {hint("expected")}
                 </div>
             )}
+
+            {p.about}
 
             <FeedbackAttachments {...p} bug={bug} limits={p.config.limits ?? DEFAULT_LIMITS} />
 
