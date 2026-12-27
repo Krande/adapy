@@ -7,6 +7,16 @@ from ada.visit.colors import Color
 
 
 def get_product_color(product: ifcopenshell.entity_instance, ifc_file: ifcopenshell.file) -> Color | None:
+    """The colour of ``product``'s first style, or None where it has none. A colour that cannot be read
+    is None as well, with a warning: a style must not cost the product its geometry."""
+    try:
+        return _read_product_color(product, ifc_file)
+    except Exception as e:  # noqa: BLE001 - whatever is wrong with the style, the product is read
+        logger.warning(f'Colour of IFC product "{product}" could not be read ({e}); read without a colour')
+        return None
+
+
+def _read_product_color(product: ifcopenshell.entity_instance, ifc_file: ifcopenshell.file) -> Color | None:
     styles = []
     for geo in ifc_file.traverse(product):
         if hasattr(geo, "StyledByItem") is False:
@@ -32,6 +42,8 @@ def get_product_color(product: ifcopenshell.entity_instance, ifc_file: ifcopensh
         logger.warning(f'ColourRGB not found for IFC product "{product}"')
         return None
 
-    opacity = 1.0 if len(style_rendering) == 0 else 1 - style_rendering[0].Transparency
+    # Transparency is optional (and no attribute of an IFC2X3 IfcSurfaceStyleShading): opaque without it
+    transparency = getattr(style_rendering[0], "Transparency", None) if style_rendering else None
+    opacity = 1.0 if transparency is None else 1.0 - transparency
 
     return Color(colour_rgb[0].Red, colour_rgb[0].Green, colour_rgb[0].Blue, opacity)

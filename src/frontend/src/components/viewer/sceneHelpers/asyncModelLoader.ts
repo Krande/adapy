@@ -8,6 +8,7 @@ import {MeshoptDecoder} from "meshoptimizer";
 import {LoaderUtils} from "three";
 import {dracoLoader} from "./dracoDecoder";
 import {takePrefetchedModel} from "@/utils/scene/modelPrefetch";
+import {fileNameFromUrl} from "@/utils/fileNameFromUrl";
 import {useConversionStore} from "@/state/conversionStore";
 import type {LoadMetricsRecorder} from "@/utils/scene/loadMetrics";
 
@@ -61,7 +62,7 @@ export function loadGLTF(
     loader.setRequestHeader(requestHeaders);
   }
   metrics?.setUrl(modelUrl);
-  const name = label || modelUrl.split("/").pop()?.split("?")[0] || "model";
+  const name = label || fileNameFromUrl(modelUrl) || "model";
   const startedAt = Date.now();
   const set = (status: "running" | "error", progress: number, stage: string, error: string | null = null) =>
     useConversionStore.getState().setJob(LOAD_KEY, {

@@ -14,6 +14,7 @@ from ada.base.physical_objects import BackendGeom
 from ada.base.types import GeomRepr
 from ada.cad import active_backend, is_shape_handle
 from ada.cad.exceptions import UnableToCreateTesselationFromSolidOCCGeom
+from ada.cad.no_kernel import NoCadKernelError
 from ada.config import logger
 from ada.geom import Geometry
 from ada.geom.curves import CURVE_GEOM_TUPLE as _CURVE_GEOM_TUPLE
@@ -1249,13 +1250,14 @@ class BatchTessellator:
 
         An object whose geometry cannot be built or meshed is skipped and recorded
         (:func:`record_tessellation_failure`), so one bad profile never sinks the rest of the model.
-        Strict mode's :class:`TessellationFallbackError` still fails the whole conversion."""
+        Strict mode's :class:`TessellationFallbackError` still fails the whole conversion, and so does
+        :class:`~ada.cad.no_kernel.NoCadKernelError`: without a CAD kernel no object can be built."""
         for obj in objects:
             try:
                 matrix = obj.world_matrix() if isinstance(obj, BackendGeom) else None
                 # Whole object or nothing: a failure part-way leaves none of its meshes behind.
                 meshes = list(self._batch_tessellate_local([obj], render_override, graph_store))
-            except TessellationFallbackError:
+            except (TessellationFallbackError, NoCadKernelError):
                 raise
             except Exception as e:  # noqa: BLE001 - recorded with the object's identity, then skipped
                 record_tessellation_failure(obj, "geometry", e)
@@ -1373,6 +1375,8 @@ class BatchTessellator:
                             if thick_geom is not None:
                                 try:
                                     shape = active_backend().build(thick_geom)
+                                except NoCadKernelError:
+                                    raise
                                 except Exception as e:  # noqa: BLE001 - backend can't build this shell
                                     logger.debug(
                                         "PlateCurved %r: thick-shell build failed (%s); using prism fallback",
@@ -1384,6 +1388,8 @@ class BatchTessellator:
                         ms_curved = self.tessellate_occ_geom(shape, node_ref, obj.color)
                     except UnableToCreateTesselationFromSolidOCCGeom as e:
                         logger.error(e)
+                    except NoCadKernelError:
+                        raise
                     except Exception as e:
                         # A backend that can't build this curved face's wire
                         # (e.g. adacpp ``build_advanced_face: wire build failed``)
@@ -1522,7 +1528,9 @@ class BatchTessellator:
                     # still stuffs a backend body into ``_geom`` keeps
                     # working.
                     legacy = getattr(obj, "_geom", None)
-                    if is_shape_handle(legacy):
+                    # No kernel is asked about a parametric geometry (or none): meshes and lines
+                    # are drawn without one.
+                    if legacy is not None and not isinstance(legacy, Geometry) and is_shape_handle(legacy):
                         raw = legacy
                 # STEP/SAT-imported bodies are raw OCC TopoDS_Shapes from the
                 # OCC DocBackend reader. Under a non-OCC active backend (adacpp)
@@ -1533,7 +1541,7 @@ class BatchTessellator:
                         raw = active_backend().adopt_occ_shape(raw)
                     except (NotImplementedError, AttributeError):
                         raw = None
-                if geom_repr == GeomRepr.SOLID and is_shape_handle(raw):
+                if geom_repr == GeomRepr.SOLID and raw is not None and is_shape_handle(raw):
                     # NGEOM pipeline requested: prefer serializing the object's ada.geom +
                     # streaming it through the selected kernel — the raw OCC body (_occ_cache,
                     # set by primitives + raw-OCC imports) alone can't drive a non-OCC kernel.
@@ -1611,6 +1619,8 @@ class BatchTessellator:
                 ms = self.tessellate_geom(geom, ada_obj, graph_store=graph_store, mesh_type=mesh_type)
             except TessellationFallbackError:
                 raise  # strict mode: a kernel fallback must fail the conversion, not skip a shape
+            except NoCadKernelError:
+                raise  # nothing can be built without a kernel: not a fault of this shape
             except Exception as e:  # noqa: BLE001
                 # A single unbuildable shape (e.g. a B-rep face whose trim wire
                 # won't reconstruct) must not sink the whole export — record it
