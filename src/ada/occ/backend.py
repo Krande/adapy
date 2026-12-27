@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     import numpy as np
 
     from ada.cad import Mesh, PlanarImprint, ShapeHandle
+    from ada.cad.lines_on_face import FaceWithLines
     from ada.geom import Geometry
     from ada.geom.booleans import BoolOpEnum
     from ada.geom.direction import Direction
@@ -1187,6 +1188,12 @@ class OccBackend:
         from ada.occ.imprint_faces_occ import imprint_advanced_faces_occ
 
         return imprint_advanced_faces_occ(advanced_faces, imprint_curves, tolerance)
+
+    def add_lines_to_face(self, face, lines: list, tolerance: float = 1e-5) -> "FaceWithLines":
+        # geometry on the face's surface: the same for both kernels
+        from ada.cad.lines_on_face import add_lines_to_face
+
+        return add_lines_to_face(face, lines, tolerance)
 
     def imprint_planar_faces(
         self,

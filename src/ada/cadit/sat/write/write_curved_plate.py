@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Callable
 import numpy as np
 
 import ada
+from ada.cad.lines_on_face import surface_map
 from ada.cadit.sat.utils import make_ints_if_possible
 from ada.cadit.sat.write import sat_entities as se
 from ada.cadit.sat.write.nearest_key import NearestKeyIndex, nearest_key_in
@@ -146,6 +147,9 @@ class TopologyWeld:
             ranges = (own.t0, own.t1, trimmed.t0, trimmed.t1)
             if edge_key == key and _same_numbers(ranges[:2], ranges[2:]):
                 return edge, (1.0, 0.0)
+            if ranges[2:] == (None, None) and isinstance(trimmed.curve, geo_cu.Line):
+                # written without a range, which a straight edge has from 0 to its length
+                ranges = (*ranges[:2], 0.0, float(np.linalg.norm(trimmed.end - trimmed.start)))
             along, gap = trimmed.locate(own.points(_COMPARE_AT))
             if gap.max() > _SAME_CURVE_TOL or along.min() < 0.0 or along.max() > 1.0:
                 continue
@@ -783,6 +787,8 @@ def advanced_face_to_sat_entities(geom, face_name: str, sw: SatWriter, weld: Top
     normal_at = None
     if isinstance(geom.face_surface, (geo_su.Plane, geo_su.CylindricalSurface)):
         normal_at = SurfaceMap(geom.face_surface, geom.same_sense).normal
+    elif any(_runs_an_edge_twice(fb.bound.edge_list) for fb in geom.bounds):
+        normal_at = surface_map(geom.face_surface, geom.same_sense).normal
 
     previous: se.Loop | None = None
     for fb in geom.bounds:
@@ -978,6 +984,10 @@ def _into_face(p_lo, p_hi, loop_points: list[np.ndarray]) -> np.ndarray:
     into = into - axis * float(into @ axis)
     norm = float(np.linalg.norm(into))
     return into / norm if norm > 1e-12 else np.zeros(3)
+
+
+def _runs_an_edge_twice(edge_list) -> bool:
+    return len({id(oe.edge_element) for oe in edge_list}) < len(edge_list)
 
 
 def _left_of(oriented_edge, normal_at) -> np.ndarray:
