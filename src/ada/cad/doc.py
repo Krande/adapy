@@ -68,10 +68,15 @@ class AdacppDocBackend:
     def __init__(self) -> None:
         # Probe that adacpp + its STEP read/write are importable so selection
         # fails cleanly where the native adacpp build isn't present.
-        from adacpp import cad as _cad  # noqa: F401
+        from ada.cad.no_kernel import NoCadKernelError
 
-        if not hasattr(_cad, "write_step") or not hasattr(_cad, "read_step_shapes"):
-            raise ImportError("adacpp build lacks cad.write_step / read_step_shapes (upgrade ada-cpp)")
+        try:
+            from adacpp import cad as _cad  # noqa: F401
+
+            if not hasattr(_cad, "write_step") or not hasattr(_cad, "read_step_shapes"):
+                raise ImportError("adacpp build lacks cad.write_step / read_step_shapes (upgrade ada-cpp)")
+        except ImportError as e:
+            raise NoCadKernelError.from_adacpp(e) from e
 
     def step_writer(self, schema: str | None = None) -> "StepWriter":
         from ada.cadit.step.write.adacpp_writer import AdacppStepWriter
@@ -100,6 +105,7 @@ def select_doc_backend(prefer: str | None = None) -> DocBackend:
     or ``ADAPY_DOC_BACKEND`` decides."""
     # OccDocBackend lives in ada.occ (the OCC backend's home); import lazily so
     # ada.cad.doc never pulls the OCC closure at module load.
+    from ada.cad.no_kernel import NoCadKernelError
     from ada.occ.doc_backend import OccDocBackend
 
     choice = prefer or os.environ.get("ADAPY_DOC_BACKEND")
@@ -122,16 +128,14 @@ def select_doc_backend(prefer: str | None = None) -> DocBackend:
     else:
         order = (AdacppDocBackend, OccDocBackend)
 
-    last_err: Exception | None = None
+    no_kernel: ImportError | None = None
     for cls in order:
         try:
             return cls()
         except ImportError as e:
-            last_err = e
-    raise ImportError(
-        "No document backend available — install `ada-cpp` or `pythonocc-core` "
-        f"for OCAF/XCAF assembly I/O. Last error: {last_err}"
-    )
+            if no_kernel is None or isinstance(e, NoCadKernelError):
+                no_kernel = e  # adacpp's: pythonocc is not needed, so its absence explains nothing
+    raise no_kernel
 
 
 _ACTIVE_DOC_BACKEND: DocBackend | None = None
