@@ -68,7 +68,7 @@ def test_a_genie_source_counts_its_produced_files(monkeypatch, suffix):
 
     taken = []
 
-    def counted(source_key, produced):
+    def counted(source_key, produced, source_path=None):
         taken.append("count")
         return ParityResult(counts={}, expected=0, consistent=True)
 

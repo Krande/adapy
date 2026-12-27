@@ -55,7 +55,7 @@ def _parity_child(src_path, source_key, target_format, on_progress, *, produced=
             # Genie-XML, or a GeniE workspace (.gnx, the same concept model): cheap per-format
             # COUNT comparison over the produced blobs (the historical gxml invariant — catches a leg silently dropping N of M objects,
             # which a bbox gate can miss) — zero re-derivation, zero tessellation.
-            res = parity_gxml_from_produced_files(source_key, pmap)
+            res = parity_gxml_from_produced_files(source_key, pmap, source_path=src_path)
         else:
             res = parity_from_produced_files(source_key, pmap)
     else:
