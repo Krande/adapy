@@ -100,8 +100,20 @@ class _Files:
 
     def stored(self, collection=PLANT) -> dict[str, dict]:
         """The stored overview by kind of file, its times left out."""
+        # A server at work replaces the overview meanwhile: it writes the new one and then deletes the old one's
+        # files, so one that was listed can be gone. All are then listed and read anew, never half of two states.
+        for _ in range(20):
+            try:
+                return self._read_stored(collection)
+            except FileNotFoundError:
+                time.sleep(0.01)
+        return self._read_stored(collection)
+
+    def _read_stored(self, collection: str) -> dict[str, dict]:
         out = {}
         for path in sorted((self.home / co.ROLLUP_PREFIX / collection).glob("*")):
+            if "#" in path.name:
+                continue  # "<name>#1", what the store is still writing: renamed to <name> when it is whole
             raw = path.read_bytes()
             doc = json.loads(gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw)
             doc.get("stats", {}).pop("computed_ms", None)

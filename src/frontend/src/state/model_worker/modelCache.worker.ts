@@ -2,6 +2,7 @@
 import Dexie, {Table} from "dexie";
 import * as Comlink from "comlink";
 import {TreeNodeData} from "@/components/tree_view/CustomNode";
+import {ModelRecords, type Locks} from "./modelRecords";
 
 export interface ModelData {
     key: string;
@@ -16,25 +17,37 @@ type DrawRangesMap = Record<string, Record<number, [number, number]>>;
 type FaceRangesMap = Record<string, Record<number, [number, number, number, number][]>>;
 type HierarchyMap = Record<string, [string, string | number]>;
 
-class ModelWorkerAPI {
-    private db: Dexie;
-    private models!: Table<ModelData, string>;
+export class ModelWorkerAPI {
+    private records: ModelRecords;
     private memoryCacheDrawRange = new Map<string, DrawRangesMap>();
     private memoryCacheHierarchy = new Map<string, HierarchyMap>();
     private memoryCacheFaceRange = new Map<string, FaceRangesMap>();
 
     constructor() {
-        this.db = new Dexie("ModelCacheDB");
-        this.db.version(1).stores({models: "&key"});
-        this.models = this.db.table("models") as Table<ModelData, string>;
+        const db = new Dexie("ModelCacheDB");
+        db.version(1).stores({models: "&key"});
+        const models = db.table("models") as Table<ModelData, string>;
+        const table = {
+            get: (key: string) => models.get(key),
+            put: (entry: ModelData) => models.put(entry),
+            delete: (key: string) => models.delete(key),
+            bulkDelete: (keys: string[]) => models.bulkDelete(keys),
+            keys: () => models.toCollection().primaryKeys(),
+        };
+        const locks = (globalThis.navigator as {locks?: Locks} | undefined)?.locks;
+        // Not `crypto.randomUUID`: a page not served securely has none.
+        const page = Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(36)).join("-");
+        this.records = new ModelRecords(table, locks, page);
     }
 
     async add(key: string, hierarchy: Record<string, [string, string | number]>, drawRanges: Record<string, Record<number, [number, number]>>, faceRanges?: FaceRangesMap): Promise<void> {
-        await this.models.put({key, hierarchy, drawRanges, faceRanges});
-        // keep in memory for super-fast lookups
+        // In memory first, which is all that picking reads: it must not wait for the disk, nor for a
+        // browser that refuses the write.
         this.memoryCacheDrawRange.set(key, drawRanges);
         this.memoryCacheHierarchy.set(key, hierarchy);
         if (faceRanges) this.memoryCacheFaceRange.set(key, faceRanges);
+        else this.memoryCacheFaceRange.delete(key);
+        this.records.put({key, hierarchy, drawRanges, faceRanges});
     }
 
     /** True iff this model carries per-face clickable regions (opt-in face_ranges_node extras). */
@@ -106,15 +119,19 @@ class ModelWorkerAPI {
     }
 
     async get(key: string): Promise<ModelData | undefined> {
-        return this.models.get(key);
+        return this.records.get(key);
     }
 
+    /** Forget a model that has left the scene. */
     async remove(key: string): Promise<void> {
-        await this.models.delete(key);
+        this.memoryCacheDrawRange.delete(key);
+        this.memoryCacheHierarchy.delete(key);
+        this.memoryCacheFaceRange.delete(key);
+        this.records.remove(key);
     }
 
     async listKeys(): Promise<string[]> {
-        return this.models.toCollection().primaryKeys();
+        return this.records.keys();
     }
 
     /**
