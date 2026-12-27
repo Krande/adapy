@@ -22,6 +22,8 @@ export const AssetRowMenu: React.FC<{
     scope: string;
     x: number;
     y: number;
+    /** The tab it was opened in: the menu closes with it. */
+    owner?: HTMLElement | null;
     requests: readonly NodeRequestControl[];
     /** Several requestable providers: the menu item opens the picker here instead of asking one. */
     onPickRequests: (x: number, y: number) => void;
@@ -30,7 +32,7 @@ export const AssetRowMenu: React.FC<{
     /** "Add to set" / "Remove from set", one per set of the collection. */
     setItems: readonly KebabMenuItem[];
     onClose: () => void;
-}> = ({ view, id, ids, scope, x, y, requests, onPickRequests, scopeItem, setItems, onClose }) => {
+}> = ({ view, id, ids, scope, x, y, owner, requests, onPickRequests, scopeItem, setItems, onClose }) => {
     const many = ids.length > 1;
     const pn = useProviderName();
     const loads = useAssetLoads(view, ids, scope);
@@ -119,5 +121,5 @@ export const AssetRowMenu: React.FC<{
         });
     }
     const label = many ? `${ids.length} selected` : (rowFacts(view, id)?.node.label ?? id);
-    return <PositionedMenu items={items} anchor={{ kind: "point", x, y }} onClose={onClose} header={label} />;
+    return <PositionedMenu items={items} anchor={{ kind: "point", x, y }} onClose={onClose} header={label} owner={owner} />;
 };

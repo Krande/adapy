@@ -59,7 +59,7 @@ def spine_names(doc: dict) -> dict[str, str]:
 
 
 def picture_key(prefix: str, key: str, fp_a: str | None, fp_b: str | None, side: str) -> str:
-    digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+    digest = hashlib.sha1(key.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
     return f"{prefix}{digest}/{fp_a or '-'}_{fp_b or '-'}-{side}.png"
 
 

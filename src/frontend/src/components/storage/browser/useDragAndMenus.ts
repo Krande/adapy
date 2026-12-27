@@ -1,10 +1,10 @@
 import React, {useState} from "react";
-import type {ServerFileEntry} from "@/state/serverInfoStore";
+import {type ServerFileEntry, useServerInfoStore} from "@/state/serverInfoStore";
 import {runtime} from "@/runtime/config";
 import type {KebabMenuItem} from "@/components/common/PositionedMenu";
 import {writeToClipboard} from "@/utils/clipboard/copySelectionNames";
 import {canOpenInScene} from "@/utils/scene/fileKinds";
-import {openFolderInGallery} from "@/services/galleryFolder";
+import {openFolderInGallery, walkReason} from "@/services/galleryFolder";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import {isFemModelKey} from "@/services/simulations/feaRunSetup";
 import {runFeaOn} from "@/services/simulations/runFeaOn";
@@ -157,6 +157,7 @@ export function useDragAndMenus(p: {
                 uploadTargetRef.current = path;
                 fileInputRef.current?.click();
             },
+            walkDisabledReason: walkReason(useServerInfoStore.getState().serverFileObjects.map((f) => f.name), path),
             onOpenInGallery: () => openFolderInGallery(scopeUrlPart(useScopeStore.getState().current), path),
             onNewSubfolder: () => {
                 setNewFolderAt(path);

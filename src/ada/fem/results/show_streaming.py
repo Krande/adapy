@@ -67,7 +67,7 @@ def bake_id_for(result: FEAResult, derived: tuple = ()) -> str:
             derived,
         )
     )
-    return hashlib.sha1(key.encode()).hexdigest()[:16]
+    return hashlib.sha1(key.encode(), usedforsecurity=False).hexdigest()[:16]
 
 
 def bake_for_show(result: FEAResult, derived=None) -> tuple[pathlib.Path, str]:

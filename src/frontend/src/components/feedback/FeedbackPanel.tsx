@@ -12,6 +12,7 @@ import {startRecording, useRecording} from "@/utils/feedback/recording";
 import {failureSentence, type RequestFailure} from "@/utils/feedback/sendFailure";
 import {isSending, resetSend, sendFeedback, traceText, useFeedbackSend} from "@/utils/feedback/sendFeedback";
 import {traceSummary} from "@/utils/feedback/traceBuilder";
+import {activeViewport} from "@/viewport/api/viewportApi";
 import {dragCarriesFiles, dragDepthStep, type DragDepthEvent} from "@/utils/fileDrop/dropLogic";
 
 import {ModalButton, ModalFrame} from "../ui/ModalFrame";
@@ -185,7 +186,7 @@ const FeedbackPanel: React.FC<{onClose: () => void; tab?: FeedbackTab; category?
     const onCapture = () =>
         void captureScreenshot().then((url) => {
             if (isSending()) return;
-            if (!url) return setProblems(["There is no 3D view to capture."]);
+            if (!url) return setProblems([activeViewport() ? "The 3D view could not be captured. Paste or add a screenshot of your own instead." : "There is no 3D view to capture."]);
             if (useFeedbackDraft.getState().images.length >= limits.images) return setProblems([`At most ${limits.images} images.`]);
             setProblems([]);
             setStrokes([]);

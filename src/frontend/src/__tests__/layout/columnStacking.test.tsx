@@ -1,7 +1,7 @@
 // Panels open together in the classic panel column stack; they are never drawn over each other.
 //
 // The column is a flex column capped at the window less the top bar. With the Connections panel
-// and the Selected Object Info card open together (a clash marker clicked opens both), each panel
+// and the Object info card open together (a clash marker clicked opens both), each panel
 // was a flex item of the column, and how it took being shrunk was its own root's business: the
 // Connections frame did not clip on desktop, so it kept its height and the card beside it was
 // squeezed to a sliver under it. Now every panel sits in a slot of the column's own
@@ -52,15 +52,15 @@ function column(panels: [string, React.ReactNode][]): string {
 
 test("two panels open in the column are two slots, one after the other, each holding its own panel", () => {
   const html = column([
-    ["core:object-info", <div className="max-h-[80svh] overflow-y-auto">Selected Object Info</div>],
+    ["core:object-info", <div className="max-h-[80svh] overflow-y-auto">Object info</div>],
     ["core:component-controls", <div className={SIMULATIONS_FRAME_CLASS}>Connections</div>],
   ]);
   const drawn = slots(html);
   assert.deepEqual(drawn.map((s) => s.id), ["core:object-info", "core:component-controls"], "stacked in placement order");
-  assert.match(drawn[0].inner, /Selected Object Info/);
+  assert.match(drawn[0].inner, /Object info/);
   assert.doesNotMatch(drawn[0].inner, /Connections/, "neither is drawn inside the other's slot");
   assert.match(drawn[1].inner, /Connections/);
-  assert.doesNotMatch(drawn[1].inner, /Selected Object Info/);
+  assert.doesNotMatch(drawn[1].inner, /Object info/);
 });
 
 test("a slot is in the column's flow, shares its height and keeps what its panel draws inside it", () => {

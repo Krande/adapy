@@ -74,6 +74,8 @@ export function followerParams(
  * origin/path, carrying the model + scope as query params. */
 export function followerUrl(modelId: string, scope: string): string {
   const url = new URL(window.location.href);
+  // (the file on screen here is this window's to show)
+  for (const k of ["file", "derived", "view"]) url.searchParams.delete(k);
   url.searchParams.set("pfollow", modelId);
   url.searchParams.set("pscope", scope);
   // A follower only shows results — drop any hash that would re-open editor UI.

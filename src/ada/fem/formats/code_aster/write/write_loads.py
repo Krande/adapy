@@ -299,7 +299,9 @@ def net_pressure_groups(loads) -> list[tuple[str, str, list, float]]:
         if abs(pres) <= 1e-12 * scale:
             continue
         by_value.setdefault((key[0], pres), []).append(el)
-    prefix = "P" + hashlib.sha1("\0".join(ld.name for ld in loads).encode("utf-8")).hexdigest()[:8]
+    prefix = (
+        "P" + hashlib.sha1("\0".join(ld.name for ld in loads).encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
+    )
     return [
         (keyword, f"{prefix}_{i}", members, pres) for i, ((keyword, pres), members) in enumerate(by_value.items(), 1)
     ]
@@ -540,7 +542,7 @@ def _line_load_groups(load: LoadLine):
     load's name and a counter: deterministic, so the writer that adds the groups to the mesh and the one that writes
     the ``.comm`` agree, and at most 24 characters, so the name map (:mod:`.name_map`) leaves them alone.
     """
-    prefix = "L" + hashlib.sha1(load.name.encode("utf-8")).hexdigest()[:8]
+    prefix = "L" + hashlib.sha1(load.name.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
     by_q: dict[tuple, list] = {}
     rest = []
     for seg in sorted(load.segments, key=lambda s: s.elem.id):

@@ -31,7 +31,7 @@ const SLAVE_SWATCH = "#d500f9";
 const EQUIPMENT_SWATCH = "#26c6da";
 
 // "Select" beside a category: selects every item of it that is drawn and shows them in the
-// Selected Object Info panel, as a click on one glyph shows that one. Inside a <label>, so it
+// Object info panel, as a click on one glyph shows that one. Inside a <label>, so it
 // stops the click before the label passes it on to the checkbox.
 const SelectAll: React.FC<{refs: () => FemConceptRef[]; what: string}> = ({refs, what}) => (
     <button

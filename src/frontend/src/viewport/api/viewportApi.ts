@@ -179,6 +179,9 @@ export interface ViewportApi {
     /** Save a picture of the view as it is now (a PNG download), as `fileName` (default
      *  "screenshot.png"). */
     saveScreenshot(fileName?: string): void;
+    /** The view as a picture of `width` x `height`, null when it can't be drawn now. A viewport without it is drawn by
+     *  utils/takeScreenshot (three.js). */
+    picture?(width: number, height: number): HTMLCanvasElement | null;
     /** Capture a run of frames at an export's size, for an animation export (./frameCapture.ts).
      *  Optional: a viewport without it exports nothing. */
     beginFrameCapture?: BeginFrameCapture;

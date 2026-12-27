@@ -560,7 +560,7 @@ class FileCatalogStore:
         """The value db/catalogs.py's ``get_catalog_fingerprint`` computes, over the files."""
 
         def _md5(parts: list[str]) -> str:
-            return hashlib.md5(",".join(parts).encode("utf-8")).hexdigest()
+            return hashlib.md5(",".join(parts).encode("utf-8"), usedforsecurity=False).hexdigest()
 
         def _by_slug(records: list[dict]) -> list[dict]:
             return sorted(records, key=lambda r: r["slug"])

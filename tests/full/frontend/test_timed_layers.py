@@ -423,7 +423,7 @@ async def test_layers_change_over_time_on_whichever_viewport_is_on_screen(local_
             # (core:layers: it is opened from the palette or the panel menus, or by what draws the layers).
             seen = await _seen(page)
             assert seen["magenta"] == seen["cyan"] == seen["yellow"] == 0, seen
-            assert await page.get_by_role("button", name="Toggle layers panel").count() == 0
+            assert await page.get_by_role("button", name="Layers", exact=True).count() == 0
             assert await page.evaluate(f"{SCENE}.imageUnavailable(8, 4)") is None
             await page.evaluate(ADD_LAYERS)
             clock = await _playback(page)
@@ -561,6 +561,8 @@ async def test_a_draco_compressed_model_loads_from_the_bundle_alone(backend):
             try:
                 if query != "three":
                     probe = await browser.new_page(viewport=VIEWPORT)
+                    # On the viewer's page: a blank one is no secure context and never has WebGPU.
+                    await probe.goto(empty_url, timeout=30000)
                     has_adapter = await probe.evaluate(HAS_ADAPTER)
                     await probe.close()
                     if not has_adapter:

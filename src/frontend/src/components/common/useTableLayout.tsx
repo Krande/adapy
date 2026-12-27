@@ -15,6 +15,7 @@ import {
     setColumnWidth,
     toggleColumn,
 } from "./tableLayout";
+import {useMenuEscape} from "@/components/common/menuEscape";
 
 // Drag-resizable columns and a column chooser for any `DataTable`, added as a
 // wrapper rather than as props on the table itself.
@@ -319,21 +320,15 @@ const ColumnChooserMenu: React.FC<{
     const [open, setOpen] = useState(false);
     const root = useRef<HTMLDivElement | null>(null);
     const button = useRef<HTMLButtonElement | null>(null);
+    useMenuEscape(open, () => setOpen(false), button);
 
     useEffect(() => {
         if (!open) return;
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key !== "Escape") return;
-            setOpen(false);
-            button.current?.focus(); // Escape must not strand focus in a closed panel
-        };
         const onDown = (e: MouseEvent) => {
             if (!root.current?.contains(e.target as Node)) setOpen(false);
         };
-        window.addEventListener("keydown", onKey);
         window.addEventListener("mousedown", onDown);
         return () => {
-            window.removeEventListener("keydown", onKey);
             window.removeEventListener("mousedown", onDown);
         };
     }, [open]);

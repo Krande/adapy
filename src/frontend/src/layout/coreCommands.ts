@@ -24,6 +24,8 @@ import {useMemo} from "react";
 import {useStore} from "zustand";
 
 import {runtime} from "@/runtime/config";
+import {useFileLinkStore} from "@/hooks/fileLink";
+import {copyLinkDisabledReason, copyViewLink} from "@/utils/clipboard/copyViewLink";
 import {listUiShells, activeUiShellId, setActiveUiShell} from "@/plugins/uiShells";
 import {promptDialog} from "@/plugins/dialogs";
 import {capabilities} from "@/services/capabilities";
@@ -455,6 +457,15 @@ export function coreCommandSpecs(): CommandSpec[] {
         void import("@/utils/clipboard/copySelectionNames").then((m) => m.copySelectionNames()),
     },
     {
+      id: ID.copyLink,
+      label: "Copy link to this view",
+      group: "Edit",
+      keywords: ["share", "url", "address", "link"],
+      disabledReason: () => copyLinkDisabledReason(),
+      watch: (onChange) => useFileLinkStore.subscribe(onChange),
+      run: () => void copyViewLink(),
+    },
+    {
       id: ID.groupSelection,
       label: "Save selection as group…",
       group: "Edit",
@@ -676,7 +687,8 @@ export function coreCommandSpecs(): CommandSpec[] {
     },
     {
       id: ID.gallery,
-      label: "Gallery mode",
+      label: "Gallery walk",
+      keywords: ["gallery", "gallery mode", "toggle gallery mode", "walk", "slideshow", "browse"],
       group: "View",
       shortcut: "core:toggle-gallery",
       checked: () => useGalleryStore.getState().enabled,

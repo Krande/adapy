@@ -3,7 +3,7 @@
 // PANELS IN THE COLUMN STACK; THEY NEVER OVERLAP. The column (`CLASSIC_COLUMN_CLASS`) is a flex
 // column capped at what the top bar leaves of the window, so when its open panels need more than
 // that, they are shrunk to fit. Each panel used to be a flex item of the column itself, and how it
-// took being shrunk was up to its own root: a card that scrolls (the Selected Object Info card) was
+// took being shrunk was up to its own root: a card that scrolls (the Object info card) was
 // squeezed to a sliver beside a panel whose root does not (the Connections frame, `overflow:
 // visible` on desktop), which kept its height and covered the column; a root that is shrunk while
 // its content overflows draws that content over the panel below. So the column gives every panel a

@@ -69,7 +69,7 @@ class SearchQuery:
             doc += [{"all_scopes": True}]
         if self.name:
             doc += [{"name": self.name}]
-        return hashlib.sha1(json.dumps(doc, sort_keys=True).encode()).hexdigest()[:12]
+        return hashlib.sha1(json.dumps(doc, sort_keys=True).encode(), usedforsecurity=False).hexdigest()[:12]
 
     @property
     def filtered(self) -> bool:

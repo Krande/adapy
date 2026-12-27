@@ -65,6 +65,31 @@ def _collect_sat_face_point_sets(face_refs, sat_ref_d):
     return face_point_sets
 
 
+def plate_face_refs(plate_elem, excluded_faces=frozenset()) -> list[str]:
+    """The faces a ``flat_plate`` / ``curved_shell`` element names, without ``excluded_faces`` (the interior of holes)."""
+    refs = (f.attrib["face_ref"] for f in plate_elem.iterfind(".//face"))
+    return [ref for ref in refs if ref not in excluded_faces]
+
+
+def merged_face_outline(face_refs, sat_ref_d):
+    """The one outline the faces of an element make together, or None when each of them is a plate of its own.
+
+    They are one plate when there are several, all of them polygons in one plane, and what is left of their edges
+    without the shared ones is a single loop. ``sat_ref_d`` gives a face's corner points, or its ``Geometry`` when
+    it is not a polygon."""
+    if len(face_refs) < 2:
+        return None
+    face_point_sets = _collect_sat_face_point_sets(face_refs, sat_ref_d)
+    if face_point_sets is None or not is_coplanar_points([p for s in face_point_sets for p in s]):
+        return None
+    return merge_coplanar_loops_by_edge_cancellation(face_point_sets, split_t_junctions=True)
+
+
+def inline_polygon_elems(plate_elem) -> list:
+    """The polygons of an element that states its geometry in the XML, not as faces of the ACIS body."""
+    return list(plate_elem.findall(".//geometry//sheet//polygons//polygon"))
+
+
 def _read_inline_polygon(poly_elem):
     pts = [(float(p.attrib["x"]), float(p.attrib["y"]), float(p.attrib["z"])) for p in poly_elem.findall("./position")]
     if len(pts) >= 2 and pts[0] == pts[-1]:
@@ -304,37 +329,31 @@ def yield_plate_elems_to_plate(
             return None
         return fn if sense else tuple(-c for c in fn)
 
-    face_elems = list(plate_elem.findall(".//face"))
-    holes = [f.attrib["face_ref"] for f in face_elems if f.attrib["face_ref"] in excluded_faces]
-    if holes:
-        logger.info(f"Plate {base_name!r}: face(s) {', '.join(holes)} are the interior of a GeniE hole, not plate")
-        face_elems = [f for f in face_elems if f.attrib["face_ref"] not in excluded_faces]
-    if face_elems:
-        face_refs = [res.attrib["face_ref"] for res in face_elems]
-
+    face_refs = plate_face_refs(plate_elem, excluded_faces)
+    if excluded_faces:
+        holes = [ref for ref in plate_face_refs(plate_elem) if ref in excluded_faces]
+        if holes:
+            logger.info(f"Plate {base_name!r}: face(s) {', '.join(holes)} are the interior of a GeniE hole, not plate")
+    if face_refs:
         # Try to merge multi-face coplanar plates/shells into one outer loop.
-        if len(face_elems) > 1:
-            face_point_sets = _collect_sat_face_point_sets(face_refs, sat_ref_d)
-            if face_point_sets is not None and is_coplanar_points([p for s in face_point_sets for p in s]):
-                merged_points = merge_coplanar_loops_by_edge_cancellation(face_point_sets, split_t_junctions=True)
-                if merged_points is not None:
-                    try:
-                        yield _plate_from_3d_points(
-                            base_name,
-                            merged_points,
-                            t,
-                            normal_for_face(face_refs[0]),
-                            mat=mat,
-                            metadata=dict(props=dict(gxml_face_refs=face_refs)),
-                            parent=parent,
-                        )
-                        return
-                    except Exception as e:
-                        logger.error(f"Failed converting merged plate {base_name} due to {e}")
-                        # fall through to per-face behavior
+        merged_points = merged_face_outline(face_refs, sat_ref_d)
+        if merged_points is not None:
+            try:
+                yield _plate_from_3d_points(
+                    base_name,
+                    merged_points,
+                    t,
+                    normal_for_face(face_refs[0]),
+                    mat=mat,
+                    metadata=dict(props=dict(gxml_face_refs=face_refs)),
+                    parent=parent,
+                )
+                return
+            except Exception as e:
+                logger.error(f"Failed converting merged plate {base_name} due to {e}")
+                # fall through to per-face behavior
 
-        for i, res in enumerate(face_elems, start=1):
-            face_ref = res.attrib["face_ref"]
+        for i, face_ref in enumerate(face_refs, start=1):
             name = base_name if i == 1 else f"{base_name}_{i:02d}"
 
             sat_data = sat_ref_d.get(face_ref, None)
@@ -537,8 +556,7 @@ def yield_plate_elems_to_plate(
         return
 
     # Inline polygon geometry (no SAT face refs).
-    poly_elems = list(plate_elem.findall(".//geometry//sheet//polygons//polygon"))
-    for i, poly in enumerate(poly_elems, start=1):
+    for i, poly in enumerate(inline_polygon_elems(plate_elem), start=1):
         pts = _read_inline_polygon(poly)
         if len(pts) < 3:
             logger.debug(f'Plate "{base_name}" polygon #{i} has < 3 points, skipping')

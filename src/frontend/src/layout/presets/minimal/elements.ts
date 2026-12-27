@@ -64,20 +64,20 @@ export interface MinimalElement {
 
 /** Everything the preset draws, top to bottom within each group. */
 export const MINIMAL_ELEMENTS: readonly MinimalElement[] = [
-  // Rail. Open offers a project, online storage and this computer where the server lists scopes;
+  // Rail. A panel's button has the panel's title (`corePanels`). Open offers a project, online storage and this computer where the server lists scopes;
   // elsewhere it runs the open (the upload in a viewer with a server but no scopes), as before.
   {id: "open", label: "Open a model", commandId: C.openFile, icon: "open", group: "file", shortcut: C.openFile, phone: true},
   {id: "tree", label: "Selection tree", panelId: P.tree, icon: "tree", group: "panels", shortcut: "core:tree-focus", phone: true},
-  {id: "properties", label: "Properties", panelId: P.objectInfo, icon: "properties", group: "panels", phone: true},
+  {id: "properties", label: "Object info", panelId: P.objectInfo, icon: "properties", group: "panels", phone: true},
   {id: "section", label: "Section", sheet: "section", icon: "section", group: "tools", phone: true},
   // Measure arms the Distance tool and opens the measuring options as a small sheet (not the Scene panel).
   {id: "measure", label: "Measure", sheet: "measure", icon: "measure", group: "tools", shortcut: C.measure},
   {id: "show-all", label: "Show all", commandId: C.showAll, icon: "show-all", group: "visibility", shortcut: C.showAll},
   {id: "storage", label: "Storage", panelId: P.storage, icon: "storage", group: "server"},
-  {id: "simulations", label: "Simulations", panelId: P.simulations, icon: "simulations", group: "server"},
+  {id: "simulations", label: "Simulation runs", panelId: P.simulations, icon: "simulations", group: "server"},
   {id: "settings", label: "Settings", panelId: P.settings, icon: "settings", group: "system"},
   {id: "help", label: "Help", sheet: "help", icon: "help", group: "system"},
-  // Selection bar (Properties is the rail's element, drawn there too).
+  // Selection bar (Object info is the rail's element, drawn there too).
   {id: "fit-selection", label: "Fit selection", commandId: C.fitSelection, icon: "fit-selection", group: "selection", shortcut: C.fitSelection},
   {id: "hide", label: "Hide", commandId: C.hideSelected, icon: "hide", group: "selection", shortcut: C.hideSelected},
   {id: "isolate", label: "Isolate (hide others)", commandId: C.hideOthers, icon: "isolate", group: "selection", shortcut: C.hideOthers},

@@ -23,7 +23,7 @@ export const CONCEPT_COLORS = {
     master: 0x00b0ff, // blue: independent (master) nodes of a constraint
     slave: 0xd500f9, // magenta: dependent (slave) nodes
     equipment: 0x26c6da, // teal: placed equipment
-    selected: 0xfff176, // pale yellow: what the Selected Object Info panel describes
+    selected: 0xfff176, // pale yellow: what the Object info panel describes
 } as const;
 
 const MASS = linear(CONCEPT_COLORS.mass);

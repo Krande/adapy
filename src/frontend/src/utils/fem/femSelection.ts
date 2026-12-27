@@ -1,4 +1,4 @@
-// What a selected FEM concept is, and what the Selected Object Info panel says about it.
+// What a selected FEM concept is, and what the Object info panel says about it.
 //
 // A selection is a list of references into the concept arrays the FEM store holds -- not copies
 // of the glyphs -- so the panel always describes the data the overlay draws, and a model reload

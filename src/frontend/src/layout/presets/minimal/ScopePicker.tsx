@@ -5,6 +5,7 @@
 
 import React from "react";
 
+import {useMenuEscape} from "@/components/common/menuEscape";
 import {scopeUrlPart, type ScopeOption} from "@/state/scopeStore";
 import {SCOPE_KIND_LABEL, useScopeChoice} from "@/utils/scope/useScopeChoice";
 
@@ -31,6 +32,7 @@ function ScopeList({
   const start = Math.max(0, available.findIndex((s) => scopeUrlPart(s) === value));
   const [active, setActive] = React.useState(start);
   const refs = React.useRef<(HTMLButtonElement | null)[]>([]);
+  useMenuEscape(true, onClose);
   React.useEffect(() => refs.current[active]?.focus(), [active]);
   const move = (to: number) => setActive((to + available.length) % available.length);
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -38,11 +40,10 @@ function ScopeList({
     else if (e.key === "ArrowUp") move(active - 1);
     else if (e.key === "Home") move(0);
     else if (e.key === "End") move(available.length - 1);
-    else if (e.key === "Escape" || e.key === "Tab") {
-      if (e.key === "Escape") e.stopPropagation();
-      onClose();
-      if (e.key === "Tab") return;
-    } else return;
+    else {
+      if (e.key === "Tab") onClose();
+      return;
+    }
     e.preventDefault();
   };
   return (

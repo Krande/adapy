@@ -13,7 +13,7 @@ import {
     type FemConceptRef,
 } from "@/utils/fem/femSelection";
 
-// The selected FEM concepts in the Selected Object Info panel: one concept's details (a mass,
+// The selected FEM concepts in the Object info panel: one concept's details (a mass,
 // a support, a load, a constraint node, an equipment box), or for several what they add up to --
 // mass and centre of gravity, resultant force -- and the list, any one of which can be narrowed
 // to. Shows only while a concept is selected (a click on a glyph, or a panel's Select).
