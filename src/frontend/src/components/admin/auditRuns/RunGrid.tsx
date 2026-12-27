@@ -12,6 +12,7 @@ import {
     cellViewable,
     sourceFlags,
 } from "./gridMetrics";
+import {useMenuEscape} from "@/components/common/menuEscape";
 
 // Per-run drill-in — files × targets grid with cell coloring on
 // pass/fail/cached and a metric switcher that recolors the same
@@ -48,33 +49,29 @@ const RunGrid: React.FC<{
         cancelLongPress();
         longPress.current = window.setTimeout(() => openMenu(x, y, file, target), 500);
     };
-    // Close on any outside click / scroll / Escape while the menu is open.
+    useMenuEscape(menu !== null, () => setMenu(null));
+    // Close on any outside click / scroll while the menu is open.
     useEffect(() => {
         if (!menu) return;
         const close = () => setMenu(null);
-        const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setMenu(null); };
         window.addEventListener("click", close);
         window.addEventListener("scroll", close, true);
-        window.addEventListener("keydown", onKey);
         return () => {
             window.removeEventListener("click", close);
             window.removeEventListener("scroll", close, true);
-            window.removeEventListener("keydown", onKey);
         };
     }, [menu]);
 
-    // Close the flag-detail popover on any outside tap / scroll / Escape.
+    useMenuEscape(flagInfo !== null, () => setFlagInfo(null));
+    // Close the flag-detail popover on any outside tap / scroll.
     useEffect(() => {
         if (!flagInfo) return;
         const close = () => setFlagInfo(null);
-        const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setFlagInfo(null); };
         window.addEventListener("click", close);
         window.addEventListener("scroll", close, true);
-        window.addEventListener("keydown", onKey);
         return () => {
             window.removeEventListener("click", close);
             window.removeEventListener("scroll", close, true);
-            window.removeEventListener("keydown", onKey);
         };
     }, [flagInfo]);
 

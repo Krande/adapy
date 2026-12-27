@@ -9,6 +9,7 @@ from playwright.sync_api import sync_playwright
 
 from ada.visit import local_runtime as lr
 
+from ._browser_record import forget_pages, note_on
 from ._live import ENV_SERVER_PYTHON, isolate_home, server_python
 
 
@@ -72,6 +73,20 @@ def ensure_playwright_installed():
         except Exception as e:
             print(f"Playwright browsers are missing [{e}]. Installing them now...")
             subprocess.run(["playwright", "install"], check=True)
+
+
+@pytest.fixture(autouse=True)
+def browser_record():
+    """Each test's failure speaks of its own pages alone."""
+    forget_pages()
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """A failed browser test says whether its pages lost their 3D view's context (_browser_record.py)."""
+    if call.when == "call" and call.excinfo and not call.excinfo.errisinstance(pytest.skip.Exception):
+        note_on(call.excinfo.value)
+    yield
 
 
 @pytest.fixture

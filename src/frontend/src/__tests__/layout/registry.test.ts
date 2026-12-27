@@ -207,7 +207,7 @@ test("without titleFor, the plain title override still applies (an older core's 
 // this test exercises `setPanelOverrides` directly, as `installShell` itself does, keeping this
 // file's own dependency-free promise.
 test("a shell's panels override hides a provider id from core:object-info's options; installShell(null) (setPanelOverrides(null)) removes it", () => {
-  registerPanel(spec("core:object-info", { title: "Selected Object Info" }), "core");
+  registerPanel(spec("core:object-info", { title: "Object info" }), "core");
   assert.equal(getPanel("core:object-info")?.options?.providers, undefined, "no shell installed: no layout option");
   setPanelOverrides({
     "core:object-info": { options: { providers: { hide: ["related"] } } },

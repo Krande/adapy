@@ -47,6 +47,7 @@ import {
     readableProviders,
 } from "@/utils/feaSetup/openSelectionInFeaStudio";
 import type {RelatedAction} from "@/utils/systems/relatedActions";
+import {VIEWPORT_INPUT_ATTR} from "@/viewport/input";
 
 /** The related actions as menu items: one block, after a separator; a disabled line while reading. */
 function relatedItems(actions: readonly RelatedAction[], loading: boolean): KebabMenuItem[] {
@@ -125,7 +126,14 @@ export const SceneMenuHost: React.FC = () => {
                 if (!row) return;
                 const rows = selectedLeafNodes();
                 const api = tv.tree && typeof tv.tree.get === "function" ? tv.tree.get(row.id) : null;
-                useSceneMenuStore.getState().open({row, rows: rows.length ? rows : [row], node: api ?? undefined, x, y});
+                useSceneMenuStore.getState().open({
+                    row,
+                    rows: rows.length ? rows : [row],
+                    node: api ?? undefined,
+                    x,
+                    y,
+                    owner: document.elementFromPoint?.(x, y)?.closest<HTMLElement>(`[${VIEWPORT_INPUT_ATTR}]`) ?? undefined,
+                });
             }),
         [],
     );
@@ -140,7 +148,7 @@ export const SceneMenuHost: React.FC = () => {
     );
 };
 
-const SceneTreeMenu: React.FC<SceneMenuState & {onClose: () => void}> = ({row, rows: selection, node, x, y, onClose}) => {
+const SceneTreeMenu: React.FC<SceneMenuState & {onClose: () => void}> = ({row, rows: selection, node, x, y, owner, onClose}) => {
     // The right-click made the row part of the selection, so the selection is what the menu acts on.
     const rows = selection.length ? selection : [row];
     const {hidden, total} = useMemo(() => hiddenCount(rows), [selection]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -310,7 +318,7 @@ const SceneTreeMenu: React.FC<SceneMenuState & {onClose: () => void}> = ({row, r
         );
     }
 
-    return <PositionedMenu items={items} anchor={{kind: "point", x, y}} onClose={onClose} header={row.name}/>;
+    return <PositionedMenu items={items} anchor={{kind: "point", x, y}} onClose={onClose} header={row.name} owner={owner}/>;
 };
 
 export default SceneTreeMenu;

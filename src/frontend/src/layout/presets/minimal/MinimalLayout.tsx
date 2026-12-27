@@ -15,6 +15,7 @@
 import React from "react";
 import {useShallow} from "zustand/react/shallow";
 
+import {useMenuEscape} from "@/components/common/menuEscape";
 import {setPropertiesOpenByDefault} from "@/components/info_box_selected_object/propertiesDefault";
 import {ShortcutsDialogHost, openShortcutsDialog} from "@/components/options/ShortcutsModal";
 import {useMeasureStore} from "@/state/measureStore";
@@ -48,6 +49,7 @@ import {SectionToolbar} from "../../ModeToolbars";
 import type {PanelEnv, RegisteredPanel} from "../../panel";
 import type {PanelState} from "../../panelStates";
 import {getPanel} from "../../registry";
+import {PANEL_TOGGLE_ATTR} from "../../zoneKeys";
 import {bringBackPanel, hide, isPanelOpen, reveal, setPutAwayPanels} from "../../reveal";
 import {coreShortcutKeys} from "../../shortcuts";
 import {viewerLayoutPersistence} from "../../viewerPersistence";
@@ -280,6 +282,7 @@ function RailButton({e, view}: {e: MinimalElement; view: ElementView}) {
       type="button"
       className={`${RAIL_BUTTON} ${view.active ? `${RAIL_BUTTON_ON} ${ACCENT_BAR_LEFT}` : ""}`}
       data-testid={`minimal-tool-${e.id}`}
+      {...(e.panelId ? {[PANEL_TOGGLE_ATTR]: e.panelId} : {})}
       aria-label={view.label ?? e.label}
       aria-pressed={e.panelId || e.sheet || view.toggles ? view.active : undefined}
       title={view.reason ? `${title}: ${view.reason}` : title}
@@ -876,9 +879,9 @@ function SelectionBar() {
         type="button"
         className={`${BAR_BUTTON} shrink-0 ${propsOpen ? RAIL_BUTTON_ON : ""}`}
         data-testid="minimal-properties"
-        aria-label="Properties"
+        aria-label="Object info"
         aria-pressed={propsOpen}
-        title="Properties"
+        title="Object info"
         onClick={() => {
           if (propsOpen) return void hide(CORE_PANEL_IDS.objectInfo);
           closeOtherSheets(CORE_PANEL_IDS.objectInfo, setSheet);
@@ -886,7 +889,7 @@ function SelectionBar() {
         }}
       >
         <MINIMAL_ICONS.properties />
-        {roomy && <span>Properties</span>}
+        {roomy && <span>Object info</span>}
       </button>
       {action("fit-selection")}
       {action("hide")}
@@ -1015,6 +1018,8 @@ export function MinimalFrame() {
   const [sheet, setSheet] = React.useState<LocalSheet>(null);
   const ctl = React.useMemo(() => ({sheet, setSheet}), [sheet]);
   useMinimalKeys(own, sheet, setSheet);
+  // The menus among them: Escape closes the menu and does not reach the builder or a measurement.
+  useMenuEscape(own && (sheet === "help" || sheet === "more" || sheet === "touch-help"), () => setSheet(null));
   const slots: ClassicFrameSlots = {
     chrome: () => (
       <>

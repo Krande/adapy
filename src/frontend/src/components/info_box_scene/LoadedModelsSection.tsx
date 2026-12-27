@@ -1,4 +1,5 @@
 import React, {useEffect, useState} from "react";
+import {showNotice} from "@/state/noticeToast";
 import {useModelState, loadedSourceGroups} from "@/state/modelState";
 import {useSceneModelNames} from "@/hooks/useSceneModelNames";
 import {isMirroredWindow, useSceneActions} from "@/layout/sceneActions";
@@ -6,6 +7,8 @@ import {onSceneInfoChanged} from "@/layout/sceneInfoSignal";
 import {useSceneMirrorStore} from "@/state/sceneMirrorStore";
 import ViewIcon from "../icons/ViewIcon";
 import ViewOffIcon from "../icons/ViewOffIcon";
+import {useFileLinkStore} from "@/hooks/fileLink";
+import {copyLinkDisabledReason, copyViewLink} from "@/utils/clipboard/copyViewLink";
 
 // Flat list of every loaded model — the "layers panel" answer to
 // models living in deeply nested storage folders: whatever the prefix
@@ -36,6 +39,7 @@ const LoadedModelsSection: React.FC<{empty?: React.ReactNode}> = ({empty}) => {
     const [, setTick] = useState(0);
     useEffect(() => onSceneInfoChanged(() => setTick((t) => t + 1)), []);
     const [busyName, setBusyName] = useState<string | null>(null);
+    const linked = useFileLinkStore((s) => s.link !== null);
 
     if (loadedSourceNames.size === 0) {
         return empty !== undefined ? <>{empty}</> : <div className="text-xs italic text-gray-400">No models loaded.</div>;
@@ -75,7 +79,29 @@ const LoadedModelsSection: React.FC<{empty?: React.ReactNode}> = ({empty}) => {
     return (
         <>
         {/* The storage browser's Clear, from here: every model out of the scene. */}
-        <div className="flex justify-end pb-1">
+        <div className="flex justify-end gap-1 pb-1">
+            {/* A link to the stored file on show (the palette's "Copy link to this view"). Not in a
+                pop-out window: its address is the window's, not the view's. */}
+            {!mirrored && (() => {
+                const reason = copyLinkDisabledReason(linked);
+                return (
+                    <button
+                        type="button"
+                        data-testid="copy-link"
+                        // Not `disabled`: a tap then says why, where there is no pointer to rest on it.
+                        aria-disabled={reason !== null}
+                        onClick={() => void (reason ? showNotice(reason) : copyViewLink())}
+                        aria-label="Copy link to this view"
+                        className={
+                            "px-2 py-0.5 rounded-sm border border-gray-700 text-xs text-gray-300 cursor-pointer " +
+                            "hover:text-blue-300 hover:bg-gray-700 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
+                        }
+                        title={reason ?? "Copy a link that opens this file, in its scope, with the camera where it is now"}
+                    >
+                        Copy link
+                    </button>
+                );
+            })()}
             <button
                 type="button"
                 onClick={() => void onRemoveAll()}

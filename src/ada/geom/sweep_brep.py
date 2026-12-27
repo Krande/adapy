@@ -1010,7 +1010,7 @@ class _Builder:
         n = seg.nurbs().mapped(a.at)
         curve = _bspline_curve(n.degree, n.cps, n.weights, n.knots)
         # Its own normal is (along the path) x (along the segment), the reverse of the outward one.
-        return su.SurfaceOfRevolution(curve, None, _axis1(c, k)), False
+        return su.SurfaceOfRevolution(curve, _axis1(c, k)), False
 
     def _ruled(self, a: _Ring, b: _Ring, s: _Seg, t: _Seg):
         """Straight lines from each point of segment ``s`` on ``a`` to its partner on ``t`` on ``b``."""

@@ -31,7 +31,7 @@ const SceneInfoBox = () => {
 
             {/* ── pinned header ── */}
             <div className="shrink-0 flex items-center justify-between px-2.5 pt-1.5 pb-1">
-                <h2 className="font-bold">Scene</h2>
+                <h2 className="font-bold">Scene info</h2>
                 <PanelHeaderActions />
             </div>
 

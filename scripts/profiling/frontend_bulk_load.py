@@ -67,7 +67,7 @@ BULK_DONE = """(t0) => performance.getEntriesByType("measure")
 
 def select_all_and_load(page, collection: str, provider: str | None) -> str:
     """Select every row of `collection` in the Sources tab and press its Load button; the button's text."""
-    page.get_by_title(re.compile(r"^Show selection tree")).click()
+    page.get_by_title(re.compile(r"^Selection tree")).click()
     page.get_by_text("Sources", exact=True).click()
     page.get_by_label("Collection", exact=True).select_option(label=collection)
     rows = page.locator('div[title^="/"]')

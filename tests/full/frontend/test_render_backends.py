@@ -19,6 +19,7 @@ from playwright.async_api import async_playwright
 
 import ada
 
+from ._browser_record import watch_page
 from ._live import add_model, capture_console, wait_for_tab
 
 # WebGPU in headless Chromium, with or without a GPU in the machine: Vulkan on the bundled software
@@ -42,15 +43,6 @@ BACKENDS = ["three"]
 NATIVE_STATE = {"three": "off", NATIVE: "active"}
 # and the render backend the viewer stores for it (src/frontend/src/state/perfStore.ts).
 STORED = {"three": "three", NATIVE: "adacpp-native"}
-
-COUNT_WEBGL = """
-window.__webglContexts = 0;
-const getContext = HTMLCanvasElement.prototype.getContext;
-HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
-    if (String(kind).startsWith("webgl")) window.__webglContexts++;
-    return getContext.call(this, kind, ...rest);
-};
-"""
 
 HAS_ADAPTER = "async () => !!navigator.gpu && !!(await navigator.gpu.requestAdapter())"
 
@@ -194,7 +186,7 @@ async def _open_viewer(
     browser = await playwright.chromium.launch(headless=True, args=CHROMIUM_ARGS)
     page = await browser.new_page(viewport=VIEWPORT)
     console = capture_console(page)
-    await page.add_init_script(COUNT_WEBGL)
+    await watch_page(page)
     await page.add_init_script(BASE_LOOK)
     if init_script:
         await page.add_init_script(init_script)
@@ -609,7 +601,7 @@ async def _start_viewer_at(playwright, url: str, backend: str, init_script: str 
     no adapter here."""
     browser = await playwright.chromium.launch(headless=True, args=CHROMIUM_ARGS)
     page = await browser.new_page(viewport=VIEWPORT)
-    await page.add_init_script(COUNT_WEBGL)
+    await watch_page(page)
     await page.add_init_script(BASE_LOOK)
     if init_script:
         await page.add_init_script(init_script)
@@ -640,13 +632,25 @@ async def test_a_file_link_opens_on_a_viewer_that_just_started(local_viewer, bac
             await browser.close()
 
 
+async def _link_notice(page: Page, file: str) -> str:
+    """What the page says about a link that did not open `file`: in its notice, and nowhere else in the
+    stack of toasts the notice is in."""
+    notice = page.get_by_test_id("notice-toast")
+    await _until(page, notice.is_visible, f"the notice about {file}", 40)
+    said = await notice.locator("span").inner_text()
+    assert await page.get_by_label(f"Dismiss error for {file}").count() == 0, "the activity toast lists it as well"
+    about = notice.locator("xpath=../*").filter(has_text=file)
+    assert await about.count() == 1, f"more than one toast about {file}: {await about.all_inner_texts()}"
+    return said
+
+
 @pytest.mark.parametrize("backend", ["three", NATIVE])
 async def test_a_file_link_that_cannot_be_opened_says_so(local_viewer, backend):
     async with async_playwright() as playwright:
         browser, page = await _start_viewer_at(playwright, local_viewer.url("missing.glb"), backend)
         try:
-            dismiss = page.get_by_label("Dismiss error for missing.glb")
-            await _until(page, dismiss.is_visible, "the message about the file that did not open", 40)
+            said = await _link_notice(page, "missing.glb")
+            assert said.startswith("missing.glb is no longer in storage"), said
         finally:
             await browser.close()
 
@@ -657,12 +661,13 @@ async def test_a_file_the_viewport_cannot_read_is_an_error_and_not_listed_as_loa
     async with async_playwright() as playwright:
         browser, page = await _start_viewer_at(playwright, local_viewer.url("broken.glb"), backend)
         try:
-            dismiss = page.get_by_label("Dismiss error for broken.glb")
-            await _until(page, dismiss.is_visible, "the message about the file that could not be read", 40)
+            said = await _link_notice(page, "broken.glb")
+            opening = "broken.glb could not be opened: "
+            assert said.startswith(opening) and said.removeprefix(opening).strip(" ."), said
             answer = await asyncio.to_thread(wait_for_tab, local_viewer, [])
             assert answer["state"]["loaded_models"] == []
             if backend == NATIVE:
-                assert await page.get_by_text("The renderer could not read this file.").is_visible()
+                assert said == f"{opening}The renderer could not read this file."
             await _assert_backend(page, backend, NATIVE_STATE[backend])  # the viewport itself is fine
         finally:
             await browser.close()

@@ -59,5 +59,7 @@
     "test_overlays_and_sets.py::test_plugin_overlays_are_drawn_by_whichever_viewport_is_on_screen[native]":  4.7,
     "test_render_backends.py::test_take_screenshot_saves_the_view_of_whichever_viewport_is_on_screen[native]":  4.5,
     "test_render_backends.py::test_three_free_viewport_draws_without_webgl":  3.8,
-    "test_timed_layers.py::test_a_draco_compressed_model_loads_from_the_bundle_alone[native]":  3.2
+    "test_timed_layers.py::test_a_draco_compressed_model_loads_from_the_bundle_alone[native]":  3.2,
+    "test_browser_record.py::test_a_failure_says_that_no_context_was_lost":  1,
+    "test_browser_record.py::test_a_failure_says_when_the_context_was_lost_also_after_a_reload_and_a_closed_browser":  1
 }

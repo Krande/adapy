@@ -18,6 +18,8 @@ import {useViewerHistoryStore, type ViewerHistoryEntry} from "@/state/viewerHist
 import {VIEWER_CORE_API_VERSION} from "@/viewer-core";
 import {activeViewport} from "@/viewport/api/viewportApi";
 
+import {viewFacts} from "./viewFacts";
+
 /** At most this many console entries go with a report: the latest warnings and errors. */
 export const REPORT_CONSOLE_MAX = 50;
 
@@ -62,7 +64,8 @@ export function captureEnv(): Record<string, unknown> {
         execution_path: {...preferred},
         execution_policy: useExecutionPolicyStore.getState().policy,
         user_agent: typeof navigator !== "undefined" ? navigator.userAgent : "",
-        viewport: typeof window !== "undefined" ? {width: window.innerWidth, height: window.innerHeight} : null,
+        viewport: typeof window !== "undefined" ? {width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1} : null,
+        ...viewFacts(),
     };
 }
 
