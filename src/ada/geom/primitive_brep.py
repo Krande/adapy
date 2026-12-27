@@ -99,7 +99,9 @@ def cone_to_shell(cone: so.Cone) -> su.ClosedShell | None:
     p1 = tuple(base_c[i] - r * ref[i] for i in range(3))  # param pi (-ref)
     semi_angle = math.atan2(r, h)
 
-    conical = su.ConicalSurface(position=_placement(base_c, axis, ref), radius=r, semi_angle=semi_angle)
+    # A STEP cone gets wider along its axis, so the axis of the surface runs from the tip to the base.
+    widening = tuple(-c for c in axis)
+    conical = su.ConicalSurface(position=_placement(base_c, widening, ref), radius=r, semi_angle=semi_angle)
     plane = su.Plane(position=_placement(base_c, axis, ref))
     circ = cu.Circle(position=_placement(base_c, axis, ref), radius=r)
 
