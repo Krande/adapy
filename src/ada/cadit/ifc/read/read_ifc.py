@@ -17,7 +17,12 @@ from .read_materials import MaterialImporter
 from .read_parts import PartImporter
 
 if TYPE_CHECKING:
+    from ada import Part
     from ada.cadit.ifc.store import IfcStore
+
+
+def _holds_anything(part: Part) -> bool:
+    return bool(part.parts or part.welds) or any(True for _ in part.get_all_physical_objects(sub_elements_only=True))
 
 
 @dataclass
@@ -33,50 +38,101 @@ class IfcReader:
         mi.load_ifc_materials()
 
     def load_systems(self):
-        """Reconstruct pipes from IfcDistributionSystem groupings.
+        """Reconstruct pipes from the elements that group their segments.
 
         A Pipe is written as an IfcDistributionSystem grouping its IfcPipeSegment/IfcPipeFitting
         members (which the per-product pass skips). Build one Pipe per system from its members and
-        add it to the spatial element the system services."""
-        from ada import Pipe
-
-        from .read_pipe import import_pipe_segment
+        add it to the spatial element the system services. Any other IfcSystem of such segments is
+        read the same way, and a segment in more than one system belongs to the first. Earlier
+        versions wrote a Pipe as an IfcSpatialZone containing them: that zone is the Pipe, and not a
+        Part as well, unless its Part holds anything else."""
+        from .read_pipe import PIPE_SEGMENT_CLASSES, contained_elements, is_pipe_zone
 
         f = self.ifc_store.f
         assembly = self.ifc_store.assembly
 
-        try:
-            systems = f.by_type("IfcDistributionSystem")
-        except RuntimeError:  # IFC2X3 has no IfcDistributionSystem: nothing to rebuild
-            systems = []
-        for system in systems:
+        read = set()
+        for system in f.by_type("IfcSystem"):
             members = []
             for rel in system.IsGroupedBy or []:
                 members.extend(rel.RelatedObjects)
-            seg_products = [m for m in members if m.is_a() in ("IfcPipeSegment", "IfcPipeFitting")]
+            seg_products = [m for m in members if m.is_a() in PIPE_SEGMENT_CLASSES and m.id() not in read]
             if not seg_products:
                 continue
-
-            segments = []
-            for sp in seg_products:
-                try:
-                    segments.append(import_pipe_segment(sp, sp.Name, self.ifc_store))
-                except Exception as e:  # noqa: BLE001 - one bad segment must not drop the pipe
-                    logger.warning(f"Skipping pipe segment {sp.Name} of system {system.Name}: {e}")
-            if not segments:
-                continue
-
-            # Build the Pipe and assign the imported segments directly — Pipe.from_segments would
-            # rebuild the segments from points (losing the straight/elbow decomposition). The
-            # centerline points are only for completeness; the segments carry the real geometry.
-            points = [segments[0].p1, segments[-1].p2]
-            pipe = Pipe(system.Name, points, segments[0].section, segments[0].material, guid=system.GlobalId)
-            pipe._segments = segments
-            for seg in segments:
-                seg.parent = pipe
+            read.update(m.id() for m in seg_products)
 
             parent = self._resolve_system_parent(system) or assembly
-            parent.add_pipe(pipe)
+            self._load_pipe(system, seg_products, parent)
+
+        try:
+            zones = f.by_type("IfcSpatialZone")
+        except RuntimeError:  # IFC2X3 has no IfcSpatialZone
+            zones = []
+        for zone in filter(is_pipe_zone, zones):
+            seg_products = [m for m in contained_elements(zone) if m.id() not in read]
+            if not seg_products:
+                continue
+            part = assembly.get_by_guid(zone.GlobalId)
+            parent = getattr(part, "parent", None) or assembly
+            self._load_pipe(zone, seg_products, parent, part)
+
+    def _load_pipe(self, group, seg_products, parent, part=None):
+        """The segments ``group`` (a system or a zone) stands for as one Pipe in ``parent``, and those that cannot
+        be read as segments as plain shapes beside it.
+
+        ``part`` is the Part of a zone. The Pipe takes its place and its GlobalId. A Part that holds anything else
+        stays, as does one no Pipe comes of, and what is read here goes into it."""
+        from ada.core.guid import create_guid
+
+        from .read_pipe import common_placement, import_pipe_segment, pipe_from_segments
+
+        # Segments with a placement in common keep their coordinates, and the pipe has the placement.
+        # Those placed one by one have no frame in common but the world.
+        placement = common_placement(seg_products)
+        to_world = placement is None
+
+        segments = []
+        unread = []
+        for sp in seg_products:
+            name = sp.Name or sp.GlobalId
+            try:
+                segments.append(import_pipe_segment(sp, name, self.ifc_store, to_world=to_world))
+            except Exception as e:  # noqa: BLE001 - one bad segment must not drop the pipe
+                logger.warning(
+                    f'Pipe segment "{name}" of "{group.Name}" not read ("{e}"); importing as a generic shape'
+                )
+                unread.append((sp, name))
+
+        guid = group.GlobalId
+        if part is not None:
+            if segments and not _holds_anything(part):
+                parent.parts.pop(part.name, None)
+            else:
+                parent = part
+                # The Part keeps the GlobalId of the zone. A segment is in one pipe only, so its own tells pipes apart.
+                guid = create_guid(f"pipe {group.GlobalId} {seg_products[0].GlobalId}")
+
+        for sp, name in unread:
+            self._load_segment_as_shape(sp, name, parent)
+        if segments:
+            name = group.Name or group.GlobalId
+            units = self.ifc_store.assembly.units
+            parent.add_pipe(pipe_from_segments(name, segments, units, guid=guid, placement=placement))
+
+    def _load_segment_as_shape(self, product, name, parent):
+        from .read_openings import attach_openings
+        from .read_shapes import import_ifc_shape
+
+        if product.Representation is None:
+            return  # nothing to show, as any other product without one
+        try:
+            shape = import_ifc_shape(product, name, self.ifc_store)
+            attach_openings(product, shape, self.ifc_store)
+        except Exception as e:  # noqa: BLE001 - nor may it stop the import
+            logger.warning(f'Skipping product "{name}" (#{product.id()}, {product.is_a()}): {e}')
+            return
+        shape.metadata = get_ifc_property_sets(product)
+        parent.add_shape(shape)
 
     def resolve_weld_members(self):
         """Link each imported Weld back to its welded members by GUID.

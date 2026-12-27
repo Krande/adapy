@@ -4,6 +4,7 @@ import pathlib
 import warnings
 from typing import TYPE_CHECKING, Literal
 
+from ada.cad.no_kernel import NoCadKernelError
 from ada.visit.render_params import RenderParams
 from ada.visit.scene_converter import SceneConverter
 
@@ -204,6 +205,8 @@ class RendererManager:
         if runtime == "local" and not params.serve_html:
             try:
                 return self._render_local(obj, params, converter, native_glb)
+            except NoCadKernelError:
+                raise  # there is nothing to show: the static page needs the same GLB
             except Exception as e:  # noqa: BLE001 - any failure to reach the viewer falls back the same way
                 from ada.config import logger
 

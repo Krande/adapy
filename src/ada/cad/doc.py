@@ -22,6 +22,13 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from ada.cad.registry import (
+    CAD_BACKEND_NAMES,
+    PYTHONOCC_BACKEND_NAMES,
+    cad_backend_from_env,
+    unknown_cad_backend,
+)
+
 if TYPE_CHECKING:
     from ada.occ.doc_backend import (
         OccDocBackend,  # re-exported at runtime via __getattr__
@@ -61,10 +68,15 @@ class AdacppDocBackend:
     def __init__(self) -> None:
         # Probe that adacpp + its STEP read/write are importable so selection
         # fails cleanly where the native adacpp build isn't present.
-        from adacpp import cad as _cad  # noqa: F401
+        from ada.cad.no_kernel import NoCadKernelError
 
-        if not hasattr(_cad, "write_step") or not hasattr(_cad, "read_step_shapes"):
-            raise ImportError("adacpp build lacks cad.write_step / read_step_shapes (upgrade ada-cpp)")
+        try:
+            from adacpp import cad as _cad  # noqa: F401
+
+            if not hasattr(_cad, "write_step") or not hasattr(_cad, "read_step_shapes"):
+                raise ImportError("adacpp build lacks cad.write_step / read_step_shapes (upgrade ada-cpp)")
+        except ImportError as e:
+            raise NoCadKernelError.from_adacpp(e) from e
 
     def step_writer(self, schema: str | None = None) -> "StepWriter":
         from ada.cadit.step.write.adacpp_writer import AdacppStepWriter
@@ -86,9 +98,14 @@ class AdacppDocBackend:
 def select_doc_backend(prefer: str | None = None) -> DocBackend:
     """Pick a document backend. ``prefer`` overrides everything, then
     ``ADAPY_DOC_BACKEND``; otherwise align with the CAD backend choice
-    (``ADAPY_CAD_BACKEND``) and fall back to whichever kernel is importable."""
+    (``ADAPY_CAD_BACKEND``) and fall back to whichever kernel is importable.
+
+    An empty or white-space-only ``ADAPY_CAD_BACKEND`` is the same as not set, and an unknown
+    name in it raises the same ValueError as ``select_backend``. It is not read when ``prefer``
+    or ``ADAPY_DOC_BACKEND`` decides."""
     # OccDocBackend lives in ada.occ (the OCC backend's home); import lazily so
     # ada.cad.doc never pulls the OCC closure at module load.
+    from ada.cad.no_kernel import NoCadKernelError
     from ada.occ.doc_backend import OccDocBackend
 
     choice = prefer or os.environ.get("ADAPY_DOC_BACKEND")
@@ -103,21 +120,22 @@ def select_doc_backend(prefer: str | None = None) -> DocBackend:
     # first, pythonocc only when asked for or when adacpp is absent. With both kernels
     # installed, an OCC-first order here paired an adacpp CAD backend with an OCC document
     # backend, whose shapes the CAD backend cannot read.
-    if os.environ.get("ADAPY_CAD_BACKEND") in ("occ", "pythonocc-core", "pyocc"):
+    cad_choice = cad_backend_from_env()
+    if cad_choice is not None and cad_choice not in CAD_BACKEND_NAMES:
+        raise unknown_cad_backend("ADAPY_CAD_BACKEND", cad_choice)
+    if cad_choice in PYTHONOCC_BACKEND_NAMES:
         order = (OccDocBackend, AdacppDocBackend)
     else:
         order = (AdacppDocBackend, OccDocBackend)
 
-    last_err: Exception | None = None
+    no_kernel: ImportError | None = None
     for cls in order:
         try:
             return cls()
         except ImportError as e:
-            last_err = e
-    raise ImportError(
-        "No document backend available — install `ada-cpp` or `pythonocc-core` "
-        f"for OCAF/XCAF assembly I/O. Last error: {last_err}"
-    )
+            if no_kernel is None or isinstance(e, NoCadKernelError):
+                no_kernel = e  # adacpp's: pythonocc is not needed, so its absence explains nothing
+    raise no_kernel
 
 
 _ACTIVE_DOC_BACKEND: DocBackend | None = None

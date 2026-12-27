@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
+from ada.cad.no_kernel import NoCadKernelError
+
 if TYPE_CHECKING:
     import trimesh
 
@@ -772,6 +774,8 @@ def _tessellate_stream(source: StepStreamSource, graph, bt, sink) -> dict:
         elif status == "empty":
             _skip(gid, "empty mesh (no triangles)")
         else:
+            if status == f"error:{NoCadKernelError.__name__}":
+                settings.cad_backend()  # raises it here too: no solid can be built, not just this one
             _skip(gid, status)
         if on_progress is not None and n_roots["total"] and (i % 10 == 0):
             on_progress("tessellating", 0.2 + 0.7 * min(i / n_roots["total"], 1.0))

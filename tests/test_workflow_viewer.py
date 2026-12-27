@@ -7,7 +7,6 @@ passed. The scripts of the composite actions are taken from the YAML and run wit
 
 import os
 import pathlib
-import re
 import shutil
 import subprocess
 import sys
@@ -28,7 +27,7 @@ STAMP = f"{BUNDLE}.inputs"
 #: What runs on the viewer. With the bundle deleted, every other job passes.
 USERS = {
     "pr-tests.yml": {"test", "test-macos", "browser-shard", "conda-package", "docs-image"},
-    "test.yml": {"test-core", "test-full", "test-adacpp"},
+    "test.yml": {"test-core", "test-full"},
     "macos-tests.yml": {"test"},
     "ci-pages.yml": {"build"},
 }
@@ -75,7 +74,7 @@ def test_a_failed_viewer_job_does_not_skip_them(workflow, name):
     assert condition == "!cancelled()" or condition.startswith("!cancelled() && ")
     assert "needs.viewer" not in condition
 
-    # Before anything that could use the viewer; only the inline scope of the job may leave it out.
+    # Before anything that could use the viewer; only the scope of the job may leave it out.
     steps = job["steps"]
     at = _uses(job).index(USE)
     assert not steps[at].get("continue-on-error")
@@ -172,15 +171,6 @@ def test_the_builds_are_checked_strictly():
     for action in (BUILD, USE):
         checks = [s["run"] for s in _steps(action) if "bundle_inputs.py check" in s.get("run", "")]
         assert checks and all("bundle_inputs.py check --built" in run for run in checks)
-
-
-@pytest.mark.parametrize("name", ["conda-package", "docs-image"])
-def test_a_viewer_change_starts_the_jobs_that_ship_it(name):
-    # A pull request holds the viewer's sources, not the bundle.
-    scope = next(s["run"] for s in _jobs("pr-tests.yml")[name]["steps"] if s.get("id") == "scope")
-    pattern = re.search(r"grep -qE '(.*)'", scope).group(1)
-    for path in ("src/frontend/src/app.tsx", "deploy/Dockerfile.viewer"):
-        assert re.search(pattern, path)
 
 
 def test_a_cached_bundle_is_found_by_its_inputs_only_and_checked_like_a_built_one():

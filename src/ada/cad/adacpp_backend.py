@@ -27,6 +27,7 @@ from ada.cad import (
     check_similarity_matrix,
     tessellate_batch_via_loop,
 )
+from ada.cad.no_kernel import NoCadKernelError
 from ada.cad.registry import DEFAULT_STREAM_TESS_ANGULAR_DEG
 from ada.cad.step_members import rewrite_names
 from ada.config import logger
@@ -35,6 +36,7 @@ from ada.geom.curve_utils import runs_along_curve, same_point
 if TYPE_CHECKING:
     import numpy as np
 
+    from ada.cad.lines_on_face import FaceWithLines
     from ada.geom import Geometry
     from ada.geom.booleans import BoolOpEnum
     from ada.geom.direction import Direction
@@ -224,7 +226,10 @@ class AdacppBackend:
     name = "adacpp"
 
     def __init__(self) -> None:
-        from adacpp import cad
+        try:
+            from adacpp import cad
+        except ImportError as e:
+            raise NoCadKernelError.from_adacpp(e) from e
 
         self._cad = cad
 
@@ -2269,6 +2274,12 @@ class AdacppBackend:
             return pieces, [[(Point(*e[:3]), Point(*e[3:])) for e in edges] for edges in raw.curve_edges]
 
         return imprint_faces(advanced_faces, imprint_curves, tolerance, split)
+
+    def add_lines_to_face(self, face, lines: list, tolerance: float = 1e-5) -> "FaceWithLines":
+        # geometry on the face's surface: the same for both kernels
+        from ada.cad.lines_on_face import add_lines_to_face
+
+        return add_lines_to_face(face, lines, tolerance)
 
     # --- partition / hex-mesh verbs (hexpipe stage 1; see ada.cad.partition) ----------------
 
