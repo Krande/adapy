@@ -568,8 +568,25 @@ class BSplineCurveWithKnots:
         """The curve's points at ``params``, held to its knot span. Raises as :meth:`sample` does."""
         return self._evaluate(lambda lo, hi: np.clip(np.asarray(params, dtype=float), lo, hi))
 
-    def _evaluate(self, params_in) -> np.ndarray:
-        """The points at the parameters ``params_in(lo, hi)`` picks from the knot span."""
+    def derivatives_at(self, params, arrays: tuple | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The points at ``params`` as :meth:`points_at` has them, and their first and second derivatives.
+
+        At a knot the derivatives are those of the span after it, and outside the knot span, where the
+        point is held, they are zero. ``arrays``: what :meth:`arrays` gave, to not make them again.
+        """
+        params = np.asarray(params, dtype=float)
+        span = []
+
+        def held(lo, hi):
+            span.append((params < lo) | (params > hi))
+            return np.clip(params, lo, hi)
+
+        pts, d1, d2 = self._evaluate(held, arrays, derivatives=True)
+        d1[span[0]] = d2[span[0]] = 0.0
+        return pts, d1, d2
+
+    def arrays(self) -> tuple[int, np.ndarray, np.ndarray]:
+        """Degree, control points (homogeneous if rational) and expanded knots, as they are now."""
         cp = np.asarray([list(p)[:3] for p in self.control_points_list], dtype=float)
         # SAT/IFC store knots + multiplicities separately; de Boor wants them expanded.
         knots = np.repeat(np.asarray(self.knots, dtype=float), np.asarray(self.knot_multiplicities, dtype=int))
@@ -580,13 +597,34 @@ class BSplineCurveWithKnots:
         if weights is not None and len(weights) == len(cp):
             wa = np.asarray(weights, dtype=float).reshape(-1, 1)
             cp = np.hstack([cp * wa, wa])  # homogeneous; divided through after evaluation
+        return deg, cp, knots
+
+    def _evaluate(self, params_in, arrays: tuple | None = None, derivatives: bool = False):
+        """The points at the parameters ``params_in(lo, hi)`` picks from the knot span.
+
+        With ``derivatives``, a tuple of the points and their first and second derivatives.
+        """
+        deg, cp, knots = self.arrays() if arrays is None else arrays
         lo, hi = float(knots[deg]), float(knots[len(knots) - deg - 1])
         if not np.isfinite([lo, hi]).all() or hi <= lo:
             raise ValueError("degenerate B-spline knot span")
         xs = params_in(lo, hi)
         ks = np.clip(np.searchsorted(knots, xs, side="right") - 1, deg, len(cp) - 1)
         d = [cp[j + ks - deg] for j in range(deg + 1)]  # d[j][i] = j-th active ctrl pt for sample i
+
+        def per_knot(diff, first, last):
+            den = (knots[last] - knots[first])[:, None]
+            return np.divide(diff, den, out=np.zeros_like(diff), where=den != 0)
+
+        d1 = d2 = np.zeros_like(d[0])
         for r in range(1, deg + 1):
+            # the derivatives are differences of the points the last two rounds start from
+            if derivatives and r == deg - 1:
+                before = per_knot(d[deg - 1] - d[deg - 2], ks - 1, ks + 1)
+                after = per_knot(d[deg] - d[deg - 1], ks, ks + 2)
+                d2 = deg * (deg - 1) * per_knot(after - before, ks, ks + 1)
+            if derivatives and r == deg:
+                d1 = deg * per_knot(d[deg] - d[deg - 1], ks, ks + 1)
             for j in range(deg, r - 1, -1):
                 lo_ = knots[j + ks - deg]
                 hi_ = knots[j + 1 + ks - r]
@@ -599,9 +637,13 @@ class BSplineCurveWithKnots:
             if np.any(w_last == 0):
                 raise ValueError("zero rational weight in B-spline evaluation")
             pts = pts[:, :3] / w_last[:, None]
+            if derivatives:
+                w, w1, w2 = w_last[:, None], d1[:, 3:], d2[:, 3:]
+                d1 = (d1[:, :3] - w1 * pts) / w
+                d2 = (d2[:, :3] - 2.0 * w1 * d1 - w2 * pts) / w
         if not np.isfinite(pts).all():
             raise ValueError("non-finite point in B-spline evaluation")
-        return pts
+        return (pts, d1, d2) if derivatives else pts
 
 
 @dataclass(slots=True)
