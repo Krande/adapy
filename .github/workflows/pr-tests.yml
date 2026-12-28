@@ -456,10 +456,25 @@ jobs:
           working-directory: src/frontend
           run: npm test
 
-        - name: Typecheck frontend
+        # The viewer and the two embeds (embed/, embed-webgpu/), whose entries tsconfig.json leaves out. At
+        # the same time, as each one checks most of src/ again: with 4 processors the embeds add about
+        # 20 s to the viewer's 55 s, where one after the other they add 50 s. xargs runs all three, and fails
+        # when one does.
+        - name: Typecheck frontend and embeds
           if: steps.scope.outputs.run != 'false'
           working-directory: src/frontend
-          run: npx tsc --noEmit -p tsconfig.json
+          run: >-
+            printf '%s\n' tsconfig.json tsconfig.embed.json tsconfig.embed-webgpu.json
+            | xargs -P 3 -I{} npx tsc --noEmit -p {}
+
+        # dist-embed/index.js, which ada.visit.rendering.chromium_offscreen_utils renders with; about 25 s.
+        # It has its own entry and stubs, so the viewer's build says nothing about it. It reads src/ and
+        # the frontend's configs, so it has something to do when this job has. The WebGPU embed is not built
+        # here: it needs adacpp's renderer, which the docs image builds.
+        - name: Build the three.js embed
+          if: steps.scope.outputs.run != 'false'
+          working-directory: src/frontend
+          run: npm run build:embed
 
     # The browser converts in Pyodide with the ada-cpp WASM wheel; the worker converts natively. Until
     # this job nothing on a pull request ran a conversion under Pyodide at all (the pyodide-test
