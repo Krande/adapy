@@ -29,6 +29,7 @@ import {useTreeViewStore} from "@/state/treeViewStore";
 import {activeUiShellVersion, subscribeActiveUiShell} from "@/plugins/uiShells";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
 import {useIsMobile, useIsWide, useMediaQuery} from "@/utils/useIsMobile";
+import {loadedPart} from "@/utils/latePart";
 import {sectionAxis} from "@/utils/scene/sectionOffset";
 import {refsUnder} from "@/utils/tree_view/treeRefs";
 import {useSelectionCount, useSelectionToken} from "@/viewport/api/useViewportSelection";
@@ -1056,7 +1057,7 @@ export const minimalPreset: LayoutPreset = {
   ...classicPreset,
   label: "Minimal",
   description: "A calm layout: a tool rail, sheets over the canvas, a selection bar and state chips.",
-  frame: () => Promise.resolve({default: MinimalFrame}),
+  frame: loadedPart(MinimalFrame),
 };
 
 /** The Minimal UI through the layout host. */

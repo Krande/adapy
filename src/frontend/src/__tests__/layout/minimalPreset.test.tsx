@@ -70,7 +70,9 @@ const { CORE_COMMAND_IDS } = await import("@/layout/coreCommandIds");
 const { CORE_PANEL_IDS } = await import("@/layout/corePanelIds");
 const { default: LayoutRoot } = await import("@/layout/LayoutRoot");
 const { default: ClassicLayout } = await import("@/layout/presets/classic");
-await import("@/layout/presets/minimal/MinimalLayout");
+const { ClassicLayoutPart, MinimalLayoutPart } = await import("@/layout/firstPictureParts");
+// The page loads the layout before it renders (`@/firstPicture`), so no test here waits for one to load.
+await Promise.all([ClassicLayoutPart.load(), MinimalLayoutPart.load()]);
 const { layoutStore, memoryLayoutPersistence } = await import("@/layout/layoutStore");
 const { AdaViewerProvider } = await import("@/state/AdaViewerContext");
 const { registerCoreCommands } = await import("@/layout/coreCommands");

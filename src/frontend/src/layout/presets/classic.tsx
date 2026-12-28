@@ -34,6 +34,7 @@ import {useObjectInfoStore} from "@/state/objectInfoStore";
 import {useTreeViewStore} from "@/state/treeViewStore";
 import {useViewerPanelStore, type ViewerPanel} from "@/state/viewerPanelStore";
 import {useIsWide} from "@/utils/useIsMobile";
+import {loadedPart} from "@/utils/latePart";
 import {runtime} from "@/runtime/config";
 import {useFeedbackConfig} from "@/utils/feedback/draftStore";
 
@@ -619,7 +620,7 @@ export const classicPreset: LayoutPreset = {
   defaults: classicDefaults,
   // One in-viewer window at a time, as always, unless the user customises panels.
   exclusiveGroups: (prefs) => !customisablePanels(prefs),
-  frame: () => Promise.resolve({default: ClassicFrame}),
+  frame: loadedPart<{children?: React.ReactNode}>(ClassicFrame),
 };
 
 /** The classic UI through the layout host. */
