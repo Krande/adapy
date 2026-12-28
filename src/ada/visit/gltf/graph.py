@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 from ada.core.guid import create_guid
 from ada.visit.gltf.meshes import GroupReference, MergedMesh, MeshRef
 
 if TYPE_CHECKING:
     from ada import Part
+    from ada.visit.gltf.json_text import JsonText
+
+#: Entries of the hierarchy and of the draw ranges that are Python objects at the same time.
+ROWS_AT_A_TIME = 1 << 16
 
 
 @dataclass
@@ -53,52 +57,89 @@ class GraphStore:
         """
         from ada.visit.gltf.store import create_id_sequence
 
+        return self._extras(self._hierarchy(suffix), create_id_sequence)
+
+    def to_json_texts(self, suffix: str = "") -> dict[str, Any]:
+        """:meth:`to_json_hierarchy` for writing to a file: the same keys and content, the
+        hierarchy and the draw ranges as :class:`~ada.visit.gltf.json_text.JsonText`, encoded some
+        entries at a time instead of held as an object each."""
+        from ada.visit.gltf.store import draw_ranges_text
+
+        return self._extras(self._hierarchy_text(suffix), draw_ranges_text)
+
+    def _extras(self, hierarchy: Any, ranges_of: Callable[[GraphStore, MergedMesh], Any]) -> dict[str, Any]:
+        """The scene extras, with ``ranges_of(self, mesh)`` as the draw ranges of a merged mesh."""
         node_keys: dict[str | int, str] = {}
         for n in self.nodes.values():
             if n.stable_key is not None:
                 node_keys[n.node_id] = n.stable_key
-        meta = self._hierarchy(suffix)
 
-        data = {"id_hierarchy": meta}
+        data = {"id_hierarchy": hierarchy}
         if node_keys:
             data["node_keys"] = dict(reversed(node_keys.items()))
             if self.key_domain is not None:
                 data["node_key_domain"] = self.key_domain
         for buffer_id, merged_mesh in self.merged_meshes.items():
-            data[f"draw_ranges_node{buffer_id}"] = create_id_sequence(self, merged_mesh)
+            data[f"draw_ranges_node{buffer_id}"] = ranges_of(self, merged_mesh)
 
         return data
 
     def _hierarchy(self, suffix: str) -> dict[str, tuple[str, str]]:
-        """``{node_id: (name, parent_id)}``, last node first (by id when there are node blocks)."""
-        meta = dict()
-        if not self.node_blocks:
-            for n in self.nodes.values().__reversed__():
-                meta[n.node_id] = self._entry(n, suffix)
-            return meta
+        """``{node_id: (name, parent_id)}``."""
+        meta: dict[str, tuple[str, str]] = {}
+        for ids, names, parents in self._hierarchy_rows(suffix):
+            meta.update(zip(ids, zip(names, parents)))
+        return meta
 
+    def _hierarchy_text(self, suffix: str) -> JsonText:
+        """``{node_id: [name, parent_id]}`` as text."""
+        from ada.visit.gltf.json_text import JsonText, quoted
+
+        return JsonText.object_of(
+            ",".join(map("%s:[%s,%s]".__mod__, zip(quoted(ids), quoted(names), quoted(parents))))
+            for ids, names, parents in self._hierarchy_rows(suffix)
+        )
+
+    def _hierarchy_rows(self, suffix: str) -> Iterator[tuple[list[str], list[str], list[str]]]:
+        """The ids, names and parent ids of the hierarchy, :data:`ROWS_AT_A_TIME` nodes at a time:
+        last node first (by id when there are node blocks)."""
         import numpy as np
+
+        nodes = list(self.nodes.values())
+        if not self.node_blocks:
+            nodes.reverse()
+            for start in range(0, len(nodes), ROWS_AT_A_TIME):
+                yield self._node_rows(nodes[start : start + ROWS_AT_A_TIME], suffix)
+            return
 
         # Every node, the GraphNodes and the blocks' alike, in falling id order: the order the
         # GraphNodes alone are in when each one is added with the next id.
-        nodes = list(self.nodes.values())
         ids = [np.asarray([int(n.node_id) for n in nodes], dtype=np.int64)]
-        ids += [b.node_ids for b in self.node_blocks]
-        sources = np.repeat(np.arange(len(ids)), [x.size for x in ids])
-        positions = np.concatenate([np.arange(x.size) for x in ids])
+        ids += [np.asarray(b.node_ids) for b in self.node_blocks]
+        sizes = [x.size for x in ids]
         order = np.argsort(-np.concatenate(ids), kind="stable")
-        sources, positions = sources[order].tolist(), positions[order].tolist()
-        del ids, order
-        names = [None] + [b.names() for b in self.node_blocks]
-        parents = [None] + [b.parent.node_id for b in self.node_blocks]
-        block_ids = [None] + [b.node_ids for b in self.node_blocks]
-        for src, k in zip(sources, positions):
-            if src == 0:
-                n = nodes[k]
-                meta[n.node_id] = self._entry(n, suffix)
-            else:
-                meta[str(int(block_ids[src][k]))] = (names[src][k], parents[src])
-        return meta
+        del ids
+        first_of = np.cumsum([0] + sizes[:-1])
+        for start in range(0, order.size, ROWS_AT_A_TIME):
+            picked = order[start : start + ROWS_AT_A_TIME]
+            sources = np.searchsorted(first_of, picked, side="right") - 1
+            # The rows of one source together, each still at its own place in the output.
+            by_source = np.argsort(sources, kind="stable")
+            rows = np.empty((3, picked.size), dtype=object)
+            for at in np.split(by_source, np.flatnonzero(np.diff(sources[by_source])) + 1):
+                source = int(sources[at[0]])
+                within = picked[at] - first_of[source]
+                if source == 0:
+                    columns = self._node_rows([nodes[k] for k in within.tolist()], suffix)
+                else:
+                    columns = self.node_blocks[source - 1].rows(within)
+                for column, values in zip(rows, columns):
+                    column[at] = values
+            yield tuple(rows.tolist())
+
+    def _node_rows(self, nodes: list[GraphNode], suffix: str) -> tuple[list[str], list[str], list[str]]:
+        entries = [self._entry(n, suffix) for n in nodes]
+        return [n.node_id for n in nodes], [name for name, _ in entries], [parent for _, parent in entries]
 
     @staticmethod
     def _entry(n: GraphNode, suffix: str) -> tuple[str, str]:
@@ -270,12 +311,14 @@ class GraphNodeBlock:
     def __len__(self) -> int:
         return len(self.node_ids)
 
-    def names(self) -> list[str]:
+    def rows(self, at: Any) -> tuple[list[str], list[str], list[str]]:
+        """The ids, names and parent ids of the nodes at the positions ``at``."""
         import numpy as np
 
+        ids = np.asarray(self.node_ids)[at].tolist()
         labels = np.asarray(self.labels)
-        values = labels.tolist() if labels.dtype.kind in "iub" else labels
-        return [f"{self.prefix}{x}" for x in values]
+        labels = labels[at].tolist() if labels.dtype.kind in "iub" else labels[at]
+        return list(map(str, ids)), [f"{self.prefix}{x}" for x in labels], [self.parent.node_id] * len(ids)
 
 
 @dataclass

@@ -36,6 +36,8 @@ import shutil
 import struct
 from pathlib import Path
 
+from ada.visit.gltf.json_text import HeldTexts
+
 logger = logging.getLogger(__name__)
 
 _GLB_MAGIC = 0x46546C67
@@ -98,6 +100,8 @@ def meshopt_compress_glb(in_path: str | Path, out_path: str | Path, *, min_bytes
 
     tmp_bin = Path(out_path).with_suffix(".bintmp")
     try:
+        # The hierarchy and the draw ranges, most of a FE mesh's JSON, go over as the text they are.
+        texts = HeldTexts()
         # Stream: read only the header + JSON chunk; locate the BIN data offset and pread each
         # bufferView's source bytes from the file on demand. The whole BIN is never held in RAM (the
         # old path read the 1.5GB file + a 1.5GB copy + all encoded buffers => ~4GB peak; this bounds
@@ -109,7 +113,7 @@ def meshopt_compress_glb(in_path: str | Path, out_path: str | Path, *, min_bytes
             jlen, jtype = struct.unpack("<II", f.read(8))
             if jtype != _CHUNK_JSON:
                 raise ValueError("expected JSON chunk first")
-            j = json.loads(f.read(jlen).decode("utf-8"))
+            j = texts.load(f.read(jlen))
             blen, btype = struct.unpack("<II", f.read(8))
             if btype != _CHUNK_BIN:
                 raise ValueError("expected BIN chunk")
@@ -227,7 +231,7 @@ def meshopt_compress_glb(in_path: str | Path, out_path: str | Path, *, min_bytes
         req.add("EXT_meshopt_compression")
         j["extensionsRequired"] = sorted(req)
 
-        _write_glb_streaming(out_path, j, tmp_bin, new_bin_len)
+        _write_glb_streaming(out_path, texts.dump(j), tmp_bin, new_bin_len)
         logger.info(
             "meshopt: %.1f MB -> %.1f MB (%.0f%%) %s",
             in_path.stat().st_size / 1e6,
@@ -246,16 +250,15 @@ def meshopt_compress_glb(in_path: str | Path, out_path: str | Path, *, min_bytes
             pass
 
 
-def _write_glb_streaming(out_path: Path, j: dict, bin_path: Path, bin_len: int) -> None:
+def _write_glb_streaming(out_path: Path, json_parts: list[bytes | memoryview], bin_path: Path, bin_len: int) -> None:
     """Write the GLB as header + JSON chunk + the already-assembled (4-aligned) temp BIN file,
     copying the BIN through a bounded buffer so the full buffer is never held in RAM."""
-    json_bytes = json.dumps(j, separators=(",", ":")).encode("utf-8")
-    json_bytes += b" " * (_align4(len(json_bytes)) - len(json_bytes))
-    total = 12 + 8 + len(json_bytes) + 8 + bin_len
+    json_len = sum(map(len, json_parts))
+    total = 12 + 8 + json_len + 8 + bin_len
     with out_path.open("wb") as f:
         f.write(struct.pack("<III", _GLB_MAGIC, 2, total))
-        f.write(struct.pack("<II", len(json_bytes), _CHUNK_JSON))
-        f.write(json_bytes)
+        f.write(struct.pack("<II", json_len, _CHUNK_JSON))
+        f.writelines(json_parts)
         f.write(struct.pack("<II", bin_len, _CHUNK_BIN))
         with bin_path.open("rb") as bf:
             shutil.copyfileobj(bf, f, 1024 * 1024)
@@ -286,6 +289,7 @@ def meshopt_decompress_glb(in_path: str | Path, out_path: str | Path) -> Path:
     in_path = Path(in_path)
     out_path = Path(out_path)
 
+    texts = HeldTexts()
     with in_path.open("rb") as f:
         magic, _ver, _total = struct.unpack("<III", f.read(12))
         if magic != _GLB_MAGIC:
@@ -293,7 +297,7 @@ def meshopt_decompress_glb(in_path: str | Path, out_path: str | Path) -> Path:
         jlen, jtype = struct.unpack("<II", f.read(8))
         if jtype != _CHUNK_JSON:
             raise ValueError("expected JSON chunk first")
-        j = json.loads(f.read(jlen).decode("utf-8"))
+        j = texts.load(f.read(jlen))
         blen, btype = struct.unpack("<II", f.read(8))
         if btype != _CHUNK_BIN:
             raise ValueError("expected BIN chunk")
@@ -350,7 +354,7 @@ def meshopt_decompress_glb(in_path: str | Path, out_path: str | Path) -> Path:
         if not j["extensionsRequired"]:
             j.pop("extensionsRequired")
 
-        _write_glb_streaming(out_path, j, tmp_bin, new_len)
+        _write_glb_streaming(out_path, texts.dump(j), tmp_bin, new_len)
         return out_path
     finally:
         try:

@@ -32,6 +32,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ada.cadit.ifc.plan.mirrored import (
+    axis_ends,
+    body_geometry,
+    cutting_half_space,
+    is_mirrored,
+)
 from ada.config import logger
 
 if TYPE_CHECKING:
@@ -150,8 +156,8 @@ def _extrusion(eas) -> dict:
 
 def opening_records(product) -> list[dict] | None:
     """A plan product's openings (``plan.model.ExportOpening``) as the writer records them: each
-    with the boolean's own GlobalId, its solid as an NGEOM blob in the primitive's own frame, placed
-    by the primitive's world matrix. None when an opening's solid does not encode."""
+    with the boolean's own GlobalId, its solid as an NGEOM blob, placed by the primitive's world matrix
+    (of a mirrored one: ``plan.mirrored``). None when an opening's solid does not encode."""
     out = []
     for op in product.openings:
         try:
@@ -167,7 +173,7 @@ def _cut_records(product) -> list[dict]:
     """A plan product's half-space booleans as clipping cuts, in the order applied."""
     cuts = []
     for pen in product.cuts:
-        hs = pen.primitive.solid_geom().geometry
+        hs = cutting_half_space(pen, product.source, product.mirrored)
         pos = hs.base_surface.position
         cuts.append(
             {
@@ -215,6 +221,10 @@ def _common(obj, product=None) -> dict | None:
     }
 
 
+def _mirrored(obj, product) -> bool:
+    return is_mirrored(obj) if product is None else product.mirrored
+
+
 def _schema():
     from ada.cadit.ifc.plan.classes import PassThroughSchemaInfo
 
@@ -227,7 +237,7 @@ def _beam_record(beam: Beam, product=None, parametric: bool = False) -> dict | N
 
     if type(beam) is not Beam:
         return None  # swept, revolved, curved, tapered: not a straight extrusion
-    geo = beam.solid_geom().geometry
+    geo = body_geometry(beam, True, _mirrored(beam, product)).geometry
     if not isinstance(geo, geo_so.ExtrudedAreaSolid):
         return None
     profile = section_profile_record(beam.section, parametric=parametric)
@@ -239,7 +249,7 @@ def _beam_record(beam: Beam, product=None, parametric: bool = False) -> dict | N
         "ifc_class": "IfcBeam",
         "description": beam.section.sec_str,
         "object_type": "Beam",
-        "axis": (_v3(beam.n1.p), _v3(beam.n2.p)),
+        "axis": tuple(_v3(p) for p in axis_ends(beam, geo, _mirrored(beam, product))),
         "profile": profile,
         "extrusion": _extrusion(geo),
     }
@@ -255,7 +265,7 @@ def _plate_record(plate: Plate, product=None) -> dict | None:
         return None
     if any(isinstance(s, SplineSegment) for s in plate.poly.segments3d):
         return None  # written as an analytic B-rep by the ifcopenshell writer
-    geo = plate.solid_geom().geometry
+    geo = body_geometry(plate, mirrored=_mirrored(plate, product)).geometry
     if not isinstance(geo, geo_so.ExtrudedAreaSolid) or not isinstance(geo.swept_area, geo_su.ArbitraryProfileDef):
         return None
     outer = _curve_record(geo.swept_area.outer_curve)
@@ -293,7 +303,7 @@ def _tapered_record(beam, product=None) -> dict | None:
     IfcExtrudedAreaSolidTapered, as the ifcopenshell writer writes it)."""
     from ada.geom import solids as geo_so
 
-    geo = beam.solid_geom().geometry
+    geo = body_geometry(beam, mirrored=_mirrored(beam, product)).geometry
     if not isinstance(geo, geo_so.ExtrudedAreaSolidTapered):
         return None
     start, end = _area_record(geo.swept_area), _area_record(geo.end_swept_area)
@@ -305,7 +315,7 @@ def _tapered_record(beam, product=None) -> dict | None:
         "ifc_class": "IfcBeam",
         "description": beam.section.sec_str,
         "object_type": "Beam",
-        "axis": (_v3(beam.n1.p), _v3(beam.n2.p)),
+        "axis": tuple(_v3(p) for p in axis_ends(beam, geo, _mirrored(beam, product))),
         "profile": start,
         "extrusion": {**_extrusion(geo), "end_profile": end},
     }
@@ -364,7 +374,7 @@ def pipe_body_record(seg, parametric: bool = False) -> dict | None:
     profile = section_profile_record(seg.section, parametric=parametric)
     if profile is None:
         return None
-    geo = seg.solid_geom().geometry
+    geo = body_geometry(seg, keep_profile=True).geometry
     if isinstance(seg, PipeSegStraight) and isinstance(geo, geo_so.ExtrudedAreaSolid):
         return {"profile": profile, "extrusion": _extrusion(geo)}
     if isinstance(seg, PipeSegElbow) and isinstance(geo, geo_so.RevolvedAreaSolid):

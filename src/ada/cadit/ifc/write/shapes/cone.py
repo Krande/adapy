@@ -5,6 +5,7 @@ import math
 import numpy as np
 
 from ada import PrimCone
+from ada.cadit.ifc.plan.mirrored import body_geometry
 from ada.cadit.ifc.write.geom.placement import ifc_placement_from_axis3d
 from ada.cadit.ifc.write.shapes.swept_primitives import swept_primitives_wanted
 from ada.geom.solids import Cone
@@ -13,7 +14,7 @@ from ada.geom.solids import Cone
 def generate_ifc_cone_geom(shape: PrimCone, f):
     """IfcRightCircularCone from primitive PrimCone -- or, when the assembly asks for swept
     primitives (``swept_primitives``), the same solid as a right triangle revolved about its axis."""
-    c_geom: Cone = shape.solid_geom().geometry
+    c_geom: Cone = body_geometry(shape).geometry
     if not swept_primitives_wanted(shape):
         axis3d = ifc_placement_from_axis3d(c_geom.position, f)
         return f.createIfcRightCircularCone(Position=axis3d, Height=c_geom.height, BottomRadius=c_geom.bottom_radius)

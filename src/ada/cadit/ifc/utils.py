@@ -137,8 +137,30 @@ def create_local_placement(f: ifcopenshell.file, origin=ifco.O, loc_z=ifco.Z, lo
 def create_object_placement(f: ifcopenshell.file, obj, relative_to=None):
     """The IfcLocalPlacement of an object: its own placement, relative to ``relative_to`` (the ObjectPlacement of
     its parent). The body of the object is written in its local system, which this placement puts in the world."""
-    place = obj.placement
-    return create_local_placement(f, origin=place.origin, loc_z=place.zdir, loc_x=place.xdir, relative_to=relative_to)
+    from ada.cadit.ifc.plan.mirrored import axes_in_parent
+
+    origin, loc_z, loc_x = axes_in_parent(obj.placement, obj.parent)
+    return create_local_placement(f, origin=origin, loc_z=loc_z, loc_x=loc_x, relative_to=relative_to)
+
+
+def create_transformation_operator(f, matrix) -> ifcopenshell.entity_instance:
+    """The 4x4 ``matrix`` as an IfcCartesianTransformationOperator3DnonUniform. Raises ValueError for one that
+    shears."""
+    from ada.cadit.ifc.plan.places import axis_scales
+
+    matrix = np.asarray(matrix, dtype=float)
+    scale = axis_scales(matrix)
+    axes = matrix[:3, :3] / scale
+    return f.create_entity(
+        "IfcCartesianTransformationOperator3DnonUniform",
+        Axis1=ifc_dir(f, axes[:, 0]),
+        Axis2=ifc_dir(f, axes[:, 1]),
+        Axis3=ifc_dir(f, axes[:, 2]),
+        LocalOrigin=f.create_entity("IfcCartesianPoint", [float(c) for c in matrix[:3, 3]]),
+        Scale=float(scale[0]),
+        Scale2=float(scale[1]),
+        Scale3=float(scale[2]),
+    )
 
 
 def create_absolute_placement(f: ifcopenshell.file, obj):
@@ -689,15 +711,20 @@ def _serialize_occ_shape(shape) -> str:
         return serialize_shape_via_shapeset(shape)
 
 
-def add_tesselated_shape(f: ifcopenshell.file, shape, tol) -> ifcopenshell.entity_instance:
+def add_tesselated_shape(f: ifcopenshell.file, shape, tol, mirrored: bool = False) -> ifcopenshell.entity_instance:
     """Add an IfcProductDefinitionShape for a CAD shape that has no parametric IFC description
-    to ``f`` and return it."""
+    to ``f`` and return it. ``mirrored``: for its mirror image, as the body of a mirrored object is written."""
     if not hasattr(ifcopenshell.geom, "serialise"):
         # ifcopenshell >= 0.9 moved BREP-string -> IFC into C++ plugins with no Python binding.
         # Built straight into ``f``: on 0.9 an entity_instance does not keep its file alive, so
         # building in a scratch file and ``f.add``-ing the result reads freed memory once the
         # scratch file is collected (segfault in file.add on linux CI).
-        return _mesh_product_shape(shape, f, tol)
+        return _mesh_product_shape(shape, f, tol, mirrored)
+    if mirrored:
+        from ada.cad import active_backend
+        from ada.geom.mirror import MIRROR
+
+        shape = active_backend().transform(shape, MIRROR, copy=True)
     return f.add(tesselate_shape(shape, f.schema_identifier, tol))
 
 
@@ -717,7 +744,7 @@ def tesselate_shape(shape, schema, tol):
     return serialized_geom
 
 
-def _mesh_product_shape(shape, f: ifcopenshell.file, tol):
+def _mesh_product_shape(shape, f: ifcopenshell.file, tol, mirrored: bool = False):
     """Tessellate ``shape`` with the active CAD backend and wrap the triangles, in ``f``, as the
     same IfcProductDefinitionShape -> IfcShapeRepresentation('Body') structure ``geom.serialise``
     produced: an IfcTriangulatedFaceSet, or an IfcFacetedBrep on IFC2X3 (which predates it).
@@ -727,6 +754,8 @@ def _mesh_product_shape(shape, f: ifcopenshell.file, tol):
     mesh = active_backend().tessellate(shape, tol)
     points = np.asarray(mesh.positions, dtype=float).reshape(-1, 3)
     triangles = np.asarray(mesh.indices, dtype=int).reshape(-1, 3)
+    if mirrored:  # with the triangles turned round, so that they still face outwards
+        points, triangles = points * (1.0, -1.0, 1.0), triangles[:, ::-1]
 
     if f.schema_identifier.upper() == "IFC2X3":
         ifc_points = [f.create_entity("IfcCartesianPoint", Coordinates=tuple(map(float, p))) for p in points]

@@ -6,6 +6,7 @@ from ifcopenshell import file as ifile
 import ada.cadit.ifc.write.geom.solids as igeo_so
 from ada import CurveRevolve
 from ada.api.beams import BeamRevolve
+from ada.cadit.ifc.plan.mirrored import body_geometry, is_mirrored, local_point
 from ada.cadit.ifc.utils import (
     add_colour,
     create_ifc_placement,
@@ -25,8 +26,8 @@ def create_revolved_beam(beam: BeamRevolve, f: "ifile", profile):
 
     # The body and the axis are in the local system of the beam, placed by the beam placement relative to its parent
     placement = create_object_placement(f, beam, relative_to=parent.ObjectPlacement)
-    ifc_trim_curve = create_ifc_trimmed_curve(beam.curve, f, name=beam.name)
-    rev_area_solid = igeo_so.revolved_area_solid(beam.solid_geom().geometry, f)
+    ifc_trim_curve = create_ifc_trimmed_curve(_written_curve(beam), f, name=beam.name)
+    rev_area_solid = igeo_so.revolved_area_solid(body_geometry(beam, keep_profile=True).geometry, f)
 
     axis = f.create_entity("IfcShapeRepresentation", axis_context, "Axis", "Curve3D", [ifc_trim_curve])
     body = f.create_entity("IfcShapeRepresentation", body_context, "Body", "SweptSolid", [rev_area_solid])
@@ -36,6 +37,16 @@ def create_revolved_beam(beam: BeamRevolve, f: "ifile", profile):
         add_colour(f, rev_area_solid, str(beam.color), beam.color)
 
     return body, axis, placement
+
+
+def _written_curve(beam: BeamRevolve) -> CurveRevolve:
+    """The arc of ``beam`` in the system the beam is written in"""
+    curve = beam.curve
+    if not is_mirrored(beam):
+        return curve
+    p1, p2, center, axis = (local_point(v, True) for v in (curve.p1, curve.p2, curve.rot_origin, curve.rot_axis))
+    # The mirror image turns the other way: as far about the opposite axis
+    return CurveRevolve(p1, p2, radius=curve.radius, rot_axis=-axis, rot_origin=center, angle=curve.angle)
 
 
 def create_ifc_trimmed_curve(curve: CurveRevolve, f: "ifile", name: str = ""):
