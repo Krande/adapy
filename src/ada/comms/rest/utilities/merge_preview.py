@@ -274,6 +274,7 @@ def _generate(asm, model, algorithm, storage, on_progress, solids=False):
     )
     from ada.visit.colors import Color
     from ada.visit.gltf.graph import GraphNode, GraphStore
+    from ada.visit.gltf.json_text import export_scene_glb
     from ada.visit.gltf.meshes import GroupReference, MergedMesh, MeshType
     from ada.visit.gltf.store import merged_mesh_to_trimesh_scene
 
@@ -384,8 +385,6 @@ def _generate(asm, model, algorithm, storage, on_progress, solids=False):
         )
         merged_mesh_to_trimesh_scene(scene, mm, color, buffer_id, graph)
 
-    # id_hierarchy + draw_ranges_node* → scene.extras (per-plate picking + tree)
-    scene.metadata.update(graph.to_json_hierarchy())
     # Minimal-but-valid ADA_EXT_data so the frontend enables the design (picking) path.
     ada_ext = AdaDesignAndAnalysisExtension(
         design_objects=[DesignDataExtension(name=model)],
@@ -404,7 +403,8 @@ def _generate(asm, model, algorithm, storage, on_progress, solids=False):
     on_progress("writing-glb", 0.9)
     glb_tmp = str(new_temp_path(suffix=".glb"))
     try:
-        data = scene.export(file_type="glb", tree_postprocessor=_tree_pp)
+        # id_hierarchy + draw_ranges_node* → scene.extras (per-plate picking + tree)
+        data = export_scene_glb(scene, graph.to_json_texts(), tree_postprocessor=_tree_pp)
         pathlib.Path(glb_tmp).write_bytes(data)
         kind = "solids" if solids else "generated"
         overlay_key = f"{_OVERLAY_PREFIX}{model}.merge-{algorithm}-{kind}.glb"

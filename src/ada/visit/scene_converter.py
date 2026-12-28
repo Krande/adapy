@@ -85,6 +85,9 @@ class SceneConverter:
     _procedural_doc: dict | None = field(default=None, init=False, repr=False)
     _procedural_doc_done: bool = field(default=False, init=False, repr=False)
 
+    # The scene is built, and its metadata doesn't have the hierarchy of ``graph`` yet.
+    _hierarchy_pending: bool = field(default=False, init=False, repr=False)
+
     # Line sets written from their segment arrays by the export under way (see build_glb).
     _pending_line_segments: dict = field(default_factory=dict, init=False, repr=False)
 
@@ -101,7 +104,17 @@ class SceneConverter:
         self.ada_ext = AdaDesignAndAnalysisExtension()
 
     def build_scene(self) -> trimesh.Scene:
-        """Build the trimesh scene from the source object"""
+        """Build the trimesh scene from the source object, with the object hierarchy and the draw
+        ranges in its metadata."""
+        scene = self._build_scene()
+        if self._hierarchy_pending:
+            self._hierarchy_pending = False
+            scene.metadata.update(self.graph.to_json_hierarchy())
+        return scene
+
+    def _build_scene(self) -> trimesh.Scene:
+        """:meth:`build_scene`, but the hierarchy of a new scene is left in ``graph``
+        (``_hierarchy_pending``): :meth:`build_glb` writes it from there."""
         import trimesh
 
         from ada import FEM, Assembly, Part
@@ -169,8 +182,7 @@ class SceneConverter:
         self.params.set_gltf_buffer_postprocessor(self.buffer_postprocessor, overwrite=True)
         self.params.set_gltf_tree_postprocessor(self.tree_postprocessor, overwrite=True)
 
-        if not has_meta:
-            self._scene.metadata.update(self.graph.to_json_hierarchy())
+        self._hierarchy_pending = not has_meta
 
         # Stamp the source Assembly's guid on the extension so derived
         # files (CAD GLB + FEA GLBs) carry a stable lineage anchor. The
@@ -214,7 +226,9 @@ class SceneConverter:
 
     def build_glb(self) -> bytes:
         """Build scene as GLB"""
-        scene = self.build_processed_scene()
+        from ada.visit.gltf.json_text import export_scene_glb
+
+        scene = self._scene_to_write()
         if len(scene.geometry) == 0:
             # nothing to draw: trimesh refuses an empty scene, and the model is still a valid (empty) glTF
             from ada.visit.glb_export import empty_scene_glb
@@ -227,8 +241,9 @@ class SceneConverter:
         # trimesh would make, and then discretise, a Line object per segment.
         swapped = self._stand_in_line_segments(scene)
         try:
-            data = scene.export(
-                file_type="glb",
+            data = export_scene_glb(
+                scene,
+                self.graph.to_json_texts() if self._hierarchy_pending else {},
                 buffer_postprocessor=self.buffer_postprocessor,
                 tree_postprocessor=self.tree_postprocessor,
             )
@@ -237,6 +252,19 @@ class SceneConverter:
                 scene.geometry[name] = geometry
             self._pending_line_segments = {}
         return data
+
+    def _scene_to_write(self) -> trimesh.Scene:
+        """The scene :meth:`build_glb` exports. Its metadata has the hierarchy only if a function
+        of the caller, who may read or change it, is run on the scene or on the glTF tree."""
+        scene = self._build_scene()
+        callers = (
+            self.params.scene_post_processor,
+            self._caller_buffer_postprocessor,
+            self._caller_tree_postprocessor,
+        )
+        if self._processed_scene is None and all(f is None for f in callers):
+            return scene
+        return self.build_processed_scene()
 
     def _stand_in_line_segments(self, scene: trimesh.Scene) -> dict:
         """Put a one-segment path in place of every unread :class:`LineSegmentsPath3D` of
@@ -568,7 +596,7 @@ class SceneConverter:
     @property
     def scene(self) -> trimesh.Scene:
         """Cached scene object."""
-        return self._scene
+        return self.build_scene() if self._hierarchy_pending else self._scene
 
 
 def _is_converter_method(func: Callable) -> bool:
