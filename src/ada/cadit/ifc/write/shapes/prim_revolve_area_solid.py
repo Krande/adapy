@@ -3,11 +3,13 @@ from __future__ import annotations
 import math
 
 from ada import PrimRevolve
+from ada.cadit.ifc.plan.mirrored import body_geometry, is_mirrored
 from ada.cadit.ifc.utils import (
     create_ifc_placement,
     create_ifcindexpolyline2d,
     create_ifcrevolveareasolid,
 )
+from ada.cadit.ifc.write.geom.solids import revolved_area_solid
 from ada.core.curve_utils import segments_to_indexed_lists
 
 
@@ -19,6 +21,8 @@ def generate_ifc_prim_revolve_geom(shape: PrimRevolve, f):
     revolve axis is the plane's y-axis through its origin, so in that placement it is the local y-axis."""
     # https://standards.buildingsmart.org/IFC/RELEASE/IFC4_1/FINAL/HTML/link/annex-e.htm
     # 8.8.3.28 IfcRevolvedAreaSolid
+    if is_mirrored(shape):
+        return revolved_area_solid(body_geometry(shape).geometry, f)
     poly = shape.poly
     local_points, seg_index = segments_to_indexed_lists(poly.segments)
     points2d = [tuple(float(v) for v in p[:2]) for p in local_points]

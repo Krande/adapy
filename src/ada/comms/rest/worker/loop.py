@@ -22,6 +22,7 @@ from ..plugin_registry import (
     locally_preferred_pools,
     locally_requested_capabilities,
 )
+from ..private_tmp import remove_leftovers
 from ..queue import JOB_STATUS_ERROR, JobQueue
 from ..storage import Storage
 from . import state
@@ -211,6 +212,7 @@ async def _run() -> None:
     else:
         storage = Storage.from_settings(settings)
     state._WORKER_STORAGE = storage
+    remove_leftovers()
     queue = JobQueue(settings.queue)
     logger.info("worker: connecting to NATS subject=%s", settings.queue.subject)
     # A worker only ever *uses* the JetStream topology; the API creates

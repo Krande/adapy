@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import os
+import tempfile
 
 import pytest
+
+# ada.comms.rest.app opens a store as it is imported.
+os.environ.setdefault("ADA_VIEWER_STORAGE_KIND", "local")
+os.environ.setdefault("ADA_VIEWER_LOCAL_PATH", tempfile.mkdtemp(prefix="ada-test-storage-"))
 
 # A stuck forked child must not hang the run: see fork_guard.
 from .fork_guard import install as _install_fork_guard
@@ -98,3 +103,11 @@ def queued_stores(monkeypatch):
         )
 
     return apply
+
+
+@pytest.fixture
+def site(tmp_path, running_client):
+    """A running server with a database, to share copies of files on (``report_share_site.Site``)."""
+    from .report_share_site import running_site
+
+    yield from running_site(tmp_path, running_client)
