@@ -95,6 +95,48 @@ outside its scope, or a reference it cannot resolve): `auto` hands the whole fil
 `stream` and `kernel_free` raise `StepStreamUnsupported`, and only `tolerant` skips the solid and
 reads the rest.
 
+### STEP export
+
+`Part.to_stp(path, writer=...)` (an `Assembly` is a `Part`) has three writers:
+
+| `writer` | How | Schema |
+|---|---|---|
+| `"occ"` (default) | The active CAD backend, adacpp or pythonocc, builds each object, and one document holds them all. | AP214, or AP242 with `schema="AP242"` |
+| `"stream"` | `cadit/step/write/ap242_stream` writes the B-rep text from the parametric geometry, one object at a time, so memory stays bounded. | AP242, or AP214 with `schema="AP214"` |
+| `"native"` | adacpp writes from NGEOM. All or nothing: it raises `NativeExportUnsupported` when an object cannot be written. | AP242 |
+
+`"occ"` and `"stream"` write swept, revolved and cut solids as solids with exact faces:
+
+- **Extrusions, revolves, swept disks and tapers** get planes, cylinders, cones, tori, spheres
+  and surfaces of revolution. So do sweeps along lines and arcs.
+- **Sweeps along any other path** (a B-spline, a clothoid, an alignment with a gradient) get
+  B-spline faces within 1e-5 of the profile's size from the exact surface
+  (`ada.geom.sweep_brep.SMOOTH_TOLERANCE`).
+- **Boolean operations** are carried out by the CAD backend and the result is written, not the
+  uncut solid. The `"stream"` writer needs a backend for this alone; without one it leaves such an
+  object out.
+
+With `"occ"`, sweeps are written from their own B-rep (`unbuilt_solids.SolidsFirst`) and not from
+the backend's loft, and an object the backend has no builder for is added to the same file by the
+kernel-free writer.
+
+**What is left out is named.** Both return a dict, and log a warning for each reason something is
+skipped:
+
+| Key | Holds |
+|---|---|
+| `emitted`, `skipped` | How many objects were written and left out. Always there. |
+| `reasons`, `skipped_names` | Each reason with its count, and the names of the objects left out. |
+| `faceted`, `faceted_names` | Solids written with flat faces, or lofted by the backend, where the source is curved. |
+| `shells`, `shell_names` | Objects written as faces that bound no solid. |
+
+The last three rows are there only when they have something to say. An error other than a missing
+builder stops the `"occ"` export, unless `Config().general_occ_silent_fail` is set: the object is
+then treated like one without a builder.
+
+`to_stp` of a single object (`beam.to_stp(path)`) writes the backend's shape of it and returns
+nothing.
+
 ### IFC round trip
 
 ```mermaid

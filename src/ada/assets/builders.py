@@ -39,6 +39,7 @@ __all__ = [
     "invoke_builder",
     "register_asset_builder",
     "registered_build_capabilities",
+    "require_asset_builder",
     "unhonoured_exclusions_warning",
 ]
 
@@ -135,8 +136,8 @@ class BuildRequest:
 def finish_build_summary(result: Any, honoured: bool, request: BuildRequest, *, derived_prefix: str, exclude_nodes=()):
     """A builder's answer as the summary core stores: parsed, its provenance checked against
     ``request`` (``BuildError`` when it answers a different request) and the exclusions warning
-    added when the builder could not honour them. One implementation for the worker's
-    ``asset_build`` handler and a queue-less server's thread, so the two store the same thing."""
+    added when the builder could not honour them. One implementation for the ``asset_build``
+    handler and a build of several nodes (:mod:`ada.assets.parts`), so the two store the same thing."""
     import dataclasses
 
     from ada.assets.build import (
@@ -233,6 +234,15 @@ def register_asset_builder(
 
 
 def asset_builder(capability: str) -> AssetBuilder:
+    return _entry(capability).factory()
+
+
+def require_asset_builder(capability: str) -> None:
+    """Raise :class:`AssetBuilderError` unless this process has a builder for ``capability``; none is made."""
+    _entry(capability)
+
+
+def _entry(capability: str) -> _Entry:
     ensure_core_builders()
     entry = _BUILDERS.get(capability)
     if entry is None:
@@ -241,7 +251,7 @@ def asset_builder(capability: str) -> AssetBuilder:
             f"no builder registered for capability {capability!r} in this process (known: {known}). "
             f"A build claim routes to the pool advertising its capability; this pool does not serve it."
         )
-    return entry.factory()
+    return entry
 
 
 def registered_build_capabilities() -> list[str]:

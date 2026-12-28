@@ -1324,6 +1324,8 @@ async def submit_node_build(
             # the summary against travels beside them, composed here.
             conversion_options=plan.conversion_options(),
             target_capability=plan.capability,
+            # Without it a worker takes the stored summary for the answer and builds nothing.
+            force_rebuild=force,
         ),
         before_dispatch=lambda submitted: ctx.audit(
             request,
@@ -1442,6 +1444,8 @@ async def submit_group_build(
                 "parts": [p.conversion_options() for p in plans],
             },
             target_capability=first.capability,
+            # Without it a worker takes the stored summary for the answer and builds nothing.
+            force_rebuild=force,
         ),
         before_dispatch=lambda submitted: ctx.audit(
             request,
