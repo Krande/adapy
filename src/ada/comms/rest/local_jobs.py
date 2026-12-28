@@ -91,6 +91,8 @@ class LocalJob:
     #: What a running job has already put in storage, as the queue's ``Job.artefacts_ready``.
     #: Set by a simulation run; None for every job that has nothing to say before it ends.
     artefacts_ready: dict[str, Any] | None = None
+    #: What the finished result lacks of its source, as the queue's ``Job.warnings``.
+    warnings: list[str] | None = None
     #: The job process's pid, for a job run in one (``start_worker_job``); None for a thread.
     pid: int | None = None
     #: What the local queue gave it when it started: its share of the CPU budget, and the CPUs it
@@ -122,6 +124,8 @@ class LocalJob:
         }
         if self.artefacts_ready is not None:
             out["artefacts_ready"] = self.artefacts_ready
+        if self.warnings:
+            out["warnings"] = self.warnings
         return out
 
 
@@ -476,6 +480,8 @@ def _apply_update(job: LocalJob, fields: dict[str, Any]) -> None:
         job.error = fields["error"]
     if fields.get("artefacts_ready") is not None:
         job.artefacts_ready = dict(fields["artefacts_ready"])
+    if fields.get("warnings"):
+        job.warnings = [str(w) for w in fields["warnings"]]
     if isinstance(fields.get("result"), dict):
         job.result = dict(fields["result"])
     status = fields.get("status")

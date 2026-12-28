@@ -202,7 +202,7 @@ describe("Pyodide worker progress wiring", () => {
     const src = read("utils/pyodide/pyodide_converter.ts");
     assert.match(src, /data\.type === "progress"[\s\S]*?data\.reqId === reqId[\s\S]*?onProgress\?\.\(data\.message, data\.fraction\)/);
     // Conversions and bakes run on the main lane (the asset-build pool takes plugin jobs only).
-    assert.equal((src.match(/awaitWorkerResult\(MAIN, worker, reqId, opts\?\.onLog, opts\?\.onProgress\)/g) || []).length, 2);
+    assert.equal((src.match(/awaitWorkerResult\(MAIN, worker, reqId, opts\?\.onLog, opts\?\.onProgress[,)]/g) || []).length, 2);
     assert.match(src, /awaitWorkerResult\(MAIN, worker, reqId, opts\.onLog, opts\.onProgress, opts\.onManifest\)/);
   });
 });

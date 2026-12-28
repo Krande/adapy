@@ -64,3 +64,18 @@ test("the claim rule", () => {
     assert.deepEqual(withoutClaimed(load), { currentClaimed: false, queued: load.queued, errors: load.errors });
     assert.deepEqual(withoutClaimed(load, (n) => n === "a"), { currentClaimed: true, queued: [{ name: "b" }], errors: [{ name: "b" }] });
 });
+
+test("a finished conversion tells what its result lacks, until it is dismissed", () => {
+    const line = "2 shapes: left out: bracket, cover";
+    const done = { sourceKey: "lossy.ifc", status: "done", progress: 1, startedAt: 0 };
+    setServerState(useConversionStore, {
+        jobs: {
+            "lossy.ifc::step": { ...done, warnings: [line] } as never,
+            "whole.ifc::step": { ...done, sourceKey: "whole.ifc" } as never,
+        },
+    });
+    const html = toast();
+    assert.match(html, new RegExp(line));
+    assert.match(html, /lossy\.ifc/);
+    assert.doesNotMatch(html, /whole\.ifc/);
+});

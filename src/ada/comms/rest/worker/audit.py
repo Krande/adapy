@@ -303,6 +303,8 @@ def _attach_engine_record(convert_meta: dict, log_bytes: bytes) -> None:
         if predicted is not None and predicted != engine:
             convert_meta["tessellator_requested"] = predicted
             convert_meta["tessellator"] = engine
+    if record.get("warnings"):
+        convert_meta["warnings"] = record["warnings"]
     if record.get("skipped"):
         convert_meta["solids_skipped"] = {k: record[k] for k in ("skipped", "total", "reasons") if k in record}
 

@@ -20,8 +20,10 @@ const { lookupStoredDerived, sourceVersion, storeDerived } = await import("@/ser
 const { clearLocalDerived, keepLocalDerivedUnstored, localDerivedBytes, putLocalDerived } = await import(
   "@/services/conversion/localDerived"
 );
+const { warningsQuery } = await import("@/services/api/files");
+const { useConversionStore } = await import("@/state/conversionStore");
 const { convertViaServer } = await import("@/services/conversion/serverPipeline");
-const { resolveResultMeta } = await import("@/services/conversion");
+const { ensureConverted, resolveResultMeta } = await import("@/services/conversion");
 const { fetchFeaManifest } = await import("@/services/feaManifestPoll");
 const { noteOpenedBake } = await import("@/services/fea/openedBakes");
 const { feaSourceId } = await import("@/services/fea/feaEngineChoice");
@@ -79,6 +81,37 @@ describe("a GLB this page converted from the file as it was", () => {
     answer = () => ({ job_id: "", derived_key: KEY, status: "done", progress: 1, stage: "cached", cached: true });
     assert.equal(await convertViaServer(SCOPE, "models/frame.ifc", "glb"), KEY);
     assert.equal(localDerivedBytes(SCOPE, KEY), null);
+  });
+});
+
+describe("a stored copy that lacks something of its source tells whoever opens it", () => {
+  const lines = ["2 shapes: left out: cover & lid", "1 colours: gone"];
+  const told = (key: string) => useConversionStore.getState().jobs[key]?.warnings;
+  afterEach(() => useConversionStore.setState({ jobs: {} }));
+
+  it("from the server's conversion", async () => {
+    answer = () => ({ job_id: "", derived_key: KEY, status: "done", progress: 1, stage: "cached", cached: true, warnings: lines });
+    await convertViaServer(SCOPE, "models/frame.ifc", "glb");
+    assert.deepEqual(told("models/frame.ifc::glb"), lines);
+  });
+
+  for (const warnings of [lines, [], undefined]) {
+    it(`looked up before converting here (${warnings?.length ?? "an older server"})`, async () => {
+      answer = (url) => (url.includes("/derived") ? { key: KEY, valid: true, source_etag: "v1", warnings } : {});
+      assert.equal(await ensureConverted(SCOPE, "models/frame.ifc", "glb"), KEY);
+      assert.deepEqual(told("models/frame.ifc::glb"), warnings?.length ? warnings : undefined);
+    });
+  }
+
+  it("and an upload names it, within what a request line takes", async () => {
+    answer = () => ({ key: KEY });
+    await storeDerived(SCOPE, "models/frame.ifc", "glb", OLD, { sourceEtag: "v1", warnings: lines });
+    const sent = (query: string) => new URL(query, "http://x/").searchParams.getAll("warning");
+    assert.deepEqual(sent(asked.at(-1)!.split(" ")[1]), lines);
+    const long = warningsQuery(Array.from({ length: 20 }, (_, i) => `${i} é`.padEnd(400, "x")));
+    assert.ok(long.length < 3200);
+    assert.match(sent(`?${long}`).at(-1)!, /^and \d+ more/);
+    assert.equal(sent(`?${warningsQuery(["\ud800"])}`).length, 1); // half a character does not stop the upload
   });
 });
 

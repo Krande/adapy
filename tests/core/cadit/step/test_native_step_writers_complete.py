@@ -22,6 +22,7 @@ def _stub_adacpp(monkeypatch, stats):
     monkeypatch.setitem(sys.modules, "adacpp", types.SimpleNamespace(cad=cad))
     # These tests are on what is made of the stats of one file, by a build found to write good ones.
     monkeypatch.setattr("ada.cadit.step.native_step_to_step.native_step_to_step_fault", lambda: None)
+    monkeypatch.setattr("ada.cadit.step.native_ifc_to_step.native_ifc_to_step_fault", lambda: None)
 
 
 WRITERS = [native_step_to_ifc, native_step_to_step]
@@ -78,10 +79,46 @@ def test_converters_fall_back_to_python_writer_on_incomplete_native(monkeypatch,
 IFC_OK = {**OK, "products_total": 3, "products_skipped": 0}
 
 
+@pytest.mark.parametrize("not_brep", [{"EXTRUDED_AREA_SOLID": 1}, {"REVOLVED_AREA_SOLID": 2, "CSG_SOLID": 1}, 1])
+def test_solids_that_are_no_brep_are_refused(monkeypatch, tmp_path, not_brep):
+    """Complete by every other count, and with a B-rep beside them; adacpp counts them by entity type."""
+    _stub_adacpp(monkeypatch, {**IFC_OK, "not_brep": not_brep})
+    (tmp_path / "a.ifc").write_text("ISO-10303-21;")
+    (tmp_path / "out").write_text("#1=MANIFOLD_SOLID_BREP('',#2);")
+    with pytest.raises(RuntimeError, match="no B-rep"):
+        native_ifc_to_step(tmp_path / "a.ifc", tmp_path / "out", 1.0, 20.0)
+    with pytest.raises(RuntimeError, match="no B-rep"):
+        native_step_to_step(tmp_path / "a.step", tmp_path / "out", 1.0, 20.0, num_threads=1)
+
+
+@pytest.mark.parametrize("not_brep", [{}, {"EXTRUDED_AREA_SOLID": 0}, 0, None])
+def test_no_such_solids_are_no_reason(monkeypatch, tmp_path, not_brep):
+    _stub_adacpp(monkeypatch, {**IFC_OK, "not_brep": not_brep})
+    (tmp_path / "a.ifc").write_text("ISO-10303-21;")
+    (tmp_path / "out").write_text("#1=MANIFOLD_SOLID_BREP('',#2);")
+    assert native_ifc_to_step(tmp_path / "a.ifc", tmp_path / "out", 1.0, 20.0)["solids_out"] == 3
+
+
 def test_ifc_to_step_returns_complete_output(monkeypatch, tmp_path):
     _stub_adacpp(monkeypatch, IFC_OK)
-    (tmp_path / "out").write_text("ISO-10303-21;")
+    (tmp_path / "a.ifc").write_text("ISO-10303-21;")
+    (tmp_path / "out").write_text("#1=MANIFOLD_SOLID_BREP('',#2);")
     assert native_ifc_to_step(tmp_path / "a.ifc", tmp_path / "out", 1.0, 20.0)["solids_out"] == 3
+
+
+@pytest.mark.parametrize(
+    ("source", "written", "why"),
+    [
+        ("", "#1=GEOMETRIC_SET('',(#2));", "wrote no solid"),
+        ("#9=IFCCOLOURRGB($,1.,0.,0.);", "#1=MANIFOLD_SOLID_BREP('',#2);", "lost the colours"),
+    ],
+)
+def test_ifc_to_step_raises_on_what_the_counts_do_not_tell(monkeypatch, tmp_path, source, written, why):
+    _stub_adacpp(monkeypatch, IFC_OK)
+    (tmp_path / "a.ifc").write_text(source)
+    (tmp_path / "out").write_text(written)
+    with pytest.raises(RuntimeError, match=why):
+        native_ifc_to_step(tmp_path / "a.ifc", tmp_path / "out", 1.0, 20.0)
 
 
 @pytest.mark.parametrize(

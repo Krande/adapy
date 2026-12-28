@@ -17,8 +17,8 @@ from __future__ import annotations
 import io
 
 from ada.api.beams import BeamCurved, BeamSweep
-from ada.api.plates import PlateCurved
-from ada.api.primitives import PrimSweep
+from ada.api.plates import Plate, PlateCurved
+from ada.api.primitives import PrimExtrude, PrimSweep
 from ada.config import logger
 from ada.geom.sweep_brep import SweepUnsupported
 
@@ -54,6 +54,8 @@ class SolidsFirst:
         geom = getattr(obj, "geom", None)
         if getattr(obj, "_occ_cache", None) is not None:
             return None
+        if _has_spline_outline(obj, geom):
+            return self._solid_of_spline_extrusion(obj)
         if geom is not None and isinstance(geom.geometry, SHELLS):
             return self._solid_of_shell(obj.solid_geom(), obj.name)
         swept = (so.FixedReferenceSweptAreaSolid, so.SweptDiskSolid)
@@ -74,6 +76,29 @@ class SolidsFirst:
             logger.warning("STEP: %r is lofted, as it has no smooth form: %s", obj.name, exc)
             self.faceted.append(obj.name)
             return None
+
+    def _solid_of_spline_extrusion(self, obj):
+        """The backend extrudes points sampled on a B-spline in an outline: a flat face for each. The extrusion's own
+        B-rep has the curve."""
+        from ada.cad import active_backend
+
+        from .cut_solids import shell_solid, with_cuts
+        from .solid_shells import solids_of
+
+        backend = active_backend()
+        solid, why = None, "its faces bound no valid solid"
+        try:
+            geom = obj.solid_geom()
+            uncut, reason = solids_of(geom.geometry)
+            solid = shell_solid(uncut[0][0], backend) if len(uncut) == 1 else None
+            if solid is not None:
+                return with_cuts(solid, geom.bool_operations, backend)
+            why = reason or why
+        except Exception as exc:  # noqa: BLE001 - the backend route is left, and reports what is wrong with the object
+            why = f"{type(exc).__name__}: {exc}"
+        logger.warning("STEP: the spline edges of %r are written as flat faces: %s", obj.name, why)
+        self.faceted.append(obj.name)
+        return None
 
     def _solid_of_curved_plate(self, plate):
         """The thickness of a curved plate is stated as a closed shell. Its own body goes before that: one given from
@@ -105,6 +130,27 @@ class SolidsFirst:
                 logger.warning("STEP: %r is written as a shell: its faces close, but bound no valid solid", name)
             return None
         return with_cuts(solid, geom.bool_operations, backend)
+
+
+def _has_spline_outline(obj, geom) -> bool:
+    """Whether ``obj`` is an outline with a B-spline in it, extruded: a plate or a solid with such an outline, or a
+    shape (``geom``) that states one."""
+    import ada.geom.curves as cu
+    import ada.geom.solids as so
+    import ada.geom.surfaces as su
+    from ada.api.curves import SplineSegment
+
+    if geom is None:
+        if not isinstance(obj, (Plate, PrimExtrude)):
+            return False
+        return any(isinstance(segment, SplineSegment) for segment in obj.poly.segments3d)
+    g = geom.geometry
+    if type(g) is not so.ExtrudedAreaSolid or not isinstance(g.swept_area, su.ArbitraryProfileDef):
+        return False
+    for curve in (g.swept_area.outer_curve, *(g.swept_area.inner_curves or [])):
+        if any(isinstance(c, cu.BSplineCurveWithKnots) for c in getattr(curve, "segments", None) or [curve]):
+            return True
+    return False
 
 
 def is_shell(shape, backend) -> bool:

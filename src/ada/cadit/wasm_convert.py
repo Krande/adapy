@@ -225,10 +225,35 @@ def _written_bytes(write, name: str) -> bytes:
             return fh.read()
 
 
+#: What the last conversion of :func:`run` has to tell the user of its result (:func:`last_warnings`).
+_WARNINGS: list[str] = []
+
+
+def last_warnings() -> list[str]:
+    """What the result of the last :func:`run` lacks of its source, or states less exactly, a line each."""
+    return list(_WARNINGS)
+
+
+def _write_step(asm, path: str, fmt: str | None, src: str | None) -> None:
+    """``asm`` as STEP. One read from an IFC file is checked against it, as on the server: a file that lost every
+    solid is an error, anything less a finding."""
+    stats = asm.to_stp(path)
+    if fmt == "ifc":
+        from ada.cadit.ifc.store import source_ifc_file
+        from ada.cadit.step.ifc_to_step_check import check_ifc_to_step
+
+        check_ifc_to_step(source_ifc_file(asm, src), path, stats)
+
+
 def _export_assembly(
-    asm, target: str, fmt: str | None = None, prog: ConversionProgress | None = None, meshopt: bool = True
+    asm,
+    target: str,
+    fmt: str | None = None,
+    prog: ConversionProgress | None = None,
+    meshopt: bool = True,
+    src: str | None = None,
 ) -> bytes:
-    """Write an Assembly to a single-blob target."""
+    """Write an Assembly to a single-blob target. ``fmt``, ``src``: the source it was read from."""
     target = target.lower()
     prog = as_progress(prog)
     if target == "glb":
@@ -244,7 +269,7 @@ def _export_assembly(
         out = data.encode() if isinstance(data, str) else bytes(data)
     elif target in ("step", "stp"):
         prog("writing STEP", _READ_END)
-        out = _written_bytes(asm.to_stp, "_wasm_out.step")
+        out = _written_bytes(lambda path: _write_step(asm, path, fmt, src), "_wasm_out.step")
     elif target == "xml":
         prog("writing Genie XML", _READ_END)
         out = _written_bytes(asm.to_genie_xml, "_wasm_out.xml")
@@ -1365,7 +1390,16 @@ def _run(fmt: str, ext: str, target: str, src: str, src_key: str | None, prog: C
         # trimesh cannot decode EXT_meshopt_compression, so the GLB it re-reads stays uncompressed.
         return _glb_to_mesh(_to_glb(fmt, src, prog, meshopt=False, ext=ext), target, prog)
     # Structure-preserving writers (ifc / xml / step) keep the B-rep.
-    return _export_assembly(_read_source(fmt, src, prog, ext), target, prog=prog)
+    if target not in ("step", "stp"):
+        return _export_assembly(_read_source(fmt, src, prog, ext), target, prog=prog)
+    from ada.cadit.step.ifc_to_step_check import findings_as_lines
+    from ada.fem.formats import conversion_report
+
+    with conversion_report.collect() as report:
+        out = _export_assembly(_read_source(fmt, src, prog, ext), target, fmt, prog=prog, src=src)
+    if fmt == "ifc":
+        _WARNINGS.extend(findings_as_lines(report))
+    return out
 
 
 def run(
@@ -1400,6 +1434,7 @@ def run(
     fmt = (fmt or "").lower()
     target = (target or "glb").lower()
     prog = as_progress(on_progress)
+    _WARNINGS.clear()
     from ada.core.heartbeat import listening
 
     with listening(prog.heartbeat):

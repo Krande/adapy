@@ -966,3 +966,149 @@ def test_which_keys_have_a_record():
         "a/c.step.glb",
     ):
         assert not dc.is_recorded("a/b.step", f"_derived/{key}"), key
+
+
+# ── a STEP result of a writer that can leave a file without readable solids ─
+
+IFC = "models/part.ifc"
+IFC_STEP = f"_derived/{IFC}.step"
+_HEAD = b"ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('%s'),'2;1');\nENDSEC;\nDATA;\n"
+SUSPECT = _HEAD % b"adacpp native STEP->STEP" + b"#1=X();\n" * 2000
+RIGHT = _HEAD % b"another writer" + b"#1=X();\n" * 2000
+
+
+@pytest.fixture()
+def step_world(world, monkeypatch):
+    """``world``, whose worker writes ``world.writes`` as every result."""
+    world.writes, world.log = RIGHT, None
+
+    async def isolated(_fn, src_path, source_key, target, **kw):
+        world.ran(src_path)
+        out = pathlib.Path(src_path).parent / f"made.{target}"
+        out.write_bytes(world.writes)
+        return IsolatedConvertResult(out, None, None, 0, None, [], {}, log_bytes=world.log)
+
+    monkeypatch.setattr(convert_format, "run_isolated_convert", isolated)
+    world.put(IFC, b"file one")
+    return world
+
+
+def _store(world, data: bytes, *, encoding: str | None, record: bool) -> None:
+    from ada.comms.rest import derived_cache
+
+    async def run():
+        made_from = await derived_cache.read_versions(world.storage, SCOPE, IFC, IFC_STEP)
+        put = lambda: world.storage.put_bytes(SCOPE, IFC_STEP, data, content_encoding=encoding)  # noqa: E731
+        await derived_cache.store_result(world.storage, SCOPE, IFC, IFC_STEP, made_from if record else None, put)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("encoding", [None, "gzip"])
+@pytest.mark.parametrize("record", [True, False], ids=["with a record", "without one"])
+def test_a_stored_step_result_of_a_suspect_writer_is_made_again_once(step_world, monkeypatch, record, encoding):
+    w = step_world
+    _store(w, SUSPECT, encoding=encoding, record=record)
+    if not record:
+        _times(w, monkeypatch, **{IFC: "2020-01-01T00:00:00+00:00"})
+    state = w.derived(IFC, "step")
+    assert state["exists"] and not state["valid"] and "readable solids" in state["reason"]
+    assert w.convert(IFC, "step")["status"] == "done"
+    assert w.get(IFC_STEP) == RIGHT and len(w.read) == 1
+    assert w.convert(IFC, "step")["status"] == "done" and len(w.read) == 1
+
+
+@pytest.mark.parametrize("record", [True, False], ids=["with a record", "without one"])
+def test_a_stored_step_result_of_another_writer_is_used(step_world, monkeypatch, record):
+    w = step_world
+    _store(w, RIGHT + b"#2=Y();\n", encoding="gzip", record=record)
+    if not record:
+        _times(w, monkeypatch, **{IFC: "2020-01-01T00:00:00+00:00"})
+    assert w.derived(IFC, "step")["valid"]
+    assert w.convert(IFC, "step")["status"] == "done" and not w.read
+
+
+def test_a_worker_vouches_for_the_writer_it_checked_also_after_a_rename(step_world):
+    w = step_world
+    w.writes = SUSPECT
+    for _ in range(2):
+        assert w.convert(IFC, "step")["status"] == "done"
+    assert len(w.read) == 1 and w.derived(IFC, "step")["valid"]
+    _rename(w, IFC, "models/moved.ifc")
+    assert w.derived("models/moved.ifc", "step")["valid"]
+    assert w.convert("models/moved.ifc", "step")["status"] == "done" and len(w.read) == 1
+
+
+def test_a_suspect_step_result_does_not_become_a_good_one_by_a_rename(step_world):
+    w = step_world
+    _store(w, SUSPECT, encoding=None, record=True)
+    _rename(w, IFC, "models/moved.ifc")
+    assert not w.derived("models/moved.ifc", "step")["valid"]
+
+
+def test_a_browsers_step_file_of_a_suspect_writer_is_refused(step_world):
+    w = step_world
+    params = {"source": IFC, "target": "step", "source_etag": w.derived(IFC, "step")["source_etag"]}
+    r = w.api("PUT", "derived", 415, params=params, content=SUSPECT)
+    assert "readable solids" in r.json()["detail"]
+    assert not {k for k in w.keys() if k.startswith("_derived/")}
+    w.api("PUT", "derived", 201, params=params, content=RIGHT)
+    assert w.derived(IFC, "step")["valid"]
+
+
+LACKS = ["2 shapes: left out: cover", "1 colours: gone"]
+
+
+def _told(w, key: str) -> tuple:
+    """What an open of ``key`` is told: by a conversion, and by the look before one in the browser."""
+    return w.convert(key, "step").get("warnings"), w.derived(key, "step")["warnings"]
+
+
+def test_whoever_opens_a_stored_result_is_told_what_it_lacks(step_world, capsys):
+    from ada.comms.rest.converters import engine_record
+
+    w = step_world
+    for line in LACKS:
+        engine_record.warn(line)
+    w.log = capsys.readouterr().err.encode()
+    assert w.convert(IFC, "step")["status"] == "done"
+    assert _told(w, IFC) == (LACKS, LACKS) and len(w.read) == 1
+
+    async def queued_twice():
+        job = await w.jobs.queue.enqueue(IFC, "step", derived_key=IFC_STEP, publish=False)
+        await w.jobs.run(job.job_id)
+        return await w.jobs.queue.get(job.job_id)
+
+    job = asyncio.run(queued_twice())
+    assert (job.stage, job.warnings) == ("cached", LACKS)
+
+    _rename(w, IFC, "models/moved.ifc")
+    assert _told(w, "models/moved.ifc") == (LACKS, LACKS) and len(w.read) == 1
+
+    w.put("models/moved.ifc", b"file two")  # says nothing of the new file
+    assert w.derived("models/moved.ifc", "step")["warnings"] == []
+    w.log = None
+    assert w.convert("models/moved.ifc", "step")["status"] == "done" and len(w.read) == 2
+    assert _told(w, "models/moved.ifc") == (None, [])
+
+
+def test_a_browsers_result_is_stored_with_what_it_lacks(step_world):
+    w = step_world
+    etag = w.derived(IFC, "step")["source_etag"]
+    params = {"source": IFC, "target": "step", "source_etag": etag}
+    w.api("PUT", "derived", 201, params={**params, "warning": LACKS}, content=RIGHT)
+    assert _told(w, IFC) == (LACKS, LACKS) and not w.read
+    w.api("PUT", "derived", 201, params={**params, "warning": ["x" * 700] * 25}, content=RIGHT)
+    lines = w.derived(IFC, "step")["warnings"]
+    assert len(lines) == 20 and {len(line) for line in lines} == {500}
+
+
+@pytest.mark.parametrize("kept", ["text", 7, {"a": 1}, [None, 3, ""]])
+def test_a_record_with_something_else_for_its_warnings_tells_nothing(step_world, kept):
+    from ada.comms.rest import derived_cache
+
+    w = step_world
+    _store(w, RIGHT, encoding=None, record=True)
+    key = derived_cache.record_key(IFC_STEP)
+    w.put(key, json.dumps({**json.loads(w.get(key)), "warnings": kept}).encode())
+    assert _told(w, IFC) == (None, []) and not w.read

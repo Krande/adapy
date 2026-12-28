@@ -16,6 +16,12 @@ def get_product_color(product: ifcopenshell.entity_instance, ifc_file: ifcopensh
         return None
 
 
+def set_product_color(obj, product: ifcopenshell.entity_instance, ifc_file: ifcopenshell.file) -> None:
+    """Give ``obj`` the colour of the product it was read from. One without a colour keeps the default."""
+    if (color := get_product_color(product, ifc_file)) is not None:
+        obj.color = color
+
+
 def _read_product_color(product: ifcopenshell.entity_instance, ifc_file: ifcopenshell.file) -> Color | None:
     styles = []
     for geo in ifc_file.traverse(product):

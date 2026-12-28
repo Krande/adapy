@@ -16,6 +16,8 @@ export type ToastRowJob = ConversionJob & { storeKey: string };
 export interface ToastRows {
     inProgress: ToastRowJob[];
     errored: ToastRowJob[];
+    /** Finished, with something the user has to know of the result: kept until dismissed. */
+    warned: ToastRowJob[];
     /** An operation is running: its steps tell the model download, the load row does not. */
     operationRunning: boolean;
     /** The job whose progress the load row shows, if any. */
@@ -77,5 +79,8 @@ export function toastRows(
     const errored = Object.entries(jobs)
         .filter(([k, j]) => j.status === "error" && j.sourceKey !== MODEL_LOAD_KEY && !isClaimedJob(k, isClaimed))
         .map(([k, j]) => ({...j, storeKey: k}));
-    return {inProgress, errored, operationRunning, loadJob, loadJobKey, loadName};
+    const warned = Object.entries(jobs)
+        .filter(([k, j]) => j.status === "done" && !!j.warnings?.length && !isClaimedJob(k, isClaimed))
+        .map(([k, j]) => ({...j, storeKey: k}));
+    return {inProgress, errored, warned, operationRunning, loadJob, loadJobKey, loadName};
 }

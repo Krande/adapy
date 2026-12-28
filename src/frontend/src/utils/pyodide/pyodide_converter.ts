@@ -254,7 +254,7 @@ type WorkerMessage =
     | {type: "progress"; reqId: number; message: string; fraction: number}
     /** A FEA bake uploaded a manifest (preliminary or final): its bytes. */
     | {type: "fea-manifest"; reqId: number; bytes: Uint8Array}
-    | {type: "result"; reqId: number; bytes: Uint8Array; heap?: number}
+    | {type: "result"; reqId: number; bytes: Uint8Array; heap?: number; warnings?: string[]}
     | {
           type: "plugin-result";
           reqId: number;
@@ -516,6 +516,7 @@ function awaitWorkerResult(
     onLog?: (msg: string) => void,
     onProgress?: (stage: string, fraction: number) => void,
     onManifest?: (bytes: Uint8Array) => void,
+    onWarnings?: (lines: string[]) => void,
 ): Promise<Uint8Array> {
     const signal = lane.currentSignal;
     return trackJob(new Promise<Uint8Array>((resolve, reject) => {
@@ -571,6 +572,7 @@ function awaitWorkerResult(
                 settled = true;
                 cleanup();
                 if (typeof data.heap === "number") lane.lastHeapBytes = data.heap;
+                if (data.warnings?.length) onWarnings?.(data.warnings);
                 resolve(data.bytes);
             } else if (data.type === "error") {
                 // Handled Python-side failure (incl. MemoryError) — worker is
@@ -601,6 +603,8 @@ export async function convertViaPyodide(
         ext?: string;
         target?: string;
         srcKey?: string;
+        /** Told what the result lacks of its source, a line each, just before it resolves. */
+        onWarnings?: (lines: string[]) => void;
     } & Cancellable,
 ): Promise<Uint8Array> {
     return inJobSlot(MAIN, opts?.signal, async () => {
@@ -609,7 +613,7 @@ export async function convertViaPyodide(
     recycleIfLarge(MAIN);
     const worker = await ensurePyodideWorker(opts?.onLog);
     const reqId = nextReqId++;
-    const result = awaitWorkerResult(MAIN, worker, reqId, opts?.onLog, opts?.onProgress);
+    const result = awaitWorkerResult(MAIN, worker, reqId, opts?.onLog, opts?.onProgress, undefined, opts?.onWarnings);
     worker.postMessage(
         {type: "convert", reqId, format, ext: opts?.ext, target: opts?.target ?? "glb", srcKey: opts?.srcKey, bytes},
         [bytes],
