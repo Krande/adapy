@@ -24,6 +24,7 @@ import {beginLoadMetrics} from "@/utils/scene/loadMetrics";
 import {peekPrefetchedModel} from "@/utils/scene/modelPrefetch";
 import {readStoredBlob} from "@/utils/scene/storedBlob";
 import {disposeObject3D} from "@/utils/scene/dispose_object";
+import {noteSharedCopy} from "@/utils/groups/localSources";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import {useStatsStore} from "@/state/statsStore";
 import type {SourceUpAxis} from "@/utils/scene/sourceUpAxis";
@@ -92,6 +93,8 @@ export interface LoadModelSource {
      * blob route.
      */
     published?: boolean;
+    /** A copy shared with a report: no file of any scope one can browse, whatever is stored under its name. */
+    sharedCopy?: boolean;
     /** Aborted, a stored blob's load ends before its next read starts, with the signal's reason. */
     signal?: AbortSignal;
 }
@@ -485,6 +488,7 @@ async function loadAndRegisterInFrame(source: LoadModelSource, ticket?: ReplaceT
         disposeObject3D(group);
         return abandon();
     }
+    if (sourceName) noteSharedCopy(sourceName, source.sharedCopy === true);
     // Remembered so that a switch to the other viewport can load the same models there.
     recordModelLoad(source);
 

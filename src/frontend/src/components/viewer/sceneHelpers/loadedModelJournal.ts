@@ -27,7 +27,7 @@ export function loadedModelJournal(): {entries: readonly LoadModelSource[]} {
     return {entries};
 }
 
-/** Forget every load (tests). */
+/** Forget every load: a streamed result took the place of them all. */
 export function clearModelJournal(): void {
     entries = [];
 }
@@ -57,6 +57,10 @@ export async function replayModelJournal(snapshot: readonly LoadModelSource[], i
                 await loadModel({...source, placement: i === 0 ? "replace" : "overlay", translate: true, metrics: false});
             } catch (err) {
                 console.error(`[viewport switch] loading ${source.sourceName || "a model"} into the new viewport failed:`, err);
+                if (source.sharedCopy && source.bytes.from === "storage") {
+                    const {bytes: {scope}, sourceName} = source;
+                    void import("@/utils/feedback/sharedCopy").then(({sayCopyLost}) => sayCopyLost(scope, sourceName, err));
+                }
             }
         }
     } finally {

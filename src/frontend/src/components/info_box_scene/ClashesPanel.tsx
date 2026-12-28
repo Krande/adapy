@@ -35,6 +35,7 @@ import { rankSpecs } from "@/services/clashSpecProviders";
 import { startClashMarkerSync } from "@/utils/scene/clashJointMarkers";
 import { ROLE_COLOURS } from "@/utils/scene/clashContactPlan";
 import { scopeUrlPart, useScopeStore } from "@/state/scopeStore";
+import { noStoredSourceNote, useStoredSource } from "@/utils/groups/localSources";
 import { selectionGroupId } from "@/utils/groups/savedGroups";
 import { focusJoint as focusJointEverywhere, selectClashMembers } from "@/utils/scene/clashJointFocus";
 import {
@@ -753,6 +754,8 @@ const GenerateDetailButton: React.FC<{
 
 const ClashesPanel: React.FC = () => {
   const loadedSourceName = useModelState((s) => s.loadedSourceName);
+  // Null for a shared copy and for a file from disk: a check reads the file of that name in the scope.
+  const storedName = useStoredSource(loadedSourceName);
   const scope = scopeUrlPart(useScopeStore((s) => s.current));
   const loadCapabilities = useClashCheckStore((s) => s.loadCapabilities);
 
@@ -813,8 +816,8 @@ const ClashesPanel: React.FC = () => {
   // never the thing a check is of (`isDetailModelKey`).
   useEffect(() => {
     if (loadedSourceName && (loadedSourceName === detailGlbKey || isDetailModelKey(loadedSourceName))) return;
-    followLoadedSource(loadedSourceName);
-  }, [loadedSourceName, detailGlbKey, followLoadedSource]);
+    followLoadedSource(storedName);
+  }, [loadedSourceName, storedName, detailGlbKey, followLoadedSource]);
 
   // A finished hand-off is loaded as an ordinary overlay source, the same path
   // `SourceSection`'s "Re-convert" uses -- `overlay_file_in_scene` registers it under its own
@@ -859,6 +862,9 @@ const ClashesPanel: React.FC = () => {
   if (!loadedSourceName && !assetTarget) {
     return <div className="text-sm text-gray-400 px-1 py-2">No model loaded.</div>;
   }
+  if (loadedSourceName && !storedName && !assetTarget && !sourceKey) {
+    return <div className="text-sm text-gray-400 px-1 py-2">{noStoredSourceNote(loadedSourceName, "checked")}</div>;
+  }
 
   return (
     <div className="text-sm px-1 py-1 flex flex-col gap-1">
@@ -872,7 +878,7 @@ const ClashesPanel: React.FC = () => {
         // The run form folds away under its header, the Connections panel's own disclosure (the
         // Inspect tab's "Inputs", "Members" and "Welds"), so a long result list can have the room.
         <CollapsibleSection title="Input" defaultOpen>
-          <RunForm scope={scope} sourceKey={sourceKey} loadedSourceName={loadedSourceName} />
+          <RunForm scope={scope} sourceKey={sourceKey} loadedSourceName={storedName} />
         </CollapsibleSection>
       )}
       {error && <Banner tone="error">{error}</Banner>}

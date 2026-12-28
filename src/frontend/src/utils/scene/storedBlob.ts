@@ -31,7 +31,7 @@ export interface ReadStoredBlobOptions {
     onFallback?: (reason: string, detail?: unknown) => void;
     /** Asked before each attempt: true ends the read with undefined. May throw to end it with an error. */
     stopped?: () => boolean;
-    /** The server refusing the link (401, 403, 404) ends the read: the blob route is not asked as
+    /** The server refusing the link (401, 403, 404, 410) ends the read: the blob route is not asked as
      *  well. Off, the blob route is asked too, which serves some keys the store does not hold. */
     refusalIsFinal?: boolean;
 }
@@ -40,7 +40,7 @@ export interface ReadStoredBlobOptions {
  *  `e` is no refusal (no links offered, a server fault, the network). */
 function refusal(e: unknown): Error | null {
     const status = (e as {status?: unknown} | null)?.status;
-    if (status !== 401 && status !== 403 && status !== 404) return null;
+    if (status !== 401 && status !== 403 && status !== 404 && status !== 410) return null;
     const message = e instanceof Error ? e.message : "";
     const said = message.indexOf(" failed: ");
     return new Error(`loading the model failed: ${said >= 0 ? message.slice(said + " failed: ".length) : status}`);

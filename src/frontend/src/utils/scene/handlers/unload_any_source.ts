@@ -12,15 +12,17 @@
 // per-source group registered), so only the scene's clear (`clearScene`) tears them
 // down properly (FEA session store + animation driver included);
 // regular overlays unload per-source -- a part of a group model with the whole of it, since the
-// scene holds the group's members as one model (utils/groups/groupModel).
+// scene holds the group's members as one model (utils/groups/groupModel). A shared copy of a result
+// is such an overlay too: its converted geometry, not the streamed result its name looks like.
 
 import {useModelState} from "@/state/modelState";
 import {holderOf} from "@/utils/groups/groupModel";
+import {isSharedCopy} from "@/utils/groups/localSources";
 import {isStreamingFEAResult} from "@/utils/scene/fileKinds";
 import {clearScene} from "@/utils/scene/handlers/clear_scene";
 import {unload_source_from_scene} from "@/utils/scene/handlers/unload_source_from_scene";
 
 export async function unload_any_source(name: string): Promise<void> {
-    if (isStreamingFEAResult(name)) await clearScene({reason: "unload streamed result", keepQueuedLoads: true, keepProcedural: true});
+    if (isStreamingFEAResult(name) && !isSharedCopy(name)) await clearScene({reason: "unload streamed result", keepQueuedLoads: true, keepProcedural: true});
     else unload_source_from_scene(holderOf(name, useModelState.getState().loadedSourceNames));
 }

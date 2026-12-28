@@ -45,6 +45,8 @@ import {loadFeaOnLayers} from "../fea/streaming/layerSession";
 import {isNativeViewportActive, useNativeViewport} from "@/viewport/native/nativeModel";
 import {waitForViewport} from "@/state/viewerRuntime";
 import {useModelState} from "@/state/modelState";
+import {clearModelJournal} from "@/components/viewer/sceneHelpers/loadedModelJournal";
+import {noteStoredSource} from "@/utils/groups/localSources";
 import {preloadFrames, prefetchFieldSteps, upcomingSteps} from "../fea/streaming/prefetch";
 import {framesKey, noteOrdinaryPaint, recordPlayedFrame, showRecordedFrame} from "../fea/streaming/frameRecording";
 import {FEA_STEP_CACHE} from "@/services/fea/stepCache";
@@ -148,7 +150,10 @@ async function loadOnResultLayers(args: LoadFeaStreamingArgs): Promise<void> {
     // The result took the place of whatever model the viewport was handed.
     if (useNativeViewport.getState().model) useNativeViewport.setState({model: null});
     const ms = useModelState.getState();
-    if (ms.loadedSourceName !== args.sourceName) ms.setLoadedSourceName(args.sourceName);
+    // (a copy or a file from disk may have been shown under that very name: gone, with every other model)
+    const inItsPlace = noteStoredSource(args.sourceName);
+    if (inItsPlace) clearModelJournal();
+    if (inItsPlace || ms.loadedSourceName !== args.sourceName) ms.setLoadedSourceName(args.sourceName);
     if (args.fieldName != null && resultsOnScreen() && !isPanelOpen(CORE_PANEL_IDS.simulation)) reveal(CORE_PANEL_IDS.simulation);
     // After the source is named: naming it empties what the previous model put in these stores.
     await registerLayerResult(args);
