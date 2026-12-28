@@ -6,6 +6,8 @@ the neutral-geometry schema spec for the wire format and tag catalog.
 
 from __future__ import annotations
 
+import functools
+import re
 import struct
 from collections import Counter
 from typing import Iterable
@@ -870,14 +872,12 @@ class _Encoder:
         return self._add(_FIXED_REF_SWEPT_SOLID, body)
 
     def _swept_profile(self, profile, position, origins, dir_x, dir_y) -> int:
-        """One FIXED_REF_SWEPT_SOLID of ``profile`` over the stations -- or, for a profile with
-        voids (a tube, a box section), the void-free outline swept and each void swept and
-        subtracted (BOOLEAN_RESULT DIFFERENCE).
+        """One FIXED_REF_SWEPT_SOLID of ``profile`` over the stations. Voids in the profile (a tube, a box section)
+        become bores, open at both ends.
 
-        The kernel's sweep caps a holed profile correctly but never rings the void loops, so a
-        hollow profile came out as the outer skin plus annular end caps: no bore, not closed. The
-        difference is closed and open-ended. Each void is swept with the outline's winding so both
-        operands come out with the same orientation."""
+        A kernel older than 0.63.1 caps a holed profile correctly but gives its voids no walls: for one of those each
+        void is swept too and subtracted (BOOLEAN_RESULT DIFFERENCE). The mesh is as exact, but takes about 15
+        times as long."""
         if getattr(profile, "outer_curve", None) is None:
             try:
                 from ada.api.beams.geom_beams import parametric_profile_to_arbitrary
@@ -886,7 +886,7 @@ class _Encoder:
             except Exception:  # noqa: BLE001 - unconvertible profile -> reported by _profile_face
                 pass
         inners = list(getattr(profile, "inner_curves", None) or [])
-        if not inners:
+        if not inners or _kernel_walls_swept_voids():
             return self._sweep_record(self._profile_face(profile), position, origins, dir_x, dir_y)
 
         from ada.geom.sweep_frames import (
@@ -895,23 +895,24 @@ class _Encoder:
             reversed_loop,
         )
 
-        outer = profile.outer_curve
-        ptype = profile.profile_type
-        idx = self._sweep_record(
-            self._profile_face(su.ArbitraryProfileDef(ptype, outer, [])), position, origins, dir_x, dir_y
-        )
-        outer_area = loop_signed_area(outer)
-        outer_ccw = outer_area > 0.0
+        # Such a kernel sweeps a loop inside out unless it runs counter-clockwise seen against the path.
+        along = np.dot(np.cross(dir_x[0], dir_y[0]), np.subtract(origins[1], origins[0])) > 0.0
+
+        def swept(loop, *stations):
+            if (loop_signed_area(loop) > 0.0) != along:
+                turned = reversed_loop(loop)
+                if turned is loop:  # a conic (always CCW): sample it into a clockwise polygon
+                    turned = cu.PolyLine(list(reversed(_conic_loop_points(loop))))
+                loop = turned
+            face = self._profile_face(su.ArbitraryProfileDef(profile.profile_type, loop, []))
+            return self._sweep_record(face, position, *stations)
+
+        idx = swept(profile.outer_curve, origins, dir_x, dir_y)
         # The cutters run a little past both ends: with caps coplanar to the outline's, the
         # difference keeps the bore closed off at the ends (a sealed cavity, not a tube).
-        cut_frames = extend_stations(origins, dir_x, dir_y, 0.05 * abs(outer_area) ** 0.5)
-        for ic in inners:
-            if (loop_signed_area(ic) > 0.0) != outer_ccw:
-                flipped = reversed_loop(ic)
-                if flipped is ic:  # a conic (always CCW): sample it into a clockwise polygon
-                    flipped = cu.PolyLine(list(reversed(_conic_loop_points(ic))))
-                ic = flipped
-            cut = self._sweep_record(self._profile_face(su.ArbitraryProfileDef(ptype, ic, [])), position, *cut_frames)
+        past = extend_stations(origins, dir_x, dir_y, 0.05 * abs(loop_signed_area(profile.outer_curve)) ** 0.5)
+        for void in inners:
+            cut = swept(void, *past)
             idx = self._add(_BOOLEAN_RESULT, self.i32(0) + self.i32(idx) + self.i32(cut))  # 0 = DIFFERENCE
         return idx
 
@@ -1325,6 +1326,20 @@ class _Encoder:
 
 class _Unsupported(Exception):
     pass
+
+
+@functools.lru_cache(maxsize=1)
+def _kernel_walls_swept_voids() -> bool:
+    """True when the installed adacpp gives the voids of a swept profile their walls (from 0.63.1 on). adapy's own
+    environments pin such a build, but its packages set no floor, and an older one would leave them out without a word.
+    Told by the version, so that nothing here imports the kernel; without one (a source build) it is trusted."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        release = re.match(r"(\d+)\.(\d+)\.(\d+)", version("ada-cpp"))
+    except PackageNotFoundError:
+        return True
+    return release is None or tuple(int(n) for n in release.groups()) >= (0, 63, 1)
 
 
 def _conic_loop_points(curve, n: int = 48) -> list[tuple[float, float]]:

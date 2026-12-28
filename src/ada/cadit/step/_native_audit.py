@@ -17,6 +17,7 @@ _IFC_ENTITY = re.compile(rb"=\s*([A-Z_]*_PROFILE_DEF[A-Z_]*)\s*\(")
 FACES_WITHOUT_AREA = "face:degenerate-skipped(read)"
 _CHUNK = 4 * 1024 * 1024
 _OVERLAP = 128
+_RED, _GREEN, _BLUE = (0.8, 0.2, 0.1), (0.1, 0.6, 0.3), (0.2, 0.4, 0.8)
 
 
 def ifc_entity_in_step(path: str | pathlib.Path) -> str | None:
@@ -97,10 +98,11 @@ def require_complete_native_output(stats: dict, label: str, source, *, allow_fac
 @functools.lru_cache(maxsize=1)
 def native_step_to_step_fault() -> str | None:
     """What is wrong with the STEP file the installed adacpp writes from a STEP file, or None when a CAD kernel
-    finds every solid in it.
+    finds every solid in it, whole, with its colour, its name and the assembly it is in.
 
-    Asked of the build itself, once a process, with a small file of its own: its writer counts a solid it has
-    written as loose faces as written, and no version number says which builds do that."""
+    Asked of the build itself, once a process, with a small file of its own: a writer counts a solid it has
+    written as loose faces, or without its cavity, as written, and says nothing of a lost colour, name or
+    assembly."""
     try:
         return _step_to_step_fault()
     except Exception as exc:  # noqa: BLE001 - a build without one of the entry points, or one that fails
@@ -124,21 +126,28 @@ def _step_to_step_fault() -> str | None:
     disk = su.ArbitraryProfileDef(su.ProfileType.AREA, Circle(Axis2Placement3D(Point(1.0, 0.0, 0.0)), 0.25), [])
     axis = Axis1Placement(Point(0.0, 0.0, 0.0), Direction(0.0, 1.0, 0.0))
     moved = (1.0, 0.0, 0.0, 9.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
-    quarter = 1.5 * math.pi / 2.0
-    # name -> (solid, volume of each instance, placements)
+    hole = Circle(Axis2Placement3D(Point(1.0, 0.0, 0.0)), 0.125)
+    tube = su.ArbitraryProfileDef(su.ProfileType.AREA, disk.outer_curve, [hole])
+    quarter, ring = 1.5 * math.pi / 2.0, 2.0 * math.pi**2 / 16.0
+    # name -> (solid, volume of each instance, colour, placements). The hollow ring's cavity is a ring too.
     made = {
-        "quarter": (so.RevolvedAreaSolid(square, Axis2Placement3D(), axis, 90.0), quarter, [None, moved]),
-        "ring": (so.RevolvedAreaSolid(disk, Axis2Placement3D(), axis, 360.0), 2.0 * math.pi**2 / 16.0, [None]),
-        "ball": (so.Sphere(Point(0.0, 5.0, 0.0), 0.5), math.pi / 6.0, [None]),
+        "quarter": (so.RevolvedAreaSolid(square, Axis2Placement3D(), axis, 90.0), quarter, _RED, [None, moved]),
+        "ring": (so.RevolvedAreaSolid(disk, Axis2Placement3D(), axis, 360.0), ring, _GREEN, [None]),
+        "hollow": (so.RevolvedAreaSolid(tube, Axis2Placement3D(), axis, 360.0), 0.75 * ring, _BLUE, [None]),
+        "ball": (so.Sphere(Point(0.0, 5.0, 0.0), 0.5), math.pi / 6.0, _RED, [None]),
     }
+    inside = {"hollow": "assembly"}  # the others are at the top
     with tempfile.TemporaryDirectory() as folder:
         source, copy = pathlib.Path(folder) / "source.stp", pathlib.Path(folder) / "copy.stp"
         with open(source, "w") as fh, Ap242StreamWriter(fh) as writer:
-            for name, (solid, _, placements) in made.items():
-                writer.add_solid_instances(solid, name=name, instances=[(m, None) for m in placements])
+            for name, (solid, _, colour, placements) in made.items():
+                path = [(1, inside[name])] if name in inside else None
+                writer.add_solid_instances(solid, name=name, color=colour, instances=[(m, path) for m in placements])
         stats = adacpp.cad.stream_step_to_step(str(source), str(copy), deflection=1.0, angular_deg=20.0, num_threads=1)
-        wanted = [volume for _, volume, placements in made.values() for _ in placements]
-        if fault := _not_read_back(copy, wanted):
+        wanted = [(volume, colour) for _, volume, colour, placements in made.values() for _ in placements]
+        if fault := _not_read_back(copy, [v for v, _ in wanted], [c for _, c in wanted]):
+            return fault
+        if fault := _names_lost(copy, {name: inside.get(name) for name in made}):
             return fault
         require_complete_native_output(stats, "STEP->STEP", "the check's own file")
         return None
@@ -184,9 +193,22 @@ def _ifc_to_step_fault() -> str | None:
         return None
 
 
+def _names_lost(path: pathlib.Path, wanted: dict[str, str | None]) -> str | None:
+    """What a STEP file lacks of the ``wanted`` solids, by name, and the assemblies that hold one of them alone, or
+    None. By the file's text: a CAD kernel's reader does not say in which assembly a solid is."""
+    from ada.cad.step_members import StepText
+
+    found = {solid.product: solid.names for solid in StepText(path.read_text()).solids()}
+    if lost := [name for name in wanted if name not in found]:
+        return f"{len(lost)} of {len(wanted)} solids read back without their name"
+    if lost := [level for name, level in wanted.items() if level is not None and level not in found[name]]:
+        return f"the assembly of {len(lost)} solid(s) is not in the file"
+    return None
+
+
 def _not_read_back(path: pathlib.Path, wanted: list[float], colours: list[tuple] | None = None) -> str | None:
     """What a CAD kernel misses in a STEP file that has solids of the ``wanted`` volumes, or None. ``colours``: the
-    colour of each, where that is asked for too; the volumes are then all different."""
+    colour of each, where that is asked for too; solids of the same volume then have the same."""
     import adacpp
 
     read = adacpp.cad.read_step_shapes(path.read_bytes(), "M")

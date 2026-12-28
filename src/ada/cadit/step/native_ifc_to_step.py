@@ -7,7 +7,7 @@ length unit is preserved. Scope: analytic-B-rep IFC (precise-geometry interop + 
 STEP->IFC output). Extrusions and revolves it copies in IFC's form, which is refused here.
 
 Used only when the installed build passes a check of its own output (``_native_audit.native_ifc_to_step_fault``):
-builds up to 0.63.0 at least count solids as written that no CAD kernel reads back. Callers fall back when it raises.
+builds before 0.63.1 count solids as written that no CAD kernel reads back. Callers fall back when it raises.
 """
 
 from __future__ import annotations
