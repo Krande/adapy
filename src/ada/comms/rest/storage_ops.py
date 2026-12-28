@@ -33,14 +33,16 @@ from .derived_cache import (
     disown_leftovers,
     file_meta_usable,
     is_recorded,
-    is_usable,
     read_versions,
     record_file_meta,
     record_key,
+    result_state,
     version_of,
+    warnings_entry,
     write_record,
 )
 from .scope import Scope
+from .step_result_check import kept_entry
 from .storage import Storage
 
 
@@ -286,7 +288,8 @@ async def rename_key_cascade(
     # every move.
     await disown_leftovers(storage, scope_obj, new_key, live_keys)
     # Which results are the file's as it is now, asked while everything is still in place.
-    usable = {k: await is_usable(storage, scope_obj, old_key, k) for k in list(live_keys) if is_recorded(old_key, k)}
+    states = {k: await result_state(storage, scope_obj, old_key, k) for k in list(live_keys) if is_recorded(old_key, k)}
+    usable = {k: state.usable for k, state in states.items()}
     meta_usable = file_meta_record_key(old_key) in live_keys and await file_meta_usable(storage, scope_obj, old_key)
     try:
         await storage.rename(scope_obj, old_key, new_key, overwrite=True)
@@ -366,12 +369,13 @@ async def rename_key_cascade(
     # A copying store may also have given source and results new versions: record those. A combined
     # load case is recorded against the base bake's manifest, so after it.
     moved = [(o, n) for o, n in sibling_pairs if usable.get(o) and o not in sibling_errors]
-    for _, sk_new in moved:
+    for sk_old, sk_new in moved:
         try:
             made_from = await read_versions(storage, scope_obj, new_key, sk_new)
             result = version_of(await storage.head(scope_obj, sk_new))
             if made_from is not None:
-                await write_record(storage, scope_obj, sk_new, made_from, result)
+                kept = kept_entry(states[sk_old].record) | warnings_entry(states[sk_old].warnings)
+                await write_record(storage, scope_obj, sk_new, made_from, result, extra=kept)
         except Exception:  # noqa: BLE001 - the result is then made again, once
             logger.warning("storage-op: %s moved without its record", sk_new, exc_info=True)
     if meta_usable and new_siblings.get(file_sidecar_keys(old_key)[0]) in live_keys:

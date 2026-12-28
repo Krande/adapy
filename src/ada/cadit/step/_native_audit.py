@@ -29,8 +29,16 @@ def ifc_entity_in_step(path: str | pathlib.Path) -> str | None:
     return None
 
 
+def _solids_not_brep(stats: dict) -> int:
+    """How many solids a native writer wrote as a definition (a swept area, a boolean), not as faces. adacpp gives
+    their number by entity type; a build without ``not_brep`` says nothing of them."""
+    not_brep = stats.get("not_brep") or 0
+    return sum(not_brep.values()) if isinstance(not_brep, dict) else not_brep
+
+
 def require_complete_native_output(stats: dict, label: str, source) -> None:
-    """Raise ``RuntimeError`` when a native writer's audit ``stats`` show it left geometry behind.
+    """Raise ``RuntimeError`` when a native writer's audit ``stats`` show it left geometry behind, or wrote solids
+    in a form many STEP readers do not open.
 
     Incomplete means any dropped face / recorded drop reason, or fewer solids written than read. The
     callers catch the error and fall back to the complete (per-solid Python / OCC) path rather than
@@ -45,6 +53,11 @@ def require_complete_native_output(stats: dict, label: str, source) -> None:
         raise RuntimeError(
             f"native {label} incomplete for {source} (solids_in={solids_in}, solids_out={solids_out}, "
             f"faces_dropped={faces_dropped}, reasons={reasons})"
+        )
+    if _solids_not_brep(stats) > 0:
+        raise RuntimeError(
+            f"native {label} wrote solids of {source} that are no B-rep (not_brep={stats['not_brep']}): many STEP "
+            "readers find no solid in those"
         )
 
 
@@ -90,22 +103,79 @@ def _step_to_step_fault() -> str | None:
         with open(source, "w") as fh, Ap242StreamWriter(fh) as writer:
             for name, (solid, _, placements) in made.items():
                 writer.add_solid_instances(solid, name=name, instances=[(m, None) for m in placements])
-        adacpp.cad.stream_step_to_step(str(source), str(copy), deflection=1.0, angular_deg=20.0, num_threads=1)
-        return _not_read_back(copy, [volume for _, volume, placements in made.values() for _ in placements])
+        stats = adacpp.cad.stream_step_to_step(str(source), str(copy), deflection=1.0, angular_deg=20.0, num_threads=1)
+        wanted = [volume for _, volume, placements in made.values() for _ in placements]
+        if fault := _not_read_back(copy, wanted):
+            return fault
+        require_complete_native_output(stats, "STEP->STEP", "the check's own file")
+        return None
 
 
-def _not_read_back(path: pathlib.Path, wanted: list[float]) -> str | None:
-    """What a CAD kernel misses in a STEP file that has solids of the ``wanted`` volumes, or None."""
+@functools.lru_cache(maxsize=1)
+def native_ifc_to_step_fault() -> str | None:
+    """What is wrong with the STEP file the installed adacpp writes from an IFC file, or None when a CAD kernel
+    finds every solid in it, with its colour. Asked as ``native_step_to_step_fault`` is."""
+    try:
+        return _ifc_to_step_fault()
+    except Exception as exc:  # noqa: BLE001 - as above
+        return f"{type(exc).__name__}: {exc}"
+
+
+def _ifc_to_step_fault() -> str | None:
+    import adacpp
+
+    import ada
+    from ada.geom import Geometry
+    from ada.geom.sweep_brep import extrusion_to_shell
+
+    # A body with exact faces (IfcAdvancedBrep) and two swept ones (IfcExtrudedAreaSolid), each in a colour of its own
+    block = extrusion_to_shell(
+        ada.PrimExtrude("block", [(0, 0), (1, 0), (1, 2), (0, 2)], 3.0).solid_geom().geometry
+    ).outer
+    beam = ada.Beam("beam", (5, 0, 0), (9, 0, 0), "IPE300", color=(0.2, 0.4, 0.8))
+    sec = beam.section
+    area = sec.w_top * sec.t_ftop + sec.w_btn * sec.t_fbtn + (sec.h - sec.t_ftop - sec.t_fbtn) * sec.t_w
+    made = [
+        (ada.Shape("block", Geometry("block", block), color=(0.8, 0.2, 0.1)), 6.0),
+        (ada.PrimBox("box", (0, 5, 0), (1, 7, 4), color=(0.1, 0.6, 0.3)), 8.0),
+        (beam, 4.0 * area),
+    ]
+    model = ada.Assembly("check") / (ada.Part("part") / [obj for obj, _ in made])
+    with tempfile.TemporaryDirectory() as folder:
+        source, written = pathlib.Path(folder) / "source.ifc", pathlib.Path(folder) / "written.stp"
+        model.to_ifc(source)
+        stats = adacpp.cad.stream_ifc_to_step(str(source), str(written), deflection=1.0, angular_deg=20.0)
+        if fault := _not_read_back(written, [v for _, v in made], [tuple(obj.color.rgb) for obj, _ in made]):
+            return fault
+        require_complete_native_output(stats, "IFC->STEP", "the check's own file")
+        return None
+
+
+def _not_read_back(path: pathlib.Path, wanted: list[float], colours: list[tuple] | None = None) -> str | None:
+    """What a CAD kernel misses in a STEP file that has solids of the ``wanted`` volumes, or None. ``colours``: the
+    colour of each, where that is asked for too; the volumes are then all different."""
     import adacpp
 
     read = adacpp.cad.read_step_shapes(path.read_bytes(), "M")
-    found = sorted(adacpp.cad.volume(s) for r in read for s in adacpp.cad.solids(r.shape))
-    wanted = sorted(wanted)
+    solids = sorted(((adacpp.cad.volume(s), r.color) for r in read for s in adacpp.cad.solids(r.shape)), key=_first)
+    found = [volume for volume, _ in solids]
+    order = sorted(range(len(wanted)), key=wanted.__getitem__)
+    wanted = [wanted[i] for i in order]
     if len(found) != len(wanted):
         return f"{len(found)} of {len(wanted)} solids read back"
     if any(abs(a - b) > 1e-6 * b for a, b in zip(found, wanted)):
         return "solids read back with another volume"
+    if colours is not None:
+        from .ifc_to_step_check import same_colour
+
+        lost = sum(not (has and same_colour(tuple(has)[:3], colours[i])) for (_, has), i in zip(solids, order))
+        if lost:
+            return f"{lost} of {len(wanted)} solids read back without their colour"
     return None
+
+
+def _first(pair: tuple):
+    return pair[0]
 
 
 @functools.lru_cache(maxsize=1)

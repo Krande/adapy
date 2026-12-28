@@ -101,6 +101,9 @@ def _via_ifc_to_step(
 ) -> pathlib.Path:
     """IFC → AP242 STEP via the native adacpp IFC B-rep reader → ng:: → STEP writer — **no OCC**.
 
+    Only with an adacpp whose own output passes ``native_ifc_to_step_fault``, and a file it writes completely;
+    otherwise the B-rep writer (``_via_ada_to_step``), which keeps exact faces, and says what it could not write.
+
     A native IFC advanced-B-rep reader (analytic surfaces/curves + IfcMappedItem instancing) builds
     ng:: neutral geometry which the AP242 STEP emitter re-writes (instances baked). The declared length
     unit is preserved. Falls back to the OCC path (``_via_ada_to_step``) when the native reader can't
@@ -348,9 +351,9 @@ def _register_step_stream_exports() -> None:
 
         def _h_ifc2step(src, on_progress, *, serializer=None, tessellator=None, **_kw):
             # serializer=python routes to the OCC ifc→step writer; cpp (default) uses the native
-            # adacpp B-rep reader → AP242 writer. wasm serializers run client-side.
+            # adacpp B-rep reader → AP242 writer where it is right, and the OCC one otherwise.
             if _brep_writer_is_python(serializer):
-                return _via_ada(src, ".ifc", "step", on_progress)
+                return _via_ada_to_step(src, ".ifc", on_progress)
             return _via_ifc_to_step(src, on_progress)
 
         ConverterRegistry.register(".ifc", "step", _h_ifc2step, options=_conversion_path_options(".ifc", "step"))
