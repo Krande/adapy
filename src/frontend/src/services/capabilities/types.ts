@@ -564,7 +564,7 @@ export interface FilesCapability {
   reportUploadProgress(scope: ScopeUrl, key: string, loaded: number, total: number): Promise<void>;
 
   /** Finalise a presigned upload once the PUT succeeded. */
-  completeUpload(scope: ScopeUrl, key: string): Promise<{ key: string; size: number }>;
+  completeUpload(scope: ScopeUrl, key: string, uploadedAs?: string): Promise<{ key: string; size: number }>;
 
   /** Buffered upload through the API, with upload progress. */
   putBlob(scope: ScopeUrl, key: string, body: BodyInit, opts?: { onProgress?: UploadProgressHandler }): Promise<void>;

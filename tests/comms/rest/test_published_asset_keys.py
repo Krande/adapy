@@ -358,9 +358,10 @@ def test_image_exemption_is_for_images_under_the_prefix(app_client: TestClient):
 def test_presign_and_upload_complete_accept_an_image(presigning_client: TestClient):
     r = presigning_client.post("/api/scopes/user:me/upload-url", json={"key": IMAGE_PNG})
     assert r.status_code == 200, r.text
+    waits_at = r.json()["url"].rsplit("/", 1)[-1]
     r = presigning_client.post("/api/scopes/user:me/upload-url", json={"key": "shots/view.png"})
     assert r.status_code == 415, r.text
 
-    _put(presigning_client, IMAGE_PNG, b"png")
+    _put(presigning_client, waits_at, b"png", scope=Scope.waiting_uploads())
     r = presigning_client.post("/api/scopes/user:me/upload-complete", json={"key": IMAGE_PNG})
     assert r.status_code == 201, r.text

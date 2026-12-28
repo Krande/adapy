@@ -41,6 +41,7 @@ from .derived_cache import (
     warnings_entry,
     write_record,
 )
+from .replacing import recorded, renamed
 from .scope import Scope
 from .step_result_check import kept_entry
 from .storage import Storage
@@ -261,6 +262,7 @@ async def rename_key_cascade(
     old_key: str,
     new_key: str,
     live_keys: set[str],
+    pool=None,
 ) -> dict:
     """Rename one source key, dragging its derived siblings along.
 
@@ -269,6 +271,7 @@ async def rename_key_cascade(
     Returns a moved entry ``{"old", "new", "siblings_moved",
     "siblings_failed"}`` on success or ``{"key", "reason"}`` on failure
     (the caller distinguishes via the presence of ``"reason"``).
+    ``pool``: the file and the files beside it keep who uploaded them (:mod:`.replacing`).
     """
 
     if is_derived_key(old_key):
@@ -291,6 +294,9 @@ async def rename_key_cascade(
     states = {k: await result_state(storage, scope_obj, old_key, k) for k in list(live_keys) if is_recorded(old_key, k)}
     usable = {k: state.usable for k, state in states.items()}
     meta_usable = file_meta_record_key(old_key) in live_keys and await file_meta_usable(storage, scope_obj, old_key)
+    # Resolved BEFORE the rename changes the keyset: whether the siblings are the old key's alone.
+    file_siblings = owned_file_sidecars(old_key, live_keys) if not is_file_sidecar_key(old_key) else []
+    uploaded = await recorded(storage, pool, scope_obj, [old_key, *file_siblings])
     try:
         await storage.rename(scope_obj, old_key, new_key, overwrite=True)
     except Exception:
@@ -298,9 +304,7 @@ async def rename_key_cascade(
         # exposed in the response (CodeQL py/stack-trace-exposure).
         logger.exception("storage-op: rename failed for %s -> %s", old_key, new_key)
         return {"key": old_key, "reason": "rename failed"}
-
-    # Resolved BEFORE the rename changes the keyset: whether the siblings are the old key's alone.
-    file_siblings = owned_file_sidecars(old_key, live_keys) if not is_file_sidecar_key(old_key) else []
+    await renamed(storage, pool, scope_obj, uploaded, old_key, new_key)
 
     live_keys.discard(old_key)
     live_keys.add(new_key)
@@ -351,6 +355,7 @@ async def rename_key_cascade(
                 await write_record(storage, scope_obj, sk_new, MadeFrom(None), None)
                 live_keys.add(record_key(sk_new))
             await storage.rename(scope_obj, sk_old, sk_new, overwrite=True)
+            await renamed(storage, pool, scope_obj, uploaded, sk_old, sk_new)
             live_keys.discard(sk_old)
             live_keys.add(sk_new)
             if record_key(sk_old) in live_keys:
@@ -394,6 +399,7 @@ async def move_keys_to_folder(
     scope_obj: Scope,
     raw_keys: list[str],
     folder: str,
+    pool=None,
 ) -> dict:
     """Batch-move source keys to a destination folder prefix.
 
@@ -423,7 +429,7 @@ async def move_keys_to_folder(
     for old_src in keys:
         basename = old_src.rsplit("/", 1)[-1]
         new_src = f"{folder}/{basename}"
-        result = await rename_key_cascade(storage, scope_obj, old_src, new_src, live_keys)
+        result = await rename_key_cascade(storage, scope_obj, old_src, new_src, live_keys, pool)
         if "reason" in result:
             failed.append(result)
         else:

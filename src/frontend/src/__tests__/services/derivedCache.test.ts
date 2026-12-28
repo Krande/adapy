@@ -232,3 +232,24 @@ describe("opening a file for viewing", () => {
     assert.match(src, /noteDerivedShown\(scope, glbKey\)/);
   });
 });
+
+describe("storing a copy when somebody else stored a current one", () => {
+  const refusing = (body: string) => {
+    const server = fakeServer({ stored: true });
+    server.api.putDerivedBlob = async () => {
+      throw new ApiError("refused", 409, body);
+    };
+    return server;
+  };
+
+  it("reads the stored one", async () => {
+    const { api } = refusing(JSON.stringify({ detail: "stored already", code: "file_not_yours" }));
+    assert.equal(await storeDerived(SCOPE, SOURCE, "glb", GLB, undefined, deps(api)), KEY);
+    assert.equal(logs.length, 1);
+  });
+
+  it("still fails when the source changed", async () => {
+    const { api } = refusing(JSON.stringify({ detail: "the source changed" }));
+    await assert.rejects(storeDerived(SCOPE, SOURCE, "glb", GLB, undefined, deps(api)), { status: 409 });
+  });
+});
