@@ -29,6 +29,7 @@ from ..derived_cache import (
     result_state,
 )
 from ..formats.registry import JobContext, resolve
+from ..private_tmp import prefix_for
 from ..queue import (
     JOB_STATUS_DONE,
     JOB_STATUS_ERROR,
@@ -38,7 +39,7 @@ from ..queue import (
     JobQueue,
     write_progress,
 )
-from ..storage import Storage
+from ..storage import ShareEnded, Storage
 from . import state
 from .audit import _audit_done, _report_job_status_over_api
 from .blobs import fetch_source
@@ -335,7 +336,7 @@ async def _run_handler(handler, job, ctx: JobContext) -> None:
     # ODB leaves its export ``.sqlite`` and the proprietary exporter's ``.upgraded.odb`` copy there, GBs each), and
     # deleting only the source left those in /tmp after every bake.
     src_suffix = pathlib.PurePosixPath(job.source_key).suffix or ""
-    src_dir = pathlib.Path(tempfile.mkdtemp(prefix="ada-src-"))
+    src_dir = pathlib.Path(tempfile.mkdtemp(prefix=prefix_for(scope, "ada-src-")))
     src_path = src_dir / f"source{src_suffix}"
     try:
         try:
@@ -344,6 +345,10 @@ async def _run_handler(handler, job, ctx: JobContext) -> None:
             logger.warning("worker: source %s missing for job %s", job.source_key, job_id)
             await queue.update(job_id, status=JOB_STATUS_ERROR, stage="loading", error=str(exc))
             await _audit_done(db_pool, job_id, "error", str(exc), started_at)
+            return
+        except ShareEnded:
+            logger.info("worker: job %s: the file is no longer shared; dropping it", job_id)
+            await queue.update(job_id, status="cancelled", stage="cancelled", progress=1.0, error=None)
             return
 
         # What was fetched is what ``made_from`` names, not a version that came in between.

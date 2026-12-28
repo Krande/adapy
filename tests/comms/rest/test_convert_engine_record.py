@@ -113,6 +113,7 @@ def test_the_worker_puts_it_on_the_finished_job(tmp_path, monkeypatch, capsys, t
 
     from ada.comms.rest.formats import convert as handler
     from ada.comms.rest.queue import Job
+    from ada.comms.rest.scope import Scope
 
     if text:
         engine_record.warn(text)
@@ -135,7 +136,7 @@ def test_the_worker_puts_it_on_the_finished_job(tmp_path, monkeypatch, capsys, t
     monkeypatch.setattr(handler, "_audit_done", AsyncMock())
     queue, storage = AsyncMock(), AsyncMock()
     ctx = SimpleNamespace(
-        scope=None,
+        scope=Scope.shared(),
         storage=storage,
         queue=queue,
         db_pool=None,

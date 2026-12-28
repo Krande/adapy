@@ -105,7 +105,7 @@ def test_every_category_keeps_the_model_with_the_servers_stamp_and_the_view(clie
     assert ref["found"]["size"] == 8 and ref["found"]["e_tag"] and ref["found"]["last_modified"]
     assert "changed_since_opened" not in ref and file.exists()
     assert row["model"]["view"]["camera"] == CAMERA and row["model"]["view"]["options"] == VIEW["options"]
-    assert _states(client, row) == [{"kind": "stored", "path": PATH, "state": "ok", "scope": "shared"}]
+    assert _states(client, row) == [{"index": 0, "kind": "stored", "path": PATH, "state": "ok", "scope": "shared"}]
 
 
 def test_a_claim_never_becomes_what_the_server_found(client):
@@ -154,10 +154,16 @@ def test_changed_gone_and_refused(client):
 
     changed, missing, theirs, _, local, other = _states(client, row)
     assert changed["state"] == "changed" and missing["state"] == "gone"
-    assert theirs == {"kind": "stored", "path": "p.glb", "state": "refused", "reason": "project"}
+    assert theirs == {"index": 2, "kind": "stored", "path": "p.glb", "state": "refused", "reason": "project"}
     assert local["reason"] == "local" and other["reason"] == "not_stored"
     client.members.add("boss")
-    assert _states(client, row)[2] == {"kind": "stored", "path": "p.glb", "state": "ok", "scope": f"project:{PROJECT}"}
+    assert _states(client, row)[2] == {
+        "index": 2,
+        "kind": "stored",
+        "path": "p.glb",
+        "state": "ok",
+        "scope": f"project:{PROJECT}",
+    }
 
 
 def test_the_reporters_own_files_never_become_the_admins(client):
@@ -166,11 +172,11 @@ def test_the_reporters_own_files_never_become_the_admins(client):
     row = _file(client, [_ref(scope="user:me")])
     assert row["model"]["refs"][0]["scope"] == "users/member-1"
     assert "user:me" not in json.dumps(row["model"])
-    refused = [{"kind": "stored", "path": PATH, "state": "refused", "reason": "personal"}]
+    refused = [{"index": 0, "kind": "stored", "path": PATH, "state": "refused", "reason": "personal"}]
     assert _states(client, row) == refused
     # The same answer once the file is gone: it does not say whether it is there.
     # An admin's own report opens the admin's own file.
-    own = {"kind": "stored", "path": PATH, "state": "ok", "scope": "user:me"}
+    own = {"index": 0, "kind": "stored", "path": PATH, "state": "ok", "scope": "user:me"}
     assert _states(client, row, sub="member-1") == [own]
     (client.root / "users/member-1" / PATH).unlink()
     assert _states(client, row) == refused
@@ -198,7 +204,9 @@ def test_what_the_reporter_cannot_read_stays_a_claim(client, scope, path):
         # Kept as text, never as a scope an admin's button would open.
         assert ref["scope"] is None and ref["scope_claimed"] == scope
         row = list(client.fdb["rows"].values())[-1]
-        assert _states(client, row) == [{"kind": "stored", "path": path, "state": "refused", "reason": "unverified"}]
+        assert _states(client, row) == [
+            {"index": 0, "kind": "stored", "path": path, "state": "refused", "reason": "unverified"}
+        ]
 
 
 def test_storage_that_fails_loses_no_report(client, monkeypatch):
@@ -214,8 +222,15 @@ def test_storage_that_fails_loses_no_report(client, monkeypatch):
         assert row["model"]["refs"][0]["status"] == "unverified"
         assert _states(client, row)[0]["reason"] == "storage"
     assert _states(client, row) == [
-        {"kind": "stored", "path": PATH, "state": "ok", "scope": "shared", "unverified": True}
+        {"index": 0, "kind": "stored", "path": PATH, "state": "ok", "scope": "shared", "unverified": True}
     ]
+
+
+def test_a_reference_that_cannot_be_read_moves_no_other(client):
+    _put(client, Scope.shared())
+    row = _file(client, [_ref()])
+    row["model"] = {"refs": [{"kind": "stored"}, None, {"kind": "local", "path": "own.glb"}, *row["model"]["refs"]]}
+    assert [(s["index"], s["path"]) for s in _states(client, row)] == [(2, "own.glb"), (3, PATH)]
 
 
 def test_only_an_admin_asks_and_older_reports_answer_empty(client):
@@ -294,8 +309,9 @@ def test_no_name_path_scope_or_link_reaches_the_tracker(client, private, categor
     ref = row["model"]["refs"][0]
     assert ref["status"] == "found"
 
-    # Posted by itself, and once more by an admin.
+    # Posted by itself, and once more by an admin, for a forge that has lost the first.
     row["post_status"] = "failed"
+    client.fdb["forge"].issues.clear()
     _as(client.app, _user(sub="boss", is_admin=True))
     assert client.post(f"/api/admin/issue-reports/{row['id']}/post").json()["status"] == "posted"
     first, again = client.fdb["forge"].created
@@ -322,6 +338,118 @@ def test_names_are_found_in_any_form_and_other_words_are_left():
     assert hide("the rig turns, rig.glb not; ab, cab") == "the rig turns, [model] not; [model], cab"
     assert hide("100% of it, %zz %e4") == "100% of it, %zz %e4"
     assert rm.hide_models("", words) == "" and rm.hide_models("kept", []) == "kept"
+
+
+def test_the_beginning_of_a_name_that_a_cut_left_is_hidden():
+    words = rm.private_words({"refs": [_ref("Quiet Folder/Brücket Nine.v2.glb")]})
+    hide = lambda t: rm.hide_models(t, words, limit=len(t))  # noqa: E731
+    name, path = "Brücket Nine.v2.glb", "Quiet Folder/Brücket Nine.v2.glb"
+    for whole in (
+        name,
+        name.upper(),
+        path,
+        path.replace("/", "\\"),
+        "https://viewer.invalid/x/" + name.replace(" ", "+"),
+    ):
+        for n in range(whole.lower().find("ü") + 3 if whole.lower().startswith("br") else 5, len(whole) + 1):
+            cut = whole[:n]
+            if cut.startswith("https") and n < len("https://viewer.invalid/x/") + 5:
+                continue
+            assert hide(f"see {cut}") == "see [model]", cut
+    # Encoded, once to three times, the cut may fall inside a character.
+    coded = path
+    for _ in range(3):
+        coded = quote(coded, safe="")
+        for text in (coded, coded.lower()):
+            for n in range(5, len(text) + 1):
+                assert hide(f"see {text[:n]}") == "see [model]", text[:n]
+    # Shorter beginnings, other endings, and beginnings that stand elsewhere are left.
+    for text in ("it is quie", "the fold", "a rocket", "brück is short, 5% or 50%", "a quiet one", "Brü", "100%25"):
+        assert hide(text) == text
+
+
+@pytest.mark.parametrize("scope", ["user:me", f"project:{PROJECT}", "shared"])
+def test_a_text_that_was_not_cut_ends_as_it_was_written(client, scope):
+    forge, make = client.fdb["forge"], client.fdb["forge"].create_issue
+    path = "models/kitchen cabinets.glb"
+    for i, end in enumerate(("for all users", "in two projects", "in the model", "in the models", "in the kitchen")):
+        words = {k: f"An export fails {end}" for k in ("summary", "what_happened", "expected", "steps")}
+
+        async def fails(**_):
+            raise RuntimeError(f"refused {end}")
+
+        client.fdb["rows"].clear()
+        forge.create_issue = make
+        _file(client, [_ref(path, scope=scope)], category="bug", **words)
+        issue = forge.created[i]
+        assert f"An export fails {end} [" in issue["title"]
+        assert issue["body"].count(f"> An export fails {end}") == 3
+        client.fdb["rows"].clear()
+        forge.create_issue = fails
+        assert f"refused {end} (error id" in _file(client, [_ref(path, scope=scope)])["post_error"]
+
+
+def test_only_a_text_of_its_whole_limit_was_cut():
+    model = {"refs": [_ref("models/bracket.glb", scope="shared")]}
+    facts = ir.ReportFacts.of_row({})
+
+    def body(notes):
+        texts = {"notes": notes, "expected": notes, "steps": notes}
+        return fb.issue_body(
+            report_id="r",
+            category="bug",
+            created_at=None,
+            facts=facts,
+            link=None,
+            attachments={},
+            text=texts,
+            model=model,
+        )
+
+    # The path itself makes the title short enough for its end to be seen.
+    start = "models/bracket.glb " * 5
+    for limit, told in ((ir.SUMMARY_MAX, lambda t: fb.issue_title("bug", "r" * 8, t, model)), (ir.TEXT_MAX, body)):
+        fill = start + "x" * (limit - len(start) - 6)
+        assert told(fill + " model").count("x [model]") == (1 if limit == ir.SUMMARY_MAX else 3)
+        assert told(fill[:-1] + " model").count("x model") == (1 if limit == ir.SUMMARY_MAX else 3), "one less"
+        # A browser's field counts this character as two.
+        assert "x model" not in told("\U0001f600" + fill[:-2] + " model")
+
+
+@pytest.mark.parametrize("private", [True, False])
+@pytest.mark.parametrize("coded", [False, True])
+def test_a_name_cut_at_a_texts_limit_reaches_no_tracker(client, private, coded):
+    client.fdb["forge"].private = private
+    path = "Quiet Folder/Bracket Number Nine.glb"
+    name = quote(path, safe="") if coded else path
+    # Several names, so that the title is short once they are replaced; the last one is cut inside.
+    title = " ".join([name] * 9)
+    title = title[len(name) - 20 :] if (ir.SUMMARY_MAX % (len(name) + 1)) < 5 else title
+    left = title[: ir.SUMMARY_MAX].rpartition(name)[2].strip()
+    assert 5 <= len(left) < len(name)
+    texts = {k: "x" * (ir.TEXT_MAX - 13) + " " + name for k in ("what_happened", "expected", "steps")}
+    row = _file(client, [{"kind": "local", "path": path}], category="bug", summary=title, **texts)
+    assert row["summary"].endswith(left) and row["steps"].endswith(name[:12])
+    (issue,) = client.fdb["forge"].created
+    assert issue["title"].count("[model]") == len(title[: ir.SUMMARY_MAX].split(name)) and "..." not in issue["title"]
+    sent = json.dumps(issue).lower()
+    assert "quiet" not in sent and "brack" not in sent
+    assert issue["body"].count("x [model]") == (3 if private else 0)
+
+
+def test_the_title_and_the_stored_error_are_cut_after_the_names_are_taken_out(client):
+    path = "Quiet Folder/Bracket Number Nine.glb"
+    for before in range(30, 80):
+        title = fb.issue_title("bug", "a" * 32, "y" * before + " " + path, {"refs": [_ref(path)]})
+        assert "quiet" not in title.lower() and len(title) <= len("Bug:  [aaaaaaaa]") + 80
+    forge, body = client.fdb["forge"], {"path": path, "kind": "local"}
+
+    async def fails(**_):
+        raise RuntimeError("z" * 470 + " " + path)
+
+    forge.create_issue = fails
+    error = _file(client, [body])["post_error"]
+    assert error.startswith("z" * 470 + " [model]") and "Quiet" not in error
 
 
 def test_a_report_from_before_the_references_hides_its_names_too():

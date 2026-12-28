@@ -7,6 +7,7 @@ Stores and answers only; what a report must carry and what reaches the issue tra
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Optional
 
 import asyncpg
@@ -87,9 +88,13 @@ async def insert_issue_report(
     model: Optional[dict],
     assets: dict,
     category: str = "bug",
+    share: Optional[tuple[datetime, datetime]] = None,
 ) -> dict:
-    """Store one report; the stored row. ``category``: the Feedback panel's (``feedback.CATEGORIES``)."""
-    r = await pool.fetchrow(
+    """Store one report; the stored row. ``category``: the Feedback panel's (``feedback.CATEGORIES``).
+
+    ``share`` (when the sharing of its files ends at the latest, when its issue is due) opens a share
+    without files in the same transaction, so that no crash after it loses the issue."""
+    statement = (
         f"""
         INSERT INTO issue_reports
             (id, user_sub, user_name, user_email, summary, what_happened, expected, steps,
@@ -112,6 +117,15 @@ async def insert_issue_report(
         json.dumps(assets),
         category,
     )
+    if share is None:
+        return _full_row(await pool.fetchrow(*statement))
+    async with pool.acquire() as conn, conn.transaction():
+        r = await conn.fetchrow(*statement)
+        await conn.execute(
+            "INSERT INTO report_shares (report_id, expires_at, post_due_at) VALUES ($1::uuid, $2, $3)",
+            report_id,
+            *share,
+        )
     return _full_row(r)
 
 

@@ -210,6 +210,10 @@ async def audit_event(
         pool = getattr(request.app.state, "db_pool", None)
     if pool is None:
         return
+    # A report's shared copies have their own record (``report_share_opens``) and appear in no log or
+    # statistic besides it; the issue bot, which reads this table, never sees their failures.
+    if scope.kind == "report":
+        return
     # A failed row is only reproducible while its source still exists, and a
     # user-scope source can be deleted at any time — so preserve it now, not
     # when someone eventually opens the row. Content-addressed and
@@ -384,6 +388,10 @@ def parse_scope(s: str, user: User) -> Scope:
             status_code=400,
             detail="use 'user:me' for personal scope",
         )
+    if s.startswith("report:"):
+        # Read through an opening, by the few routes that take one (report_scope.py). A 403, so that a
+        # client that tries to store something here gives up at once.
+        raise HTTPException(status_code=403, detail="a report's shared files can't be used here")
     if s.startswith("project:"):
         pid = s[len("project:") :].strip()
         if not pid:

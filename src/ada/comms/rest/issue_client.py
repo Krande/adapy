@@ -35,6 +35,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import AsyncIterator, Iterable, Protocol
 from urllib.parse import quote, urlsplit
 
@@ -89,6 +90,8 @@ class IssueRef:
     #: Why a closed issue was closed: ``"completed"``, ``"not_planned"`` (GitHub's
     #: ``state_reason``); ``None`` where the forge does not say (Forgejo) or it is open.
     state_reason: str | None = None
+    #: When a closed issue was closed, as the forge says it (ISO 8601); ``None`` while it is open.
+    closed_at: str | None = None
 
 
 #: Pages of 100 issues a GitHub listing may fill: a runaway listing must not pin the poller.
@@ -107,7 +110,7 @@ class GitForgeClient(Protocol):
         state: str = "open",
     ) -> list[IssueRef]: ...
 
-    async def find_issue_by_title(self, title: str) -> IssueRef | None: ...
+    async def find_issue_by_title(self, title: str, *, since: datetime | None = None) -> IssueRef | None: ...
 
     async def get_issue(self, number: int) -> IssueRef: ...
 
@@ -338,7 +341,12 @@ class _BaseClient:
                 return out
         raise IssueClientError(f"the issues labelled {label!r} fill more than {_GITHUB_MAX_PAGES} pages")
 
-    async def find_issue_by_title(self, title: str) -> IssueRef | None:
+    async def find_issue_by_title(self, title: str, *, since: datetime | None = None) -> IssueRef | None:
+        """The newest issue with the title. Without ``since`` only the newest 100 are looked through. With it
+        every one opened from then on, and not finding it is certain: a listing that can't be read that far
+        raises. One request as a rule, whatever the issues are labelled, as no more are newer."""
+        if since is not None:
+            return await self._find_since(title, since)
         # No dedicated search call — the dashboard is a single row so
         # filter the open issues list and compare titles. State='all'
         # so a manually-closed dashboard still gets re-found and
@@ -352,6 +360,21 @@ class _BaseClient:
             if d.get("title") == title:
                 return _parse_issue(d)
         return None
+
+    async def _find_since(self, title: str, since: datetime) -> IssueRef | None:
+        # Newest first: an issue opened while this pages moves the others on, so none is passed over.
+        params = {"state": "all", "sort": "created", "direction": "desc", "per_page": 100}
+        for page in range(1, _GITHUB_MAX_PAGES + 1):
+            r = await self._request("GET", self._issues_url(), params={**params, "page": page})
+            batch = r.json()
+            for d in batch:
+                if _opened_before(d, since):
+                    return None
+                if d.get("title") == title and not d.get("pull_request"):
+                    return _parse_issue(d)
+            if not batch or (len(batch) < 100 and 'rel="next"' not in r.headers.get("Link", "")):
+                return None
+        raise IssueClientError(f"the issues since {since.isoformat()} fill more than {_GITHUB_MAX_PAGES} pages")
 
     async def get_issue(self, number: int) -> IssueRef:
         """One issue by number -- unlike a listing, never behind a fresh write.
@@ -444,6 +467,19 @@ BUNDLE_RELEASE_TAG = "audit-debug-bundles"
 _BUNDLE_RELEASE_NAME = "Audit debug bundles"
 
 
+#: How far the forge's clock may be behind this server's.
+_CLOCKS_APART = timedelta(hours=1)
+
+
+def _opened_before(d: dict, since: datetime) -> bool:
+    """Whether a listed issue is surely older than ``since``."""
+    try:
+        opened = datetime.fromisoformat(str(d.get("created_at")).replace("Z", "+00:00"))
+        return opened < since - _CLOCKS_APART
+    except (ValueError, TypeError):  # none, or one without a zone
+        return False
+
+
 def _parse_issue(d: dict) -> IssueRef:
     return IssueRef(
         number=int(d.get("number", 0)),
@@ -453,6 +489,7 @@ def _parse_issue(d: dict) -> IssueRef:
         labels=[(lab.get("name") if isinstance(lab, dict) else str(lab)) for lab in (d.get("labels") or [])],
         state=d.get("state") or "",
         state_reason=d.get("state_reason"),
+        closed_at=d.get("closed_at"),
     )
 
 
@@ -628,8 +665,12 @@ class ForgejoClient(_BaseClient):
                 out.append(issue)
         return out
 
-    async def find_issue_by_title(self, title: str) -> IssueRef | None:
-        async for d in self._issues({"state": "all"}):
+    async def find_issue_by_title(self, title: str, *, since: datetime | None = None) -> IssueRef | None:
+        # With ``since`` as on GitHub: newest first until then, and a listing cut short raises.
+        params = {"state": "all"} if since is None else {"state": "all", "sort": "latest"}
+        async for d in self._issues(params, whole=since is not None):
+            if since is not None and _opened_before(d, since):
+                return None
             if d.get("title") == title:
                 return _parse_issue(d)
         return None

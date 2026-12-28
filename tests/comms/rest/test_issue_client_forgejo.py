@@ -9,6 +9,7 @@ label name in the ``labels=`` filter is dropped (the listing comes back unfilter
 from __future__ import annotations
 
 import asyncio
+import datetime
 import json
 
 import httpx
@@ -361,3 +362,49 @@ def test_github_listing_fails_rather_than_coming_back_cut(monkeypatch):
     monkeypatch.setattr(issue_client, "_GITHUB_MAX_PAGES", 2)
     with pytest.raises(issue_client.IssueClientError, match="more than 2 pages"):
         asyncio.run(_github(205, []).list_issues_by_label("audit", state="all"))
+
+
+# -- one issue by its title, since a time -------------------------------------
+
+SINCE = datetime.datetime(2026, 1, 2, tzinfo=datetime.timezone.utc)
+
+
+def _dated(total, seen, title_at, first_new=1, forge="github"):
+    """A forge with issues 1..total, listed newest first, those from ``first_new`` on opened after SINCE."""
+
+    def handle(request):
+        params = dict(request.url.params)
+        seen.append(params)
+        size = int(params.get("per_page") or params["limit"])
+        rows = [
+            {"number": n, "title": "wanted" if n == title_at else "t", "state": "open"}
+            | {"created_at": "2026-01-03T00:00:00Z" if n >= first_new else "2025-06-01T00:00:00Z"}
+            for n in range(total, 0, -1)
+        ]
+        page = int(params.get("page", 1))
+        return httpx.Response(200, json=rows[(page - 1) * size : page * size])
+
+    kind = issue_client.GitHubClient if forge == "github" else ForgejoClient
+    base = {} if forge == "github" else {"base_url": BASE}
+    return kind(repo="o/r", token="t", transport=httpx.MockTransport(handle), **base)
+
+
+@pytest.mark.parametrize("forge, size, newest", [("github", 100, "desc"), ("forgejo", 50, "latest")])
+def test_an_issue_is_looked_for_no_further_back_than_asked(monkeypatch, forge, size, newest):
+    def find(client, **since):
+        return asyncio.run(client.find_issue_by_title("wanted", **since))
+
+    seen: list = []
+    assert find(_dated(size * 4, seen, size + 3, forge=forge), since=SINCE).number == size + 3
+    assert len(seen) == 3 and newest in (seen[0]["sort"], seen[0].get("direction"))
+    seen.clear()
+    assert find(_dated(size * 4, seen, 2, first_new=size * 4 - 5, forge=forge), since=SINCE) is None
+    assert len(seen) == 1, "the first older one ends it"
+    monkeypatch.setattr(issue_client, "_GITHUB_MAX_PAGES", 2)
+    monkeypatch.setattr(issue_client, "_FORGEJO_MAX_PAGES", 2)
+    with pytest.raises(issue_client.IssueClientError, match="more than 2 pages"):
+        find(_dated(size * 4, [], 2, forge=forge), since=SINCE)
+    # Without a time as before.
+    seen.clear()
+    assert find(_dated(size * 4, seen, 2, forge=forge)) is None
+    assert "sort" not in seen[0] and len(seen) == (1 if forge == "github" else 2)
