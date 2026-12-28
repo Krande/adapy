@@ -56,6 +56,10 @@ class TrimmedCurve:
     t0: float | None = None
     t1: float | None = None
     _samples: _Samples | None = field(default=None, init=False, repr=False, compare=False)
+    #: a conic's axes in its plane, after the numbers they were worked out from
+    _axes: tuple[bytes, bytes, np.ndarray, np.ndarray] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
     @classmethod
     def of(cls, curve, start, end, t0=None, t1=None) -> TrimmedCurve | None:
@@ -97,11 +101,14 @@ class TrimmedCurve:
         cu = self.curve
         a, b = (cu.radius, cu.radius) if isinstance(cu, geo_cu.Circle) else (cu.semi_axis1, cu.semi_axis2)
         z = np.asarray(cu.position.axis, dtype=float)
-        z = z / np.linalg.norm(z)
         x = np.asarray(cu.position.ref_direction, dtype=float)
-        x = x - z * float(x @ z)
-        x = x / np.linalg.norm(x)
-        return np.asarray(cu.position.location, dtype=float), x, np.cross(z, x), a, b
+        made_from = z.tobytes(), x.tobytes()
+        if self._axes is None or self._axes[:2] != made_from:
+            z = z / np.linalg.norm(z)
+            x = x - z * float(x @ z)
+            x = x / np.linalg.norm(x)
+            self._axes = *made_from, x, np.cross(z, x)
+        return np.asarray(cu.position.location, dtype=float), *self._axes[2:], a, b
 
     def _nearest_on_spline(self, pts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Where the points are nearest and how far off, from the nearest sample on by Newton's method.
