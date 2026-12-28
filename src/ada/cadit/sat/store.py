@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import traceback
+from contextlib import closing
 from typing import Iterable
 
 import ada.geom.surfaces as geo_su
@@ -177,6 +178,8 @@ class SatReaderFactory:
 
     def __init__(self, sat_file):
         self.sat_file = sat_file
+        #: Whatever must live as long as the file is needed, such as the owner of a temporary one.
+        self.keeps_file: object | None = None
         self.sat_stores: list[SatStore] = []
         self._plate_factories: list[PlateFactory] = []
         self._loaded = False
@@ -291,13 +294,15 @@ class SatReaderFactory:
         """Read every body of the file into its own store (again, from scratch, when called twice)."""
         self.sat_stores, self._plate_factories, self.headers = [], [], []
         self._edge_name_map = self._face_name_map = None
-        for header, records in SatReader(self.sat_file):
-            store = SatStore()
-            for sat_object_str in records:
-                store.add(sat_object_str)
-            self.sat_stores.append(store)
-            self._plate_factories.append(PlateFactory(store))
-            self.headers.append(header)
+        # Closed here, not when the iterator goes: an error holds on to that, and Windows deletes no open file.
+        with closing(iter(SatReader(self.sat_file))) as bodies:
+            for header, records in bodies:
+                store = SatStore()
+                for sat_object_str in records:
+                    store.add(sat_object_str)
+                self.sat_stores.append(store)
+                self._plate_factories.append(PlateFactory(store))
+                self.headers.append(header)
         # an empty SAT file has no header and no records
         self.header = self.headers[0] if self.headers else None
         self._loaded = True
