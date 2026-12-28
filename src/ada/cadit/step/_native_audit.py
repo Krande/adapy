@@ -8,8 +8,13 @@ import pathlib
 import re
 import tempfile
 
+from ada.config import logger
+
 #: A profile definition is an IFC entity: STEP states a swept area as a bounded surface.
 _IFC_ENTITY = re.compile(rb"=\s*([A-Z_]*_PROFILE_DEF[A-Z_]*)\s*\(")
+#: adacpp's name for a face its STEP reader passes over: it has no surface for the face (none is stated, or one of a
+#: kind it does not read), and the boundary spans no area to fit a plane to.
+FACES_WITHOUT_AREA = "face:degenerate-skipped(read)"
 _CHUNK = 4 * 1024 * 1024
 _OVERLAP = 128
 
@@ -36,20 +41,46 @@ def _solids_not_brep(stats: dict) -> int:
     return sum(not_brep.values()) if isinstance(not_brep, dict) else not_brep
 
 
-def require_complete_native_output(stats: dict, label: str, source) -> None:
+def _only_faces_without_area(stats: dict) -> int:
+    """How many faces without area the reader passed over, when that is all that is missing; 0 in every other case,
+    also when the stats do not say that every solid and every face it did read was written."""
+    reasons = stats.get("drop_reasons") or {}
+    solids_in = stats.get("solids_in")
+    if set(reasons) != {FACES_WITHOUT_AREA} or stats.get("faces_dropped") != 0 or solids_in is None:
+        return 0
+    return reasons[FACES_WITHOUT_AREA] if stats.get("solids_out", 0) >= solids_in else 0
+
+
+def _report_faces_without_area(count: int, label: str, source) -> None:
+    """One WARNING with the count, and a finding in the conversion report when one is being collected."""
+    reason = "no surface that could be read, and a boundary that spans no area"
+    logger.warning("native %s left out %d face(s) of %s: %s", label, count, source, reason)
+
+    from ada.fem.formats import conversion_report
+
+    if conversion_report.is_collecting():
+        conversion_report.current().omitted("native step reader", "STEP face", str(source), reason, count=count)
+
+
+def require_complete_native_output(stats: dict, label: str, source, *, allow_faces_without_area: bool = False) -> None:
     """Raise ``RuntimeError`` when a native writer's audit ``stats`` show it left geometry behind, or wrote solids
     in a form many STEP readers do not open.
 
     Incomplete means any dropped face / recorded drop reason, or fewer solids written than read. The
     callers catch the error and fall back to the complete (per-solid Python / OCC) path rather than
     hand out a silently partial file.
+
+    ``allow_faces_without_area`` is for the writers that read STEP: faces the reader passed over as
+    ``FACES_WITHOUT_AREA`` are then reported and the output is kept, if nothing else is missing. The per-solid
+    Python writers read through the same resolver, so falling back leaves out the same faces.
     """
     solids_in = stats.get("solids_in")
     solids_out = stats.get("solids_out", 0)
     faces_dropped = stats.get("faces_dropped", 0)
     reasons = stats.get("drop_reasons")
     short = solids_in is not None and solids_out < solids_in
-    if faces_dropped or reasons or short:
+    without_area = _only_faces_without_area(stats) if allow_faces_without_area else 0
+    if (faces_dropped or reasons or short) and not without_area:
         raise RuntimeError(
             f"native {label} incomplete for {source} (solids_in={solids_in}, solids_out={solids_out}, "
             f"faces_dropped={faces_dropped}, reasons={reasons})"
@@ -59,6 +90,8 @@ def require_complete_native_output(stats: dict, label: str, source) -> None:
             f"native {label} wrote solids of {source} that are no B-rep (not_brep={stats['not_brep']}): many STEP "
             "readers find no solid in those"
         )
+    if without_area:
+        _report_faces_without_area(without_area, label, source)
 
 
 @functools.lru_cache(maxsize=1)
