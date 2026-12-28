@@ -6,6 +6,7 @@ import numpy as np
 
 from ada import PipeSegElbow, Units
 from ada.cadit.ifc.plan.classes import fitting_entity_class, fitting_predefined_type
+from ada.cadit.ifc.plan.mirrored import body_geometry, is_mirrored, local_point
 from ada.cadit.ifc.utils import (
     add_colour,
     create_absolute_placement,
@@ -55,11 +56,12 @@ def write_pipe_elbow_seg(ifc_store: IfcStore, pipe_elbow: PipeSegElbow):  # -> i
         PredefinedType=fitting_predefined_type(fitting_class),
     )
 
+    arc, mirrored = pipe_elbow.arc_seg, is_mirrored(pipe_elbow)
     props = dict(
         bend_radius=pipe_elbow.bend_radius,
-        p1=pipe_elbow.arc_seg.p1,
-        p2=pipe_elbow.arc_seg.p2,
-        midpoint=pipe_elbow.arc_seg.midpoint,
+        p1=local_point(arc.p1, mirrored),
+        p2=local_point(arc.p2, mirrored),
+        midpoint=local_point(arc.midpoint, mirrored),
     )
 
     write_elem_property_sets(props, pfitting, f, owner_history)
@@ -107,7 +109,7 @@ def alt_elbow_revolved_solid(elbow: PipeSegElbow, f, tol=1e-1):
 
 
 def elbow_revolved_solid(elbow: PipeSegElbow, f, tol=1e-1):
-    core_geom = elbow.solid_geom()
+    core_geom = body_geometry(elbow, keep_profile=True)
     geom: geo_so.RevolvedAreaSolid = core_geom.geometry
 
     a = elbow.get_assembly()
@@ -121,7 +123,7 @@ def elbow_revolved_solid(elbow: PipeSegElbow, f, tol=1e-1):
     if core_geom.color is not None:
         add_colour(f, rev_area_solid, str(core_geom.color), core_geom.color)
 
-    p1, p2, p3 = elbow.p1.p, elbow.p2.p, elbow.p3.p
+    p1, p2, p3 = (local_point(n.p, is_mirrored(elbow)) for n in (elbow.p1, elbow.p2, elbow.p3))
 
     body = f.create_entity(
         "IfcShapeRepresentation", ifc_store.get_context("Body"), "Body", "SweptSolid", [rev_area_solid]
