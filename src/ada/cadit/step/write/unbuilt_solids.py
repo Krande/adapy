@@ -15,6 +15,8 @@ in which no reader finds a solid.
 from __future__ import annotations
 
 import io
+import tempfile
+from pathlib import Path
 
 from ada.api.beams import BeamCurved, BeamSweep
 from ada.api.plates import PlateCurved
@@ -40,10 +42,21 @@ class SolidsFirst:
 
     def __init__(self):
         self.faceted: list[str] = []
+        self._last = None
 
     def solid_of(self, obj):
         """The backend shape of a swept object or of a closed shell, in its local system, or None for the backend
         to build it."""
+        solid = self._solid_of(obj)
+        self._last = None if solid is None else obj
+        return solid
+
+    def check(self, obj, shape) -> None:
+        """Report ``shape``, as it is written of ``obj``, if it is from here and reads back as another solid."""
+        if obj is self._last:
+            report_misread(shape, obj.name)
+
+    def _solid_of(self, obj):
         import ada.geom.solids as so
         from ada.cad import active_backend
 
@@ -112,6 +125,44 @@ def is_shell(shape, backend) -> bool:
     return not backend.solids(shape) and bool(backend.faces(shape))
 
 
+def _shapes_once(read, backend) -> list:
+    """The shapes of ``read_step_shapes``, each once: several solids of one object come as one compound, and then each
+    once more."""
+    shapes = [r.shape for r in read]
+    compound = [shape for shape in shapes if len(backend.solids(shape)) > 1]
+    return compound[:1] or shapes
+
+
+def report_misread(shape, name) -> bool:
+    """Whether a CAD kernel reads another volume from a file of the solids of ``shape`` than they have; a warning says
+    so. Faces that bound no solid have no volume to compare.
+
+    Only a shape with a surface of revolution is written and read for it. Where such a surface begins on the border of
+    its face, a last digit decides between the face and the rest of the turn, and either makes a valid solid."""
+    from ada.cad import active_backend
+
+    backend = active_backend()
+    try:
+        solids = backend.solids(shape)
+        if not any(backend.face_surface_type(f) == "revolution" for s in solids for f in backend.faces(s)):
+            return False
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "shape.stp"
+            # Not write_step: it writes a shape that carries a location twice.
+            n = len(solids)
+            backend.write_step_solids(solids, ["solid"] * n, [(0.6, 0.6, 0.6)] * n, str(path))
+            read = backend.read_step_shapes(path.read_bytes(), "M")
+        found = [s for once in _shapes_once(read, backend) for s in backend.solids(once)]
+        volume, stated = (sum(backend.volume(s) for s in some) for some in (found, solids))
+    except Exception as exc:  # noqa: BLE001 - a check that cannot be made does not cost the file
+        logger.debug("STEP: %r is not checked: %s", name, exc)
+        return False
+    if abs(volume - stated) <= 1e-4 * abs(stated):
+        return False
+    logger.warning("STEP: %r has a volume of %g, but a CAD kernel reads %g from the file", name, stated, volume)
+    return True
+
+
 def add_unbuilt_solids(
     step_writer,
     unbuilt: list,
@@ -132,6 +183,7 @@ def add_unbuilt_solids(
     for obj, reason in unbuilt:
         shapes, as_facets = _stream_shapes(obj, units) if as_solids else ([], False)
         for shape in shapes:
+            report_misread(shape, obj.name)
             step_writer.add_shape(shape, obj.name, rgb_color=obj.color.rgb)
         if shapes:
             added.append(obj.name)
@@ -167,7 +219,4 @@ def _stream_shapes(obj, units) -> tuple[list, bool]:
     except Exception as exc:  # noqa: BLE001 - the object is counted as skipped, with its first reason
         logger.warning("STEP: the kernel-free writer cannot add %r either: %s", getattr(obj, "name", obj), exc)
         return [], False
-    # Several solids of one object come as one compound, and then each once more.
-    shapes = [d.shape for d in read]
-    compound = [shape for shape in shapes if len(backend.solids(shape)) > 1]
-    return compound[:1] or shapes, faceted
+    return _shapes_once(read, backend), faceted
