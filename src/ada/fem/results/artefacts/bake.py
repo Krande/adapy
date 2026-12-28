@@ -47,6 +47,7 @@ from .mode_normalization import (
 from .protocol import FEAStreamReader
 from .readers import make_stream_reader
 from .specs import ElementFieldArtefactMeta, FieldArtefactMeta
+from .statics import STATICS_FILENAME, Statics, check_model, write_statics
 from .step_subset import normalize_steps, restrict_to_steps
 
 
@@ -288,6 +289,26 @@ def _combination_steps(reader, baked_steps, step_names, result_cases, lazy_steps
             )
     entries.sort(key=lambda e: int(e["n"]))
     return entries or None
+
+
+def _write_statics_of(reader, geom, path: pathlib.Path) -> dict:
+    """Write what acts on the model in each static case (:mod:`.statics`), checked, and return its manifest entry; a
+    file that says why not for a reader that has none, or when it could not be read or written down."""
+    read = getattr(reader, "try_statics", None)
+    statics = None
+    if read is not None:
+        try:
+            statics = read(geom)
+            if statics is not None:
+                check_model(statics, geom)
+                return write_statics(statics, path)
+        except Exception as why:  # noqa: BLE001 - a source this cannot be read from is still a result to show
+            from ada.config import get_logger
+
+            get_logger().warning("statics not read: %s", why, exc_info=True)
+            reason = f"the loads and masses could not be read: {type(why).__name__}: {why}"
+            return write_statics(Statics(not_covered=reason), path)
+    return write_statics(Statics(not_covered="not read from this kind of result"), path)
 
 
 #: ``on_progress(done, total, label)``: ``done`` of ``total`` units of work
@@ -676,6 +697,15 @@ def bake_artefacts(
         # Written now, the model already shipped: the manifests from here on list it.
         source_index = source_index()
 
+    # Mass, loads and reactions of the static cases (AFST). Before the fields: a deferred
+    # reader closes its source once it has read those. A bake of one case of a base bake
+    # leaves it out like the mesh: the base bake's holds every case.
+    statics_entry = None
+    if mesh_artefacts:
+        statics_path = out_dir / STATICS_FILENAME
+        statics_entry = _write_statics_of(reader, geom, statics_path)
+        emit(statics_path)
+
     # Beam-solid mesh — optional, depends on whether the reader has
     # section + axis info per beam (SIF via FEAResultStreamAdapter
     # today). Skipped silently when the reader returns None: the
@@ -973,6 +1003,8 @@ def bake_artefacts(
         # The source's record index, written beside the manifest (sesam.results.sin_index):
         # a later reader of the same source opens it from there instead of scanning it.
         manifest["source_index"] = dict(source_index)
+    if statics_entry is not None:
+        manifest["statics"] = statics_entry
     # The manifest goes out as a compact index plus its sidecars (per-field
     # element tables, sets, node ids, the freshness stamp), emitted in write
     # order: sidecars, manifest, stamp -- see write_manifest_tree. The inline

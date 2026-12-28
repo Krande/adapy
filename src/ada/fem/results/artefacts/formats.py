@@ -209,3 +209,16 @@ BEAM_COMPACT_HEADER_BYTES = 16  # magic + version + n_sections + n_beams
 # per-vertex quantity that only the node positions can answer — which the
 # browser has, in the main mesh's point buffer.
 BEAM_COMPACT_BEAM_BYTES = 56
+
+
+# Statics sidecar (AFST): mass, applied loads and support reactions of a linear
+# static result, for adding up what acts on one side of a plane. A JSON header
+# that names the arrays behind it; see statics.py for the layout. Listed in the
+# manifest as ``statics``; a bake from before it has no such key.
+STATICS_MAGIC = b"AFST"
+
+
+STATICS_VERSION = 1
+
+
+STATICS_HEADER_BYTES = 16  # magic + version + json_len + 4-byte pad
