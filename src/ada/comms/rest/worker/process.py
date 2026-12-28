@@ -26,6 +26,7 @@ from ..derived_cache import (
     is_recorded,
     is_usable,
     read_versions,
+    result_state,
 )
 from ..formats.registry import JobContext, resolve
 from ..private_tmp import prefix_for
@@ -230,7 +231,7 @@ async def _process_one(
     # (re)applied — leaving it stuck at the archetype default.
     handler = resolve(job)
     if await _already_made(handler, storage, scope, job):
-        await _finish_cached(queue, db_pool, job_id, started_at)
+        await _finish_cached(queue, db_pool, storage, scope, job, started_at)
         return
 
     # Claimed for THIS delivery (compare-and-set): a job that finished since it was read is not
@@ -281,7 +282,7 @@ async def _process_one(
             error = str(exc)
         # Another job may have converted the new version meanwhile.
         if await _already_made(handler, storage, scope, job):
-            await _finish_cached(queue, db_pool, job_id, started_at)
+            await _finish_cached(queue, db_pool, storage, scope, job, started_at)
             return
     error = f"{error}, {MAX_ATTEMPTS} times in a row; convert it again once it is no longer being written"
     logger.warning("worker: job %s: %s", job_id, error)
@@ -305,9 +306,15 @@ async def _already_made(handler, storage: Storage, scope, job) -> bool:
     return await storage.exists(scope, job.derived_key)  # a hash of its inputs is in the key
 
 
-async def _finish_cached(queue: JobQueue, db_pool: asyncpg.Pool | None, job_id: str, started_at: float) -> None:
-    await queue.update(job_id, status=JOB_STATUS_DONE, stage="cached", progress=1.0, error=None)
-    await _audit_done(db_pool, job_id, "done", None, started_at)
+async def _finish_cached(
+    queue: JobQueue, db_pool: asyncpg.Pool | None, storage: Storage, scope, job, started_at: float
+) -> None:
+    lines = []
+    if is_recorded(job.source_key, job.derived_key):
+        lines = (await result_state(storage, scope, job.source_key, job.derived_key)).warnings
+    told = {"warnings": lines} if lines else {}
+    await queue.update(job.job_id, status=JOB_STATUS_DONE, stage="cached", progress=1.0, error=None, **told)
+    await _audit_done(db_pool, job.job_id, "done", None, started_at)
 
 
 async def _run_handler(handler, job, ctx: JobContext) -> None:

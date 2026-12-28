@@ -170,6 +170,28 @@ def write_step_leaving_nothing_out(model, out_path: pathlib.Path, schema: str | 
     return model.to_stp(str(out_path), writer="stream", fuse_fem=False, schema=schema)
 
 
+def _write_ifc_model_as_step(src_path: pathlib.Path, on_progress: ProgressFn, out_path: pathlib.Path) -> dict:
+    """IFC to STEP by way of the ada model: the B-rep writer, and a check that what the IFC file holds is in the
+    STEP file. What is not is told to the user; a file that lost every solid is an error."""
+    from ada.cadit.ifc.store import source_ifc_file
+    from ada.cadit.step.ifc_to_step_check import check_ifc_to_step, findings_as_lines
+    from ada.fem.formats import conversion_report
+
+    outer = conversion_report.current() if conversion_report.is_collecting() else None
+    with conversion_report.collect() as report:
+        try:
+            model = _load_with_ada(src_path, ".ifc")
+            on_progress("writing-step", 0.55)
+            stats = write_step_leaving_nothing_out(model, out_path)
+            check_ifc_to_step(source_ifc_file(model, src_path), out_path, stats)
+        finally:
+            for line in findings_as_lines(report):
+                engine_record.warn(line)
+            if outer is not None:
+                outer.absorb(report)
+    return stats
+
+
 def _via_ada_to_step(
     src_path: pathlib.Path,
     source_ext: str,
@@ -191,6 +213,16 @@ def _via_ada_to_step(
     from ada.config import logger
 
     on_progress("parsing", 0.15)
+    if source_ext.lower() == ".ifc":
+        out_path = new_temp_path(suffix=".step")
+        try:
+            stats = _write_ifc_model_as_step(src_path, on_progress, out_path)
+        except BaseException:
+            out_path.unlink(missing_ok=True)
+            raise
+        engine_record.ran("occ STEP writer", {**stats, "total": stats["emitted"] + stats["skipped"]})
+        on_progress("ready", 1.0)
+        return out_path
     model = _load_with_ada(src_path, source_ext)
     is_fem = source_ext.lower() in _FEM_SOURCE_EXTS
     if not is_fem:

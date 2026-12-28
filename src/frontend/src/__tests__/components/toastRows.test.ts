@@ -73,3 +73,16 @@ test("claimed jobs are left out of both lists", () => {
     );
     assert.deepEqual([rows.inProgress, rows.errored], [[], []]);
 });
+
+test("a finished job with something to tell of its result is kept apart until dismissed", () => {
+    const rows = toastRows(
+        {
+            "a.ifc::step": job("a.ifc", "done", {warnings: ["2 shapes: left out"]}),
+            "b.ifc::step": job("b.ifc", "done"),
+            "c.ifc::step": job("c.ifc", "done", {warnings: []}),
+        },
+        none,
+    );
+    assert.deepEqual(rows.warned.map((j) => [j.storeKey, j.warnings]), [["a.ifc::step", ["2 shapes: left out"]]]);
+    assert.deepEqual([rows.inProgress, rows.errored], [[], []]);
+});

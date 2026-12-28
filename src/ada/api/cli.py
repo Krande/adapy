@@ -401,8 +401,10 @@ def _write(
     superelement: int | None = None,
     binary_acis: bool = False,
     analysis_files: bool = False,
+    source: str | os.PathLike | None = None,
 ) -> list[pathlib.Path]:
-    """Write ``model`` as ``fmt`` to ``output_file``. Returns every path written."""
+    """Write ``model`` as ``fmt`` to ``output_file``. Returns every path written. ``source``: the file it was read
+    from; a STEP file made of an IFC file is checked against it."""
     if fmt in FEM_WRITE_FORMATS:
         return _write_fem(model, output_file, fmt, superelement=superelement, analysis_files=analysis_files)
 
@@ -410,7 +412,16 @@ def _write(
     if fmt == "ifc":
         model.to_ifc(out)
     elif fmt == "step":
-        model.to_stp(out)
+        stats = model.to_stp(out)
+        if source is not None and suffix(source) == "ifc":
+            from ada.cadit.ifc.store import source_ifc_file
+            from ada.cadit.step.ifc_to_step_check import check_ifc_to_step
+
+            try:
+                check_ifc_to_step(source_ifc_file(model, source), out, stats)
+            except BaseException:  # whatever stopped the check, an unchecked file is not left behind
+                pathlib.Path(out).unlink(missing_ok=True)
+                raise
     elif fmt == "gltf":
         model.to_gltf(out)
     elif fmt == "xml":
@@ -591,6 +602,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                 superelement=seltyp,
                 binary_acis=binary_acis,
                 analysis_files=getattr(args, "sestra_inp", False),
+                source=args.input,
             )
 
     for path in written:

@@ -1088,7 +1088,12 @@ class Ap242StreamWriter:
         # FaceSurface, OCC-read shapes yield AdvancedFace — accept both.
         if not isinstance(face, (su.AdvancedFace, su.FaceSurface)):
             return None
-        surf = self._brep_surface(face.face_surface)
+        surface = face.face_surface
+        if isinstance(surface, su.SurfaceOfRevolution):
+            from ada.geom.revolution_seam import with_seam_off_the_face
+
+            surface = with_seam_off_the_face(surface, face.bounds)
+        surf = self._brep_surface(surface)
         if surf is None:
             return None
         # A mirror turns every loop round as seen against the mirrored normal of the face. That normal comes with the

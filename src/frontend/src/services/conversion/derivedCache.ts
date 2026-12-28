@@ -27,7 +27,7 @@ export interface DerivedStoreApi {
         sourceKey: string,
         target: TargetFormat,
         body: BodyInit,
-        opts?: {sourceEtag?: string | null},
+        opts?: {sourceEtag?: string | null; warnings?: readonly string[]},
     ): Promise<string>;
 }
 
@@ -55,6 +55,8 @@ export interface StoredDerived {
     valid: boolean;
     /** The source revision a conversion made now reads: handed back with its upload. */
     sourceEtag: string | null;
+    /** What the stored copy lacks of its source. */
+    warnings?: string[];
 }
 
 /** The server's derived copy of (source, target), or null when it cannot say (an older server
@@ -70,7 +72,7 @@ export async function lookupStoredDerived(
         const s = await api.derivedStatus(scope, sourceKey, target);
         // Bytes this browser made and could not store may be of an earlier source.
         if (s.valid) dropLocalDerived(scope, s.key);
-        return {key: s.key, valid: Boolean(s.valid), sourceEtag: s.source_etag ?? null};
+        return {key: s.key, valid: Boolean(s.valid), sourceEtag: s.source_etag ?? null, ...(s.valid && s.warnings?.length ? {warnings: s.warnings} : {})};
     } catch (err) {
         log(`[derived] ${sourceKey} -> ${target}: stored-copy lookup unavailable (${reason(err)}); converting`);
         return null;
@@ -98,6 +100,8 @@ export interface DerivedUpload {
     bytes: Uint8Array;
     /** The source revision the conversion read (lookupStoredDerived's `sourceEtag`). */
     sourceEtag?: string | null;
+    /** What the product lacks of its source: told to whoever opens the stored copy. */
+    warnings?: readonly string[];
 }
 
 export interface ScheduleOptions {
@@ -200,6 +204,8 @@ export interface BackgroundStore {
     background?: boolean;
     /** The source revision the conversion read (lookupStoredDerived). */
     sourceEtag?: string | null;
+    /** What the product lacks of its source. */
+    warnings?: readonly string[];
 }
 
 /** A browser pipeline's last step: the product's derived key, stored now (awaited) or in the
@@ -213,11 +219,14 @@ export async function storeDerived(
     deps: Partial<DerivedCacheDeps> = {},
 ): Promise<string> {
     if (opts?.background) {
-        void scheduleDerivedUpload({scope, sourceKey, target, bytes, sourceEtag: opts.sourceEtag}, {}, deps);
+        void scheduleDerivedUpload({scope, sourceKey, target, bytes, sourceEtag: opts.sourceEtag, warnings: opts.warnings}, {}, deps);
         return derivedKeyFor(sourceKey, target);
     }
     const {api} = {...defaultDeps(), ...deps};
-    return api.putDerivedBlob(scope, sourceKey, target, bytes as BodyInit, {sourceEtag: opts?.sourceEtag ?? null});
+    return api.putDerivedBlob(scope, sourceKey, target, bytes as BodyInit, {
+        sourceEtag: opts?.sourceEtag ?? null,
+        ...(opts?.warnings?.length ? {warnings: opts.warnings} : {}),
+    });
 }
 
 async function uploadWhenShown(
@@ -246,6 +255,7 @@ async function uploadWhenShown(
         () =>
             api.putDerivedBlob(job.scope, job.sourceKey, job.target, job.bytes as BodyInit, {
                 sourceEtag: job.sourceEtag ?? null,
+                ...(job.warnings?.length ? {warnings: job.warnings} : {}),
             }),
         {attempts: opts.attempts, sleep, giveUp: GIVE_UP},
     );

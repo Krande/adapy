@@ -792,7 +792,11 @@ async def api_scope_derived_put(
     conversion read (``GET /derived`` hands it out). When the source has
     changed since, the copy is of an old source and is refused with 409.
     Without it the version is not known: the copy is stored, and never
-    used in place of a conversion.
+    used in place of a conversion. Optional ``warning``, repeated: what the result lacks of its
+    source, kept for whoever opens the stored copy.
+
+    A STEP file that names a writer known to leave files without readable solids is refused with 415
+    (``step_result_check``): a page loaded before its writer was taken out of use can still send one.
     """
     from ..converter import derived_key_for
     from ..derived_cache import (
@@ -800,7 +804,9 @@ async def api_scope_derived_put(
         drop_takeoff_sidecar,
         store_result,
         uploaded_from,
+        warnings_entry,
     )
+    from ..step_result_check import HEAD_BYTES, step_result_fault
 
     storage = ctx.storage
 
@@ -854,14 +860,18 @@ async def api_scope_derived_put(
     data = await request.body()
     if not data:
         raise HTTPException(status_code=400, detail="empty body")
+    if fault := step_result_fault(derived_key, data[:HEAD_BYTES]):
+        # 415: a status the page does not try again.
+        raise HTTPException(status_code=415, detail=f"not stored: {fault}")
 
     async def _put():
         # A browser's conversion makes no take-off, and an earlier one's is another model's.
         await drop_takeoff_sidecar(storage, scope_obj, derived_key)
         return await storage.put_bytes(scope_obj, derived_key, data)
 
+    told = warnings_entry(request.query_params.getlist("warning"))
     try:
-        await store_result(storage, scope_obj, source, derived_key, made_from, _put)
+        await store_result(storage, scope_obj, source, derived_key, made_from, _put, extra=told)
     except SourceReplaced as exc:
         raise changed from exc
     except Exception as exc:

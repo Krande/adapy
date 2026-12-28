@@ -22,14 +22,17 @@ from ada.config import logger
 
 from .. import db as db_module
 from ..converter import convert
+from ..converters import engine_record
 from ..derived_cache import (
     SourceReplaced,
     drop_takeoff_sidecar,
     ensure_current,
     store_result,
+    warnings_entry,
 )
 from ..private_tmp import prefix_for
 from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, Job
+from ..step_result_check import HEAD_BYTES, record_entry
 from ..storage import SHARE_MARKER
 from ..subprocess_convert import (
     ConvertSample,
@@ -365,6 +368,7 @@ async def _run_convert(*, job: Job, ctx: JobContext) -> None:
             except Exception:
                 logger.exception("worker: glb compression failed; uploading uncompressed")
                 upload_path = iresult.out_path
+    warnings = engine_record.warnings_in(iresult.log_bytes)
     try:
         # Stream the output file straight to object storage (multipart) —
         # never reading it into a parent-side bytes buffer. cleanup_output()
@@ -377,8 +381,10 @@ async def _run_convert(*, job: Job, ctx: JobContext) -> None:
             await _upload_takeoff_sidecar(storage, scope, job, iresult.out_path)
             return await storage.put_path(scope, job.derived_key, upload_path, content_encoding=derived_encoding)
 
+        with open(upload_path, "rb") as made:
+            entry = record_entry(job.derived_key, made.read(HEAD_BYTES)) | warnings_entry(warnings)
         put_timing = await store_result(
-            storage, scope, job.source_key, job.derived_key, ctx.made_from, _put, job_id=job_id
+            storage, scope, job.source_key, job.derived_key, ctx.made_from, _put, job_id=job_id, extra=entry
         )
         if isinstance(convert_meta, dict) and isinstance(put_timing, dict):
             # Distinct from the GLB meshopt ``compress_ms`` above: ``gzip_ms`` is
@@ -426,7 +432,8 @@ async def _run_convert(*, job: Job, ctx: JobContext) -> None:
     _attach_cpp_profiles(convert_meta, iresult.log_bytes)
     metrics["convert_meta"] = convert_meta
 
-    await queue.update(job_id, status=JOB_STATUS_DONE, stage="ready", progress=1.0, error=None)
+    told = {"warnings": warnings} if warnings else {}
+    await queue.update(job_id, status=JOB_STATUS_DONE, stage="ready", progress=1.0, error=None, **told)
     await _audit_done(db_pool, job_id, "done", None, started_at, metrics=metrics)
 
     # First full conversion of a SIF deck: build + cache the byte-offset
