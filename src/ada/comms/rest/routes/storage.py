@@ -49,6 +49,7 @@ from .deps import (
     rest_context,
     scope_from_path,
 )
+from .report_scope import scope_with_reports, watched
 
 router = APIRouter()
 
@@ -216,7 +217,7 @@ async def _read_scope(ctx: RestContext, request: Request, scope_obj: Scope, key:
     from .provider_store import resolve_blob
 
     pool = getattr(request.app.state, "db_pool", None)
-    if pool is None:
+    if pool is None or scope_obj.kind == "report":
         return scope_obj
     try:
         return await resolve_blob(ctx, pool, scope_obj, key.lstrip("/"))
@@ -324,7 +325,7 @@ async def _require_run_access(
 async def api_scope_blob_get(
     key: str,
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(scope_with_reports("path", "key")),
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> Response:
@@ -378,7 +379,7 @@ async def api_scope_blob_get(
         if served is not None:
             if not is_derived_key(key):
                 await ctx.audit(request, user, scope_obj, "download", key=key, status="ok")
-            return served
+            return watched(served, request, scope_obj)
         # else: fall through to whole-object stream (gzipped/un-rangeable)
 
     try:
@@ -407,7 +408,8 @@ async def api_scope_blob_get(
         headers["Accept-Ranges"] = "none"
     else:
         headers["Accept-Ranges"] = "bytes"
-    return StreamingResponse(result.stream, media_type="application/octet-stream", headers=headers)
+    response = StreamingResponse(result.stream, media_type="application/octet-stream", headers=headers)
+    return watched(response, request, scope_obj)
 
 
 @router.put("/scopes/{scope}/blobs/{key:path}")
@@ -892,7 +894,7 @@ async def api_scope_derived_put(
 @router.get("/scopes/{scope}/derived")
 async def api_scope_derived_status(
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(scope_with_reports("query", "source")),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     """Is there a stored derived product of ``source`` the viewer can load instead of converting?
@@ -911,6 +913,8 @@ async def api_scope_derived_status(
     target = (request.query_params.get("target") or "glb").strip().lstrip(".").lower()
     if not source:
         raise HTTPException(status_code=400, detail="source query param required")
+    if scope_obj.kind == "report" and target != "glb":
+        raise HTTPException(status_code=415, detail="a shared file is converted to glb only")
     if target == "fea_artefacts":
         from .fea import bake_cache_state
 
@@ -1143,7 +1147,7 @@ def download_url_ttl(requested) -> int:
 @router.post("/scopes/{scope}/download-url")
 async def api_scope_download_url(
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(scope_with_reports("body", "key")),
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
@@ -1163,7 +1167,9 @@ async def api_scope_download_url(
 
     storage = ctx.storage
 
-    if not storage.supports_presigned_uploads:
+    # A report's shared copy is never handed out as a URL, which nobody could take back: the same answer
+    # as a store without them, so a client streams through GET /blobs.
+    if scope_obj.kind == "report" or not storage.supports_presigned_uploads:
         raise HTTPException(
             status_code=503,
             detail="presigned downloads require an S3-compatible backend",

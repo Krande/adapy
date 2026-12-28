@@ -28,7 +28,9 @@ from ..derived_cache import (
     ensure_current,
     store_result,
 )
+from ..private_tmp import prefix_for
 from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, Job
+from ..storage import SHARE_MARKER
 from ..subprocess_convert import (
     ConvertSample,
     IsolatedConvertResult,
@@ -204,7 +206,13 @@ async def _run_convert(*, job: Job, ctx: JobContext) -> None:
     # Poll the audit_log (cancel endpoint's source of truth) so a user
     # cancellation actually reaps the running conversion subprocess.
     async def _cancel_check() -> bool:
-        return await is_cancelled(queue, db_pool, job_id)
+        if await is_cancelled(queue, db_pool, job_id):
+            return True
+        # A report's shared copy: its sharing may end while the queue is away, and storage says so too.
+        try:
+            return scope.kind == "report" and not await storage.exists(scope, SHARE_MARKER)
+        except Exception:  # noqa: BLE001 - no answer is no cancel; the result is checked when it is stored
+            return False
 
     # A .sin -> glb conversion opens the source from its stored record index when there is one,
     # and writes one when it had to scan a remote source (uploaded after the GLB, below).
@@ -235,6 +243,7 @@ async def _run_convert(*, job: Job, ctx: JobContext) -> None:
             env_overrides=env_overrides or None,
             timeout_s=timeout_s,
             cancel_check=_cancel_check,
+            work_prefix=prefix_for(scope, "adapy-convert-"),
         )
     except Exception as exc:
         # Failure in the parent-side machinery (fork, /proc reads,

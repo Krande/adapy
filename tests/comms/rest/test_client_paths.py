@@ -103,6 +103,7 @@ def test_moves_and_renames_stay_inside_the_scope(client):
 NOT_PATHS = {
     "root": "a node id in an asset hierarchy (GET .../assets/tree/...)",
     "filename": "only its extension is read (POST .../equipment-types/{id}/cad)",
+    "file_id": "the UUID of a shared file (POST .../share/files/{file_id}/open), refused unless it is one",
 }
 PATH_LIKE = re.compile(r"path|dir|folder|file|dest|output|root|location", re.I)
 

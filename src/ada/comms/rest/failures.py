@@ -195,7 +195,7 @@ def own_frames(exc: BaseException, plugins: frozenset[str] = frozenset()) -> lis
         code, module = tb.tb_frame.f_code, tb.tb_frame.f_globals.get("__name__")
         tb = tb.tb_next
         if _is_ada_code(module, code.co_filename):
-            if module == __name__ or code.co_name == "_reset_request_user_middleware":
+            if module == __name__ or (module, code.co_name) == ("ada.comms.rest.app", "__call__"):
                 continue
             out.append(f"{module}:{code.co_name}")
         elif module and module.split(".", 1)[0] in plugins and out[-1:] != [PLUGIN]:
