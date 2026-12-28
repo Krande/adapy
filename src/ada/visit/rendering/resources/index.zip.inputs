@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # `pixi run wbuild` rebuilds the bundle and rewrites this. Only main's release workflow commits the two.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 7de1df28d6d6870d6d53337eceb8da13a1fbbf73794a9ef291bb97dc41d8c3cd
-bundle-sha256 182e2e6e86b5ea6bf1765e60231a542607a487d3421c8caae9b2b5a275c5e07a
+inputs-sha256 e799ce17edf07e9b472e53ab388986f79a1f96aeb2f7697a5b5659ad3237b099
+bundle-sha256 5155e78d9e9242b9dcda8f6995ee3604fb2d2cd3da61f3b6bfe977b61675b91d
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.62.0
 pin:ADACPP_RENDER_REF 03138da43239c5176d8bfee4492d4f98dc3cc4ed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -241,7 +241,7 @@ src/frontend/src/components/component_view/ConnectionBuilder.tsx 2397701be9c8fc0
 src/frontend/src/components/component_view/ConnectionBuilderPanel.tsx b4cbebf7bef79317010c1072c50512d3bcfc3b65
 src/frontend/src/components/component_view/connectionsTabs.ts f601ff373646a3850ea6bf02c9967ba1b8e9eac2
 src/frontend/src/components/console/ConsolePanel.tsx 847fa72fa67fdb911970bac8676eaab8a7b71218
-src/frontend/src/components/conversion/ConversionProgress.tsx 10b273fc3af9e0ae84e6364128906405782f6579
+src/frontend/src/components/conversion/ConversionProgress.tsx d8a6f4488ae17bf40fc36a0723dadd9f1f69a468
 src/frontend/src/components/conversion/ExtendJobButton.tsx e5db5a121c0ae97d0ccf562046c463ef48a7d795
 src/frontend/src/components/conversion/claimedLoads.ts b9bc7c02af441bd40af2c43faf354b58fe56868e
 src/frontend/src/components/conversion/conversionProgress/AuditActivityBadge.tsx 2ca781ecc31ddc0028088d319a5a7e062e7ef9bb
@@ -250,10 +250,11 @@ src/frontend/src/components/conversion/conversionProgress/UnifiedToast.tsx 85492
 src/frontend/src/components/conversion/conversionProgress/buttons.tsx f0427e0beac82cccb0b293615f7fb9577ebd0c1a
 src/frontend/src/components/conversion/conversionProgress/errors.tsx ef12c1e59e2c73954289168b6a5c7afb711e83d5
 src/frontend/src/components/conversion/conversionProgress/jobRows.tsx 3300a3bd2bd7404cfd12d1c13013eae27715658e
-src/frontend/src/components/conversion/conversionProgress/toastRows.ts 97f24d8b54780ef669a9c1551a4ee80e48f18a00
+src/frontend/src/components/conversion/conversionProgress/toastRows.ts 05a7b4843561ef2eb20ed3674677b778213f3f3f
 src/frontend/src/components/conversion/conversionProgress/useAuditActivity.ts 9a117ddadca682ce5558a0287621e243ba4f9178
+src/frontend/src/components/conversion/conversionProgress/warnings.tsx 46d269021abaec56d3bb328273944a7864f7be9a
 src/frontend/src/components/conversion/stageText.ts 73d9abd2b0ad9e7ea26892f23442097feb4bb620
-src/frontend/src/components/convert/ConversionRow.tsx aa3bc51bde615b1d00202ff362bbc70b043ec91c
+src/frontend/src/components/convert/ConversionRow.tsx bf7d448546253aeb565c72e11ca59e843ae2a2b7
 src/frontend/src/components/convert/ConvertDropZone.tsx b70e2257762ccb232c2ef350969d37fe6b84153a
 src/frontend/src/components/convert/ConvertPage.tsx 0169ec78939c6887c5db2ebf26c375a69a5dd9cf
 src/frontend/src/components/convert/ExistingFilesPanel.tsx d0836f87ee418b6de1f2f3f7a6bed208f7951461
@@ -919,14 +920,14 @@ src/frontend/src/services/api/auth.ts e284808556c4231159e39c8a99f9ed8e136da12b
 src/frontend/src/services/api/clashCheck.ts 81a4790e0d7e678c09107bf1a5c4f8dc22693257
 src/frontend/src/services/api/client.ts d9937df95092ffb8dbb019e184d660b8e4e7d310
 src/frontend/src/services/api/components.ts c3251aa5f0646b739cdb5b7307ac941bf4e18db4
-src/frontend/src/services/api/conversion.ts 416a396f994f329882980502feb531a05944f28c
+src/frontend/src/services/api/conversion.ts 87700a978c5754d6376dfb5862bc44f83a4dad84
 src/frontend/src/services/api/devConnections.ts a3b6f477f85cd6e8bf8a26b2ced17aa126d880c3
 src/frontend/src/services/api/elementLinks.ts 169e91397557f618ecfd3edbedd9f3b23ad85980
 src/frontend/src/services/api/equipmentTypes.ts fae2a1072c784acdc6e62bfdc946b6373d24f844
 src/frontend/src/services/api/fea.ts f996febb4e5ea01bf44946ab83738e0bcb5dcb23
 src/frontend/src/services/api/feedback.ts d618e67236b49fe5a02ceaeb708c4b09fa2d4dd8
 src/frontend/src/services/api/femPartition.ts 26a71d0b95cc58119a9a96652ab31f7863e440e6
-src/frontend/src/services/api/files.ts 56b386df13c1562132eb71661d5adcb12fd41984
+src/frontend/src/services/api/files.ts 7dbac2f5ae6cfc0bdf1f57a4ee415a69d9c763b9
 src/frontend/src/services/api/geometryCompare.ts 130336a08b2439cafc55e46b70e1c7e4fba24f84
 src/frontend/src/services/api/issueReports.ts 70aa75041f1fd2bf258848f3152663f225d573c9
 src/frontend/src/services/api/localBridge.ts cac7428f7ae27f3e1c82ec8996fd5358367654d9
@@ -971,7 +972,7 @@ src/frontend/src/services/compute/assetBuild.ts 10dfaff9a88b9c81c5956077f6adb005
 src/frontend/src/services/compute/browserBeamSolids.ts 7c1002ad36deb0e5be941a862fd5d6e8b9882391
 src/frontend/src/services/compute/browserJobs.ts 6da5bef1408050129890c6687e268250f80e9512
 src/frontend/src/services/compute/coreJobs.ts 4b3a9d8ecbed8a9ad7f2ed473c7bd6d300fbdf79
-src/frontend/src/services/compute/executionPolicy.ts e7428024f1623fcf6c9d7fe43b2bfcf848731c0c
+src/frontend/src/services/compute/executionPolicy.ts 5c6a74b018c1a4d4702fa079ca9122d4306ee91e
 src/frontend/src/services/compute/executionPolicyModel.ts b9a072103a07314c14b4a037ab2736e7efde5e89
 src/frontend/src/services/compute/localArtefactStore.ts 09d09788709dcebdd484488077dfbc2485cb7da8
 src/frontend/src/services/compute/pluginJobRouter.ts 4b6814b73848bd36fa6b305bd452914fbbaa60a9
@@ -982,16 +983,16 @@ src/frontend/src/services/compute/workerAccess.ts 7c4cbc6291d324d3cea2ab51e976c1
 src/frontend/src/services/connectionScopes.ts 62aad2eeeb80610b74e844e1dcbbe8fcb3e7915a
 src/frontend/src/services/conversion/browserProgress.ts 3e41cd08b907d3bd3db419394f9aae9a50920d94
 src/frontend/src/services/conversion/compiledUpload.ts a6d4dc949fa801cd817cc91f8107aacc3ca79727
-src/frontend/src/services/conversion/derivedCache.ts a074e36648fd6e3604581ed3970793306bfa6a45
-src/frontend/src/services/conversion/index.ts 9d7a71ccfc37e045e48e7dd5c03451880c752f03
+src/frontend/src/services/conversion/derivedCache.ts 7807c44cc7ac2ed252796ca2e00f70bb99b6a98e
+src/frontend/src/services/conversion/index.ts 4f4055831157f16af95dadef78e44cddd425f159
 src/frontend/src/services/conversion/localDerived.ts 68fd4aaf6cc11d6488b2fe40879e2f13db89139e
-src/frontend/src/services/conversion/nativeBrepWriterPipeline.ts b8eec235af5067927e9fa25ebf6c43b6f8a554ad
+src/frontend/src/services/conversion/nativeBrepWriterPipeline.ts f9e6682596ba60b41e7260a0da8ebe2fc4a6d7fe
 src/frontend/src/services/conversion/nativeCadGlbPipeline.ts 19c42d4d5fd7936d6009767bc1b8e10da87a9378
 src/frontend/src/services/conversion/preliminaryManifests.ts e2801220aa42499dbeb0e3c915b4faa9b2df5b8f
-src/frontend/src/services/conversion/pyodidePipeline.ts 4abf775cf4dfbe2f181ed13b188acb00cce48d52
-src/frontend/src/services/conversion/serializerMatrix.ts 36b7ace58405963d5ed559c9cc852a107a6055a8
-src/frontend/src/services/conversion/serverPipeline.ts be5a3678f94eef96816db9652d738d1156217297
-src/frontend/src/services/conversion/wasmSupport.ts a0ca89bdd3b6f8f7cc4ac0a3897a8ddef1896c81
+src/frontend/src/services/conversion/pyodidePipeline.ts 1a2437dcdd0de837fe9003e80cf3dc2471009e24
+src/frontend/src/services/conversion/serializerMatrix.ts 21a000674dec250cb892d2d178f1f8924ca1a14b
+src/frontend/src/services/conversion/serverPipeline.ts a531dc06d84251f30d928aab9fbedc712fa1af48
+src/frontend/src/services/conversion/wasmSupport.ts 1693a25ba7f6ea4a35d6da75971a316ca7218a1c
 src/frontend/src/services/devConnections/connectionBuilderSession.ts 4684e42c7acb8b5bed2153c3a603cd1eb7319e0a
 src/frontend/src/services/devConnections/previewOnShow.ts 8bf4253950e37cb6fe3471f171a88306ec110bb9
 src/frontend/src/services/devConnections/simulateDetail.ts 118edee7138413629ed9853b60c985e325bb0771
@@ -1162,7 +1163,7 @@ src/frontend/src/state/connectionGraphStore.ts 4a9599063a247c7978285bdf1a00af0ac
 src/frontend/src/state/connectionsOfferStore.ts c7fd8d76c9b988ba1c4d42689ebb4f036c6ce879
 src/frontend/src/state/consoleLogStore.ts ab76617c18864c3d4208dba496db5a1b9453e9a1
 src/frontend/src/state/controlsProfileStore.ts 1d648a2362c0c45848d7e0c120eed4340fcee535
-src/frontend/src/state/conversionStore.ts 2f593d851a621d7b21661d6880b3e10b41536fa1
+src/frontend/src/state/conversionStore.ts 0d32109e872604a4ad69f0674d3c565379274243
 src/frontend/src/state/convertPageStore.ts fc7de655281da8bc57c047b7c9ce248431fd8afb
 src/frontend/src/state/detailModelsStore.ts a0367026f08d07f70add07b00fc7783073c917d3
 src/frontend/src/state/engineCatalogStore.ts eebb54764358a3432bd1f445e8a37905cc3454da
@@ -1513,8 +1514,8 @@ src/frontend/src/utils/portColor.ts 766b572d46af22aa1176a09cdb55301774ef08a5
 src/frontend/src/utils/pyodide/assetBuildPool.ts df3393bc54014afbf8a71672e2849ad160518310
 src/frontend/src/utils/pyodide/jobWatchdog.ts c5aecca68bc33a7fbf757e74dc3321a009e3ec1a
 src/frontend/src/utils/pyodide/pluginWheels.ts e7d5937e8bfbc9ef79c1837aa114f55bf5006876
-src/frontend/src/utils/pyodide/pyodide_converter.ts 592bab1fd109e4e3f51060e4d702e0a375763a7b
-src/frontend/src/utils/pyodide/pyodide_worker.js 435d5f7c9d8dcdbbe0241e6f22909515e47f11e4
+src/frontend/src/utils/pyodide/pyodide_converter.ts 501afab36e5963f3719e9474671b3c92348ab402
+src/frontend/src/utils/pyodide/pyodide_worker.js 9d6c1a512597f08d99c86abf8756f7951a66f496
 src/frontend/src/utils/react/useValueHeldWhile.ts 6939e66faa6ed887dd1bb3bb5889c764d1ee052b
 src/frontend/src/utils/reports/adaReport.ts 4b92869b2728516471d1a7c5e71a9d9e202aa847
 src/frontend/src/utils/robots.ts fcfba20891e067065a9d668fe9b04ceb7cc8de2d
