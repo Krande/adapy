@@ -1,3 +1,4 @@
+import {WarningLines} from "@/components/conversion/conversionProgress/warnings";
 import React, {useCallback, useEffect, useMemo, useState} from "react";
 import {convertWithSelection} from "@/services/conversion";
 import {viewerApi, TargetFormat} from "@/services/viewerApi";
@@ -388,6 +389,7 @@ const ConversionRow: React.FC<{row: ConvertRow}> = ({row}) => {
                             />
                         </div>
                     )}
+                    {isDone && !!job.warnings?.length && <WarningLines lines={job.warnings}/>}
                     {isError && (
                         <pre className="text-red-400 break-all whitespace-pre-wrap font-mono text-[11px] leading-snug max-h-32 overflow-auto m-0">
                             {job.error || "(no error message)"}

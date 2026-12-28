@@ -13,6 +13,7 @@ import { AuditActivityBadge } from "./conversionProgress/AuditActivityBadge";
 import { CompressionToast } from "./conversionProgress/CompressionToast";
 import { UnifiedToast } from "./conversionProgress/UnifiedToast";
 import { ErrorStack } from "./conversionProgress/errors";
+import { WarningToast } from "./conversionProgress/warnings";
 import { toastRows } from "./conversionProgress/toastRows";
 import { isAdminNow } from "@/state/role";
 
@@ -58,14 +59,14 @@ const ConversionProgress: React.FC<ConversionProgressProps> = ({isClaimed: hostC
     const galleryBarHeight = useGalleryStore((s) => s.mobileBarHeight);
 
     // Which jobs the toast lists, and what the load row shows (`./conversionProgress/toastRows`).
-    const {inProgress, errored, operationRunning, loadJob, loadJobKey, loadName} = toastRows(jobs, {
+    const {inProgress, errored, warned, operationRunning, loadJob, loadJobKey, loadName} = toastRows(jobs, {
         loadCurrentName,
         currentClaimed: shownLoad.currentClaimed,
         isClaimed,
     });
     const loadQueueActive =
         loadName !== null || loadQueued.length > 0 || loadErrors.length > 0;
-    const allVisible = [...inProgress, ...errored];
+    const allVisible = [...inProgress, ...errored, ...warned];
     const visibleSweeps = Object.entries(sweeps);
 
     // We always render the outer slot so the admin-only
@@ -118,6 +119,9 @@ const ConversionProgress: React.FC<ConversionProgressProps> = ({isClaimed: hostC
                 onRemoveQueued={removeQueued}
                 onClearLoadError={clearError}
             />
+            {warned.map((job) => (
+                <WarningToast key={`warned:${job.storeKey}`} job={job} onClear={() => clearJob(job.storeKey)}/>
+            ))}
             <ErrorStack jobs={errored} onClear={clearJob}/>
         </div>
     );

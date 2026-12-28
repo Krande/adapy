@@ -23,6 +23,8 @@ source and the result that are stored now. In doubt it is not used and the sourc
   record. A process that dies in between leaves a result that is not used.
 * A result stored before there were records has none. It is used only when it is strictly newer than
   its source; the same or an unknown time does not tell which came first.
+* A STEP result that is right by all this is still not used when its writer is one that can leave a
+  file without readable solids (:mod:`.step_result_check`), unless its record says it was checked.
 """
 
 from __future__ import annotations
@@ -30,12 +32,14 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Any
 
 from ada.config import logger
 
+from .converters.engine_record import MAX_WARNING_CHARS, MAX_WARNINGS
 from .converters.keys import (
     RECORD_SUFFIX,
     SIDECAR_SIBLINGS,
@@ -48,9 +52,13 @@ from .converters.keys import (
     stats_sidecar_key,
 )
 from .scope import Scope
+from .step_result_check import stored_step_fault
 from .storage import Storage
 
 RECORD_SCHEMA = 1
+
+#: The key of a full record with what its result lacks of the source.
+WARNINGS_KEY = "warnings"
 
 #: How often one job converts again because its source was replaced while it ran, before it gives up.
 MAX_ATTEMPTS = 3
@@ -86,12 +94,24 @@ class ResultState:
     #: The versions stored now, for a conversion that starts because the result is not usable.
     current: MadeFrom | None = None
 
+    @property
+    def warnings(self) -> list[str]:
+        """What the result lacks of its source, for whoever is given it; none of a result not used."""
+        return warnings_entry((self.record or {}).get(WARNINGS_KEY)).get(WARNINGS_KEY, []) if self.usable else []
+
     def being_made_by(self) -> str | None:
         """The job making this result from the source as it is now, if its record says so."""
         rec = self.record
         if self.usable or not rec or rec.get("result") or not rec.get("job") or self.current is None:
             return None
         return str(rec["job"]) if _fits(rec, self.current) else None
+
+
+def warnings_entry(lines: Any) -> dict[str, list[str]]:
+    """What a record keeps of what a conversion has to tell the user (``Job.warnings``), so that whoever
+    opens the stored result later is told too. Bounded: a browser sends its own."""
+    kept = [s[:MAX_WARNING_CHARS] for s in lines if isinstance(s, str) and s] if isinstance(lines, list) else []
+    return {WARNINGS_KEY: kept[:MAX_WARNINGS]} if kept else {}
 
 
 def record_key(result_key: str) -> str:
@@ -209,6 +229,15 @@ async def result_state(
     def answer(reason: str | None) -> ResultState:
         return ResultState(reason is None, reason, src, res, record, now)
 
+    async def answer_by_content() -> ResultState:
+        # Asked last: it reads the first bytes of a STEP result (nothing of any other).
+        if not res.get("size"):
+            return answer(None)
+        try:
+            return answer(await stored_step_fault(storage, scope, result_key, record))
+        except FileNotFoundError:
+            return answer(NOT_STORED)  # removed since the look at it
+
     if now is None:
         return answer(NO_SOURCE)
     if res is None:
@@ -220,14 +249,14 @@ async def result_state(
             return answer(OTHER_VERSION)
         if not record.get("result") or record["result"] != version_of(res):
             return answer(UNFINISHED)
-        return answer(None)
+        return await answer_by_content()
     made = _when(res)
     inputs = [_when(h) for h in (src, *heads) if h is not None]
     if made is not None and any(t is not None and t > made for t in inputs):
         return answer(OLDER)
     if remakable and (made is None or any(t is None or t == made for t in inputs)):
         return answer(UNKNOWN)
-    return answer(None)
+    return await answer_by_content()
 
 
 async def is_usable(storage: Storage, scope: Scope, source: str, result_key: str) -> bool:
@@ -250,6 +279,7 @@ async def derived_cache_state(storage: Storage, scope: Scope, source: str, deriv
         "size": (res or {}).get("size"),
         "last_modified": (res or {}).get("last_modified"),
         "reason": st.reason,
+        "warnings": st.warnings,
     }
 
 
@@ -271,10 +301,13 @@ async def write_record(
     *,
     job_id: str | None = None,
     record_at: str | None = None,
+    extra: Mapping[str, Any] | None = None,
 ) -> None:
     """Record what the result at ``result_key`` was made from. ``result`` None: it is still being
-    made (by ``job_id``), and until the full record is there nothing at that key is used."""
-    doc = {"schema": RECORD_SCHEMA, "source": made_from.source, "beside": made_from.beside, "result": result}
+    made (by ``job_id``), and until the full record is there nothing at that key is used.
+    ``extra``: what else the full record says of the result."""
+    doc = dict(extra or {}) if result else {}
+    doc |= {"schema": RECORD_SCHEMA, "source": made_from.source, "beside": made_from.beside, "result": result}
     if job_id:
         doc["job"] = job_id
     await storage.put_bytes(scope, record_at or record_key(result_key), json.dumps(doc).encode("utf-8"))
@@ -289,12 +322,14 @@ async def store_result(
     put: Callable[[], Awaitable[dict | None]],
     *,
     job_id: str | None = None,
+    extra: Mapping[str, Any] | None = None,
 ):
     """Store a result (``put``: writes it and returns what the storage answered) with its record.
 
     Raises :class:`SourceReplaced` when the source changed since ``made_from`` was read: before the
     write, so an old conversion does not land over a new one, and again after it, so the caller does
-    not hand out what it just stored. ``made_from`` None: a result that has no record; just stored."""
+    not hand out what it just stored. ``made_from`` None: a result that has no record; just stored.
+    ``extra``: see :func:`write_record`."""
     if made_from is None:
         return await put()
     await ensure_current(storage, scope, source, made_from)
@@ -303,7 +338,7 @@ async def store_result(
     version = version_of(stored) if isinstance(stored, dict) else None
     if version is None:
         version = version_of(await storage.head(scope, result_key))
-    await write_record(storage, scope, result_key, made_from, version, job_id=job_id)
+    await write_record(storage, scope, result_key, made_from, version, job_id=job_id, extra=extra)
     await ensure_current(storage, scope, source, made_from)
     return stored
 

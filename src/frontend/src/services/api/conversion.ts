@@ -24,6 +24,8 @@ export interface ConvertResponse {
   progress: number;
   stage: string;
   error: string | null;
+  /** What the finished result lacks of its source, or states less exactly, a line each. */
+  warnings?: string[] | null;
   cached: boolean;
   scope_kind?: string;
   scope_id?: string | null;

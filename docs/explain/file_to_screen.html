@@ -295,7 +295,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
       "id": "ask-the-server", "title": "Worker", "note": "{rank:shared:worker} hosted, {rank:own:worker} own machine", "place": "server", "at": [6, 5, 6], "recorded": true,
       "does": [
         {"say": "The viewer asks the server to convert, and then asks every second how far it is.", "proof": ["src/frontend/src/services/conversion/serverPipeline.ts::convertViaServer"]},
-        {"say": "The server first asks the same question as above. If the stored GLB is still good, it answers at once and starts nothing.", "proof": ["src/ada/comms/rest/routes/convert.py::POST /api/scopes/{scope}/convert", "src/ada/comms/rest/derived_cache.py::is_usable"]},
+        {"say": "The server first asks the same question as above. If the stored GLB is still good, it answers at once and starts nothing.", "proof": ["src/ada/comms/rest/routes/convert.py::POST /api/scopes/{scope}/convert", "src/ada/comms/rest/derived_cache.py::result_state"]},
         {"say": "Otherwise it hands the job on: to a queue when one is set up, else to a process of its own.", "proof": ["src/ada/comms/rest/job_transport.py::build_transport"]}
       ],
       "in": [

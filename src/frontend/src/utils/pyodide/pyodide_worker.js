@@ -1589,6 +1589,16 @@ _blob_out(
     }
 }
 
+// What the conversion that just ran has to tell the user of its result (wasm_convert.last_warnings;
+// an adapy wheel from before it says nothing).
+function conversionWarnings() {
+    return JSON.parse(
+        pyodide.runPython(
+            "import json, ada.cadit.wasm_convert as _wc\njson.dumps(getattr(_wc, 'last_warnings', list)())",
+        ),
+    );
+}
+
 // ── streaming source (range fetch) ────────────────────────────────────────
 // For sources too large to stage in wasm memory (multi-GB SIN: the whole file
 // would have to fit under the 4 GiB wasm32 ceiling, and >2 GiB can't even be
@@ -2890,6 +2900,7 @@ async function handleMessage(e) {
             // ship each baked artefact to the server as it lands, so the output
             // tree is never held whole; the JSON summary comes back as bytes.
             let bytes;
+            let warnings = [];
             if (data.uploadUrl) {
                 // An FEA bake (or one lazy case of it) shipped file by file, the
                 // source range-streamed (data.stream) or buffered (data.bytes).
@@ -2899,6 +2910,7 @@ async function handleMessage(e) {
                 bytes = await runConversionStream(reqId, format, data.ext, target, data.url, data.size, data.headers);
             } else {
                 bytes = await runConversion(reqId, format, data.bytes, data.ext, target, data.srcKey);
+                warnings = conversionWarnings();
             }
             // Report the current wasm linear-memory size so the manager can
             // recycle this worker before it approaches the wasm32 ceiling
@@ -2910,7 +2922,7 @@ async function handleMessage(e) {
                 /* heap introspection unavailable — manager falls back to its timeout */
             }
             self.postMessage(
-                {type: "result", reqId, bytes, heap},
+                {type: "result", reqId, bytes, heap, warnings},
                 [bytes.buffer],
             );
         } catch (err) {

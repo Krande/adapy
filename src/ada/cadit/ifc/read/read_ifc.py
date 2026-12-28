@@ -12,6 +12,7 @@ from ada.cadit.ifc.read.reader_utils import (
     resolve_name,
 )
 from ada.config import logger
+from ada.fem.formats import conversion_report
 
 from .read_materials import MaterialImporter
 from .read_parts import PartImporter
@@ -19,6 +20,13 @@ from .read_parts import PartImporter
 if TYPE_CHECKING:
     from ada import Part
     from ada.cadit.ifc.store import IfcStore
+
+
+def _skipped(product, name, why) -> None:
+    """Say that ``product`` could not be read: in the log, and to whoever collects what a conversion leaves out."""
+    logger.warning(f'Skipping product "{name}" (#{product.id()}, {product.is_a()}): {why}')
+    if conversion_report.is_collecting():
+        conversion_report.current().omitted("ifc reader", product.is_a(), name, f"could not be read ({why})")
 
 
 def _holds_anything(part: Part) -> bool:
@@ -84,6 +92,7 @@ class IfcReader:
         stays, as does one no Pipe comes of, and what is read here goes into it."""
         from ada.core.guid import create_guid
 
+        from .read_color import set_product_color
         from .read_pipe import common_placement, import_pipe_segment, pipe_from_segments
 
         # Segments with a placement in common keep their coordinates, and the pipe has the placement.
@@ -96,7 +105,9 @@ class IfcReader:
         for sp in seg_products:
             name = sp.Name or sp.GlobalId
             try:
-                segments.append(import_pipe_segment(sp, name, self.ifc_store, to_world=to_world))
+                segment = import_pipe_segment(sp, name, self.ifc_store, to_world=to_world)
+                set_product_color(segment, sp, self.ifc_store.f)
+                segments.append(segment)
             except Exception as e:  # noqa: BLE001 - one bad segment must not drop the pipe
                 logger.warning(
                     f'Pipe segment "{name}" of "{group.Name}" not read ("{e}"); importing as a generic shape'
@@ -117,7 +128,9 @@ class IfcReader:
         if segments:
             name = group.Name or group.GlobalId
             units = self.ifc_store.assembly.units
-            parent.add_pipe(pipe_from_segments(name, segments, units, guid=guid, placement=placement))
+            pipe = pipe_from_segments(name, segments, units, guid=guid, placement=placement)
+            pipe.color = segments[0].color
+            parent.add_pipe(pipe)
 
     def _load_segment_as_shape(self, product, name, parent):
         from .read_openings import attach_openings
@@ -129,7 +142,7 @@ class IfcReader:
             shape = import_ifc_shape(product, name, self.ifc_store)
             attach_openings(product, shape, self.ifc_store)
         except Exception as e:  # noqa: BLE001 - nor may it stop the import
-            logger.warning(f'Skipping product "{name}" (#{product.id()}, {product.is_a()}): {e}')
+            _skipped(product, name, e)
             return
         shape.metadata = get_ifc_property_sets(product)
         parent.add_shape(shape)
@@ -212,8 +225,8 @@ class IfcReader:
                 obj = import_physical_ifc_elem(product, name, self.ifc_store)
             except Exception as e:
                 # A single unsupported/broken element must not abort import of the
-                # entire model — log it and keep going.
-                logger.warning(f'Skipping product "{name}" (#{product.id()}, {product.is_a()}): {e}')
+                # entire model — say so and keep going.
+                _skipped(product, name, e)
                 continue
 
             if obj is None:

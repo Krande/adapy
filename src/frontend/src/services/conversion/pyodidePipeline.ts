@@ -132,6 +132,7 @@ export async function convertViaPyodideAndUpload(
 
         let outBytes: Uint8Array;
         let readBytes: number;
+        let warnings: string[] = [];
         if (downloadUrl) {
             progress.stage(`preparing browser runtime for ${format} → ${targetFormat}${BROWSER_HINT}`, BROWSER_BANDS.setup[0]);
             outBytes = await convertViaPyodideStream(format, downloadUrl.url, {
@@ -152,6 +153,9 @@ export async function convertViaPyodideAndUpload(
             outBytes = await convertViaPyodide(format, sourceBuf, {
                 ext,
                 target: targetFormat,
+                onWarnings: (lines) => {
+                    warnings = lines;
+                },
                 onLog,
                 onProgress,
                 signal,
@@ -166,7 +170,7 @@ export async function convertViaPyodideAndUpload(
         // putDerivedBlob computes the canonical derived key server-side
         // (and skips its own auto-audit via managed_audit=1). Opened for
         // viewing, the upload runs in the background after the model is shown.
-        const derivedKey = await storeDerived(scope, sourceKey, targetFormat, outBytes, {...opts, sourceEtag});
+        const derivedKey = await storeDerived(scope, sourceKey, targetFormat, outBytes, {...opts, sourceEtag, warnings});
 
         store.setJob(storeKey, {
             ...currentJob(storeKey, job),
@@ -174,6 +178,7 @@ export async function convertViaPyodideAndUpload(
             stage: "ready",
             status: "done",
             derivedKey,
+            warnings: warnings.length ? warnings : undefined,
         });
 
         await finishAudit({
