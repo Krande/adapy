@@ -126,6 +126,9 @@ class Job:
     # "fields_ready": int, "fields_total": int | None, "complete": bool}`` as its
     # uploader lands the preliminary manifests (formats/fea.py). None: nothing to say.
     artefacts_ready: dict | None = None
+    # What the finished result lacks of its source, or states less exactly, a line each in words
+    # for the user (``converters.engine_record.warn``). None: nothing to say.
+    warnings: list[str] | None = None
     # ``"browser"``: a CLAIM -- the job record of a core job the viewer runs in its own browser
     # (``browser_jobs``), kept but never published to a pool unless the browser hands it to one
     # (``"worker"`` then). None: an ordinary job.

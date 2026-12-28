@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ada import Plate, PlateCurved
+from ada.cadit.ifc.plan.mirrored import body_geometry, is_mirrored
 from ada.cadit.ifc.utils import (
     add_colour,
     create_absolute_placement,
@@ -10,6 +11,7 @@ from ada.cadit.ifc.utils import (
 )
 from ada.cadit.ifc.write.geom.solids import extruded_area_solid
 from ada.cadit.ifc.write.geom.surfaces import advanced_face
+from ada.geom.mirror import mirror_item
 
 if TYPE_CHECKING:
     from ada.cadit.ifc.store import IfcStore
@@ -45,7 +47,7 @@ def _plate_body(plate: Plate, f) -> "ifcopenshell.entity_instance":  # noqa: F82
     shell = plate_brep_shell(plate)  # the decision both writers take
     if shell is not None:
         return f.create_entity("IfcAdvancedBrep", Outer=create_closed_shell(shell, f))
-    return extruded_area_solid(plate.solid_geom().geometry, f)
+    return extruded_area_solid(body_geometry(plate).geometry, f)
 
 
 def write_ifc_plate(ifc_store: IfcStore, plate: Plate):
@@ -92,7 +94,7 @@ def _plate_curved_body(plate: PlateCurved, f) -> "ifcopenshell.entity_instance":
 
     geom = None
     try:
-        geom = plate.solid_geom()
+        geom = body_geometry(plate)
     except Exception as e:  # noqa: BLE001 - degenerate face data
         logger.warning("PlateCurved %r: solid_geom failed (%s); writing the bare face", plate.name, e)
     if geom is not None and isinstance(geom.geometry, geo_su.ClosedShell):
@@ -102,7 +104,8 @@ def _plate_curved_body(plate: PlateCurved, f) -> "ifcopenshell.entity_instance":
             logger.warning(
                 "PlateCurved %r: thick-shell IFC emit failed (%s); falling back to the bare face", plate.name, e
             )
-    return advanced_face(plate.geom.geometry, f)
+    face = plate.geom.geometry
+    return advanced_face(mirror_item(face) if is_mirrored(plate) else face, f)
 
 
 def write_ifc_plate_curved(ifc_store: IfcStore, plate: PlateCurved):

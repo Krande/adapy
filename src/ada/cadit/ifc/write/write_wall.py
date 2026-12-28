@@ -2,19 +2,24 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import numpy as np
+
 from ada import Wall
 from ada.base.units import Units
+from ada.cadit.ifc.plan.mirrored import is_mirrored
 from ada.cadit.ifc.utils import (
     add_tesselated_shape,
     create_ifc_placement,
     create_ifcextrudedareasolid,
     create_ifcpolyline,
     create_local_placement,
+    create_object_placement,
     write_elem_property_sets,
 )
 from ada.config import logger
 from ada.core.constants import O, X, Z
 from ada.core.guid import create_guid
+from ada.geom.mirror import mirror_point
 
 from .write_building_components import write_door, write_window
 
@@ -37,13 +42,20 @@ def write_ifc_wall(ifc_store: IfcStore, wall: Wall):
     if parent is None:
         raise ValueError(f"Parent IFC element not found for wall.parent.guid={wall.parent.guid}")
 
+    mirrored = is_mirrored(wall)
     elevation = wall.placement.origin[2]
-
-    # Place wall relative to its parent placement
-    wall_placement = create_local_placement(f, relative_to=parent.ObjectPlacement)
+    if np.allclose(wall.placement.rot_matrix, np.eye(3)) and not np.any(wall.placement.origin[:2]):
+        # Raised at most: placed as its parent, the body has the height
+        wall_placement = create_local_placement(f, relative_to=parent.ObjectPlacement)
+    else:
+        elevation = 0.0
+        wall_placement = create_object_placement(f, wall, relative_to=parent.ObjectPlacement)
+    points, outline = wall.points, wall.extrusion_area()
+    if mirrored:
+        points, outline = [mirror_point(p) for p in points], [mirror_point(p) for p in reversed(outline)]
 
     # Axis representation (2D curve)
-    polyline2d = create_ifcpolyline(f, wall.points)
+    polyline2d = create_ifcpolyline(f, points)
     axis_representation = f.createIfcShapeRepresentation(
         ifc_store.get_context("Axis"),
         "Axis",
@@ -59,7 +71,7 @@ def write_ifc_wall(ifc_store: IfcStore, wall: Wall):
         (1.0, 0.0, 0.0),
     )
 
-    polyline = create_ifcpolyline(f, wall.extrusion_area())
+    polyline = create_ifcpolyline(f, outline)
     profile = f.createIfcArbitraryClosedProfileDef("AREA", None, polyline)
 
     solid = create_ifcextrudedareasolid(
@@ -94,7 +106,7 @@ def write_ifc_wall(ifc_store: IfcStore, wall: Wall):
     # them as properties for a faithful read-back (mirrors how the pipe elbow round-trips its
     # bend params). Points come from the Axis polyline and height from the body extrusion depth.
     write_elem_property_sets(
-        {"thickness": float(wall.thickness), "offset": float(wall.offset)},
+        {"thickness": float(wall.thickness), "offset": -float(wall.offset) if mirrored else float(wall.offset)},
         wall_el,
         f,
         owner_history,

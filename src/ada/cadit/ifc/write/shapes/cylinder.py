@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from ada import PrimCyl
+from ada.cadit.ifc.plan.mirrored import body_geometry
 from ada.cadit.ifc.write.geom.placement import ifc_placement_from_axis3d
 from ada.cadit.ifc.write.shapes.swept_primitives import swept_primitives_wanted
 from ada.geom.solids import Cylinder
@@ -9,7 +10,7 @@ from ada.geom.solids import Cylinder
 def generate_ifc_cylinder_geom(shape: PrimCyl, f):
     """IfcRightCircularCylinder from primitive PrimCyl -- or, when the assembly asks for swept
     primitives (``swept_primitives``), the same solid as a circle profile swept along the axis."""
-    cyl_geom: Cylinder = shape.solid_geom().geometry
+    cyl_geom: Cylinder = body_geometry(shape).geometry
     axis3d = ifc_placement_from_axis3d(cyl_geom.position, f)
     if not swept_primitives_wanted(shape):
         return f.createIfcRightCircularCylinder(Position=axis3d, Height=cyl_geom.height, Radius=cyl_geom.radius)

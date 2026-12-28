@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from ada import PrimExtrude
+from ada.cadit.ifc.plan.mirrored import body_geometry, is_mirrored
 from ada.cadit.ifc.utils import (
     create_ifc_placement,
     create_ifcextrudedareasolid,
     create_ifcindexpolyline2d,
 )
+from ada.cadit.ifc.write.geom.solids import extruded_area_solid
 from ada.core.curve_utils import segments_to_indexed_lists
 
 
@@ -16,6 +18,8 @@ def generate_ifc_prim_extrude_geom(shape: PrimExtrude, f):
     drop a solid swept from a 3D profile), placed by the plane's origin, normal and x-direction, and
     extruded along the plane's normal (local +Z)."""
     # https://standards.buildingsmart.org/IFC/RELEASE/IFC4_1/FINAL/HTML/link/annex-e.htm
+    if is_mirrored(shape):
+        return extruded_area_solid(body_geometry(shape).geometry, f)
     poly = shape.poly
     local_points, seg_index = segments_to_indexed_lists(poly.segments)
     points2d = [tuple(float(v) for v in p[:2]) for p in local_points]

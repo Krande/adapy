@@ -147,6 +147,104 @@ def _exact_sweep(geom) -> dict | None:
         return None
 
 
+def _placed_records(obj, prod, rec, stored: bool, with_products: bool, with_csg: bool) -> list[tuple]:
+    """The records of a shape whose body is a stored blob, or is placed by the transforms of its geometry
+    (``plan.places``). ``rec``: the store record or the geometry with the transforms. Raises where it cannot be
+    written.
+
+    One shape in several places: the first is the product, every other one a mapped item of its body on a product of its
+    own. A mapped item that is mirrored has its faces inside out, so the first in a mirrored place has a body of its
+    own, the mirror image, which the others there map."""
+    import numpy as np
+
+    from ada.cadit.ifc.plan.model import copy_guid, mesh_items
+    from ada.cadit.ifc.plan.places import axis_scales, is_left_handed
+    from ada.cadit.ngeom.serialize import _Encoder
+    from ada.geom import Geometry
+    from ada.geom.mirror import MIRROR, mirror_geometry
+    from ada.geom.scaling import scale_geometry
+
+    col = rec.color if rec.color is not None else obj.color
+    rgba = [float(c) for c in col][:4] if col is not None else None
+    world = obj.world_matrix()
+    mats = [np.asarray(m, dtype=float).reshape(4, 4) for m in rec.transforms or ()]
+    for m in mats:
+        axis_scales(m)  # refuses one that shears
+    if mats and world is not None:
+        # A stored transform places the body in the object, and that is in a placed part.
+        mats = [world @ m for m in mats]
+
+    def body(matrix) -> tuple[bytes, list | None, np.ndarray | None]:
+        """The body as a blob or as mesh items, and what undoes in a transform what is in the body already"""
+        mirrored = matrix is not None and is_left_handed(matrix)
+        scales = np.ones(3) if matrix is None else axis_scales(matrix)
+        if np.ptp(scales) > 1e-5 * scales.max():
+            raise ValueError("placed by a transform that scales its axes differently")
+        scale = float(scales.mean())
+        # The openings are products of their own: a stored blob holds with them, unless its copies need them cut
+        if stored and not mirrored and scale == 1.0 and not prod.cuts and not (obj.booleans and len(mats) > 1):
+            return bytes(obj.ngeom_blob()), None, np.eye(4)
+        try:
+            # A placement holds no scale (a file's length unit read into the transforms): the body takes it.
+            geometry = obj.solid_geom() if obj.booleans else obj.geom
+            if prod.openings and with_products and len(mats) < 2:
+                # The openings state these cuts already: the body keeps the half-space cuts alone.
+                half_spaces = [cut.operation(obj) for cut in prod.cuts]
+                geometry = Geometry(geometry.id, geometry.geometry, geometry.color, bool_operations=half_spaces)
+            geometry = mirror_geometry(geometry) if mirrored else geometry
+            geometry = scale_geometry(geometry, scale) if scale != 1.0 else geometry
+            items = mesh_items(geometry.geometry) if with_csg and not geometry.bool_operations else None
+            blob = b""
+            if items is None:
+                enc = _Encoder()
+                blob = enc.finish([(enc.root(geometry), str(obj.name))])
+        except Exception as ex:  # noqa: BLE001
+            raise ValueError(f"{'in a mirrored placement: ' if mirrored else ''}{ex}") from ex
+        return bytes(blob), items, (MIRROR if mirrored else np.eye(4)) @ np.diag([1 / scale] * 3 + [1.0])
+
+    name = prod.name
+    if not (with_products and (len(mats) <= 1 or with_csg)):
+        # One record for all places (an adacpp without mapped items)
+        blob, _, undo = body(mats[0] if mats else world)
+        tfs = [_wire(m @ undo) for m in mats] or None
+        paths = [[(int(r), str(nm)) for (r, nm) in lvl] for lvl in rec.instance_paths or ()] or None
+        return [(name, blob, rgba, tfs, paths)]
+    if not mats:
+        # Without a stored transform the plan's placement places the blob
+        blob, items, _ = body(world)
+        product = product_record(prod)
+        return [(name, blob, rgba, None, None, product if items is None else {**product, "items": items})]
+
+    records, sources = [], {}  # the body the places of either handedness map: its GlobalId and what it undoes
+    for k, m in enumerate(mats):
+        product = product_record(prod, blob_placed=False)
+        if k > 0:
+            product.pop("openings", None)  # its body has the holes
+            product["guid"] = copy_guid(prod.guid, k)
+        label, mirrored = f"{name}_{k}" if k else name, is_left_handed(m)
+        if mirrored in sources:
+            guid, undo = sources[mirrored]
+            product["mapped_items"] = [{"source": guid, "transform": _wire(m @ undo)}]
+            product["placement"] = _wire(np.eye(4))
+            records.append((label, b"", rgba, None, None, product))
+            continue
+        blob, items, undo = body(m)
+        sources[mirrored] = (product["guid"], undo)
+        if items is None:
+            records.append((label, blob, rgba, [_wire(m @ undo)], None, product))
+        else:
+            product.update(items=items, placement=[float(v) for v in (m @ undo).flatten(order="F")])
+            records.append((label, b"", rgba, None, None, product))
+    return records
+
+
+def _wire(matrix) -> list[float]:
+    """A 4x4 matrix as the records state it: 16 floats, column-major."""
+    import numpy as np
+
+    return [float(v) for v in np.asarray(matrix, dtype="float32").flatten(order="F")]
+
+
 def schema_info(schema: str = "IFC4X3_ADD2"):
     """The schema answers the plan's entity choices need (``plan.classes.IfcSchemaInfo``), for a
     file written natively in ``schema``: from ifcopenshell's schema tables where it is installed
@@ -172,18 +270,21 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
     from ada.api.fasteners import Weld
     from ada.api.shapes import ShapeProxy
     from ada.cadit.ifc.native_caps import member_records_version, writer_records_version
+    from ada.cadit.ifc.plan.mirrored import body_geometry, is_mirrored
     from ada.cadit.ifc.plan.model import (
         build_export_plan,
         csg_items,
         mesh_items,
         plate_brep_shell,
     )
+    from ada.cadit.ifc.plan.places import body_transforms
     from ada.cadit.ifc.write.native_member_records import (
         member_record,
         pipe_body_record,
     )
     from ada.cadit.ngeom.serialize import _Encoder, _Unsupported
     from ada.geom import Geometry
+    from ada.geom.mirror import mirror_geometry
 
     if plan is None:
         from ada.cadit.ifc.plan.model import prepare_model_for_export
@@ -209,7 +310,7 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
             if not with_products:
                 continue  # the legacy record form has no weld (IfcFastener) to write it as
             try:
-                geom = obj.geometry.solid_geom()
+                geom = body_geometry(obj.geometry)
                 enc = _Encoder()
                 blob = enc.finish([(enc.root(geom), name)])
             except Exception as ex:  # noqa: BLE001
@@ -233,40 +334,16 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
             else:
                 records.append((name, b"", member.get("color"), None, legacy_path(prod), member))
             continue
-        if isinstance(obj, ShapeProxy) and obj.ngeom_blob() is not None:
-            rec = obj._shape_store.record(obj._store_index)
-            col = rec.color if rec.color is not None else obj.color
-            rgba = [float(c) for c in col][:4] if col is not None else None
-            # ShapeRecord transforms are 4x4 (column-major-decoded); flatten back to 16-float
-            # column-major for the wire.
-            mats = rec.transforms or None
-            tfs = [list(np.asarray(m, dtype="float32").flatten(order="F")) for m in mats] if mats else None
-            ip = rec.instance_paths or None
-            paths = [[(int(r), str(nm)) for (r, nm) in lvl] for lvl in ip] if ip else None
-            row = (name, bytes(obj.ngeom_blob()), rgba, tfs, paths)
-            if with_products and (tfs is None or len(tfs) <= 1):
-                # A single stored transform places the blob; without one the plan's placement does.
-                row = (name, row[1], rgba, tfs, None, product_record(prod, blob_placed=tfs is None))
-            elif with_csg and tfs:
-                # One shape placed several times: the first placement is the product, every other
-                # one a mapped item of its body on a product of its own.
-                from ada.core.guid import create_guid
-
-                row = (name, row[1], rgba, tfs[:1], None, product_record(prod, blob_placed=False))
-                records.append(row)
-                for k, tf in enumerate(tfs[1:], start=1):
-                    inst = {
-                        **product_record(prod),
-                        "guid": create_guid(f"{prod.guid}:instance:{k}"),
-                        "placement": [float(v) for v in np.eye(4).flatten(order="F")],
-                        "mapped_items": [{"source": prod.guid, "transform": [float(v) for v in tf]}],
-                    }
-                    inst.pop("openings", None)
-                    records.append((f"{name}_{k}", b"", rgba, None, None, inst))
-                continue
-            records.append(row)
+        is_proxy = isinstance(obj, ShapeProxy)
+        stored = is_proxy and obj.ngeom_blob() is not None
+        rec = obj._shape_store.record(obj._store_index) if is_proxy else getattr(obj, "_geom", None)
+        if stored or (with_products and rec is not None and body_transforms(obj)):
+            try:
+                records.extend(_placed_records(obj, prod, rec, stored, with_products, with_csg))
+            except Exception as ex:  # noqa: BLE001
+                skipped.append(f"{name} ({type(obj).__name__}): {ex}")
             continue
-        # Non-proxy (or a proxy without a stored blob): serialize the parametric solid_geom().
+        # Any other object: serialize the parametric solid_geom().
         try:
             if with_csg and not prod.openings:
                 items = csg_items(obj)
@@ -293,7 +370,7 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
                     rec = product_record(prod, blob_placed=False)
                     records.append((name, bytes(blob), prod.color, tfs, None, rec))
                     continue
-            geom = obj.solid_geom()
+            geom = body_geometry(obj)
             if with_csg and not geom.bool_operations:
                 items = mesh_items(geom.geometry)
                 if items is not None:
@@ -308,8 +385,11 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
             rec = product_record(prod, blob_placed=False) if with_products else None
             if rec is not None and rec.get("openings") and isinstance(obj, (Plate, PlateCurved)):
                 # The openings state these cuts already: the body keeps the half-space cuts alone.
+                geom = obj.solid_geom()
                 half_spaces = [cut.operation(obj) for cut in prod.cuts]
                 geom = Geometry(geom.id, geom.geometry, geom.color, bool_operations=half_spaces)
+                if is_mirrored(obj):
+                    geom = mirror_geometry(geom)
             enc = _Encoder()
             idx = enc.root(geom)
             blob = enc.finish([(idx, name)])
@@ -406,7 +486,12 @@ def native_write_ifc(
                 if owner is not None:
                     model["owner_history"] = owner
                 kwargs["model"] = model
-            stats = adacpp.cad.stream_ngeom_to_ifc(records, str(tmp), schema=schema, unit_scale=unit_scale, **kwargs)
+            try:
+                stats = adacpp.cad.stream_ngeom_to_ifc(
+                    records, str(tmp), schema=schema, unit_scale=unit_scale, **kwargs
+                )
+            except ValueError as ex:  # a mapped item whose source has a body the emitter does not know
+                raise NativeExportUnsupported(f"native IFC writer: {ex}") from ex
         else:
             # Older adacpp: the parallel-list form (colour sentinel alpha=-1 for "no colour").
             blobs = [r[1] for r in records]

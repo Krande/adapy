@@ -15,10 +15,12 @@ in which no reader finds a solid.
 from __future__ import annotations
 
 import io
+import tempfile
+from pathlib import Path
 
 from ada.api.beams import BeamCurved, BeamSweep
-from ada.api.plates import PlateCurved
-from ada.api.primitives import PrimSweep
+from ada.api.plates import Plate, PlateCurved
+from ada.api.primitives import PrimExtrude, PrimSweep
 from ada.config import logger
 from ada.geom.sweep_brep import SweepUnsupported
 
@@ -40,10 +42,21 @@ class SolidsFirst:
 
     def __init__(self):
         self.faceted: list[str] = []
+        self._last = None
 
     def solid_of(self, obj):
         """The backend shape of a swept object or of a closed shell, in its local system, or None for the backend
         to build it."""
+        solid = self._solid_of(obj)
+        self._last = None if solid is None else obj
+        return solid
+
+    def check(self, obj, shape) -> None:
+        """Report ``shape``, as it is written of ``obj``, if it is from here and reads back as another solid."""
+        if obj is self._last:
+            report_misread(shape, obj.name)
+
+    def _solid_of(self, obj):
         import ada.geom.solids as so
         from ada.cad import active_backend
 
@@ -54,6 +67,8 @@ class SolidsFirst:
         geom = getattr(obj, "geom", None)
         if getattr(obj, "_occ_cache", None) is not None:
             return None
+        if _has_spline_outline(obj, geom):
+            return self._solid_of_spline_extrusion(obj)
         if geom is not None and isinstance(geom.geometry, SHELLS):
             return self._solid_of_shell(obj.solid_geom(), obj.name)
         swept = (so.FixedReferenceSweptAreaSolid, so.SweptDiskSolid)
@@ -74,6 +89,29 @@ class SolidsFirst:
             logger.warning("STEP: %r is lofted, as it has no smooth form: %s", obj.name, exc)
             self.faceted.append(obj.name)
             return None
+
+    def _solid_of_spline_extrusion(self, obj):
+        """The backend extrudes points sampled on a B-spline in an outline: a flat face for each. The extrusion's own
+        B-rep has the curve."""
+        from ada.cad import active_backend
+
+        from .cut_solids import shell_solid, with_cuts
+        from .solid_shells import solids_of
+
+        backend = active_backend()
+        solid, why = None, "its faces bound no valid solid"
+        try:
+            geom = obj.solid_geom()
+            uncut, reason = solids_of(geom.geometry)
+            solid = shell_solid(uncut[0][0], backend) if len(uncut) == 1 else None
+            if solid is not None:
+                return with_cuts(solid, geom.bool_operations, backend)
+            why = reason or why
+        except Exception as exc:  # noqa: BLE001 - the backend route is left, and reports what is wrong with the object
+            why = f"{type(exc).__name__}: {exc}"
+        logger.warning("STEP: the spline edges of %r are written as flat faces: %s", obj.name, why)
+        self.faceted.append(obj.name)
+        return None
 
     def _solid_of_curved_plate(self, plate):
         """The thickness of a curved plate is stated as a closed shell. Its own body goes before that: one given from
@@ -107,9 +145,68 @@ class SolidsFirst:
         return with_cuts(solid, geom.bool_operations, backend)
 
 
+def _has_spline_outline(obj, geom) -> bool:
+    """Whether ``obj`` is an outline with a B-spline in it, extruded: a plate or a solid with such an outline, or a
+    shape (``geom``) that states one."""
+    import ada.geom.curves as cu
+    import ada.geom.solids as so
+    import ada.geom.surfaces as su
+    from ada.api.curves import SplineSegment
+
+    if geom is None:
+        if not isinstance(obj, (Plate, PrimExtrude)):
+            return False
+        return any(isinstance(segment, SplineSegment) for segment in obj.poly.segments3d)
+    g = geom.geometry
+    if type(g) is not so.ExtrudedAreaSolid or not isinstance(g.swept_area, su.ArbitraryProfileDef):
+        return False
+    for curve in (g.swept_area.outer_curve, *(g.swept_area.inner_curves or [])):
+        if any(isinstance(c, cu.BSplineCurveWithKnots) for c in getattr(curve, "segments", None) or [curve]):
+            return True
+    return False
+
+
 def is_shell(shape, backend) -> bool:
     """Whether ``shape`` is faces that bound no solid: a CAD kernel finds none in what is written of it."""
     return not backend.solids(shape) and bool(backend.faces(shape))
+
+
+def _shapes_once(read, backend) -> list:
+    """The shapes of ``read_step_shapes``, each once: several solids of one object come as one compound, and then each
+    once more."""
+    shapes = [r.shape for r in read]
+    compound = [shape for shape in shapes if len(backend.solids(shape)) > 1]
+    return compound[:1] or shapes
+
+
+def report_misread(shape, name) -> bool:
+    """Whether a CAD kernel reads another volume from a file of the solids of ``shape`` than they have; a warning says
+    so. Faces that bound no solid have no volume to compare.
+
+    Only a shape with a surface of revolution is written and read for it. Where such a surface begins on the border of
+    its face, a last digit decides between the face and the rest of the turn, and either makes a valid solid."""
+    from ada.cad import active_backend
+
+    backend = active_backend()
+    try:
+        solids = backend.solids(shape)
+        if not any(backend.face_surface_type(f) == "revolution" for s in solids for f in backend.faces(s)):
+            return False
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "shape.stp"
+            # Not write_step: it writes a shape that carries a location twice.
+            n = len(solids)
+            backend.write_step_solids(solids, ["solid"] * n, [(0.6, 0.6, 0.6)] * n, str(path))
+            read = backend.read_step_shapes(path.read_bytes(), "M")
+        found = [s for once in _shapes_once(read, backend) for s in backend.solids(once)]
+        volume, stated = (sum(backend.volume(s) for s in some) for some in (found, solids))
+    except Exception as exc:  # noqa: BLE001 - a check that cannot be made does not cost the file
+        logger.debug("STEP: %r is not checked: %s", name, exc)
+        return False
+    if abs(volume - stated) <= 1e-4 * abs(stated):
+        return False
+    logger.warning("STEP: %r has a volume of %g, but a CAD kernel reads %g from the file", name, stated, volume)
+    return True
 
 
 def add_unbuilt_solids(
@@ -132,6 +229,7 @@ def add_unbuilt_solids(
     for obj, reason in unbuilt:
         shapes, as_facets = _stream_shapes(obj, units) if as_solids else ([], False)
         for shape in shapes:
+            report_misread(shape, obj.name)
             step_writer.add_shape(shape, obj.name, rgb_color=obj.color.rgb)
         if shapes:
             added.append(obj.name)
@@ -167,7 +265,4 @@ def _stream_shapes(obj, units) -> tuple[list, bool]:
     except Exception as exc:  # noqa: BLE001 - the object is counted as skipped, with its first reason
         logger.warning("STEP: the kernel-free writer cannot add %r either: %s", getattr(obj, "name", obj), exc)
         return [], False
-    # Several solids of one object come as one compound, and then each once more.
-    shapes = [d.shape for d in read]
-    compound = [shape for shape in shapes if len(backend.solids(shape)) > 1]
-    return compound[:1] or shapes, faceted
+    return _shapes_once(read, backend), faceted

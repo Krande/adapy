@@ -7,10 +7,14 @@
 // (gallery tools + ConversionRow) and the client/server routing all agree.
 
 import {runtime, ConversionOption} from "@/runtime/config";
+import type {TargetFormat} from "@/services/viewerApi";
 import {allowedEngines, workerPreferred} from "@/services/compute/executionPolicy";
+import {nativeSupportsConversion} from "./wasmSupport";
 
 /** The client tessellator token for adacpp's native CAD->GLB embind modules. */
 export const NATIVE_TESSELLATOR = "wasm-native";
+/** The client tessellator token for adapy's Python in the browser. */
+const PYODIDE_TESSELLATOR = "pyodide";
 
 export interface SerializerSelection {
     serializer?: string;
@@ -30,7 +34,28 @@ export function serializerSchemaFor(ext: string, target: string): SerializerSche
     const serializer = opts.find((o) => o.name === "serializer");
     const tessellator = opts.find((o) => o.name === "tessellator");
     if (!serializer || !tessellator || !serializer.enum || !tessellator.enum) return null;
+    // As conversionOptionsFor, with or without the dot.
+    const name = `x.${ext.replace(/^\./, "")}`;
+    if (tessellator.enum.includes(NATIVE_TESSELLATOR) && !nativeSupportsConversion(name, target as TargetFormat)) {
+        return {serializer, tessellator: withoutNative(tessellator)};
+    }
     return {serializer, tessellator};
+}
+
+/** The row's second axis where no native module converts the pair (any more): the browser's other
+ * engine is offered in its place, whatever the worker that advertised the row knew of. */
+function withoutNative(tessellator: ConversionOption): ConversionOption {
+    const other = (tokens: readonly string[]) => [
+        ...new Set(tokens.map((t) => (t === NATIVE_TESSELLATOR ? PYODIDE_TESSELLATOR : t))),
+    ];
+    const {[NATIVE_TESSELLATOR]: _native, ...labels} = tessellator.labels ?? {};
+    void _native;
+    return {
+        ...tessellator,
+        enum: other(tessellator.enum ?? []),
+        labels: {[PYODIDE_TESSELLATOR]: "Python (WASM)", ...labels},
+        enum_by: Object.fromEntries(Object.entries(tessellator.enum_by ?? {}).map(([k, v]) => [k, other(v)])),
+    };
 }
 
 /** Tessellator tokens valid for a given serializer, from the backend's

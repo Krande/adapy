@@ -3,6 +3,7 @@ from __future__ import annotations
 from ifcopenshell import file as ifile
 
 from ada.api.beams import BeamTapered
+from ada.cadit.ifc.plan.mirrored import axis_ends, body_geometry
 from ada.cadit.ifc.utils import add_colour, create_object_placement
 from ada.cadit.ifc.write.geom.points import cpt
 from ada.cadit.ifc.write.geom.solids import extruded_area_solid_tapered
@@ -18,7 +19,8 @@ def extrude_straight_tapered_beam(beam: BeamTapered, f: ifile, profile):
     parent = f.by_guid(beam.parent.guid)
     a = beam.parent.get_assembly()
 
-    solid = extruded_area_solid_tapered(beam.solid_geom().geometry, f)
+    geometry = body_geometry(beam).geometry
+    solid = extruded_area_solid_tapered(geometry, f)
 
     # Add colour
     if beam.color is not None:
@@ -28,7 +30,7 @@ def extrude_straight_tapered_beam(beam: BeamTapered, f: ifile, profile):
     axis_context = a.ifc_store.get_context("Axis")
     loc_plac = create_object_placement(f, beam, relative_to=parent.ObjectPlacement)
     body = f.create_entity("IfcShapeRepresentation", body_context, "Body", "SweptSolid", [solid])
-    ifc_polyline = f.create_entity("IfcPolyLine", [cpt(f, beam.n1.p), cpt(f, beam.n2.p)])
+    ifc_polyline = f.create_entity("IfcPolyLine", [cpt(f, p) for p in axis_ends(beam, geometry)])
     axis = f.create_entity("IfcShapeRepresentation", axis_context, "Axis", "Curve3D", [ifc_polyline])
 
     return axis, body, loc_plac
