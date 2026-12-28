@@ -1,7 +1,9 @@
 import {create} from "zustand";
-import {createJSONStorage, persist} from "zustand/middleware";
+import {persist} from "zustand/middleware";
 
+import {browserStorage} from "@/state/browserStorage";
 import {linearChannel} from "@/utils/scene/sceneColor";
+import {DEFAULT_SELECTION_COLOR, DEFAULT_SELECTION_OUTLINE_COLOR} from "@/viewport/api/selectionColors";
 
 // How the model looks, whichever viewport draws it: the three.js one or the three.js-free one
 // (adacpp WebGPU). One store, read by both, so a setting means the same picture on each. Persisted like the performance options.
@@ -45,10 +47,19 @@ export interface AppearanceSettings {
     exposure: number;
     /** Glow around what is brighter than white: emissive parts, sparks, highlights (native viewport). */
     bloom: boolean;
+    /** How strong that glow is. */
+    bloomStrength: number;
     /** Image-based lighting from a studio environment: what makes metal look like metal (native viewport). */
     environment: boolean;
     /** How strongly the environment lights the model. */
     environmentIntensity: number;
+    /** Which way the environment's light comes from: degrees around the vertical axis. */
+    environmentRotation: number;
+    /** The fill of what is selected (sRGB, "#rrggbb"): the selected parts, faces, points and result
+     *  lines, on either viewport. */
+    selectionColor: string;
+    /** The outline drawn around what is selected, over everything in front of it (sRGB, "#rrggbb"). */
+    selectionOutlineColor: string;
     /** What the "realistic" preset replaced (`applyPreset`), for "default" to put back; null while no
      *  preset is on. No control of its own. */
     presetRestore: PresetLook | null;
@@ -84,6 +95,9 @@ export function isRealisticLook(s: PresetLook = useAppearanceStore.getState()): 
     return PRESET_SETTINGS.every((k) => s[k] === REALISTIC_LOOK[k]);
 }
 
+/** A moderate bloom: glowing parts and sparks halo, highlights barely. */
+export const BLOOM_STRENGTH = 0.4;
+
 export const APPEARANCE_DEFAULTS: Readonly<AppearanceSettings> = {
     defaultColor: "#e7e7e7",
     brightness: 0.5,
@@ -95,8 +109,12 @@ export const APPEARANCE_DEFAULTS: Readonly<AppearanceSettings> = {
     toneMapping: "off",
     exposure: 1,
     bloom: false,
+    bloomStrength: BLOOM_STRENGTH,
     environment: false,
     environmentIntensity: 1,
+    environmentRotation: 0,
+    selectionColor: DEFAULT_SELECTION_COLOR,
+    selectionOutlineColor: DEFAULT_SELECTION_OUTLINE_COLOR,
     presetRestore: null,
 };
 
@@ -109,9 +127,23 @@ export const BRIGHTNESS_RANGE = {min: 0.25, max: 2, step: 0.05} as const;
 export const EDGE_BRIGHTNESS_RANGE = {min: 0, max: 1, step: 0.05} as const;
 export const EXPOSURE_RANGE = {min: 0.25, max: 4, step: 0.05} as const;
 export const ENVIRONMENT_INTENSITY_RANGE = {min: 0, max: 3, step: 0.05} as const;
+export const BLOOM_STRENGTH_RANGE = {min: 0.05, max: 1.5, step: 0.05} as const;
+export const ENVIRONMENT_ROTATION_RANGE = {min: 0, max: 355, step: 5} as const;
 
 /** The element-edge settings: what their own "Default" puts back. */
 export const EDGE_SETTINGS = ["edgeColor", "edgeBrightness"] as const satisfies readonly (keyof AppearanceSettings)[];
+/** How analysis results are drawn: what their own "Default" puts back. */
+export const RESULT_SETTINGS = ["shadeResults", ...EDGE_SETTINGS] as const satisfies readonly (keyof AppearanceSettings)[];
+/** The selection's colours: what their own "Default" puts back. */
+export const SELECTION_SETTINGS = ["selectionColor", "selectionOutlineColor"] as const satisfies readonly (keyof AppearanceSettings)[];
+
+/** The light: what its own "Default" puts back. */
+export const LIGHT_SETTINGS = ["brightness", "ambientShare"] as const satisfies readonly (keyof AppearanceSettings)[];
+/** The colours of the model and of what is behind it: what their own "Default" puts back. */
+export const COLOUR_SETTINGS = ["defaultColor", "background"] as const satisfies readonly (keyof AppearanceSettings)[];
+
+/** The version of the stored settings (`migrateAppearance`). */
+export const APPEARANCE_VERSION = 4;
 
 export interface AppearanceState extends AppearanceSettings {
     setDefaultColor: (hex: string) => void;
@@ -121,18 +153,26 @@ export interface AppearanceState extends AppearanceSettings {
     setShadeResults: (on: boolean) => void;
     setEdgeColor: (hex: string) => void;
     setEdgeBrightness: (value: number) => void;
+    setSelectionColor: (hex: string) => void;
+    setSelectionOutlineColor: (hex: string) => void;
     setToneMapping: (mode: ToneMappingSetting) => void;
     setExposure: (value: number) => void;
     setBloom: (on: boolean) => void;
+    setBloomStrength: (value: number) => void;
     setEnvironment: (on: boolean) => void;
     setEnvironmentIntensity: (value: number) => void;
+    setEnvironmentRotation: (degrees: number) => void;
     /** "realistic" writes `REALISTIC_LOOK` over the settings, remembering what it replaced; "default" puts
      *  that back: the user's own settings, or the defaults when no preset replaced any. */
     applyPreset: (id: AppearancePresetId) => void;
     /** Back to the defaults. */
     reset: () => void;
+    /** These settings back to their defaults, the rest as they are. */
+    resetSome: (keys: readonly (keyof AppearanceSettings)[]) => void;
     /** The element-edge settings back to their defaults, the rest as they are. */
     resetEdges: () => void;
+    /** The selection's colours back to their defaults, the rest as they are. */
+    resetSelectionColors: () => void;
 }
 
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -161,6 +201,10 @@ export function sanitizeAppearance(stored: unknown): AppearanceSettings {
             ENVIRONMENT_INTENSITY_RANGE.max,
             APPEARANCE_DEFAULTS.environmentIntensity,
         ),
+        bloomStrength: clamp(s.bloomStrength, BLOOM_STRENGTH_RANGE.min, BLOOM_STRENGTH_RANGE.max, APPEARANCE_DEFAULTS.bloomStrength),
+        environmentRotation: clamp(s.environmentRotation, ENVIRONMENT_ROTATION_RANGE.min, 360, APPEARANCE_DEFAULTS.environmentRotation),
+        selectionColor: hexOr(s.selectionColor, APPEARANCE_DEFAULTS.selectionColor),
+        selectionOutlineColor: hexOr(s.selectionOutlineColor, APPEARANCE_DEFAULTS.selectionOutlineColor),
         presetRestore: sanitizeRestore(s.presetRestore),
     };
 }
@@ -179,9 +223,12 @@ function sanitizeRestore(stored: unknown): PresetLook | null {
  * "chosen": a version-1 value that IS the version-1 default is taken as never chosen and given the new
  * default, and any other value is the user's and kept. (Choosing exactly brightness 1.00 or unshaded
  * results under version 1 was choosing what was already there.)
+ *
+ * Version 4 added the selection's fill and outline colours: stored settings of an older version get
+ * the defaults for both.
  */
 export function migrateAppearance(stored: unknown, version: number): unknown {
-    if (version >= 3 || !stored || typeof stored !== "object") return stored;
+    if (version >= APPEARANCE_VERSION || !stored || typeof stored !== "object") return stored;
     const s = {...(stored as Record<string, unknown>)};
     if (version < 2) {
         if (s.brightness === V1_DEFAULTS.brightness) s.brightness = APPEARANCE_DEFAULTS.brightness;
@@ -195,15 +242,12 @@ export function migrateAppearance(stored: unknown, version: number): unknown {
             s.edgeBrightness = APPEARANCE_DEFAULTS.edgeBrightness;
         }
     }
+    if (version < 4) {
+        s.selectionColor = APPEARANCE_DEFAULTS.selectionColor;
+        s.selectionOutlineColor = APPEARANCE_DEFAULTS.selectionOutlineColor;
+    }
     return s;
 }
-
-const kept = new Map<string, string>();
-const pageStorage = {
-    getItem: (key: string) => kept.get(key) ?? null,
-    setItem: (key: string, value: string) => void kept.set(key, value),
-    removeItem: (key: string) => void kept.delete(key),
-};
 
 export const useAppearanceStore = create<AppearanceState>()(
     persist(
@@ -217,6 +261,8 @@ export const useAppearanceStore = create<AppearanceState>()(
             setEdgeColor: (hex) => set((s) => ({edgeColor: hexOr(hex, s.edgeColor)})),
             setEdgeBrightness: (value) =>
                 set((s) => ({edgeBrightness: clamp(value, EDGE_BRIGHTNESS_RANGE.min, EDGE_BRIGHTNESS_RANGE.max, s.edgeBrightness)})),
+            setSelectionColor: (hex) => set((s) => ({selectionColor: hexOr(hex, s.selectionColor)})),
+            setSelectionOutlineColor: (hex) => set((s) => ({selectionOutlineColor: hexOr(hex, s.selectionOutlineColor)})),
             setToneMapping: (mode) => set((s) => ({toneMapping: TONE_MAPPINGS.includes(mode) ? mode : s.toneMapping})),
             setExposure: (value) => set((s) => ({exposure: clamp(value, EXPOSURE_RANGE.min, EXPOSURE_RANGE.max, s.exposure)})),
             setBloom: (on) => set({bloom: !!on}),
@@ -225,6 +271,10 @@ export const useAppearanceStore = create<AppearanceState>()(
                 set((s) => ({
                     environmentIntensity: clamp(value, ENVIRONMENT_INTENSITY_RANGE.min, ENVIRONMENT_INTENSITY_RANGE.max, s.environmentIntensity),
                 })),
+            setBloomStrength: (value) =>
+                set((s) => ({bloomStrength: clamp(value, BLOOM_STRENGTH_RANGE.min, BLOOM_STRENGTH_RANGE.max, s.bloomStrength)})),
+            setEnvironmentRotation: (degrees) =>
+                set((s) => ({environmentRotation: clamp(degrees, ENVIRONMENT_ROTATION_RANGE.min, 360, s.environmentRotation)})),
             applyPreset: (id) =>
                 set((s) => {
                     if (id === "realistic") {
@@ -240,14 +290,16 @@ export const useAppearanceStore = create<AppearanceState>()(
                     return {};
                 }),
             reset: () => set({...APPEARANCE_DEFAULTS}),
+            resetSome: (keys) => set(Object.fromEntries(keys.map((k) => [k, APPEARANCE_DEFAULTS[k]])) as Partial<AppearanceSettings>),
             resetEdges: () => set({edgeColor: APPEARANCE_DEFAULTS.edgeColor, edgeBrightness: APPEARANCE_DEFAULTS.edgeBrightness}),
+            resetSelectionColors: () =>
+                set({selectionColor: APPEARANCE_DEFAULTS.selectionColor, selectionOutlineColor: APPEARANCE_DEFAULTS.selectionOutlineColor}),
         }),
         {
             name: "ada-appearance",
-            version: 3,
+            version: APPEARANCE_VERSION,
             migrate: (stored, version) => migrateAppearance(stored, version) as AppearanceState,
-            // Where there is no browser storage (a worker, a test) the settings live for the page.
-            storage: createJSONStorage(() => (typeof localStorage === "undefined" ? pageStorage : localStorage)),
+            storage: browserStorage(),
             partialize: (s) => sanitizeAppearance(s),
             merge: (persisted, current) => ({...current, ...sanitizeAppearance(persisted)}),
         },
@@ -257,6 +309,16 @@ export const useAppearanceStore = create<AppearanceState>()(
 /** Whether every setting is at its default: what "Reset" would change nothing of. */
 export function appearanceIsDefault(s: AppearanceSettings = useAppearanceStore.getState()): boolean {
     return (Object.keys(APPEARANCE_DEFAULTS) as (keyof AppearanceSettings)[]).every((k) => s[k] === APPEARANCE_DEFAULTS[k]);
+}
+
+/** Whether these settings are at their defaults. */
+export function areDefault(keys: readonly (keyof AppearanceSettings)[], s: AppearanceSettings = useAppearanceStore.getState()): boolean {
+    return keys.every((k) => s[k] === APPEARANCE_DEFAULTS[k]);
+}
+
+/** Whether the selection's colours are at their defaults. */
+export function selectionColorsAreDefault(s: AppearanceSettings = useAppearanceStore.getState()): boolean {
+    return SELECTION_SETTINGS.every((k) => s[k] === APPEARANCE_DEFAULTS[k]);
 }
 
 /** Whether the element-edge settings are at their defaults. */
@@ -279,6 +341,18 @@ export function lightIntensities(s: Pick<AppearanceSettings, "brightness" | "amb
 export function hexLinear(hex: string): [number, number, number] {
     const n = parseInt(hex.slice(1), 16);
     return [linearChannel(((n >> 16) & 255) / 255), linearChannel(((n >> 8) & 255) / 255), linearChannel((n & 255) / 255)];
+}
+
+/** How much darker than the selection's fill the selected part's own edges are drawn (sRGB scale). */
+export const SELECTION_EDGE_SHADE = 0.55;
+
+/** The colour of the selected part's own edges (sRGB, "#rrggbb"): a darker shade of the selection
+ *  colour, so they read as the selection's, show the part's shape against its fill, and are never
+ *  taken for the outline around it. */
+export function selectionEdgeColor(s: Pick<AppearanceSettings, "selectionColor"> = useAppearanceStore.getState()): string {
+    const shade = (c: number) => Math.round(c * 255 * SELECTION_EDGE_SHADE).toString(16).padStart(2, "0");
+    const [r, g, b] = hexChannels(s.selectionColor);
+    return `#${shade(r)}${shade(g)}${shade(b)}`;
 }
 
 /** "#rrggbb" as its three channels in 0..1, as written (sRGB). */
@@ -307,19 +381,17 @@ export function defaultColorLinear(s: Pick<AppearanceSettings, "defaultColor"> =
 /** The look settings the native (adacpp WebGPU) viewport hands its renderer: setPost and
  *  setEnvironment (adacpp docs/render_effects.md). At the defaults both are off and the renderer draws
  *  as it always has. Bloom needs the HDR target, so it switches it on with no tone mapping of its own. */
-/** A moderate bloom: glowing parts and sparks halo, highlights barely. */
-export const BLOOM_STRENGTH = 0.4;
-export const LOOK_SETTINGS = ["toneMapping", "exposure", "bloom", "environment", "environmentIntensity"] as const satisfies readonly (keyof AppearanceSettings)[];
+export const LOOK_SETTINGS = ["toneMapping", "exposure", "bloom", "bloomStrength", "environment", "environmentIntensity", "environmentRotation"] as const satisfies readonly (keyof AppearanceSettings)[];
 
 export function nativeLook(
     s: Pick<AppearanceSettings, (typeof LOOK_SETTINGS)[number]> = useAppearanceStore.getState(),
 ): {
     post: {hdr: boolean; toneMapping: "none" | "neutral" | "aces"; exposure: number; bloom: boolean; bloomStrength: number};
-    environment: {enabled: boolean; intensity: number};
+    environment: {enabled: boolean; intensity: number; rotation: number};
 } {
     const hdr = s.toneMapping !== "off" || s.bloom;
     return {
-        post: {hdr, toneMapping: s.toneMapping === "off" ? "none" : s.toneMapping, exposure: hdr ? s.exposure : 1, bloom: s.bloom, bloomStrength: BLOOM_STRENGTH},
-        environment: {enabled: s.environment, intensity: s.environmentIntensity},
+        post: {hdr, toneMapping: s.toneMapping === "off" ? "none" : s.toneMapping, exposure: hdr ? s.exposure : 1, bloom: s.bloom, bloomStrength: s.bloomStrength},
+        environment: {enabled: s.environment, intensity: s.environmentIntensity, rotation: (s.environmentRotation * Math.PI) / 180},
     };
 }

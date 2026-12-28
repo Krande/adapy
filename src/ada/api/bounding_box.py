@@ -71,13 +71,9 @@ class BoundingBox:
             outer_curve = bm.get_outer_points()
 
         points = np.array(list(chain.from_iterable(outer_curve)))
-        xv = sorted([roundoff(p[0]) for p in points])
-        yv = sorted([roundoff(p[1]) for p in points])
-        zv = sorted([roundoff(p[2]) for p in points])
-        xmin, xmax = xv[0], xv[-1]
-        ymin, ymax = yv[0], yv[-1]
-        zmin, zmax = zv[0], zv[-1]
-        return (xmin, ymin, zmin), (xmax, ymax, zmax)
+        lo = tuple(roundoff(v) for v in points.min(axis=0))
+        hi = tuple(roundoff(v) for v in points.max(axis=0))
+        return lo, hi
 
     def _calc_bbox_of_shape(self) -> tuple[tuple, tuple]:
         from .exceptions import NoGeomPassedToShapeError

@@ -55,6 +55,9 @@ def test_inp_source_uses_stream_writer(monkeypatch):
 
 def test_non_fem_source_uses_occ_writer(monkeypatch):
     assert _captured_writer(monkeypatch, ".step") == "occ"
+    # The result of an IFC file is compared with the file, and this one is a name only.
+    monkeypatch.setattr("ada.cadit.ifc.store.source_ifc_file", lambda model, path: None)
+    monkeypatch.setattr("ada.cadit.step.ifc_to_step_check.check_ifc_to_step", lambda *a: None)
     assert _captured_writer(monkeypatch, ".ifc") == "occ"
 
 

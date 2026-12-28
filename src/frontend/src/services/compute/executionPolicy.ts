@@ -97,6 +97,8 @@ export interface ExecutionPlan {
      * CHOICE (sent as `X-Ada-Run-On: worker` and judged by the server). False: the
      * worker is the only path and runs it unjudged. */
     browserPath: boolean;
+    /** With no engine left: why, for the user. */
+    detail?: string;
 }
 
 /** The plan for one run of (op, qualifier) given what each engine supports. */
@@ -172,7 +174,7 @@ export async function runWithFallback<T>(
     const label = opts.label ?? `${plan.op} ${plan.qualifier}`;
     const fallbacks: FallbackRecord[] = [];
     const runnable = plan.engines.filter((e) => runners[e]);
-    if (runnable.length === 0) throw new NoAllowedEngineError(plan);
+    if (runnable.length === 0) throw new NoAllowedEngineError(plan, plan.detail);
     let lastError: unknown = null;
     for (let i = 0; i < runnable.length; i++) {
         const engine = runnable[i];

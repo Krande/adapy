@@ -73,7 +73,7 @@ class PlateFactory:
     def _iter_face_loops(self, face_data_list: list[str]):
         loop_id = face_data_list[self.loop_idx]
         visited = set()
-        max_iter = 100
+        max_iter = 100_000  # a deck has a loop for every plate that stands inside its border
         i = 0
 
         while loop_id not in ("$-1", None) and loop_id not in visited:
@@ -103,15 +103,16 @@ class PlateFactory:
         # points to itself — alongside the real boundary loop. Blindly taking
         # loops[0] lands on such a marker, the boundary collapses to one point,
         # and the whole plate is dropped ("0 edges"). Pick the loop that forms
-        # an actual boundary instead: the one with the most distinct edges.
-        return max(loops, key=self._distinct_edge_count)
+        # an actual boundary instead: the one with the most edges it runs once.
+        # One it runs there and back is where another plate stands on this one.
+        return max(loops, key=self._boundary_edge_count)
 
-    def _distinct_edge_count(self, loop: AcisRecord) -> int:
+    def _boundary_edge_count(self, loop: AcisRecord) -> int:
         try:
             edges = self.get_edges_from_loop(loop)
         except Exception:  # noqa: BLE001 - a malformed loop scores 0, never wins
             return 0
-        return len({e.chunks[self.edge_ref_idx] for e in edges})
+        return len(self._drop_whisker_coedges(edges))
 
     def get_points(self, edges: list[AcisRecord]) -> list[tuple[float]]:
         if not edges:
@@ -223,7 +224,7 @@ class PlateFactory:
         # like a whisker pair to `_drop_whisker_coedges` and collapsed the face.
         edges: list[AcisRecord] = []
         coedge_id = coedge_start_id
-        max_iter = 500
+        max_iter = 100_000
         for _ in range(max_iter):
             coedge = self.sat_store.get(coedge_id)
             edges.append(coedge)

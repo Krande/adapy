@@ -5,7 +5,7 @@ import {getViewerRuntime} from "@/state/viewerRuntime";
 import {CustomBatchedMesh} from './mesh_select/CustomBatchedMesh';
 import {enablePointSelectionMask} from "./scene/pointsImpostor";
 import {queryPointRangeByRangeId} from "./mesh_select/queryMeshDrawRange";
-import {selectedMaterial} from "./default_materials";
+import {selectionColor} from "./default_materials";
 
 export async function selectGroupMembers(
     model_key: string,
@@ -101,7 +101,7 @@ export async function selectGroupMembers(
                     for (let i = start; i < end; i++) indices.push(i);
                 }
                 // enable mask and write indices to 'sel'
-                enablePointSelectionMask(pointsObj as THREE.Points, selectedMaterial.color);
+                enablePointSelectionMask(pointsObj as THREE.Points, selectionColor());
                 const geom = (pointsObj as THREE.Points).geometry as THREE.BufferGeometry;
                 const posAttr = geom.getAttribute('position') as THREE.BufferAttribute | undefined;
                 if (!posAttr) continue;

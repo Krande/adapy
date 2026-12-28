@@ -474,9 +474,13 @@ Two things are left, both the renderer's to finish:
 Brightness 1 and an ambient share of 0.529 are the look the viewer had before the settings, to the
 number. A change is applied when the store changes, by a subscription: a light is two numbers, a
 colour is three on a material or one pass over the segment states, and no geometry is touched.
-Nothing is read per frame. They are kept in the browser (`ada-appearance`), shown under Options >
-Appearance with a Reset (and a "Default edges" for the two edge settings), and each is a command of
+Nothing is read per frame. They are kept in the browser (`ada-appearance`), and each is a command of
 the palette (`core:option.*`, `layout/optionCommands.ts`).
+
+Settings > Appearance (`components/options/AppearanceOptions.tsx`) holds everything that changes the
+picture, also what other stores keep (edges, point size, sharpness), in groups with a "Default" each.
+A setting the current renderer doesn't draw is shown there disabled, with the renderer that does. The
+edge and point settings of `state/optionsStore.ts` are kept in the browser as well (`ada-view-options`).
 
 Version 2 of the stored settings made brightness 0.5 and shaded results the defaults. Version 1
 stored every setting whenever one changed, so a stored value cannot tell "left at the default" from
@@ -533,7 +537,8 @@ The adacpp renderer can do more than flat CAD shading (adacpp `docs/render_effec
 The viewport uses them in two ways.
 
 - **The look is the viewer's.** Tone mapping, exposure, bloom and environment lighting are
-  appearance settings (`toneMapping`, `exposure`, `bloom`, `environment`, `environmentIntensity`).
+  appearance settings (`toneMapping`, `exposure`, `bloom`, `bloomStrength`, `environment`,
+  `environmentIntensity`, `environmentRotation`).
   `nativeLook()` turns them into the renderer's `setPost` / `setEnvironment`. At their defaults
   everything is off, and the renderer draws exactly as before and runs the same shaders.
 - **The effects are the scene's.** A model carries them as plain data in its GLB's scene extras,

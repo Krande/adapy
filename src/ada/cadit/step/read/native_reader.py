@@ -18,6 +18,7 @@ import pathlib
 from dataclasses import dataclass
 from typing import Iterator
 
+from ada.cad.step_members import step_text
 from ada.geom import Geometry
 
 
@@ -114,11 +115,12 @@ def decode_step_root_meta(meta):
 
     from ada.visit.colors import Color
 
-    ip = meta.instance_paths
+    # The C++ reader gives a name as the file codes it, but for its quotes, which are single already.
+    ip = [[(rep_id, step_text(name.replace("'", "''"))) for rep_id, name in path] for path in meta.instance_paths]
     # The solid is named after its owning product (the deepest assembly-path level), matching the
     # Python reader's _solid_name; fall back to the solid's own id when it has no named product.
     product = ip[0][-1][1] if (ip and ip[0]) else None
-    gid = product or meta.id
+    gid = product or step_text(str(meta.id).replace("'", "''"))
     color = Color(meta.color[0], meta.color[1], meta.color[2]) if meta.has_color else None
     # column-major (glTF) 16-float -> 4x4 (order='F'); a lone identity collapses to no transform,
     # matching the Python reader so single-instance/flat solids stay byte-identical downstream.

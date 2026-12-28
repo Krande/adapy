@@ -112,9 +112,20 @@ export function detectWasmFormat(sourceKey: string): WasmFormat | null {
 }
 
 /**
+ * THE switch for IFC -> STEP on adacpp's native B-rep writer module. Off: the module (0.62.0 and
+ * 0.63.0) counts solids as written that no CAD kernel finds in the file, and loses their colours,
+ * so the policy's next engine converts (adapy in Pyodide, then the worker). On again once the
+ * module writes readable solids for an exact B-rep, an extrusion and a beam, with their colours;
+ * routing, the pipeline and the serializer picker all read it. STEP -> IFC is not affected.
+ * The server refuses the module's STEP files by their header (step_result_check.py): a repaired
+ * module has to be told apart there too before this is on.
+ */
+export const NATIVE_IFC_TO_STEP: boolean = false;
+
+/**
  * True if one of adacpp's NATIVE (embind, no Pyodide) modules can do this conversion:
- * the CAD->GLB modules (STEP/STP/IFC -> GLB) or the B-rep writer (STEP/STP -> IFC,
- * IFC -> STEP). The execution policy's "native" engine; the same checks as
+ * the CAD->GLB modules (STEP/STP/IFC -> GLB) or the B-rep writer (STEP/STP -> IFC;
+ * IFC -> STEP only with NATIVE_IFC_TO_STEP). The execution policy's "native" engine; the same checks as
  * nativeCadGlbSupported and nativeBrepWriterSupported, kept here so routing can ask
  * without loading those pipelines.
  */
@@ -122,7 +133,7 @@ export function nativeSupportsConversion(sourceKey: string, targetFormat: Target
     const ext = extOf(sourceKey);
     const step = ext === "step" || ext === "stp";
     if (targetFormat === "glb") return step || ext === "ifc";
-    return (step && targetFormat === "ifc") || (ext === "ifc" && targetFormat === "step");
+    return (step && targetFormat === "ifc") || (NATIVE_IFC_TO_STEP && ext === "ifc" && targetFormat === "step");
 }
 
 /**

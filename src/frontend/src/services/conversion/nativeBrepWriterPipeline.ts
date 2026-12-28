@@ -21,7 +21,8 @@ import {
     nativeBrepWriterOpfsAvailable,
     type BrepDir,
 } from "@/utils/nativeConvert/brepWriterConverter";
-import {storeDerived, type BackgroundStore} from "./derivedCache";
+import {sourceVersion, storeDerived, type BackgroundStore} from "./derivedCache";
+import {NATIVE_IFC_TO_STEP} from "./wasmSupport";
 
 const WASM_IMAGE_TAG = "wasm:native-brepwriter";
 
@@ -34,15 +35,15 @@ function extOf(name: string): string {
     return i === -1 ? "" : name.slice(i).toLowerCase();
 }
 
-// The conversion direction for a (source ext, target). STEP/STP→IFC and IFC→STEP only.
+// The conversion direction for a (source ext, target). STEP/STP→IFC, and IFC→STEP where that is on.
 function brepDirFor(sourceKey: string, targetFormat: TargetFormat): BrepDir | null {
     const ext = extOf(sourceKey);
     if ((ext === ".step" || ext === ".stp") && targetFormat === "ifc") return "step2ifc";
-    if (ext === ".ifc" && targetFormat === "step") return "ifc2step";
+    if (NATIVE_IFC_TO_STEP && ext === ".ifc" && targetFormat === "step") return "ifc2step";
     return null;
 }
 
-/** Does the native B-rep writer handle this (source, target)? STEP→IFC / IFC→STEP only. */
+/** Does the native B-rep writer handle this (source, target)? STEP→IFC, and IFC→STEP with NATIVE_IFC_TO_STEP. */
 export function nativeBrepWriterSupported(sourceKey: string, targetFormat: TargetFormat): boolean {
     return brepDirFor(sourceKey, targetFormat) !== null;
 }
@@ -57,7 +58,10 @@ export async function convertViaWasmBrepAndUpload(
 ): Promise<string> {
     const dir = brepDirFor(sourceKey, targetFormat);
     if (!dir) {
-        throw new Error(`native B-rep writer only does STEP→IFC / IFC→STEP (got ${sourceKey} → ${targetFormat})`);
+        if (extOf(sourceKey) === ".ifc" && targetFormat === "step") {
+            throw new Error("the native browser module is not used for IFC → STEP: its files hold no readable solids");
+        }
+        throw new Error(`native B-rep writer does not convert ${sourceKey} → ${targetFormat}`);
     }
     const storeKey = `${sourceKey}::${targetFormat}`;
     const store = useConversionStore.getState();
@@ -105,10 +109,10 @@ export async function convertViaWasmBrepAndUpload(
         let streamUrl: {url: string; size: number} | null = null;
         // The source revision this run reads: the server refuses the product if the source has
         // changed by the time it is stored (the caller's, when it looked the revision up first).
-        let sourceEtag = opts?.sourceEtag ?? null;
+        let sourceEtag = await sourceVersion(scope, sourceKey, targetFormat, opts?.sourceEtag);
         try {
             const dl = await viewerApi.requestDownloadUrl(scope, sourceKey);
-            sourceEtag ??= dl.etag ?? null;
+            sourceEtag ??= dl.etag ?? null; // also from before the bytes are read
             if (dl.size >= OPFS_STREAM_THRESHOLD && (await nativeBrepWriterOpfsAvailable())) {
                 streamUrl = {url: dl.url, size: dl.size};
             }

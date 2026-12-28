@@ -2,6 +2,7 @@
 // first gated thing is registered, again on every scope switch, and when the tab comes back into view
 // (an admin may have flipped a switch meanwhile). A change has the slot hosts look again.
 
+import { isAuthEnabled } from "@/services/auth/oidc";
 import { scopeUrlPart, useScopeStore, type ScopeOption } from "@/state/scopeStore";
 import { viewerApi } from "@/services/viewerApi";
 
@@ -19,10 +20,16 @@ let started = false;
 
 const scopeKey = (s: ScopeOption | null): string | null => (s ? scopeUrlPart(s) : null);
 
-/** Ask for the open scope, once there is one (it is set after `/api/me`, i.e. once signed in). */
+/** Whether the server may be asked. The open scope alone does not say so: a tab remembers it across a
+ *  reload, also when the sign-in has run out. The list of scopes comes from `/api/me`, so it is there
+ *  only once signed in. A request before that is a 401, which starts a sign-in of its own. */
+const mayAsk = (available: readonly ScopeOption[]): boolean => available.length > 0 || !isAuthEnabled();
+
+/** Ask for the open scope, once there is one and the user is signed in. */
 function ask(): void {
-  const key = scopeKey(useScopeStore.getState().current);
-  if (key) void refreshPluginAccess(key);
+  const { current, available } = useScopeStore.getState();
+  const key = scopeKey(current);
+  if (key && mayAsk(available)) void refreshPluginAccess(key);
 }
 
 export function startPluginAccessSync(): void {
@@ -36,7 +43,9 @@ export function startPluginAccessSync(): void {
   });
   whenGatedRegistered(ask);
   useScopeStore.subscribe((s, prev) => {
-    if (anyGatedRegistration() && scopeKey(s.current) !== scopeKey(prev.current)) ask();
+    const isSwitched = scopeKey(s.current) !== scopeKey(prev.current);
+    const isNowSignedIn = mayAsk(s.available) && !mayAsk(prev.available);
+    if (anyGatedRegistration() && (isSwitched || isNowSignedIn)) ask();
   });
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", () => {

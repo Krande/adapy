@@ -17,7 +17,7 @@ import {
 import {nativeCadToGlbSharded} from "@/utils/nativeConvert/cadGlbShardPool";
 import {shardWorkerCount} from "@/utils/nativeConvert/shardSchedule";
 import {browserJobProgress} from "./browserProgress";
-import {storeDerived, type BackgroundStore} from "./derivedCache";
+import {sourceVersion, storeDerived, type BackgroundStore} from "./derivedCache";
 import {
     abortable,
     CANCELLED_BY_USER,
@@ -121,6 +121,7 @@ export async function convertViaWasmNativeAndUpload(
         // is small, presign is unavailable (local-disk backends 503), or OPFS isn't supported. A
         // streaming run is NOT retried buffered — re-reading a huge deck into the heap would just OOM.
         const upper = kind.toUpperCase();
+        const sourceEtag = await sourceVersion(scope, sourceKey, targetFormat, opts?.sourceEtag);
         let presigned: {url: string; size: number} | null = null;
         try {
             presigned = await viewerApi.requestDownloadUrl(scope, sourceKey);
@@ -206,7 +207,7 @@ export async function convertViaWasmNativeAndUpload(
                 : `uploading derived (${products.toLocaleString()} products, ${Math.round(ms)} ms)`,
         });
 
-        const derivedKey = await storeDerived(scope, sourceKey, targetFormat, outBytes, opts);
+        const derivedKey = await storeDerived(scope, sourceKey, targetFormat, outBytes, {...opts, sourceEtag});
 
         store.setJob(storeKey, {
             ...(store.jobs[storeKey] || job),

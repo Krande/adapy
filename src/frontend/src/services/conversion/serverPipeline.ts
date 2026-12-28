@@ -2,6 +2,7 @@
 // /api/convert and polls /api/convert/{job_id} until the derived blob
 // is ready or the job errors out.
 
+import {dropLocalDerived} from "./localDerived";
 import {useConversionStore, ConversionJob} from "@/state/conversionStore";
 import {viewerApi, ConvertResponse, TargetFormat, ScopeUrl} from "@/services/viewerApi";
 
@@ -17,6 +18,7 @@ function buildJob(sourceKey: string, payload: ConvertResponse): ConversionJob {
         progress: payload.progress,
         stage: payload.stage,
         error: payload.error,
+        warnings: payload.warnings ?? undefined,
         startedAt: Date.now(),
     };
 }
@@ -60,6 +62,7 @@ export async function convertViaServer(
 
     if (initial.cached || initial.status === "done") {
         store.setJob(storeKey, {...job, status: "done", progress: 1.0, stage: "ready"});
+        dropLocalDerived(scope, initial.derived_key);
         return initial.derived_key;
     }
 
@@ -82,11 +85,14 @@ export async function convertViaServer(
             progress: payload.progress,
             stage: payload.stage,
             error: payload.error,
+            warnings: payload.warnings ?? undefined,
             derivedKey: payload.derived_key || job.derivedKey,
         };
         store.setJob(storeKey, job);
 
         if (payload.status === "done") {
+            // The server's is the newer one: not the bytes an earlier browser conversion left here.
+            dropLocalDerived(scope, payload.derived_key || initial.derived_key);
             return payload.derived_key || initial.derived_key;
         }
         if (payload.status === "error") {

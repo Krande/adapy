@@ -20,8 +20,29 @@ from fastapi import HTTPException
 from ada.config import logger
 
 from .converter import is_derived_key, target_formats
-from .converters.keys import file_sidecar_keys, is_file_sidecar_key, joint_thumb_keys
+from .converters.keys import (
+    RECORD_SUFFIX,
+    file_meta_record_key,
+    file_sidecar_keys,
+    is_file_sidecar_key,
+    is_record_key,
+    joint_thumb_keys,
+)
+from .derived_cache import (
+    MadeFrom,
+    disown_leftovers,
+    file_meta_usable,
+    is_recorded,
+    read_versions,
+    record_file_meta,
+    record_key,
+    result_state,
+    version_of,
+    warnings_entry,
+    write_record,
+)
 from .scope import Scope
+from .step_result_check import kept_entry
 from .storage import Storage
 
 
@@ -59,11 +80,14 @@ def derived_source_of(derived_key: str) -> tuple[str, str] | None:
     * ``<src>.<job_id>.prof`` — per-job cProfile dump.
     * ``<src>.s<N>.<field>.<fmt>`` — legacy SIF step/field pick.
     * ``<src>.<fmt>`` — plain legacy convert output.
+    * ``<any of these>.madefrom.json`` — what that result was made from: its result's answer.
     """
 
     if not is_derived_key(derived_key):
         return None
-    stripped = derived_key[len("_derived/") :]
+    stripped = derived_key[len("_derived/") :].removesuffix(RECORD_SUFFIX)
+    if is_record_key(derived_key) and stripped.endswith(".file-meta"):
+        return stripped[: -len(".file-meta")], "file-meta"
 
     # Streaming-FEA artefact tree: `<src>.fea/<filename>`. The
     # ".fea/" infix is anchored to the source's extension; finding
@@ -177,6 +201,10 @@ async def delete_blob_cascade(storage: Storage, scope_obj: Scope, key: str) -> d
         except Exception as exc:
             logger.exception("storage-op: delete failed for %s", clean)
             raise HTTPException(status_code=500, detail="delete failed") from exc
+        try:
+            await storage.delete(scope_obj, record_key(clean))
+        except Exception:  # noqa: BLE001 - most have none, and one left behind fits no other result
+            logger.debug("storage-op: no record removed for %s", clean, exc_info=True)
         return {"deleted": [clean], "errors": []}
 
     # Source delete: also reap every derived blob keyed off this
@@ -258,6 +286,11 @@ async def rename_key_cascade(
     # default. The narrow remaining race (two callers renaming into the
     # same key concurrently) would clobber, but the audit log records
     # every move.
+    await disown_leftovers(storage, scope_obj, new_key, live_keys)
+    # Which results are the file's as it is now, asked while everything is still in place.
+    states = {k: await result_state(storage, scope_obj, old_key, k) for k in list(live_keys) if is_recorded(old_key, k)}
+    usable = {k: state.usable for k, state in states.items()}
+    meta_usable = file_meta_record_key(old_key) in live_keys and await file_meta_usable(storage, scope_obj, old_key)
     try:
         await storage.rename(scope_obj, old_key, new_key, overwrite=True)
     except Exception:
@@ -291,6 +324,8 @@ async def rename_key_cascade(
         if owning_source(k, candidates) != old_key:
             continue
         rest = k[len(old_prefix) :]
+        if k.removesuffix(RECORD_SUFFIX) in usable and is_record_key(k):
+            continue  # written anew for the moved result, below
         sibling_pairs.append((k, new_prefix + rest))
     # The per-file siblings beside the file move with it, renamed to the new stem -- unless one
     # is already there (never overwrite another file's provenance).
@@ -310,9 +345,17 @@ async def rename_key_cascade(
         # destination derived prefix is always new (we just renamed
         # the source to a new key).
         try:
+            if sk_old in usable:
+                # First a record that vouches for nothing: a store that moves by copying gives the
+                # result a new time, and an interrupted move must not make an old one look new.
+                await write_record(storage, scope_obj, sk_new, MadeFrom(None), None)
+                live_keys.add(record_key(sk_new))
             await storage.rename(scope_obj, sk_old, sk_new, overwrite=True)
             live_keys.discard(sk_old)
             live_keys.add(sk_new)
+            if record_key(sk_old) in live_keys:
+                await storage.delete(scope_obj, record_key(sk_old))
+                live_keys.discard(record_key(sk_old))
         except Exception as exc:
             logger.warning(
                 "storage-op: sibling rename %s -> %s failed: %s",
@@ -322,6 +365,21 @@ async def rename_key_cascade(
             )
             # Report only the failed key to the client; exception detail is logged above.
             sibling_errors.append(sk_old)
+
+    # A copying store may also have given source and results new versions: record those. A combined
+    # load case is recorded against the base bake's manifest, so after it.
+    moved = [(o, n) for o, n in sibling_pairs if usable.get(o) and o not in sibling_errors]
+    for sk_old, sk_new in moved:
+        try:
+            made_from = await read_versions(storage, scope_obj, new_key, sk_new)
+            result = version_of(await storage.head(scope_obj, sk_new))
+            if made_from is not None:
+                kept = kept_entry(states[sk_old].record) | warnings_entry(states[sk_old].warnings)
+                await write_record(storage, scope_obj, sk_new, made_from, result, extra=kept)
+        except Exception:  # noqa: BLE001 - the result is then made again, once
+            logger.warning("storage-op: %s moved without its record", sk_new, exc_info=True)
+    if meta_usable and new_siblings.get(file_sidecar_keys(old_key)[0]) in live_keys:
+        await record_file_meta(storage, scope_obj, new_key)
 
     return {
         "old": old_key,

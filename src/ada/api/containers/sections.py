@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import reprlib
 from bisect import bisect_left, insort
+from collections import Counter as Tally
 from itertools import chain
 from operator import attrgetter
 from typing import TYPE_CHECKING, Iterable
@@ -34,7 +35,7 @@ class Sections(NumericMapped):
 
         if len(self._name_map) != len(self._id_map):
             names = [sec.name for sec in self._sections]
-            duplicates = {n: c for n, c in Counter(names).items() if c > 1}
+            duplicates = {n: c for n, c in Tally(names).items() if c > 1}
             logger.warning(f"The following sections are non-unique: {duplicates!r}")
 
     @property
@@ -146,6 +147,9 @@ class Sections(NumericMapped):
         # quick lookup by name
         if section.name in self._name_map:
             existing = self._name_map[section.name]
+            if existing is section:
+                # Its refs are already its own: walking them for every member that shares the section is O(N²).
+                return existing
             # ``consolidate_sections`` funnels one add() per source section into
             # the same ``existing`` — tens of thousands of calls for a large FEM.
             # Two things must stay amortised-O(N), not O(N²) (this was the

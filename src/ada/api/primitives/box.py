@@ -33,6 +33,12 @@ class PrimBox(Shape):
         super(PrimBox, self).__init__(name=name, placement=placement, material=material, **kwargs)
         self._bbox = BoundingBox(self)
 
+    def bbox(self) -> BoundingBox:
+        if self._bbox is None:
+            self._bbox = BoundingBox(self)  # from the two corners: no solid is needed
+
+        return self._bbox
+
     def solid_occ(self):
         from ada.cad.shape_cache import get_solid_occ
 

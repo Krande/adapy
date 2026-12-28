@@ -74,8 +74,17 @@ const scopedTokens = new Map<string, {token: string; expiry: number}>();
 // asking for the same resource produce one token request, not N.
 const scopedInflight = new Map<string, Promise<string>>();
 
+const CALLBACK_PATH = "/auth/callback";
+
 function redirectUri(): string {
-    return `${window.location.origin}/auth/callback`;
+    return `${window.location.origin}${CALLBACK_PATH}`;
+}
+
+/** Whether this page is the identity provider's way back, where `completeSignIn` exchanges the code.
+ *  Starting another sign-in here would leave the page before the exchange is done, and the next
+ *  callback would do the same again: a loop. */
+export function isCompletingSignIn(): boolean {
+    return window.location.pathname === CALLBACK_PATH;
 }
 
 function base64url(bytes: Uint8Array): string {

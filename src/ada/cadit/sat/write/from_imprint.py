@@ -304,6 +304,29 @@ def _declare_nonmanifold_vertices(
     return attribs
 
 
+def declare_vertices_joining_regions(sw: SatWriter) -> None:
+    """The same for a body of welded faces, read off the coedges it already holds.
+
+    Two plates that touch at a corner only, a curved one among them, leave such a vertex.
+    """
+    edges: dict[int, se.Edge] = {}
+    owners_of_edge: dict[int, set[int]] = {}
+    for coedge in sw.get_entities_by_type(se.CoEdge):
+        edges[coedge.edge.id] = coedge.edge
+        owners_of_edge.setdefault(coedge.edge.id, set()).add(coedge.loop.id)
+    at_vertex: dict[int, tuple[se.Vertex, list[int]]] = {}
+    for edge_id, edge in edges.items():
+        for vertex in {v.id: v for v in (edge.vertex_start, edge.vertex_end)}.values():
+            at_vertex.setdefault(vertex.id, (vertex, []))[1].append(edge_id)
+    for vertex, edge_ids in at_vertex.values():
+        regions = _regions_at(edge_ids, owners_of_edge)
+        if len(regions) > 1:
+            reps = [edges[min(region)] for region in regions]
+            vertex.attrib = se.VertEdgeAttribute(sw.id_generator.next_id(), vertex, reps)
+            vertex.edge = None
+            sw.add_entity(vertex.attrib)
+
+
 def _regions_at(edge_idxs: list[int], owners_of_edge: dict[int, set[int]]) -> list[list[int]]:
     """Group a vertex's edges by what bounds them, ordered by lowest index."""
     parent = {e: e for e in edge_idxs}

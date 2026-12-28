@@ -105,10 +105,21 @@ const TreeViewComponent: React.FC<SceneTreeProps> = ({rootFilter, rootFilterLabe
                     node,
                     x,
                     y,
+                    owner: containerRef.current ?? undefined,
                 }),
             ),
         [],
     );
+
+    // A row menu goes with its tree: the menu's host outlives this panel, so close it here when
+    // the panel unmounts (a hidden but mounted panel: PositionedMenu watches its owner's size).
+    useEffect(() => {
+        const el = containerRef.current;
+        return () => {
+            const menu = useSceneMenuStore.getState().menu;
+            if (menu?.owner && menu.owner === el) useSceneMenuStore.getState().close();
+        };
+    }, []);
 
     // Top level = one root per loaded model (labelled by GLB filename). The
     // store keeps them under a synthetic container; render its children.

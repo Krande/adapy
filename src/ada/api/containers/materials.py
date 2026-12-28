@@ -174,6 +174,9 @@ class Materials(NumericMapped):
 
         # 1) Fast-path existing: use dict.get instead of “in self” or keys()
         existing = name_map.get(material.name)
+        if existing is material:
+            # Its refs are already its own: walking them for every member that shares the material is O(N²).
+            return existing
         if existing is not None:
             existing_refs = existing.refs
             # ``consolidate_materials`` calls add() once per source

@@ -55,11 +55,13 @@ export function conversionPlan(
     targetFormat: TargetFormat,
     opts?: {nativeOff?: boolean; browserOff?: boolean},
 ): ExecutionPlan {
-    return planExecution(
-        op,
-        sourceQualifier(sourceKey),
-        conversionSupport(sourceKey, targetFormat, opts?.nativeOff, opts?.browserOff),
-    );
+    const supports = conversionSupport(sourceKey, targetFormat, opts?.nativeOff, opts?.browserOff);
+    const plan = planExecution(op, sourceQualifier(sourceKey), supports);
+    // The policy lists the native engine, and it is passed over: say so, not only that nothing is allowed.
+    if (plan.engines.length === 0 && !supports("native") && allowedEngines(op, plan.qualifier).includes("native")) {
+        plan.detail = `it allows the native engine, and no native module converts ${sourceQualifier(sourceKey)} to ${targetFormat}`;
+    }
+    return plan;
 }
 
 /**
@@ -208,6 +210,20 @@ export async function ensureConverted(
         const stored = await lookupStoredDerived(scope, sourceKey, targetFormat);
         if (stored?.valid) {
             console.info(`[derived] ${sourceKey} -> ${stored.key}: loading the stored copy, not converting`);
+            if (stored.warnings) {
+                const storeKey = `${sourceKey}::${targetFormat}`;
+                useConversionStore.getState().setJob(storeKey, {
+                    sourceKey: storeKey,
+                    jobId: "",
+                    derivedKey: stored.key,
+                    status: "done",
+                    progress: 1,
+                    stage: "ready",
+                    error: null,
+                    warnings: stored.warnings,
+                    startedAt: Date.now(),
+                });
+            }
             return stored.key;
         }
         // Converted here: shown at once, stored on the server in the background for the next open.
@@ -423,17 +439,12 @@ export async function resolveResultMeta(scope: ScopeUrl, sourceKey: string): Pro
 }
 
 /** The stored bake manifest of ``sourceKey`` (``_derived/<source>.fea/fea.manifest.json``,
- * where both bakes write it), baked in the browser first when there is none. */
+ * where both bakes write it), baked in the browser first when there is none of the source as it
+ * is now (the server says: a finished bake, not one of a file replaced since). */
 async function browserBakedManifest(scope: ScopeUrl, sourceKey: string, ctx: AttemptContext): Promise<FeaManifest> {
     const key = `_derived/${sourceKey.replace(/^\/+|\/+$/g, "")}.fea/fea.manifest.json`;
     const read = async () => JSON.parse(new TextDecoder().decode(await viewerApi.getBlob(scope, key))) as FeaManifest;
-    try {
-        const stored = await read();
-        // A preliminary manifest stored is the leftover of a bake that did not finish.
-        if (!stored.preliminary) return stored;
-    } catch {
-        // Not stored yet: bake it.
-    }
+    if ((await lookupStoredDerived(scope, sourceKey, "fea_artefacts"))?.valid) return read();
     const {convertViaPyodideFeaBake} = await import("./pyodidePipeline");
     await convertViaPyodideFeaBake(scope, sourceKey, {execution: executionAudit(ctx)});
     return read();

@@ -152,20 +152,38 @@ sequenceDiagram
     participant U as User
     participant H as scene handler
     participant A as REST API
+    participant E as engine<br/>(native wasm / Pyodide / worker)
     participant S as Object storage
     participant L as setupModelLoader
     participant C as model cache worker (IndexedDB)
     participant V as three.js scene
 
     U->>H: open source (tree / asset browser / upload)
-    H->>A: request derived GLB (convert job if missing)
-    A-->>H: presigned URL (after the job, if one was needed)
-    H->>S: GET GLB
+    opt the policy lists a browser engine
+        H->>A: GET /derived: is a stored GLB still good?
+    end
+    alt a good one is stored
+        H->>S: GET GLB (presigned URL, else through the API)
+    else the policy's first engine is in the browser
+        H->>E: convert here
+        E-->>H: GLB bytes, shown at once
+        H-->>A: store the GLB in the background
+    else it is the worker
+        H->>A: POST /convert, then poll the job (none if the stored GLB is still good)
+        A->>E: convert job
+        E->>S: write the GLB
+        H->>S: GET GLB (presigned URL, else through the API)
+    end
     H->>L: GLB bytes
     L->>L: parse glTF + ADA_EXT_data
     L->>C: cache hierarchy · draw ranges · face ranges
     L->>V: batched meshes + picking ranges
 ```
+
+When an engine fails, the next one of the policy tries (`services/conversion/index.ts::ensureConverted`). The model
+cache is for the open page only: the next page to start deletes what closed pages left, so what saves a second visitor
+the conversion is the stored GLB. [One file, from upload to the picture on the screen](../explain/file_to_screen.html) shows the
+whole way with a recorded model.
 
 A stored model, from the Files tab or from Sources, is read by a presigned link first and through the
 API server when that does not work: no link, a store this browser cannot reach, a link that ends or
@@ -212,7 +230,15 @@ on the WebGPU viewport without three.js too.
 
 ## In-browser conversion
 
-Without a worker (or for local files), `pyodide_converter.ts` lazily starts
-`pyodide_worker.js`: Pyodide with ifcopenshell (wasm) and trimesh for IFC → GLB, and the
-adacpp wasm wheel for STEP → GLB. The worker is recycled above ~1.4 GB of heap. The browser
+Which engine converts is the execution policy's choice
+([where work runs](platform.md#where-work-runs-and-what-stays-on-a-worker)). By default a hosted server
+puts the browser first and a worker last; a user's own machine puts its installed Python first.
+
+- **Native** (`utils/nativeConvert`): adacpp as a plain WebAssembly module, without Python. STEP and
+  IFC → GLB, STEP → IFC and IFC → STEP.
+- **Pyodide**: `pyodide_converter.ts` lazily starts `pyodide_worker.js`, which runs adapy itself with
+  ifcopenshell (wasm) and trimesh, and the adacpp wasm wheel. It covers the other formats, and takes
+  over where the native module fails.
+
+The worker is recycled above ~1.4 GB of heap. The browser
 can also run the FEA bake and upload the artefacts through the REST API.

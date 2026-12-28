@@ -133,7 +133,7 @@ class IfcSqlModel:
             return entity
 
     def by_guid(self, guid: str) -> dict:
-        self.cursor.execute(f"SELECT ifc_id FROM guid_map WHERE ifc_guid='{guid}' LIMIT 1")
+        self.cursor.execute("SELECT ifc_id FROM guid_map WHERE ifc_guid = ? LIMIT 1", (guid,))
         row = self.cursor.fetchone()
         if not row:
             return None
@@ -160,11 +160,12 @@ class IfcSqlModel:
             return results
         if include_subtypes:
             declaration = self.ifc_schema.declaration_by_name(type)
-            subtypes = ",".join([f"'{st.name()}'" for st in ifcopenshell.util.schema.get_subtypes(declaration)])
-            self.cursor.execute(f"SELECT ifc_id, ifc_class FROM id_map WHERE ifc_class IN ({subtypes})")
+            subtypes = [st.name() for st in ifcopenshell.util.schema.get_subtypes(declaration)]
+            placeholders = ",".join("?" * len(subtypes))
+            self.cursor.execute(f"SELECT ifc_id, ifc_class FROM id_map WHERE ifc_class IN ({placeholders})", subtypes)
             rows = self.cursor.fetchall()
             return [self.by_id(r[0]) for r in rows]
-        self.cursor.execute(f"SELECT ifc_id FROM id_map WHERE ifc_class='{type}'")
+        self.cursor.execute("SELECT ifc_id FROM id_map WHERE ifc_class = ?", (type,))
         rows = self.cursor.fetchall()
         return [self.by_id(r[0]) for r in rows]
 

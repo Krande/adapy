@@ -50,6 +50,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
+from ada.cad.step_members import step_text
 from ada.config import logger
 
 # Positional read, portable to Windows. POSIX os.pread is thread-safe and doesn't disturb a shared
@@ -1163,18 +1164,14 @@ def _parse_value(s: str, i: int) -> tuple[object, int]:
     if c == "(":
         return _parse_seq(s, i + 1, ")")
     if c == "'":
-        j = i + 1
-        out = []
-        while j < len(s):
-            if s[j] == "'":
-                if j + 1 < len(s) and s[j + 1] == "'":  # escaped quote
-                    out.append("'")
-                    j += 2
-                    continue
-                break
-            out.append(s[j])
-            j += 1
-        return "".join(out), j + 1
+        j = s.find("'", i + 1)
+        while j >= 0 and s.startswith("'", j + 1):  # escaped quote
+            j = s.find("'", j + 2)
+        j = len(s) if j < 0 else j
+        text = s[i + 1 : j]
+        if text and ("\\" in text or "'" in text or "\n" in text or "\r" in text):
+            text = step_text(text)
+        return text, j + 1
     if c == "#":
         j = i + 1
         while j < len(s) and s[j].isdigit():
@@ -1262,7 +1259,7 @@ class _Resolver:
     def _build(self, rec: _Rec):
         if rec.type == _COMPLEX:
             return _build_complex(self, rec.args)  # rec.args is a {SUBTYPE: subargs} dict
-        builder = _BUILDERS.get(rec.type)
+        builder = _BUILDERS.get(rec.type) or _ROOT_BUILDERS.get(rec.type)  # the latter: a B-rep as an operand
         if builder is None:
             raise StepStreamUnsupported(f"entity type {rec.type} not supported by the streaming reader")
         return builder(self, rec.args)
@@ -1634,10 +1631,18 @@ def _b_revolved_area_solid(r: _Resolver, a: list) -> RevolvedAreaSolid:
 
 
 def _b_boolean_result(r: _Resolver, a: list) -> BooleanResult:
-    # BOOLEAN_RESULT(operator, #first_operand, #second_operand)
+    # BOOLEAN_RESULT('', operator, #first_operand, #second_operand); without the name inside a complex record
+    operator, first, second = a[-3:]
     return BooleanResult(
-        operator=BoolOpEnum.from_str(_enum_name(a[0])), first_operand=r.deref(a[1]), second_operand=r.deref(a[2])
+        operator=BoolOpEnum.from_str(_enum_name(operator)), first_operand=r.deref(first), second_operand=r.deref(second)
     )
+
+
+def _operand_ids(etype: str, args) -> list[int]:
+    """The solids a boolean, or the CSG_SOLID around a tree, is made of: parts of that root, not roots themselves."""
+    if etype not in ("BOOLEAN_RESULT", "CSG_SOLID") or not isinstance(args, list):
+        return []
+    return [a.id for a in args if isinstance(a, _Ref)]
 
 
 def _b_csg_solid(r: _Resolver, a: list):
@@ -1841,83 +1846,111 @@ def _b_bspline_surface_with_knots(r: _Resolver, a: list):
 
 def _implicit_bspline_knots(knot_type: str, degree: int, n_cps: int):
     """Knots + multiplicities for a B-spline subtype that omits explicit knots
-    (BEZIER / UNIFORM / QUASI_UNIFORM), derived from degree + control-point count per
-    ISO 10303-42. Lets these map onto the existing (Rational)BSplineCurve/Surface geom."""
+    (BEZIER / UNIFORM / QUASI_UNIFORM), derived from degree + control-point count as
+    ``default_b_spline_knots`` and ``default_b_spline_knot_mult`` of ISO 10303-42 do. Lets
+    these map onto the existing (Rational)BSplineCurve/Surface geom. ``ValueError`` when no
+    such knots exist for the degree and the count."""
     d = int(degree)
     n = int(n_cps)
+    if d < 1 or n < d + 1:
+        raise ValueError(f"degree {d} with {n} control points")
     if knot_type == "PIECEWISE_BEZIER_KNOTS":
-        segs = max(1, (n - 1) // d) if d else 1  # piecewise-Bezier segment count
+        segs, rest = divmod(n - 1, d)  # neighbouring segments share a control point
+        if rest:
+            raise ValueError(f"degree {d} with {n} control points, which is no whole number of Bezier segments")
         knots = [float(i) for i in range(segs + 1)]
         mults = [d + 1] + [d] * (segs - 1) + [d + 1]
     elif knot_type == "QUASI_UNIFORM_KNOTS":
-        n_interior = max(0, n - d - 1)  # clamped ends, uniform mult-1 interior
+        n_interior = n - d - 1  # clamped ends, uniform mult-1 interior
         knots = [float(i) for i in range(n_interior + 2)]
         mults = [d + 1] + [1] * n_interior + [d + 1]
-    else:  # UNIFORM_KNOTS — open uniform, every knot mult 1
+    else:  # UNIFORM_KNOTS — every knot mult 1, from -degree, so that the curve itself starts at 0
         n_knots = n + d + 1
-        knots = [float(i) for i in range(n_knots)]
+        knots = [float(i - d) for i in range(n_knots)]
         mults = [1] * n_knots
     return knots, mults
 
 
+# The subtypes with implied knots, by their name without _CURVE / _SURFACE.
+_IMPLIED_KNOT_TYPES = {
+    "BEZIER": "PIECEWISE_BEZIER_KNOTS",
+    "UNIFORM": "UNIFORM_KNOTS",
+    "QUASI_UNIFORM": "QUASI_UNIFORM_KNOTS",
+}
+
+
+def _implied_knots(entity: str, *directions):
+    """``(knot type, [(knots, mults), ...])`` of an entity such as ``UNIFORM_SURFACE``, for each
+    ``(degree, control-point count)`` in ``directions``."""
+    knot_type = _IMPLIED_KNOT_TYPES[entity.rpartition("_")[0]]
+    try:
+        return knot_type, [_implicit_bspline_knots(knot_type, d, n) for d, n in directions]
+    except ValueError as ex:
+        raise StepStreamUnsupported(f"{entity} not supported by the streaming reader: {ex}") from ex
+
+
+def _implied_knots_curve(r: _Resolver, entity: str, c: list, weights=None):
+    # c: B_SPLINE_CURVE's own args, [degree, cps, form, closed, si]
+    spec, [(k, m)] = _implied_knots(entity, (c[0], len(c[1])))
+    return _make_bspline_curve(r, *c[:5], m, k, spec, weights)
+
+
+def _implied_knots_surface(r: _Resolver, entity: str, s: list, weights=None):
+    # s: B_SPLINE_SURFACE's own args, [u_deg, v_deg, cp_grid, form, u_closed, v_closed, si]
+    n_v = len(s[2][0]) if s[2] else 0
+    spec, [(uk, um), (vk, vm)] = _implied_knots(entity, (s[0], len(s[2])), (s[1], n_v))
+    return _make_bspline_surface(r, *s[:7], um, vm, uk, vk, spec, weights)
+
+
+# As simple instances they inherit the supertype's args, behind the leading name.
 def _b_bezier_curve(r: _Resolver, a: list):
-    # BEZIER_CURVE / UNIFORM_CURVE / QUASI_UNIFORM_CURVE inherit B_SPLINE_CURVE's args
-    # ('', degree, (cps), form, closed, si) and imply their knots from degree+#cps.
-    k, m = _implicit_bspline_knots("PIECEWISE_BEZIER_KNOTS", a[1], len(a[2]))
-    return _make_bspline_curve(r, a[1], a[2], a[3], a[4], a[5], m, k, "PIECEWISE_BEZIER_KNOTS")
+    return _implied_knots_curve(r, "BEZIER_CURVE", a[1:])
 
 
 def _b_uniform_curve(r: _Resolver, a: list):
-    k, m = _implicit_bspline_knots("UNIFORM_KNOTS", a[1], len(a[2]))
-    return _make_bspline_curve(r, a[1], a[2], a[3], a[4], a[5], m, k, "UNIFORM_KNOTS")
+    return _implied_knots_curve(r, "UNIFORM_CURVE", a[1:])
 
 
 def _b_quasi_uniform_curve(r: _Resolver, a: list):
-    k, m = _implicit_bspline_knots("QUASI_UNIFORM_KNOTS", a[1], len(a[2]))
-    return _make_bspline_curve(r, a[1], a[2], a[3], a[4], a[5], m, k, "QUASI_UNIFORM_KNOTS")
+    return _implied_knots_curve(r, "QUASI_UNIFORM_CURVE", a[1:])
 
 
 def _b_bezier_surface(r: _Resolver, a: list):
-    # BEZIER/UNIFORM/QUASI_UNIFORM_SURFACE inherit B_SPLINE_SURFACE's args
-    # ('', u_deg, v_deg, (cp grid), form, u_closed, v_closed, si); knots implied per dir.
-    n_u = len(a[3])
-    n_v = len(a[3][0]) if a[3] else 0
-    uk, um = _implicit_bspline_knots("PIECEWISE_BEZIER_KNOTS", a[1], n_u)
-    vk, vm = _implicit_bspline_knots("PIECEWISE_BEZIER_KNOTS", a[2], n_v)
-    return _make_bspline_surface(r, a[1], a[2], a[3], a[4], a[5], a[6], a[7], um, vm, uk, vk, "PIECEWISE_BEZIER_KNOTS")
+    return _implied_knots_surface(r, "BEZIER_SURFACE", a[1:])
 
 
 def _b_uniform_surface(r: _Resolver, a: list):
-    n_u = len(a[3])
-    n_v = len(a[3][0]) if a[3] else 0
-    uk, um = _implicit_bspline_knots("UNIFORM_KNOTS", a[1], n_u)
-    vk, vm = _implicit_bspline_knots("UNIFORM_KNOTS", a[2], n_v)
-    return _make_bspline_surface(r, a[1], a[2], a[3], a[4], a[5], a[6], a[7], um, vm, uk, vk, "UNIFORM_KNOTS")
+    return _implied_knots_surface(r, "UNIFORM_SURFACE", a[1:])
 
 
 def _b_quasi_uniform_surface(r: _Resolver, a: list):
-    n_u = len(a[3])
-    n_v = len(a[3][0]) if a[3] else 0
-    uk, um = _implicit_bspline_knots("QUASI_UNIFORM_KNOTS", a[1], n_u)
-    vk, vm = _implicit_bspline_knots("QUASI_UNIFORM_KNOTS", a[2], n_v)
-    return _make_bspline_surface(r, a[1], a[2], a[3], a[4], a[5], a[6], a[7], um, vm, uk, vk, "QUASI_UNIFORM_KNOTS")
+    return _implied_knots_surface(r, "QUASI_UNIFORM_SURFACE", a[1:])
 
 
 def _build_complex(r: _Resolver, subs: dict):
-    """Build a rational/non-rational B-spline from a complex record's sub-entities.
+    """Build a rational/non-rational B-spline from a complex record's sub-entities, its knots
+    explicit (``.._WITH_KNOTS``) or implied by the subtype (BEZIER / UNIFORM / QUASI_UNIFORM).
     Note: complex sub-entity args have NO leading '' name, so they are 0-indexed."""
-    if "B_SPLINE_SURFACE" in subs and "B_SPLINE_SURFACE_WITH_KNOTS" in subs:
+    if "B_SPLINE_SURFACE" in subs:
         s = subs["B_SPLINE_SURFACE"]  # [u_deg, v_deg, cp_grid, form, u_closed, v_closed, si]
-        k = subs["B_SPLINE_SURFACE_WITH_KNOTS"]  # [u_mults, v_mults, u_knots, v_knots, spec]
         rat = subs.get("RATIONAL_B_SPLINE_SURFACE")  # [weight_grid] or None
         weights = rat[0] if rat else None
-        return _make_bspline_surface(r, s[0], s[1], s[2], s[3], s[4], s[5], s[6], k[0], k[1], k[2], k[3], k[4], weights)
-    if "B_SPLINE_CURVE" in subs and "B_SPLINE_CURVE_WITH_KNOTS" in subs:
+        if "B_SPLINE_SURFACE_WITH_KNOTS" in subs:
+            k = subs["B_SPLINE_SURFACE_WITH_KNOTS"]  # [u_mults, v_mults, u_knots, v_knots, spec]
+            return _make_bspline_surface(r, *s[:7], *k[:5], weights)
+        for kind in _IMPLIED_KNOT_TYPES:
+            if f"{kind}_SURFACE" in subs:
+                return _implied_knots_surface(r, f"{kind}_SURFACE", s, weights)
+    if "B_SPLINE_CURVE" in subs:
         c = subs["B_SPLINE_CURVE"]  # [degree, cps, form, closed, si]
-        k = subs["B_SPLINE_CURVE_WITH_KNOTS"]  # [mults, knots, spec]
         rat = subs.get("RATIONAL_B_SPLINE_CURVE")  # [weights] or None
         weights = rat[0] if rat else None
-        return _make_bspline_curve(r, c[0], c[1], c[2], c[3], c[4], k[0], k[1], k[2], weights)
+        if "B_SPLINE_CURVE_WITH_KNOTS" in subs:
+            k = subs["B_SPLINE_CURVE_WITH_KNOTS"]  # [mults, knots, spec]
+            return _make_bspline_curve(r, *c[:5], *k[:3], weights)
+        for kind in _IMPLIED_KNOT_TYPES:
+            if f"{kind}_CURVE" in subs:
+                return _implied_knots_curve(r, f"{kind}_CURVE", c, weights)
     raise StepStreamUnsupported(f"complex entity {sorted(subs)} not supported by the streaming reader")
 
 
@@ -2058,6 +2091,8 @@ _ROOT_BUILDERS = {
     "TORUS": _b_torus,
     "EXTRUDED_AREA_SOLID": _b_extruded_area_solid,
     "REVOLVED_AREA_SOLID": _b_revolved_area_solid,
+    # The solids these two refer to are not roots of their own (_operand_ids).
+    "BOOLEAN_RESULT": _b_boolean_result,
     "CSG_SOLID": _b_csg_solid,
     "TRIANGULATED_FACE_SET": _b_triangulated_face_set,
     "TRIANGULATED_SURFACE_SET": _b_triangulated_face_set,
@@ -2077,7 +2112,12 @@ _ROOT_BUILDERS = {
 # Public entry point
 # --------------------------------------------------------------------------- #
 def stream_read_step(
-    filepath: str | Path, *, local_pool: bool = True, tolerant: bool = False, on_total=None
+    filepath: str | Path,
+    *,
+    local_pool: bool = True,
+    tolerant: bool = False,
+    on_total=None,
+    skipped: Counter | None = None,
 ) -> Iterator[Geometry]:
     """Lazily stream a STEP file, yielding one :class:`Geometry` per solid.
 
@@ -2110,9 +2150,13 @@ def stream_read_step(
         Optional callback ``on_total(n_roots)`` fired once (two-pass paths only) after
         the index scan, before any solid is yielded — lets a caller show conversion
         progress against the total solid count.
+    skipped:
+        Optional counter that receives the solids ``tolerant`` skips, by reason; complete
+        when the stream is exhausted.
     """
     filepath = Path(filepath)
-    skipped: Counter = Counter()
+    if skipped is None:
+        skipped = Counter()
 
     if not local_pool:
         yield from _read_two_pass(filepath, tolerant=tolerant, skipped=skipped, on_total=on_total)
@@ -2123,6 +2167,7 @@ def stream_read_step(
     # solids they place, so the per-instance world transforms + product names come from a
     # cheap structure-only pre-scan (see _scan_assembly_structure) rather than the pool.
     tmap, prod_names = _scan_assembly_structure(filepath)
+    operands = _scan_operand_ids(filepath)
 
     pool: dict[int, _Rec] = {}
     resolver = _Resolver(pool)
@@ -2138,7 +2183,7 @@ def stream_read_step(
             inst_id, etype, args = parsed
 
             root = _ROOT_BUILDERS.get(etype)
-            if root is not None:
+            if root is not None and inst_id not in operands:
                 name = _solid_name(args, n_solids, prod_names.get(inst_id))
                 geom = _try_resolve_root(resolver, name, root, args, tolerant=tolerant, skipped=skipped)
                 if geom is not None:
@@ -2286,6 +2331,7 @@ def _read_two_pass(
 def _read_two_pass_dict(filepath: Path, *, tolerant: bool, skipped, on_total=None):
     pool: dict[int, _Rec] = {}
     root_ids: list[int] = []
+    operands: set[int] = set()
     styled_ids: list[int] = []
     cdsr_ids: list[int] = []
     srr_ids: list[int] = []
@@ -2300,6 +2346,7 @@ def _read_two_pass_dict(filepath: Path, *, tolerant: bool, skipped, on_total=Non
             pool[inst_id] = _Rec(etype, args)
             if etype in _ROOT_BUILDERS:
                 root_ids.append(inst_id)
+                operands.update(_operand_ids(etype, args))
             elif etype == "STYLED_ITEM":
                 styled_ids.append(inst_id)
             elif etype == "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION":
@@ -2311,6 +2358,7 @@ def _read_two_pass_dict(filepath: Path, *, tolerant: bool, skipped, on_total=Non
             elif etype == "SHAPE_DEFINITION_REPRESENTATION":
                 sdr_ids.append(inst_id)
 
+    root_ids = [rid for rid in root_ids if rid not in operands]
     colour_map = _build_colour_map(pool.get, styled_ids)
     tmap, prod_names = _build_transform_map(
         pool.get, root_ids, cdsr_ids, srr_ids, absr_ids, sdr_ids, global_scale=detect_step_length_unit_scale(filepath)
@@ -2433,6 +2481,7 @@ def _scan_offset_index(mm):
     ids = array.array("q")
     offs = array.array("q")
     roots: list[int] = []
+    operands: set[int] = set()
     styled: list[int] = []  # STYLED_ITEM ids — resolved to per-solid colours later
     cdsr: list[int] = []  # CONTEXT_DEPENDENT_SHAPE_REPRESENTATION ids — assembly transforms
     srr: list[int] = []  # standalone SHAPE_REPRESENTATION_RELATIONSHIP ids
@@ -2471,6 +2520,9 @@ def _scan_offset_index(mm):
                         kw = mm[m:p].decode("ascii", "replace")
                         if kw in _ROOT_BUILDERS:
                             roots.append(rid)
+                            if kw in ("BOOLEAN_RESULT", "CSG_SOLID"):
+                                parsed = _parse_statement(mm[s:end].decode("utf-8", "replace"))
+                                operands.update(_operand_ids(kw, parsed[2]) if parsed else ())
                         elif kw == "STYLED_ITEM":
                             styled.append(rid)
                         elif kw == "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION":
@@ -2484,6 +2536,7 @@ def _scan_offset_index(mm):
         pos = end + 1
         if pos - freed >= _SCAN_FREE_STEP:
             _free_behind(pos)
+    roots = [rid for rid in roots if rid not in operands]
     return ids, offs, roots, styled, cdsr, srr, absr, sdr
 
 
@@ -2862,6 +2915,27 @@ def _asm_follow_refs(rec: _Rec):
     if rec.type == _COMPLEX and isinstance(args, dict):
         return tuple(_iter_refs(list(args.values())))
     return tuple(_iter_refs(args))
+
+
+_OPERANDS_RE = re.compile(rb"#(\d+)[ \t\r\n]*=[ \t\r\n]*(BOOLEAN_RESULT|CSG_SOLID)[ \t\r\n]*\(")
+
+
+def _scan_operand_ids(filepath: Path) -> set[int]:
+    """The solids of the file that are part of a boolean. They are written before it, so the single-pass reader
+    has to know them beforehand."""
+    import os
+
+    operands: set[int] = set()
+    fd = os.open(str(filepath), os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    try:
+        file_size = os.fstat(fd).st_size
+        for _, off in _iter_chunk_matches(fd, file_size, _OPERANDS_RE):
+            parsed = _parse_statement(_read_statement_pread(fd, off, file_size))
+            if parsed is not None:
+                operands.update(_operand_ids(parsed[1], parsed[2]))
+    finally:
+        os.close(fd)
+    return operands
 
 
 def _scan_assembly_structure(filepath: Path):

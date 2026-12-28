@@ -172,7 +172,7 @@ def _plate_xml(tmp_path):
 
 
 def test_an_xml_is_parsed_once(tmp_path, monkeypatch):
-    """For the tree and for the ACIS body written beside it, which is the one a parse of its own gives."""
+    """For the tree and for the ACIS body written to a file, which is the one a parse of its own gives."""
     path = _plate_xml(tmp_path)
     write_xml_sat_text_to_file(path, tmp_path / "expected.sat")
     parses = []

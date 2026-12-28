@@ -7,10 +7,12 @@
 // feedback draft (`./draftStore`) and reopens the panel.
 
 import {useConsoleLogStore} from "@/state/consoleLogStore";
-import {useModelSessionStore} from "@/state/modelSession";
+import {useModelState} from "@/state/modelState";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
 
-import {captureEnv, captureModel} from "../issueReport/collectReport";
+import {captureBuilder, captureEnv} from "../issueReport/collectReport";
+import {viewFacts} from "../issueReport/viewFacts";
+import {openModels} from "./openModels";
 import {RECORDING_MAX_MS, TraceBuilder, type CameraPose, type TraceDoc} from "./traceBuilder";
 import {setRecordingState as set} from "./recordingState";
 import type {ScreenRecording} from "./screenRecorder";
@@ -29,14 +31,8 @@ export function deviceInfo(): Record<string, unknown> {
     if (typeof window !== "undefined") {
         out.viewport = {width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1};
     }
-    try {
-        const canvas = typeof document !== "undefined" ? (document.querySelector("canvas") as HTMLCanvasElement | null) : null;
-        const gl = (canvas?.getContext("webgl2") ?? null) as WebGL2RenderingContext | null;
-        const dbg = gl?.getExtension("WEBGL_debug_renderer_info");
-        if (gl && dbg) out.gpu_renderer = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "").slice(0, 200);
-    } catch {
-        // no GPU facts
-    }
+    const {gpu} = viewFacts();
+    if (gpu) out.gpu_renderer = gpu;
     return out;
 }
 
@@ -100,8 +96,8 @@ export async function startRecording(
         }),
     );
     stops.push(
-        useModelSessionStore.subscribe((s, prev) => {
-            if (s.session !== prev.session) b.model(s.session ? [...s.session.groups.keys()] : []);
+        useModelState.subscribe((s, prev) => {
+            if (s.loadedSourceNames !== prev.loadedSourceNames) b.model([...s.loadedSourceNames]);
         }),
     );
     const sample = window.setInterval(() => {
@@ -114,7 +110,7 @@ export async function startRecording(
     }, 500);
     stops.push(() => window.clearInterval(sample));
 
-    b.model(useModelSessionStore.getState().session ? [...useModelSessionStore.getState().session!.groups.keys()] : []);
+    b.model([...useModelState.getState().loadedSourceNames]);
     b.camera(await cameraPose());
     set({active: true, startedAt: Date.now(), screen: !!screen, events: b.events.length});
 }
@@ -136,7 +132,7 @@ export async function stopRecording(why?: string): Promise<void> {
         video = out.blob;
         if (out.truncated) note = "The screen recording reached its size limit and stopped early.";
     }
-    const trace = b.finish({scene: captureModel(), env: captureEnv(), device: deviceInfo()});
+    const trace = b.finish({scene: {models: openModels(), builder: captureBuilder()}, env: captureEnv(), device: deviceInfo()});
     set({active: false, startedAt: null, screen: false, events: 0});
     const cb = onDone;
     onDone = null;

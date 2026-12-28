@@ -1589,6 +1589,16 @@ _blob_out(
     }
 }
 
+// What the conversion that just ran has to tell the user of its result (wasm_convert.last_warnings;
+// an adapy wheel from before it says nothing).
+function conversionWarnings() {
+    return JSON.parse(
+        pyodide.runPython(
+            "import json, ada.cadit.wasm_convert as _wc\njson.dumps(getattr(_wc, 'last_warnings', list)())",
+        ),
+    );
+}
+
 // ── streaming source (range fetch) ────────────────────────────────────────
 // For sources too large to stage in wasm memory (multi-GB SIN: the whole file
 // would have to fit under the 4 GiB wasm32 ceiling, and >2 GiB can't even be
@@ -1836,8 +1846,8 @@ async function makeCacheRoom(storage, root, keepName, need) {
  * where it does not hold a range. ``storage``: ``navigator.storage``. Null when there is no
  * usable OPFS (or no room). Returns ``{read, fill, stats, close}``: ``read`` is a drop-in range
  * fetcher; ``stats`` counts the bytes read from the network and from the copy. ``etag``: the
- * object's version as the store reports it, when the host knows it: a copy made of another
- * version is dropped.
+ * object's version as the store reports it. A copy made of another version is dropped, and so is
+ * one where either version is not known: a file changed only in its middle looks the same here.
  */
 async function openSourceCache(storage, key, size, fetchRange, {etag = null} = {}) {
     if (!storage || typeof storage.getDirectory !== "function" || !key || !(size > 0)) return null;
@@ -1864,7 +1874,7 @@ async function openSourceCache(storage, key, size, fetchRange, {etag = null} = {
             for (let i = 0; i < got.length; i++) if (got[i] !== bytes[i]) return false;
             return true;
         };
-        let valid = meta && meta.size === size && meta.page === SOURCE_CACHE_PAGE && !(meta.etag && etag && meta.etag !== etag);
+        let valid = meta && meta.size === size && meta.page === SOURCE_CACHE_PAGE && Boolean(etag) && meta.etag === etag;
         if (valid) {
             handles.pagesH.read(map, {at: 0});
             valid = same(map[0], head, 0) && same(map[nPages - 1], tail, lastStart);
@@ -1887,7 +1897,6 @@ async function openSourceCache(storage, key, size, fetchRange, {etag = null} = {
             // killed worker: close never runs) is found again, and resumed, on the next open.
             await writeCacheMeta(dir, {...meta, lastAccess: Date.now()});
         } else {
-            if (etag && !meta.etag) meta.etag = etag;
             const held = map.reduce((a, v) => a + v, 0) * SOURCE_CACHE_PAGE;
             if (!(await makeCacheRoom(storage, root, name, Math.max(0, size - held)))) {
                 // No room for the rest: read what is held, write nothing more.
@@ -2404,7 +2413,7 @@ async function runFeaBakeStream(reqId, job) {
     pyodide.globals.set("_wcs_manifest", typeof job.manifest === "string" ? job.manifest : undefined);
     pyodide.globals.set("_wcs_case", typeof job.caseN === "number" ? job.caseN : undefined);
     // Keep the source's reader open after this bake, and bake from the kept one (wasm_convert._SESSION).
-    pyodide.globals.set("_wcs_session", job.session ? true : undefined);
+    pyodide.globals.set("_wcs_session", job.session ? job.etag || true : undefined);
     pyodide.globals.set("_wcs_progress", conversionProgress(reqId));
     // A one-case bake: the source's persisted record index (the base bake's
     // fea.sin_index.bin), read over the same sync range reader.
@@ -2467,7 +2476,7 @@ if _wcs_src is None:
         with open(str(_wcs_native_index), "rb") as _wcs_f:
             _wcs_kw["index"] = _wcs_f.read()
     if _wcs_opt(globals().get("_wcs_session")):
-        _wcs_kw["session"] = True
+        _wcs_kw["session"] = _wcs_session
     _wcs_out = _wc.run_stream(
         _wcs_fmt, _wcs_ext, "glb", _JsRangeFetcher(_wcs_fetch, _wcs_size), **_wcs_kw,
         **_wc_progress_kw(_wc.run_stream, _wcs_progress),
@@ -2891,6 +2900,7 @@ async function handleMessage(e) {
             // ship each baked artefact to the server as it lands, so the output
             // tree is never held whole; the JSON summary comes back as bytes.
             let bytes;
+            let warnings = [];
             if (data.uploadUrl) {
                 // An FEA bake (or one lazy case of it) shipped file by file, the
                 // source range-streamed (data.stream) or buffered (data.bytes).
@@ -2900,6 +2910,7 @@ async function handleMessage(e) {
                 bytes = await runConversionStream(reqId, format, data.ext, target, data.url, data.size, data.headers);
             } else {
                 bytes = await runConversion(reqId, format, data.bytes, data.ext, target, data.srcKey);
+                warnings = conversionWarnings();
             }
             // Report the current wasm linear-memory size so the manager can
             // recycle this worker before it approaches the wasm32 ceiling
@@ -2911,7 +2922,7 @@ async function handleMessage(e) {
                 /* heap introspection unavailable — manager falls back to its timeout */
             }
             self.postMessage(
-                {type: "result", reqId, bytes, heap},
+                {type: "result", reqId, bytes, heap, warnings},
                 [bytes.buffer],
             );
         } catch (err) {

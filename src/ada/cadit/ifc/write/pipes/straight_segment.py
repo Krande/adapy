@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ada import PipeSegStraight
+from ada.cadit.ifc.plan.mirrored import body_geometry, is_mirrored, local_point
 from ada.cadit.ifc.utils import (
     add_colour,
     create_absolute_placement,
@@ -26,10 +27,11 @@ def write_pipe_straight_seg(ifc_store: IfcStore, pipe_seg: PipeSegStraight):  # 
     p1 = pipe_seg.p1
     p2 = pipe_seg.p2
 
-    rp1 = to_real(p1.p)
-    rp2 = to_real(p2.p)
+    mirrored = is_mirrored(pipe_seg)
+    rp1 = to_real(local_point(p1.p, mirrored))
+    rp2 = to_real(local_point(p2.p, mirrored))
 
-    solid_geo = pipe_seg.solid_geom()
+    solid_geo = body_geometry(pipe_seg, keep_profile=True)
     # Reuse the section's parametric profile (carries the ADA parameter bag — e.g. an
     # IfcCircleHollowProfileDef) for the body, like beams do, so the section round-trips
     # exactly instead of an inline bag-less IfcArbitraryProfileDefWithVoids.

@@ -4,7 +4,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ada.cadit.ifc.plan.model import IMPLICIT_BUILDING_TAG
-from ada.cadit.ifc.utils import create_local_placement, write_elem_property_sets
+from ada.cadit.ifc.utils import (
+    create_local_placement,
+    create_object_placement,
+    write_elem_property_sets,
+)
 from ada.core.guid import create_guid
 from ada.fem.formats.ifc.writer import to_ifc_fem
 
@@ -49,6 +53,8 @@ class SpatialWriter:
         owner_history = self.ifc_store.owner_history
 
         site_placement = create_local_placement(f)
+        if not assembly.placement.is_identity():
+            site_placement = create_object_placement(f, assembly)
         site = f.create_entity(
             "IfcSite",
             GlobalId=assembly.guid,
@@ -93,13 +99,7 @@ class SpatialWriter:
             # never directly by the site.
             parent = self._get_or_create_implicit_building(parent)
 
-        placement = create_local_placement(
-            f,
-            origin=part.placement.origin,
-            loc_x=part.placement.xdir,
-            loc_z=part.placement.zdir,
-            relative_to=parent.ObjectPlacement,
-        )
+        placement = create_object_placement(f, part, relative_to=parent.ObjectPlacement)
 
         if decided.element:
             return self._create_ifc_element_part(part, decided.choice, placement)

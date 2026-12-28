@@ -122,6 +122,32 @@ def frd_analysis_kind(types) -> str | None:
     return kinds.pop() if len(kinds) == 1 else None
 
 
+def _parse_result_row(stripped: str) -> tuple:
+    """``(node id, *values)`` of one ``-1`` row of a nodal results block."""
+    res = [stripped[i : i + 12] for i in range(0, len(stripped), 12)]
+    return (int(float(res[0].split()[1])), *[float(x) for x in res[1:]])
+
+
+def _parse_result_rows(rows: list[str]) -> np.ndarray | None:
+    """The ``-1`` rows of a nodal results block as ``(n, 1 + components)`` floats, or None when they are not all in
+    the long format's columns (``1X,'-1',I10,6E12.5``)."""
+    raw = "".join(rows).encode()
+    width, rest = divmod(len(raw), len(rows))
+    n_values, extra = divmod(width - 14, 12)  # 13 characters before the values, 1 newline
+    if rest or extra or n_values < 1:
+        return None
+    chars = np.frombuffer(raw, dtype="S1").reshape(len(rows), width)
+    if not np.all(chars[:, -1] == b"\n"):
+        return None
+    out = np.empty((len(rows), 1 + n_values))
+    try:
+        out[:, 0] = np.ascontiguousarray(chars[:, 3:13]).view("S10").ravel().astype(np.int64)
+        out[:, 1:] = np.ascontiguousarray(chars[:, 13:-1]).view("S12").astype(float)
+    except ValueError:
+        return None
+    return out
+
+
 @dataclass
 class CcxResultModel:
     file: Iterator
@@ -196,18 +222,27 @@ class CcxResultModel:
         component_data = []
         while True:
             data = next(self.file)
+            if data.startswith(" -1"):
+                # The rows of the block, up to the first line of another kind. Fixed columns: parsed in one go.
+                rows = [data]
+                for data in self.file:
+                    if not data.startswith(" -1"):
+                        break
+                    rows.append(data)
+                else:
+                    raise StopIteration  # a file cut off inside a block: `load` ends there, without the block
+                component_data = _parse_result_rows(rows)
+                if component_data is not None:
+                    break
+                component_data = [_parse_result_row(row.strip()) for row in rows]
+                break
             stripped = data.strip()
 
             if stripped.startswith("-5"):
                 split = stripped.split()
                 component_names.append(split[1])
             elif stripped.startswith("-1"):
-                slen = len(stripped)
-                x = 12
-                res = [stripped[i : i + x] for i in range(0, slen, x)]
-                first_batch = res[0].split()
-                nid = int(float(first_batch[1]))
-                component_data.append((nid, *[float(x) for x in res[1:]]))
+                component_data.append(_parse_result_row(stripped))
             else:
                 break
 
@@ -223,7 +258,7 @@ class CcxResultModel:
         # `ccx_shell_*` / `ccx_solid_*` case in the verification report
         # baked but its mode posters fell back to "figures unavailable".
         # Truncate to the actual data width sampled from the first row.
-        if component_data and component_names:
+        if len(component_data) and component_names:
             n_data_cols = len(component_data[0]) - 1  # drop nid column
             if n_data_cols < len(component_names):
                 component_names = component_names[:n_data_cols]

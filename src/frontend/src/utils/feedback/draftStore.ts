@@ -6,6 +6,7 @@ import {create} from "zustand";
 import {feedbackApi, type FeedbackCategory, type FeedbackConfig} from "@/services/api/feedback";
 import {runtime} from "@/runtime/config";
 
+import type {ModelChoice} from "./modelChoice";
 import type {TraceDoc} from "./traceBuilder";
 
 export interface DraftImage {
@@ -27,6 +28,8 @@ export interface DraftData {
     trace: TraceDoc | null;
     video: Blob | null;
     recordingNote: string | null;
+    /** What the user changed of the models it refers to; null: it follows what is open. */
+    about: ModelChoice | null;
 }
 
 /** Where the draft is safe: not known yet, in this browser, or only in this page's memory. */
@@ -55,6 +58,7 @@ export const EMPTY_DRAFT: DraftData = {
     trace: null,
     video: null,
     recordingNote: null,
+    about: null,
 };
 
 export const DRAFT_KEYS = Object.keys(EMPTY_DRAFT) as (keyof DraftData)[];
@@ -73,9 +77,10 @@ export const createDraftStore = () =>
 
 export const useFeedbackDraft = createDraftStore();
 
-/** Nothing the user would miss: no text and no attachment (a category alone is no draft). */
+/** Nothing the user would miss: no text, no attachment and no model taken out or chosen (a category
+ *  alone is no draft). */
 export function isEmptyDraft(d: DraftData): boolean {
-    return ![d.summary, d.notes, d.expected, d.steps].some((t) => t.trim()) && !d.images.length && !d.trace && !d.video;
+    return ![d.summary, d.notes, d.expected, d.steps].some((t) => t.trim()) && !d.images.length && !d.trace && !d.video && !d.about;
 }
 
 // ── Is the panel offered? ───────────────────────────────────────────────────────────────────────

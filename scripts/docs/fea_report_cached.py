@@ -10,8 +10,8 @@ its call-graph walk cannot see dynamic dispatch, so a solver change could reuse 
 Paradoc's frontend is not an input: only the 3D viewer depends on it, and a hit installs the current one
 (--frontend-zip), so a viewer change reaches the report without re-running the analysis.
 
-An export that fails warns and leaves a dead download link, as before, and that build is not kept: a
-passing failure must not be replayed until the inputs next change.
+An export that fails stops the build, once the others are done: a site with dead download links must not
+pass for a good one.
 """
 
 from __future__ import annotations
@@ -113,39 +113,28 @@ def save(repo: Path, entry: Path, keep: int) -> None:
 
 
 def export_source(repo: Path, fmt: str) -> str:
-    """`verification` for one export: its own report folder and files, links to the other folders.
+    """A copy of `verification` for one export, as the first build left it.
 
-    Paradoc keeps a SQLite database in the report folder and writes it throughout a build, so two builds
-    in one folder fail with "database is locked". The files are copies because paradoc takes the source
-    folder from where paradoc.toml really is; the folder keeps its name because the analysis cache goes
-    by it.
+    Nothing in it is shared: a build writes its database in the report folder, and its tasks clear and
+    rewrite the baked bundles (`_assets`) and the solver snapshots, so two builds on one folder delete
+    each other's files. The folder keeps its name because the analysis cache goes by it.
     """
     source, view = repo / "verification", repo / "temp" / "fea-report-source" / fmt / "verification"
     shutil.rmtree(view, ignore_errors=True)
-    view.mkdir(parents=True)
-    for item in source.iterdir():
-        if item.name == "report":
-            shutil.copytree(item, view / item.name, ignore=shutil.ignore_patterns("data.db*"))
-        elif item.is_file():
-            shutil.copy2(item, view / item.name)
-        elif item.name not in {"temp", "__pycache__"}:
-            (view / item.name).symlink_to(item, target_is_directory=True)
+    unused = {str(source): {"temp"}, str(source / "report"): {"data.db", "data.db-shm", "data.db-wal"}}
+    shutil.copytree(source, view, ignore=lambda folder, _: unused.get(str(folder), set()) | {"__pycache__"})
     return view.relative_to(repo).as_posix()
 
 
-def build_report(repo: Path, run: Callable[..., bool]) -> bool:
-    """The report, then its exports side by side, on the analysis cache it left; True when every export
-    succeeded. A failed report stops the build."""
+def build_report(repo: Path, run: Callable[..., bool]) -> None:
+    """The report, then its exports side by side, on the analysis cache it left. A failure stops the build."""
     if not run("fea-doc-build"):
         raise SystemExit("fea-doc-build failed")
-    ok = True
     with ThreadPoolExecutor(len(EXPORTS)) as pool:
         exported = list(pool.map(lambda fmt: run(f"fea-doc-{fmt}", export_source(repo, fmt)), EXPORTS))
-    for fmt, succeeded in zip(EXPORTS, exported):
-        if not succeeded:
-            print(f"WARNING: fea-doc-{fmt} failed: the report's {fmt} download link will be dead", flush=True)
-            ok = False
-    return ok
+    failed = [f"fea-doc-{fmt}" for fmt, succeeded in zip(EXPORTS, exported) if not succeeded]
+    if failed:
+        raise SystemExit(f"{', '.join(failed)} failed: the report's download links would be dead")
 
 
 def produce(
@@ -164,10 +153,8 @@ def produce(
             return "hit"
         print(f"fea report: {key} has no runtime config to carry over; rebuilding", flush=True)
     print(f"fea report: building {key}", flush=True)
-    if build_report(repo, run):
-        save(repo, entry, keep)
-    else:
-        print(f"fea report: not keeping {key}, an export failed", flush=True)
+    build_report(repo, run)
+    save(repo, entry, keep)
     return "built"
 
 

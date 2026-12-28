@@ -221,7 +221,7 @@ RUN if [ -d /overlay/paradoc ]; then \
 # (docs/_static/fea-report-files/), then the notebooks and zensical into site/. The report is kept
 # in a cache mount under a hash of its inputs and reused while they are unchanged, with the current
 # viewer frontend (scripts/docs/fea_report_cached.py). Where the mount does not persist it is simply
-# built. A failed export leaves a dead download link but does not stop the site. The rattler cache
+# built. A failed export stops the build. The rattler cache
 # mount covers a solve these tasks might trigger.
 COPY scripts/docs/fea_report_cached.py ./scripts/docs/
 RUN --mount=type=cache,target=/root/.cache/rattler,sharing=locked \

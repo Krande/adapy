@@ -100,8 +100,20 @@ class _Files:
 
     def stored(self, collection=PLANT) -> dict[str, dict]:
         """The stored overview by kind of file, its times left out."""
+        # A server at work replaces the overview meanwhile: it writes the new one and then deletes the old one's
+        # files, so one that was listed can be gone. All are then listed and read anew, never half of two states.
+        for _ in range(20):
+            try:
+                return self._read_stored(collection)
+            except FileNotFoundError:
+                time.sleep(0.01)
+        return self._read_stored(collection)
+
+    def _read_stored(self, collection: str) -> dict[str, dict]:
         out = {}
         for path in sorted((self.home / co.ROLLUP_PREFIX / collection).glob("*")):
+            if "#" in path.name:
+                continue  # "<name>#1", what the store is still writing: renamed to <name> when it is whole
             raw = path.read_bytes()
             doc = json.loads(gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw)
             doc.get("stats", {}).pop("computed_ms", None)
@@ -697,7 +709,8 @@ def test_without_a_queue_a_publish_makes_it_and_a_second_one_soon_after(files, r
             assert job["status"] == "done", job
             summary = (files.home / answer["derived_key"]).read_bytes()
             assert json.loads(gzip.decompress(summary))["overviews"] == {"lines": status}
-        before = files.stored("lines")["json"]["file"]
+            if status == "made":  # nothing is put off yet, so nothing replaces it while it is read
+                before = files.stored("lines")["json"]["file"]
         _until(lambda: files.stored("lines").get("json", {}).get("file") not in (None, before))
         _until(lambda: "listed.json" in files.stored("lines"))
     reads.clear()

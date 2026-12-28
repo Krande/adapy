@@ -31,9 +31,16 @@ from __future__ import annotations
 import io
 import logging
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+
+from ada.cad.step_members import step_string
 
 logger = logging.getLogger(__name__)
+
+
+def _name_text(name) -> str:
+    """``name`` as it goes between the quotes of a STEP string."""
+    return step_string(str(name))[1:-1]
 
 
 # --------------------------------------------------------------------------- #
@@ -98,6 +105,11 @@ def _unit(a):
     if n == 0.0:
         raise ValueError("cannot normalize a zero-length vector")
     return (a[0] / n, a[1] / n, a[2] / n)
+
+
+def _mirrors(m) -> bool:
+    """Whether the row-major flat 4x4 ``m`` (None for the identity) turns a right-handed frame into a left-handed one."""
+    return m is not None and _dot(m[0:3], _cross(m[4:7], m[8:11])) < 0.0
 
 
 def _unit_or(a, default=(0.0, 0.0, 1.0)):
@@ -196,6 +208,8 @@ class Ap242StreamWriter:
         # assembly=False emits all solids into one anonymous representation.
         self.assembly = assembly
         self._id = 0
+        self._tf = None  # the flat 4x4 the geometry written now is placed by; None for ``_t`` alone
+        self._t = (0.0, 0.0, 0.0)
         self._geom_ctx = None
         self._ident_axis = None  # shared identity AXIS2_PLACEMENT_3D (lazy)
         self._solids = []  # used when assembly is False
@@ -258,8 +272,9 @@ class Ap242StreamWriter:
         return self._w(f"VERTEX_POINT('',#{pt_id})")
 
     def _line_edge(self, v0, p0, v1, p1):
+        # The ends are placed already, and so is the direction between them: ``_dir`` would turn it once more.
         d = _unit_or(_sub(p1, p0))
-        dir_id = self._dir(d)
+        dir_id = self._w(f"DIRECTION('',{self._p3(d)})")
         vec_id = self._w(f"VECTOR('',#{dir_id},1.)")
         p0_id = self._pt(p0)
         line_id = self._w(f"LINE('',#{p0_id},#{vec_id})")
@@ -419,15 +434,11 @@ class Ap242StreamWriter:
             return self._w(f"LINE('',#{self._pt(self._tp(g.pnt))},#{vec})")
         if isinstance(g, cu.Circle):
             pos = g.position
-            a2p = self._axis2(
-                self._tp(pos.location), _axis_or(pos.axis, (0, 0, 1)), _axis_or(pos.ref_direction, (1, 0, 0))
-            )
+            a2p = self._axis2(self._tp(pos.location), self._turn_axis(pos), _axis_or(pos.ref_direction, (1, 0, 0)))
             return self._w(f"CIRCLE('',#{a2p},{self._r(g.radius)})")
         if isinstance(g, cu.Ellipse):
             pos = g.position
-            a2p = self._axis2(
-                self._tp(pos.location), _axis_or(pos.axis, (0, 0, 1)), _axis_or(pos.ref_direction, (1, 0, 0))
-            )
+            a2p = self._axis2(self._tp(pos.location), self._turn_axis(pos), _axis_or(pos.ref_direction, (1, 0, 0)))
             return self._w(f"ELLIPSE('',#{a2p},{self._r(g.semi_axis1)},{self._r(g.semi_axis2)})")
         if isinstance(g, cu.BSplineCurveWithKnots):
             return self._bspline_curve(g)
@@ -452,7 +463,10 @@ class Ap242StreamWriter:
         fh.write("ISO-10303-21;\n")
         fh.write("HEADER;\n")
         fh.write("FILE_DESCRIPTION(('streaming FEM plate/beam export'),'2;1');\n")
-        fh.write("FILE_NAME('%s','%s',(''),(''),'ap242_stream','adapy','');\n" % (self.product_name, self.timestamp))
+        fh.write(
+            "FILE_NAME('%s','%s',(''),(''),'ap242_stream','adapy','');\n"
+            % (_name_text(self.product_name), self.timestamp)
+        )
         fh.write("FILE_SCHEMA(('%s'));\n" % sch["file_schema"])
         fh.write("ENDSEC;\n")
         fh.write("DATA;\n")
@@ -504,12 +518,11 @@ class Ap242StreamWriter:
 
     def _emit_single_rep(self):
         """All solids in one anonymous representation (assembly=False)."""
+        name = _name_text(self.product_name)
         axis = self._identity_axis()
         items = [axis, *self._solids]
-        rep = self._w(
-            f"ADVANCED_BREP_SHAPE_REPRESENTATION('{self.product_name}',{self._refs(items)},#{self._geom_ctx})"
-        )
-        product = self._w(f"PRODUCT('{self.product_name}','{self.product_name}','',(#{self._prod_ctx}))")
+        rep = self._w(f"ADVANCED_BREP_SHAPE_REPRESENTATION('{name}',{self._refs(items)},#{self._geom_ctx})")
+        product = self._w(f"PRODUCT('{name}','{name}','',(#{self._prod_ctx}))")
         self._w(f"PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#{product}))")
         pdf = self._w(f"PRODUCT_DEFINITION_FORMATION('','',#{product})")
         pd = self._w(f"PRODUCT_DEFINITION('design','',#{pdf},#{self._pd_ctx})")
@@ -611,7 +624,7 @@ class Ap242StreamWriter:
         all_faces.append(self._cap(loops_built, top=False, loc=bot_loc, normal=normal, ref=xdir))
 
         shell = self._w(f"CLOSED_SHELL('',{self._refs(all_faces)})")
-        name = ext.name.replace("'", "''")
+        name = _name_text(ext.name)
         brep = self._w(f"MANIFOLD_SOLID_BREP('{name}',#{shell})")
 
         if ext.color is not None:
@@ -665,14 +678,15 @@ class Ap242StreamWriter:
         skipped wholesale, never partially emitted).
 
         ``transform`` is an optional row-major flat 16-tuple 4x4 instance placement
-        (rotation + translation) — baked into the emitted points/directions so an
-        instanced solid lands at its world pose. ``translate`` is the legacy
+        (rotation or reflection + translation) — baked into the emitted points/directions
+        so an instanced solid lands at its world pose. ``translate`` is the legacy
         translation-only shorthand; ``transform`` wins when both are given.
 
         ``parent_path`` is the solid's assembly breadcrumb above the leaf — a list
         of ``(rep_id, name)`` levels (root-first) — used to rebuild the nested
         PRODUCT tree in :meth:`end`. ``None`` places the component directly under
         the root assembly (flat). ``voids`` are the shells of closed cavities in ``g``, itself a shell then."""
+        saved_tf, saved_t = self._tf, self._t
         if transform is not None:
             self._tf = tuple(float(x) for x in transform)
         elif any(translate):
@@ -698,12 +712,14 @@ class Ap242StreamWriter:
         else:
             self._tf = None
         self._t = (float(translate[0]), float(translate[1]), float(translate[2]))
-        nm = (name or "shape").replace("'", "''")
-
-        if voids:
-            item = self._emit_shell_buffered(g, nm, color, voids=voids)
-        else:
-            item = self._emit_brep_geometry(g, nm, color)
+        nm = _name_text(name or "shape")
+        try:
+            if voids:
+                item = self._emit_shell_buffered(g, nm, color, voids=voids)
+            else:
+                item = self._emit_brep_geometry(g, nm, color)
+        finally:
+            self._tf, self._t = saved_tf, saved_t  # what is written next has a placement of its own
         if item is None:
             return None
         if self.assembly:
@@ -894,7 +910,9 @@ class Ap242StreamWriter:
         wpts, tris = self._tessellate_solid(g)
         if wpts is None:
             return None
-        saved_tf, saved_t = self._tf, getattr(self, "_t", (0.0, 0.0, 0.0))
+        if self._mirrored():
+            tris = [(i0, i2, i1) for i0, i1, i2 in tris]  # the normal of a triangle comes from the order of its corners
+        saved_tf, saved_t = self._tf, self._t
         self._tf, self._t = None, (0.0, 0.0, 0.0)  # points already world; emit raw
         try:
             # libtess2 yields an UNWELDED mesh (each triangle owns 3 fresh indices),
@@ -962,8 +980,20 @@ class Ap242StreamWriter:
         Returns the number of instances emitted, or 0 if the geometry is unsupported."""
         if not self.assembly:
             raise RuntimeError("add_solid_instances requires assembly=True")
+        mirrored = [(tf, path) for tf, path in instances if _mirrors(tf)]
+        if mirrored:  # no STEP placement says that: each has geometry of its own
+            rest = [(tf, path) for tf, path in instances if not _mirrors(tf)]
+            count = self.add_solid_instances(g, name=name, color=color, instances=rest, voids=voids) if rest else 0
+            for tf, path in mirrored:
+                try:
+                    item = self.add_brep(g, name=name, color=color, transform=tf, parent_path=path, voids=voids)
+                except Exception as exc:  # noqa: BLE001 - as below, one bad solid shouldn't sink the file
+                    logger.warning("ap242 add_solid_instances skipped %r: %s", name, exc)
+                    item = None
+                count += item is not None
+            return count
         self._tf = None  # geometry is emitted in local coords; placement rides the NAUO
-        nm = (name or "shape").replace("'", "''")
+        nm = _name_text(name or "shape")
         self._identity_axis()  # pre-create on the real fh so a rolled-back solid can't strand it
 
         # Transactional per-solid emission: buffer the solid's geometry + product so a
@@ -1002,7 +1032,7 @@ class Ap242StreamWriter:
         analytic ``add_extrusion``/``add_brep`` writers can't place. Returns the number emitted.
 
         ``transforms`` is a list of row-major flat-16 4x4 world matrices (``None`` = identity)."""
-        nm = (name or "shape").replace("'", "''")
+        nm = _name_text(name or "shape")
         saved_tf, saved_t = getattr(self, "_tf", None), getattr(self, "_t", (0.0, 0.0, 0.0))
         emitted = 0
         for m in transforms:
@@ -1033,7 +1063,7 @@ class Ap242StreamWriter:
         prev = None
         for level in parent_path:
             rep_id = level[0] if isinstance(level, (tuple, list)) else level
-            nm = (level[1] if (isinstance(level, (tuple, list)) and level[1]) else f"asm_{rep_id}").replace("'", "''")
+            nm = _name_text(level[1] if (isinstance(level, (tuple, list)) and level[1]) else f"asm_{rep_id}")
             if rep_id not in self._asm_nodes:
                 self._asm_nodes[rep_id] = nm
                 self._asm_parent[rep_id] = prev
@@ -1058,9 +1088,20 @@ class Ap242StreamWriter:
         # FaceSurface, OCC-read shapes yield AdvancedFace — accept both.
         if not isinstance(face, (su.AdvancedFace, su.FaceSurface)):
             return None
-        surf = self._brep_surface(face.face_surface)
+        surface = face.face_surface
+        if isinstance(surface, su.SurfaceOfRevolution):
+            from ada.geom.revolution_seam import with_seam_off_the_face
+
+            surface = with_seam_off_the_face(surface, face.bounds)
+        surf = self._brep_surface(surface)
         if surf is None:
             return None
+        # A mirror turns every loop round as seen against the mirrored normal of the face. That normal comes with the
+        # surface, but for the two kinds that have it from the directions of their parameters.
+        mirrored = self._mirrored()
+        same_sense = bool(face.same_sense)
+        if mirrored and isinstance(face.face_surface, (su.BSplineSurfaceWithKnots, su.SurfaceOfLinearExtrusion)):
+            same_sense = not same_sense
         bounds = []
         for i, fb in enumerate(face.bounds):
             loop = self._brep_loop(fb.bound)
@@ -1070,10 +1111,10 @@ class Ap242StreamWriter:
             # sphere's spherical face carries just a FACE_BOUND(VERTEX_LOOP).
             is_vertex = isinstance(fb.bound, cu.VertexLoop)
             kw = "FACE_OUTER_BOUND" if (i == 0 and not is_vertex) else "FACE_BOUND"
-            bounds.append(self._w(f"{kw}('',#{loop},{'.T.' if fb.orientation else '.F.'})"))
+            bounds.append(self._w(f"{kw}('',#{loop},{'.T.' if bool(fb.orientation) != mirrored else '.F.'})"))
         if not bounds:
             return None
-        return self._w(f"ADVANCED_FACE('',{self._refs(bounds)},#{surf},{'.T.' if face.same_sense else '.F.'})")
+        return self._w(f"ADVANCED_FACE('',{self._refs(bounds)},#{surf},{'.T.' if same_sense else '.F.'})")
 
     def _brep_surface(self, s):
         import ada.geom.surfaces as su
@@ -1186,7 +1227,7 @@ class Ap242StreamWriter:
                     _axis_or(pos.ref_direction, (1, 0, 0)),
                     g.radius,
                     ec.same_sense,
-                    _axis_or(pos.axis, (0, 0, 1)),
+                    self._turn_axis(pos),
                 )
 
         elif isinstance(g, cu.Ellipse):
@@ -1198,7 +1239,7 @@ class Ap242StreamWriter:
                     v1,
                     self._tp(pos.location),
                     _axis_or(pos.ref_direction, (1, 0, 0)),
-                    _axis_or(pos.axis, (0, 0, 1)),
+                    self._turn_axis(pos),
                     g.semi_axis1,
                     g.semi_axis2,
                     ec.same_sense,
@@ -1298,6 +1339,15 @@ class Ap242StreamWriter:
         if n == 0.0:
             return (x, y, z)
         return (rx / n, ry / n, rz / n)
+
+    def _mirrored(self) -> bool:
+        return _mirrors(self._tf)
+
+    def _turn_axis(self, position):
+        """The axis a circle or ellipse is written with. STEP's frames are right-handed, so a mirrored one runs the
+        other way round its mirrored axis, and as before round the opposite."""
+        axis = _axis_or(position.axis, (0, 0, 1))
+        return [-c for c in axis] if self._mirrored() else axis
 
     # -- loop / face construction ------------------------------------------- #
     def _build_loop(self, segs, is_outer, to3d_base, to3d_top, normal, xdir):
@@ -1566,14 +1616,19 @@ def _transform_extrusion(ext, W):
         q = R @ (float(p2[0]) * xd + float(p2[1]) * yd)  # W@(o+..) - W@o = R@(..)
         return (float(np.dot(q, x_hat)), float(np.dot(q, y_hat)))
 
+    # A mirror turns the outline round, and add_extrusion takes the side the material is on from its direction.
+    ex, ey = to2d((1.0, 0.0)), to2d((0.0, 1.0))
+    mirrored = ex[0] * ey[1] - ex[1] * ey[0] < 0.0
+
     def tf_loop(segs):
         out = []
         for s in segs:
-            if s.kind == "arc":
-                out.append(Seg("arc", to2d(s.start), to2d(s.end), mid=to2d(s.mid)))
-            else:
-                out.append(Seg(s.kind, to2d(s.start), to2d(s.end)))
-        return out
+            mid = None if s.mid is None else to2d(s.mid)
+            spline = s.spline
+            if spline is not None:
+                spline = replace(spline, control_points_list=[to2d(_xy(p)) for p in spline.control_points_list])
+            out.append(Seg(s.kind, to2d(s.start), to2d(s.end), mid=mid, spline=spline))
+        return _reverse(out) if mirrored else out
 
     new_origin = tuple((Wm @ np.array([o[0], o[1], o[2], 1.0]))[:3])
     return Extrusion(
@@ -2042,9 +2097,7 @@ def _write_exact_solids(writer, solids, matrix, name, color, parent_path) -> boo
     """Write each of ``solids`` placed by the 4x4 ``matrix`` (None for the identity)."""
     transform = None
     if matrix is not None:
-        from ada.geom.scaling import rigid_and_scale
-
-        placed = rigid_and_scale(matrix)
+        placed = _similarity(matrix)
         if placed is None:
             return _write_sheared_solids(writer, solids, matrix, name, color, parent_path)
         scale, transform = placed
@@ -2063,10 +2116,27 @@ def _write_exact_solids(writer, solids, matrix, name, color, parent_path) -> boo
     return all(item is not None for item in items)
 
 
+def _similarity(matrix) -> tuple[float, tuple] | None:
+    """As ``rigid_and_scale``, but a mirrored placement has the reflection in its rigid part."""
+    import numpy as np
+
+    from ada.geom.scaling import rigid_and_scale
+
+    placed = rigid_and_scale(matrix)
+    if placed is not None:
+        return placed
+    flip = np.diag([-1.0, 1.0, 1.0, 1.0])
+    placed = rigid_and_scale(np.asarray(matrix, dtype=float) @ flip)
+    if placed is None:
+        return None
+    scale, rigid = placed
+    return scale, tuple(float(x) for x in (np.reshape(rigid, (4, 4)) @ flip).ravel())
+
+
 def _write_sheared_solids(writer, solids, matrix, name, color, parent_path) -> bool:
-    """A stretched, sheared or mirrored solid: its circles and planes need another form, so it goes as facets."""
+    """A stretched or sheared solid: its circles and planes need another form, so it goes as facets."""
     if not all(_may_be_faceted(g) for g in solids):
-        writer.refusal = "a placement that stretches, shears or mirrors it"
+        writer.refusal = "a placement that stretches or shears it"
         return False
     transforms = [tuple(float(x) for x in matrix.ravel())]
     return all(

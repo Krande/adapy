@@ -178,7 +178,7 @@ def write_xml_stream(
     # The thickness table lives in <properties>, ahead of the streamed plates,
     # so build it up front. Distinct thicknesses are few; this does not
     # materialise geometry (face path reads them straight off the FEM sections).
-    thickness_map: dict[float, str] = {}
+    thickness_map: dict[float | None, str | None] = {None: None}
     thicknesses_elem = ET.SubElement(properties, "thicknesses")
     from ada.api.plates import PlateCurved
 
@@ -313,29 +313,21 @@ def _stream_structures(
     """
     import itertools
 
-    from ada.api.beams import BeamRevolve, BeamSweep
-    from ada.config import logger as _logger
+    from ada.api.beams import BeamCurved, BeamRevolve, BeamSweep
 
-    from .write_beams import add_straight_beam, beams_to_write
+    from .write_beams import add_beam, add_straight_beam, beams_to_write
 
     materialised = itertools.chain(
         part.get_all_physical_objects(by_type=Beam),
         part.get_all_physical_objects(by_type=BeamTapered),
-        # Curved-axis beams: Genie XML's curved_beam element reads back as
-        # chord segments anyway (see read_beams.seg_to_beam), so emit the
-        # straight chord rather than silently dropping the member.
         part.get_all_physical_objects(by_type=BeamRevolve),
         part.get_all_physical_objects(by_type=BeamSweep),
+        part.get_all_physical_objects(by_type=BeamCurved),
     )
     # As add_beams: the beams of a simplified equipment are not written, and are reported.
     for beam in beams_to_write(materialised):
-        if isinstance(beam, (BeamRevolve, BeamSweep)):
-            _logger.warning(
-                f"gxml-write: {type(beam).__name__} {beam.name!r} written as a straight chord beam "
-                "(curved axis not supported by the Genie XML writer)"
-            )
         tmp = ET.Element("structures")
-        add_straight_beam(beam, tmp, sw)
+        add_beam(beam, tmp, sw)
         for child in list(tmp):
             fh.write(ET.tostring(child, encoding="unicode"))
 

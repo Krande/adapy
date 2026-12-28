@@ -34,6 +34,9 @@ from ada.comms.rest.config import (  # noqa: E402
     QueueConfig,
     Settings,
 )
+from ada.comms.rest.scope import Scope  # noqa: E402
+
+from .stored_results import record_local_result  # noqa: E402
 
 SCOPE = "user:me"
 SCOPE_DIR = "users/local-dev"
@@ -113,6 +116,7 @@ def client(tmp_path, structure_bytes):
         dest: Path = scope_dir / key
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
+    record_local_result(tmp_path / "store", TARGET["source_key"], GLB_KEY, Scope.user("local-dev"))
     with TestClient(create_app(_settings(tmp_path / "store"))) as c:
         yield c
 

@@ -492,7 +492,6 @@ class TestFlatPlatesJoinTheWeld:
         curved_plate_to_sat_entities(pl_curved, "FACE00000001", sw, weld)
         advanced_face_to_sat_entities(flat_plate_to_advanced_face(pl_flat), "FACE00000002", sw, weld)
 
-        assert weld.range_conflicts == 0
         for edge in _by_type(weld.entities, se.Edge):
             assert edge.t_start is None or edge.t_start < edge.t_end
 

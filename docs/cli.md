@@ -740,7 +740,7 @@ fallback when the shell is not installed), `--no-window`, `--binary PATH`,
 hot reload, as `ada desktop --dev`).
 
 With welds, the detail can be simulated: the Connection tab's **Simulate...**
-button offers it as a *weld assembly* subject and opens the Simulations panel,
+button offers it as a *weld assembly* subject and opens the **Simulation runs** panel,
 where the providers that accept one can run on it. The studio has no simulation
 workers of its own, so point it at an Ada Studio that has them with
 `--sim-remote URL` (and `--sim-token TOKEN`, or `ADA_SIMULATION_REMOTE_TOKEN`;

@@ -200,14 +200,16 @@ test("select, hide, isolate and show all are one step each; undo and redo restor
     assert.equal(redoViewerAction(), null);
 });
 
-test("an object's feature edges are hidden with it, and keep their colour while it is selected", () => {
+test("an object's feature edges are hidden with it, and take the selection's shade only while it is selected", () => {
     api.setSelection([ref("a")]);
     api.hide([ref("b")]);
     assert.equal(picture(), "a:shown b:hidden c:shown d:shown");
     assert.equal(picture(OUTLINE + 1), "a:shown b:hidden c:shown d:shown");
     api.setSelection([ref("c")]);
     assert.equal(picture(), "a:shown b:hidden c:selected d:shown");
-    assert.equal(picture(OUTLINE + 1), "a:shown b:hidden c:shown d:shown");
+    assert.equal(picture(OUTLINE + 1), "a:shown b:hidden c:selected d:shown");
+    api.clearSelection();
+    assert.equal(picture(OUTLINE + 1), "a:shown b:hidden c:shown d:shown", "deselected: their own colour again");
 });
 
 test("show complement swaps hidden for shown, a double call is the identity, and hasHidden tracks it", () => {

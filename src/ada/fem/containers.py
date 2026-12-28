@@ -227,6 +227,8 @@ class FemElements:
         return f"FemElementsCollection(Elements: {len(self._elements)}, By Type: {data_str})"
 
     def by_types(self):
+        if self._by_types is None:
+            self._group_by_types()
         return self._by_types
 
     def calc_cog(self) -> COG:
@@ -463,10 +465,9 @@ class FemElements:
         self._elements.append(elem)
         self._idmap[elem.id] = elem
 
-        if skip_grouping:
-            return elem
-
-        self._group_by_types()
+        if not skip_grouping:
+            # Grouped when asked for (``by_types``): sorting every element for each one added is quadratic.
+            self._by_types = None
         return elem
 
     def remove(self, elems: Union[Elem, List[Elem]]):

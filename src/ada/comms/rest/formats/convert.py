@@ -22,7 +22,16 @@ from ada.config import logger
 
 from .. import db as db_module
 from ..converter import convert
+from ..converters import engine_record
+from ..derived_cache import (
+    SourceReplaced,
+    drop_takeoff_sidecar,
+    ensure_current,
+    store_result,
+    warnings_entry,
+)
 from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, Job
+from ..step_result_check import HEAD_BYTES, record_entry
 from ..subprocess_convert import (
     ConvertSample,
     IsolatedConvertResult,
@@ -36,7 +45,8 @@ from .registry import JobContext, SourceFormatHandler
 
 
 async def _upload_takeoff_sidecar(storage, scope, job, out_path) -> None:
-    """Store the quantity take-off the conversion wrote beside its GLB, if it wrote one.
+    """Store the quantity take-off the conversion wrote beside its GLB, if it wrote one; else remove
+    the one an earlier conversion stored, which describes another model.
 
     The take-off can only be computed where the structured model is, which is inside the forked
     conversion (`converters/ada_export._write_takeoff_sidecar`); the parent's part is to notice
@@ -55,6 +65,7 @@ async def _upload_takeoff_sidecar(storage, scope, job, out_path) -> None:
 
     local = pathlib.Path(stats_sidecar_key(str(out_path)))
     if not local.is_file():
+        await drop_takeoff_sidecar(storage, scope, job.derived_key)
         return
     try:
         await storage.put_bytes(scope, stats_sidecar_key(job.derived_key), local.read_bytes(), content_encoding="gzip")
@@ -250,6 +261,8 @@ async def _run_convert(*, job: Job, ctx: JobContext) -> None:
 
     # Map the isolated result back to the existing audit/error flow.
     if iresult.exit_code != 0 or iresult.out_path is None:
+        # A source replaced under a reader that streams it fails for no fault of either version.
+        await ensure_current(storage, scope, job.source_key, ctx.made_from)
         err_msg = iresult.error or "convert subprocess produced no output"
         trace = iresult.traceback
         # Recognize BundleError by name in the error message rather
@@ -346,6 +359,7 @@ async def _run_convert(*, job: Job, ctx: JobContext) -> None:
             except Exception:
                 logger.exception("worker: glb compression failed; uploading uncompressed")
                 upload_path = iresult.out_path
+    warnings = engine_record.warnings_in(iresult.log_bytes)
     try:
         # Stream the output file straight to object storage (multipart) —
         # never reading it into a parent-side bytes buffer. cleanup_output()
@@ -353,15 +367,25 @@ async def _run_convert(*, job: Job, ctx: JobContext) -> None:
         # put_path returns the at-rest gzip vs upload split so the audit can
         # attribute the post-conversion tail (gzip-at-rest was ~85% of the
         # large-assembly STEP->obj wall — see storage._gzip_level).
-        put_timing = await storage.put_path(scope, job.derived_key, upload_path, content_encoding=derived_encoding)
+        async def _put():
+            # The take-off first: the GLB's record then vouches for both.
+            await _upload_takeoff_sidecar(storage, scope, job, iresult.out_path)
+            return await storage.put_path(scope, job.derived_key, upload_path, content_encoding=derived_encoding)
+
+        with open(upload_path, "rb") as made:
+            entry = record_entry(job.derived_key, made.read(HEAD_BYTES)) | warnings_entry(warnings)
+        put_timing = await store_result(
+            storage, scope, job.source_key, job.derived_key, ctx.made_from, _put, job_id=job_id, extra=entry
+        )
         if isinstance(convert_meta, dict) and isinstance(put_timing, dict):
             # Distinct from the GLB meshopt ``compress_ms`` above: ``gzip_ms`` is
             # the at-rest gzip pass, ``upload_ms`` the multipart PUT.
             convert_meta["gzip_ms"] = put_timing.get("compress_ms")
             convert_meta["upload_ms"] = put_timing.get("upload_ms")
             convert_meta["stored_bytes"] = put_timing.get("stored_bytes")
-        await _upload_takeoff_sidecar(storage, scope, job, iresult.out_path)
-        await store_sin_index(storage, scope, job, sin_index_out)
+        await store_sin_index(storage, scope, job, sin_index_out, ctx.made_from)
+    except SourceReplaced:
+        raise
     except Exception as exc:
         logger.exception("worker: upload failed for %s", job.derived_key)
         trace = tb_module.format_exc()
@@ -399,7 +423,8 @@ async def _run_convert(*, job: Job, ctx: JobContext) -> None:
     _attach_cpp_profiles(convert_meta, iresult.log_bytes)
     metrics["convert_meta"] = convert_meta
 
-    await queue.update(job_id, status=JOB_STATUS_DONE, stage="ready", progress=1.0, error=None)
+    told = {"warnings": warnings} if warnings else {}
+    await queue.update(job_id, status=JOB_STATUS_DONE, stage="ready", progress=1.0, error=None, **told)
     await _audit_done(db_pool, job_id, "done", None, started_at, metrics=metrics)
 
     # First full conversion of a SIF deck: build + cache the byte-offset
@@ -407,7 +432,7 @@ async def _run_convert(*, job: Job, ctx: JobContext) -> None:
     # the whole file. Skipped when we already read a reduced file (the
     # index existed) or the source isn't a SIF. Best-effort.
     if src_suffix.lower() == ".sif" and not sif_reduced:
-        await _ensure_sif_index(storage, scope, job.source_key, src_path)
+        await _ensure_sif_index(storage, scope, job.source_key, src_path, ctx.made_from)
 
 
 class ConvertHandler(SourceFormatHandler):

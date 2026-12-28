@@ -13,9 +13,9 @@ import DisplayOptions from "@/components/options/DisplayOptions";
 import ExecutionEngineOptions from "@/components/options/ExecutionEngineOptions";
 import ExternalControlsOptions from "@/components/options/ExternalControlsOptions";
 import LayoutOptions from "@/components/options/LayoutOptions";
+import LayoutPresetOptions from "@/components/options/LayoutPresetOptions";
 import LocalJobsOptions from "@/components/options/LocalJobsOptions";
 import PerformanceOptions from "@/components/options/PerformanceOptions";
-import PointSizeOptions from "@/components/options/PointSizeOptions";
 import SceneRestoreOptions from "@/components/options/SceneRestoreOptions";
 import SpaceMouseOptions from "@/components/options/SpaceMouseOptions";
 import ThemeOptions from "@/components/options/ThemeOptions";
@@ -55,14 +55,9 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
         id: "scene",
         title: "Scene config",
         available: always,
-        render: () => (
-            <div className="space-y-4">
-                <PointSizeOptions/>
-                <DisplayOptions/>
-            </div>
-        ),
+        render: () => <DisplayOptions/>,
     },
-    // Lights, colours and the background, the same on every renderer.
+    // Everything that changes how the model looks, whichever renderer draws it.
     {id: "appearance", title: "Appearance", available: always, render: () => <AppearanceOptions/>},
     {id: "session", title: "Session restore", available: restOnly, render: () => <SceneRestoreOptions/>},
     {
@@ -73,6 +68,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
             <>
                 <ThemeOptions/>
                 {/* The UI shell switcher is the Options panel's own ("interface"), not a setting. */}
+                <LayoutPresetOptions className="mt-3"/>
                 <LayoutOptions className="mt-3"/>
                 <ToolbarButtonsOptions className="mt-3"/>
             </>

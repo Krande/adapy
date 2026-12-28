@@ -12,6 +12,8 @@ const memory = new Map<string, string>();
 
 const A = await import("@/state/appearanceStore");
 const store = () => A.useAppearanceStore.getState();
+/** What every migration from before version 4 adds: the selection's default colours. */
+const SEL = {selectionColor: "#2f80ff", selectionOutlineColor: "#ffffff"};
 
 beforeEach(() => store().reset());
 
@@ -34,21 +36,21 @@ test("the defaults: half the viewer's old lights, results shaded, the background
 test("version-1 and version-2 settings: the old defaults become the new ones, a value the user chose is kept", () => {
     // Never touched brightness or shading (another setting was changed, so all were stored).
     assert.deepEqual(A.migrateAppearance({brightness: 1, shadeResults: false, background: "#102030"}, 1), {
-        brightness: 0.5, shadeResults: true, background: "#102030",
+        brightness: 0.5, shadeResults: true, background: "#102030", ...SEL,
     });
     // Version-2 default white edges migrate to crisp dark charcoal; custom user edge choices stay.
     assert.deepEqual(A.migrateAppearance({edgeColor: "#ffffff", edgeBrightness: 1}, 2), {
-        edgeColor: "#242830", edgeBrightness: 0.75,
+        edgeColor: "#242830", edgeBrightness: 0.75, ...SEL,
     });
     assert.deepEqual(A.migrateAppearance({edgeColor: "#ff8800", edgeBrightness: 0.5}, 2), {
-        edgeColor: "#ff8800", edgeBrightness: 0.5,
+        edgeColor: "#ff8800", edgeBrightness: 0.5, ...SEL,
     });
     // Chosen: kept.
-    assert.deepEqual(A.migrateAppearance({brightness: 1.25, shadeResults: true}, 1), {brightness: 1.25, shadeResults: true});
-    assert.deepEqual(A.migrateAppearance({brightness: 0.75, shadeResults: false}, 1), {brightness: 0.75, shadeResults: true});
+    assert.deepEqual(A.migrateAppearance({brightness: 1.25, shadeResults: true}, 1), {brightness: 1.25, shadeResults: true, ...SEL});
+    assert.deepEqual(A.migrateAppearance({brightness: 0.75, shadeResults: false}, 1), {brightness: 0.75, shadeResults: true, ...SEL});
     // This version's own values are never touched.
-    assert.deepEqual(A.migrateAppearance({brightness: 1, shadeResults: false, edgeColor: "#ffffff", edgeBrightness: 1}, 3), {
-        brightness: 1, shadeResults: false, edgeColor: "#ffffff", edgeBrightness: 1,
+    assert.deepEqual(A.migrateAppearance({brightness: 1, shadeResults: false, edgeColor: "#ffffff", edgeBrightness: 1, selectionColor: "#00ff00"}, 4), {
+        brightness: 1, shadeResults: false, edgeColor: "#ffffff", edgeBrightness: 1, selectionColor: "#00ff00",
     });
     assert.equal(A.migrateAppearance(null, 1), null);
 });
@@ -61,7 +63,7 @@ test("version-1 and version-2 settings in storage are read through the migration
     assert.equal(store().edgeColor, "#242830");
     assert.equal(store().edgeBrightness, 0.75);
     assert.equal(store().background, "#102030");
-    assert.match(memory.get("ada-appearance") ?? "", /"version":3/);
+    assert.match(memory.get("ada-appearance") ?? "", /"version":4/);
     memory.set("ada-appearance", JSON.stringify({state: {brightness: 1, shadeResults: false, edgeColor: "#ffffff", edgeBrightness: 1}, version: 3}));
     await A.useAppearanceStore.persist.rehydrate();
     assert.equal(store().brightness, 1, "chosen under version 3: kept");
@@ -137,4 +139,36 @@ test("black, and the grey ada writes, are 'no colour'; anything else is a colour
     assert.equal(A.isUncoloured(0.8, 0.8, 0.79), false);
     assert.equal(A.isUncoloured(1, 1, 1), false);
     assert.equal(A.isUncoloured(0, 0, 0.01), false);
+});
+
+test("the selection's colours: a bright blue fill and a white outline by default, settable, reset on their own", () => {
+    assert.equal(store().selectionColor, "#2f80ff");
+    assert.equal(store().selectionOutlineColor, "#ffffff");
+    assert.equal(A.selectionColorsAreDefault(), true);
+    store().setSelectionColor("#FF8800");
+    store().setSelectionOutlineColor("#00ffaa");
+    store().setSelectionColor("not a colour"); // ignored
+    assert.equal(store().selectionColor, "#ff8800");
+    assert.equal(store().selectionOutlineColor, "#00ffaa");
+    assert.equal(A.selectionColorsAreDefault(), false);
+    assert.equal(A.appearanceIsDefault(), false);
+    store().setBrightness(1);
+    store().resetSelectionColors();
+    assert.equal(A.selectionColorsAreDefault(), true);
+    assert.equal(store().brightness, 1, "the selection's reset leaves the rest");
+    assert.deepEqual(A.sanitizeAppearance({selectionColor: 12, selectionOutlineColor: "#12345"}), {
+        ...A.sanitizeAppearance({}),
+    });
+});
+
+test("version-3 settings in storage gain the selection's default colours; version-4 ones keep theirs", async () => {
+    memory.set("ada-appearance", JSON.stringify({state: {background: "#102030"}, version: 3}));
+    await A.useAppearanceStore.persist.rehydrate();
+    assert.equal(store().selectionColor, "#2f80ff");
+    assert.equal(store().selectionOutlineColor, "#ffffff");
+    assert.equal(store().background, "#102030");
+    memory.set("ada-appearance", JSON.stringify({state: {selectionColor: "#ff00ff", selectionOutlineColor: "#000000"}, version: 4}));
+    await A.useAppearanceStore.persist.rehydrate();
+    assert.equal(store().selectionColor, "#ff00ff");
+    assert.equal(store().selectionOutlineColor, "#000000");
 });

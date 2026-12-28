@@ -302,7 +302,7 @@ def iter_loop_coedges(loop_record: AcisRecord) -> Iterable[geo_cu.OrientedEdge]:
     if coedge_next_id == coedge_start_id:
         return
 
-    max_iter = 100
+    max_iter = 100_000  # a deck runs every plate that stands on it there and back
     i = 0
     next_coedge = True
     while next_coedge is True:
@@ -318,4 +318,4 @@ def iter_loop_coedges(loop_record: AcisRecord) -> Iterable[geo_cu.OrientedEdge]:
 
         i += 1
         if i > max_iter:
-            raise ValueError(f"Found {i} points which is over max={max_iter}")
+            raise ValueError(f"Found {i} coedges which is over max={max_iter}")

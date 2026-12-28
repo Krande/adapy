@@ -78,3 +78,83 @@ def test_the_step_glb_child_reports_a_native_failure_and_the_skips_it_kept(tmp_p
     assert "native reader gave up" in record["fallbacks"][0]["reason"]
     assert record["engine"].startswith("adacpp:")
     assert record["skipped"] == 1 and record["total"] == 5
+
+
+def test_what_the_user_has_to_know_reaches_the_job(capsys):
+    """From the child's marker to the answer the page polls, by the queue's record and by an own worker's."""
+    from ada.comms.rest.local_jobs import LocalJob, _apply_update
+    from ada.comms.rest.queue import Job
+
+    engine_record.warn("1 shapes: left out: cover")
+    engine_record.warn("1 shapes: left out: cover")
+    engine_record.ran("occ STEP writer")
+    log = capsys.readouterr().err.encode()
+
+    lines = engine_record.warnings_in(log)
+    assert lines == ["1 shapes: left out: cover"]
+    assert engine_record.warnings_in(None) == engine_record.warnings_in(b"nothing") == []
+    meta: dict = {}
+    _attach_cpp_profiles(meta, log)
+    assert meta["warnings"] == lines
+
+    queued = Job(job_id="j", source_key="a.ifc", derived_key="d", status="done", warnings=lines)
+    assert Job.from_json(queued.to_json()).warnings == lines
+    local = LocalJob(job_id="j", plugin_id="p", scope_kind="shared", scope_id=None, derived_key="d")
+    assert "warnings" not in local.as_json()
+    _apply_update(local, {"status": "done", "warnings": lines})
+    assert local.as_json()["warnings"] == lines
+
+
+@pytest.mark.parametrize("text", [None, "1 shapes: left out: cover"])
+def test_the_worker_puts_it_on_the_finished_job(tmp_path, monkeypatch, capsys, text):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from ada.comms.rest.formats import convert as handler
+    from ada.comms.rest.queue import Job
+
+    if text:
+        engine_record.warn(text)
+    log = capsys.readouterr().err.encode()
+    out = tmp_path / "out.step"
+    out.write_text("ISO-10303-21;")
+
+    async def converted(*_, **__):
+        return SimpleNamespace(
+            exit_code=0,
+            signal_name=None,
+            out_path=out,
+            log_bytes=log,
+            profile_bytes=None,
+            final_metrics={},
+            cleanup_output=lambda: None,
+        )
+
+    monkeypatch.setattr(handler, "run_isolated_convert", converted)
+    monkeypatch.setattr(handler, "_audit_done", AsyncMock())
+    queue, storage = AsyncMock(), AsyncMock()
+    ctx = SimpleNamespace(
+        scope=None,
+        storage=storage,
+        queue=queue,
+        db_pool=None,
+        started_at=0.0,
+        src_path=tmp_path / "a.ifc",
+        made_from=None,
+        on_progress=lambda *a: None,
+        fetch=SimpleNamespace(
+            src_suffix=".ifc",
+            sif_reduced=False,
+            sin_source_uri=None,
+            source_fetch_mode=None,
+            fetch_ms=0,
+            fetch_bytes=None,
+        ),
+        settings=SimpleNamespace(profile_enabled=False, env_overrides={}, timeout_s=None),
+    )
+    job = Job(job_id="j", source_key="a.ifc", derived_key="d.step", status="running", target_format="step")
+    asyncio.run(handler._run_convert(job=job, ctx=ctx))
+
+    last = queue.update.await_args_list[-1].kwargs
+    assert (last["status"], last.get("warnings")) == ("done", [text] if text else None)

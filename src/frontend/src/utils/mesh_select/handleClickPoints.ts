@@ -3,7 +3,7 @@ import {sceneToModel} from "@/state/sceneFrameStore";
 import {useObjectInfoStore} from "@/state/objectInfoStore";
 import {useOptionsStore} from "@/state/optionsStore";
 import {enablePointSelectionMask} from "../scene/pointsImpostor";
-import {selectedMaterial} from "../default_materials";
+import {selectionColor} from "../default_materials";
 
 import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
 import {queryNameFromRangeId, queryPointDrawRange, queryPointRangeByRangeId} from "./queryMeshDrawRange";
@@ -101,7 +101,7 @@ export async function handleClickPoints(
 
     // 3) Apply selection masks and selection color via shader
     for (const [pointsObj, indices] of perObjIndices) {
-        enablePointSelectionMask(pointsObj, selectedMaterial.color);
+        enablePointSelectionMask(pointsObj, selectionColor());
         const geom = pointsObj.geometry as THREE.BufferGeometry;
         const posAttr = geom.getAttribute('position') as THREE.BufferAttribute | undefined;
         if (!posAttr) continue;

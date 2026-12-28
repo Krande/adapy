@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 from playwright.async_api import Page, async_playwright
 
+from ._browser_record import watch_page
 from .test_render_backends import (
     BASE_LOOK,
     CHROMIUM_ARGS,
@@ -271,7 +272,8 @@ async def test_a_models_node_animation_plays_and_scrubs_on_the_playback_clock(lo
             await _seek(page, DURATION)
             await _click(page, *end["block"])
             picked = np.asarray(await _pixels(page)).astype(np.int32)
-            selected = (picked[..., 2] > 200) & (picked[..., 0] < 45) & (picked[..., 1] < 45)
+            r, g, b = picked[..., 0], picked[..., 1], picked[..., 2]  # as _is_selected
+            selected = (b > 150) & (r > 0.16 * b) & (r < 0.25 * b) & (g > 0.45 * b) & (g < 0.55 * b)
             assert (
                 int(selected.sum()) > 1500
             ), f"{backend}: a click on the moved block selected {int(selected.sum())} pixels"
@@ -422,7 +424,7 @@ async def test_layers_change_over_time_on_whichever_viewport_is_on_screen(local_
             # (core:layers: it is opened from the palette or the panel menus, or by what draws the layers).
             seen = await _seen(page)
             assert seen["magenta"] == seen["cyan"] == seen["yellow"] == 0, seen
-            assert await page.get_by_role("button", name="Toggle layers panel").count() == 0
+            assert await page.get_by_role("button", name="Layers", exact=True).count() == 0
             assert await page.evaluate(f"{SCENE}.imageUnavailable(8, 4)") is None
             await page.evaluate(ADD_LAYERS)
             clock = await _playback(page)
@@ -560,6 +562,8 @@ async def test_a_draco_compressed_model_loads_from_the_bundle_alone(backend):
             try:
                 if query != "three":
                     probe = await browser.new_page(viewport=VIEWPORT)
+                    # On the viewer's page: a blank one is no secure context and never has WebGPU.
+                    await probe.goto(empty_url, timeout=30000)
                     has_adapter = await probe.evaluate(HAS_ADAPTER)
                     await probe.close()
                     if not has_adapter:
@@ -567,6 +571,7 @@ async def test_a_draco_compressed_model_loads_from_the_bundle_alone(backend):
 
                 async def open_page(url: str):
                     page = await browser.new_page(viewport=VIEWPORT)
+                    await watch_page(page)
                     await page.add_init_script(BASE_LOOK)
                     await page.goto(url, timeout=30000)
                     await _until(page, lambda: _viewport_ready(page, 300000), "the viewport")
@@ -586,6 +591,7 @@ async def test_a_draco_compressed_model_loads_from_the_bundle_alone(backend):
                         None if r.url.startswith(("http://localhost", "blob:", "data:")) else elsewhere.append(r.url)
                     ),
                 )
+                await watch_page(page)
                 await page.add_init_script(BASE_LOOK)
                 await page.goto(cube_url, timeout=30000)
 

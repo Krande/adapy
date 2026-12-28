@@ -129,6 +129,9 @@ export interface ViewportApi {
      *  for `core:show-complement`. Paired with `showComplement`; absent on a viewport that does
      *  not implement it. */
     hasHidden?(): boolean;
+    /** How many objects are hidden now, each counted once (however many meshes draw it). Optional:
+     *  a viewport without it has no count to give. */
+    hiddenCount?(): number;
     /** Optional O(|hidden|) lookup of hidden object IDs belonging to `model` (avoids scanning every object). */
     hiddenIdsForModel?(model: string): ReadonlySet<string>;
     /** Hide `refs` (one undo step where the viewport has undo); the selection is cleared, as its
@@ -177,6 +180,9 @@ export interface ViewportApi {
     /** Save a picture of the view as it is now (a PNG download), as `fileName` (default
      *  "screenshot.png"). */
     saveScreenshot(fileName?: string): void;
+    /** The view as a picture of `width` x `height`, null when it can't be drawn now. A viewport without it is drawn by
+     *  utils/takeScreenshot (three.js). */
+    picture?(width: number, height: number): HTMLCanvasElement | null;
     /** Capture a run of frames at an export's size, for an animation export (./frameCapture.ts).
      *  Optional: a viewport without it exports nothing. */
     beginFrameCapture?: BeginFrameCapture;

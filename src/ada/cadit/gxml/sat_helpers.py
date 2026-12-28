@@ -1,4 +1,8 @@
 import base64
+import pathlib
+import shutil
+import tempfile
+import weakref
 import xml.etree.ElementTree as ET
 import zipfile
 from io import BytesIO
@@ -6,6 +10,19 @@ from io import BytesIO
 from ada.cadit.gxml.xml_parse import read_genie_xml_root
 from ada.cadit.sat.bodies import open_sat_text
 from ada.cadit.sat.sab import is_sab, sat_text_of_body
+
+
+class TemporarySatFile:
+    """A path for a SAT text in a temporary folder of its own. The folder is removed by :meth:`close`, else when nothing
+    refers to this object any more, and at the latest when Python ends."""
+
+    def __init__(self, name: str):
+        folder = tempfile.mkdtemp(prefix="ada-gxml-")
+        self.path = pathlib.Path(folder) / name
+        self._remove = weakref.finalize(self, shutil.rmtree, folder, ignore_errors=True)
+
+    def close(self) -> None:
+        self._remove()
 
 
 def xml_elem_to_sat_text(sat_el: ET.Element) -> str:

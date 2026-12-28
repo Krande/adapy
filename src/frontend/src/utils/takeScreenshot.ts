@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {getViewerRuntime} from "@/state/viewerRuntime";
 import {downloadCanvas} from "@/utils/downloadCanvas";
+import {drawSelectionOutline} from "@/utils/scene/selectionOutline";
 
 const SCREENSHOT_WIDTH = 1920;
 const SCREENSHOT_HEIGHT = 1080;
@@ -65,6 +66,8 @@ function renderHighResCanvas(
     renderer.setSize(width, height);
     renderer.setRenderTarget(renderTarget);
     renderer.render(scene, camera);
+    // The selection outline as on screen: as wide, against the picture, as against the view.
+    drawSelectionOutline(renderer, scene, camera, width / Math.max(1, originalSize.x));
 
     const pixelBuffer = new Uint8Array(width * height * 4);
     renderer.readRenderTargetPixels(renderTarget, 0, 0, width, height, pixelBuffer);

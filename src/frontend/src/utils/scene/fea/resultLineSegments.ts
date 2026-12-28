@@ -5,6 +5,7 @@ import {LineSegmentsGeometry} from "three/examples/jsm/lines/LineSegmentsGeometr
 
 import {clipWithModel, isClippedAway} from "../section_clipping";
 import {selectedSegments} from "./lineSegmentIds";
+import {selectionColor} from "@/utils/default_materials";
 
 // Beam (line) elements, drawn with their result colour.
 //
@@ -29,8 +30,6 @@ const RESULT_LINE_SEGMENTS = "__fea_result_line_segments__";
 export const RESULT_LINE_SEGMENTS_NAME = RESULT_LINE_SEGMENTS;
 const RESULT_LINE_HIGHLIGHT = "__fea_result_line_highlight__";
 
-/** The selection colour, matched to selectedMaterial. */
-const HIGHLIGHT_COLOR = 0x0000ff;
 
 /** Beam lines, in pixels. Deliberately above the element-edge wireframe's
  *  hairline so a coloured beam reads as a member, not as another mesh line. */
@@ -337,7 +336,9 @@ export function highlightResultLineSegments(
         disp.set(displacement.subarray(from, from + 6), i * 6);
     }
 
-    const highlight = buildLine(pos, null, HIGHLIGHT_COLOR, HIGHLIGHT_LINEWIDTH);
+    const highlight = buildLine(pos, null, undefined, HIGHLIGHT_LINEWIDTH);
+    // The selection's colour object itself (utils/default_materials): it follows the setting.
+    (highlight.material as LineMaterial).uniforms.diffuse.value = selectionColor();
     highlight.name = RESULT_LINE_HIGHLIGHT;
     // Above the result lines (4) and the element edges (3).
     highlight.renderOrder = 9;

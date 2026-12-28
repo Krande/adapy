@@ -275,7 +275,7 @@ export const createPlacementSlice: CellBuilderSlice<PlacementSlice> = (set) => {
             : { params: inStructure({ ...NEW_CONDITION_NAMES }, into) }),
         };
         // A freshly placed cell becomes the selection, but we leave the
-        // Selected Object Info panel's visibility untouched.
+        // Object info panel's visibility untouched.
         return {
           cells: { ...s.cells, [id]: cell },
           dirty: true,

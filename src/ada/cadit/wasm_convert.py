@@ -225,10 +225,35 @@ def _written_bytes(write, name: str) -> bytes:
             return fh.read()
 
 
+#: What the last conversion of :func:`run` has to tell the user of its result (:func:`last_warnings`).
+_WARNINGS: list[str] = []
+
+
+def last_warnings() -> list[str]:
+    """What the result of the last :func:`run` lacks of its source, or states less exactly, a line each."""
+    return list(_WARNINGS)
+
+
+def _write_step(asm, path: str, fmt: str | None, src: str | None) -> None:
+    """``asm`` as STEP. One read from an IFC file is checked against it, as on the server: a file that lost every
+    solid is an error, anything less a finding."""
+    stats = asm.to_stp(path)
+    if fmt == "ifc":
+        from ada.cadit.ifc.store import source_ifc_file
+        from ada.cadit.step.ifc_to_step_check import check_ifc_to_step
+
+        check_ifc_to_step(source_ifc_file(asm, src), path, stats)
+
+
 def _export_assembly(
-    asm, target: str, fmt: str | None = None, prog: ConversionProgress | None = None, meshopt: bool = True
+    asm,
+    target: str,
+    fmt: str | None = None,
+    prog: ConversionProgress | None = None,
+    meshopt: bool = True,
+    src: str | None = None,
 ) -> bytes:
-    """Write an Assembly to a single-blob target."""
+    """Write an Assembly to a single-blob target. ``fmt``, ``src``: the source it was read from."""
     target = target.lower()
     prog = as_progress(prog)
     if target == "glb":
@@ -244,7 +269,7 @@ def _export_assembly(
         out = data.encode() if isinstance(data, str) else bytes(data)
     elif target in ("step", "stp"):
         prog("writing STEP", _READ_END)
-        out = _written_bytes(asm.to_stp, "_wasm_out.step")
+        out = _written_bytes(lambda path: _write_step(asm, path, fmt, src), "_wasm_out.step")
     elif target == "xml":
         prog("writing Genie XML", _READ_END)
         out = _written_bytes(asm.to_genie_xml, "_wasm_out.xml")
@@ -269,6 +294,7 @@ def _step_to_glb_native(src: str, meshopt: bool = True) -> bytes | None:
     import os
 
     from ada.cadit.step.native_step_to_glb import (
+        NativeStepKnotsUnsupported,
         NativeStepUnitUnsupported,
         native_adacpp_available,
         native_step_to_glb,
@@ -281,8 +307,9 @@ def _step_to_glb_native(src: str, meshopt: bool = True) -> bytes | None:
     try:
         try:
             native_step_to_glb(src, out_path, meshopt=meshopt)
-        except NativeStepUnitUnsupported as exc:
-            # Only with an adacpp older than 0.58.5 (the browser's base image ships 0.58.5+): a
+        except (NativeStepUnitUnsupported, NativeStepKnotsUnsupported) as exc:
+            # B-splines whose knots are implied, which the native reader misreads. Or, only with an
+            # adacpp older than 0.58.5 (the browser's base image ships 0.58.5+): a
             # length unit that native writer can't scale (inch, a conversion-based millimetre).
             # The streaming pipeline -- the worker's fallback too -- reads it and keeps the same
             # viewer GLB structure (the OCAF path below has no id_hierarchy).
@@ -1072,7 +1099,7 @@ def _streamed_sin_bake_to(
     src_key: str | None = None,
     prog: ConversionProgress | None = None,
     bake_steps=None,
-    session: bool = False,
+    session: bool | str = False,
     index=None,
 ) -> str:
     """Bake a SIN → artefact tree, shipping **each file as it lands** via
@@ -1125,24 +1152,26 @@ def _streamed_sin_bake_to(
             raise
         if session:
             # Kept open: the cases baked next (on request, or in the background) skip opening it.
-            _keep_session(src_key, fetcher, reader)
+            _keep_session(src_key, fetcher, reader, session)
         else:
             reader.close()
         return _bake_summary(shipper)
 
 
 #: The reader of the source this (browser) worker baked last, kept open between bakes when
-#: the host asks (``session``): ``{"key": (source key, size), "reader": SinStreamReader}``.
+#: the host asks (``session``): ``{"key": (source key, size, session), "reader": SinStreamReader}``.
+#: ``session`` is the source's version (its ETag) where the host knows it, else True: a file replaced
+#: by one of the same size is another source.
 #: Opening a large SIN -- even from its record index -- is most of a one-case bake (the
 #: mesh of every superelement, the static tables); a kept reader bakes the next case from
 #: the records alone. One source at a time; a bake of another replaces it.
 _SESSION: dict = {}
 
 
-def _session_reader(src_key, fetcher, prog: ConversionProgress):
+def _session_reader(src_key, fetcher, prog: ConversionProgress, session: bool | str = True):
     """The kept reader of ``src_key``, its byte source now reading through ``fetcher`` (a
     new request's: the last one's presigned URL may have expired), or None."""
-    key = (src_key, int(fetcher.size()))
+    key = (src_key, int(fetcher.size()), session)
     if not src_key or _SESSION.get("key") != key:
         return None
     reader = _SESSION["reader"]
@@ -1150,7 +1179,7 @@ def _session_reader(src_key, fetcher, prog: ConversionProgress):
     return reader
 
 
-def _keep_session(src_key, fetcher, reader) -> None:
+def _keep_session(src_key, fetcher, reader, session: bool | str = True) -> None:
     old = _SESSION.get("reader")
     if old is not None and old is not reader:
         close_session()
@@ -1158,7 +1187,7 @@ def _keep_session(src_key, fetcher, reader) -> None:
     reader._rep = None
     reader._step_cache = None
     _SESSION.clear()
-    _SESSION.update(key=(src_key, int(fetcher.size())), reader=reader)
+    _SESSION.update(key=(src_key, int(fetcher.size()), session), reader=reader)
 
 
 def close_session() -> None:
@@ -1246,7 +1275,7 @@ def run_stream(
     manifest=None,
     case: int | None = None,
     index=None,
-    session: bool = False,
+    session: bool | str = False,
 ):
     """Streamed counterpart of :func:`run` — convert from a *range fetcher*
     rather than a fully-staged source file.
@@ -1273,7 +1302,7 @@ def run_stream(
     JSON of :func:`_bake_case`. ``index``: the source's persisted record index (bytes, or a
     range fetcher of the ``fea.sin_index.bin`` the base bake wrote, its manifest's
     ``source_index``): the SIN is opened from it and only the case's records are read.
-    ``session``: keep the reader open after the bake (``fea``, ``fea_case``) and bake from the
+    ``session`` (True, or the source's version): keep the reader open after the bake (``fea``, ``fea_case``) and bake from the
     one kept for this source when there is one (``fea_case``): see :data:`_SESSION`.
 
     ``on_progress(stage, fraction)``: told as the conversion goes (see :func:`run`). Every
@@ -1314,7 +1343,7 @@ def _run_stream(
         if upload is None or manifest is None or case is None:
             raise RuntimeError("wasm_convert: fea_case needs upload, manifest and case")
         prog("reading FEA result (streamed)", 0.02)
-        reader = _session_reader(src_key, fetcher, prog) if session else None
+        reader = _session_reader(src_key, fetcher, prog, session) if session else None
         if reader is not None:
             prog.phase("reading from the open source")
         else:
@@ -1327,7 +1356,7 @@ def _run_stream(
             reader.close()
             raise
         if session:
-            _keep_session(src_key, fetcher, reader)
+            _keep_session(src_key, fetcher, reader, session)
         else:
             reader.close()
         return out
@@ -1361,7 +1390,16 @@ def _run(fmt: str, ext: str, target: str, src: str, src_key: str | None, prog: C
         # trimesh cannot decode EXT_meshopt_compression, so the GLB it re-reads stays uncompressed.
         return _glb_to_mesh(_to_glb(fmt, src, prog, meshopt=False, ext=ext), target, prog)
     # Structure-preserving writers (ifc / xml / step) keep the B-rep.
-    return _export_assembly(_read_source(fmt, src, prog, ext), target, prog=prog)
+    if target not in ("step", "stp"):
+        return _export_assembly(_read_source(fmt, src, prog, ext), target, prog=prog)
+    from ada.cadit.step.ifc_to_step_check import findings_as_lines
+    from ada.fem.formats import conversion_report
+
+    with conversion_report.collect() as report:
+        out = _export_assembly(_read_source(fmt, src, prog, ext), target, fmt, prog=prog, src=src)
+    if fmt == "ifc":
+        _WARNINGS.extend(findings_as_lines(report))
+    return out
 
 
 def run(
@@ -1396,6 +1434,7 @@ def run(
     fmt = (fmt or "").lower()
     target = (target or "glb").lower()
     prog = as_progress(on_progress)
+    _WARNINGS.clear()
     from ada.core.heartbeat import listening
 
     with listening(prog.heartbeat):

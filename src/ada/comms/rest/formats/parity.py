@@ -16,6 +16,7 @@ from ada.core.source_formats import GENIE_SOURCE_EXTS
 
 from .. import db as db_module
 from ..converter import ConverterRegistry
+from ..derived_cache import is_usable
 from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, Job, JobQueue
 from ..storage import Storage
 from ..subprocess_convert import IsolatedConvertResult, run_isolated_convert
@@ -55,7 +56,7 @@ def _parity_child(src_path, source_key, target_format, on_progress, *, produced=
             # Genie-XML, or a GeniE workspace (.gnx, the same concept model): cheap per-format
             # COUNT comparison over the produced blobs (the historical gxml invariant — catches a leg silently dropping N of M objects,
             # which a bbox gate can miss) — zero re-derivation, zero tessellation.
-            res = parity_gxml_from_produced_files(source_key, pmap)
+            res = parity_gxml_from_produced_files(source_key, pmap, source_path=src_path)
         else:
             res = parity_from_produced_files(source_key, pmap)
     else:
@@ -151,8 +152,11 @@ async def _run_parity_validation(
                 continue
             dpath = produced_dir / f"produced.{fmt}"
             try:
-                await storage.stream_to_path(scope, dkey, dpath)
-                produced[fmt] = str(dpath)
+                if await is_usable(storage, scope, job.source_key, dkey):
+                    await storage.stream_to_path(scope, dkey, dpath)
+                    produced[fmt] = str(dpath)
+                else:  # none, or one of an earlier version of the source
+                    produced[fmt] = None
             except FileNotFoundError:
                 produced[fmt] = None
             except Exception:

@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import numpy as np
+
 import ada.geom.curves as geo_cu
 import ada.geom.solids as geo_so
 import ada.geom.surfaces as geo_su
 from ada import (
     Boolean,
+    BoolHalfSpace,
     MassPoint,
     PrimBox,
     PrimCone,
@@ -18,10 +21,20 @@ from ada import (
     Shape,
 )
 from ada.base.units import Units
+from ada.cadit.ifc.plan.mirrored import body_geometry, is_mirrored
+from ada.cadit.ifc.plan.places import (
+    axis_scales,
+    body_transforms,
+    carried_primitive,
+    in_one_product,
+    is_left_handed,
+)
 from ada.cadit.ifc.utils import (
     add_colour,
     add_tesselated_shape,
+    create_ifc_placement,
     create_object_placement,
+    create_transformation_operator,
 )
 from ada.cadit.ifc.write.geom.curves import indexed_poly_curve, poly_line
 from ada.cadit.ifc.write.geom.solids import faceted_brep
@@ -41,6 +54,7 @@ from ada.cadit.ifc.write.shapes.prim_revolve_area_solid import (
 )
 from ada.cadit.ifc.write.shapes.prim_sweep_area import generate_ifc_prim_sweep_geom
 from ada.cadit.ifc.write.shapes.sphere import generate_ifc_prim_sphere_geom
+from ada.geom.mirror import MIRROR, MirrorNotSupported, mirror_geometry, mirror_item
 
 if TYPE_CHECKING:
     from ada.cadit.ifc.store import IfcStore
@@ -114,13 +128,80 @@ def _ifc_extruded_area_solid_tapered(eas, f):
     )
 
 
+def _map_body(ifc_shape, matrices: list, f) -> None:
+    """Put the body where the ``matrices`` do: a mapped item for each."""
+    body = ifc_shape.Representations[0]
+    source = f.create_entity("IfcRepresentationMap", MappingOrigin=create_ifc_placement(f), MappedRepresentation=body)
+    items = [
+        f.create_entity("IfcMappedItem", MappingSource=source, MappingTarget=create_transformation_operator(f, m))
+        for m in matrices
+    ]
+    ifc_shape.Representations = [
+        f.create_entity(
+            "IfcShapeRepresentation",
+            ContextOfItems=body.ContextOfItems,
+            RepresentationIdentifier="Body",
+            RepresentationType="MappedRepresentation",
+            Items=items,
+        )
+    ]
+
+
+def scale_body(ifc_shape, scales, f) -> None:
+    """Scale the three axes of the body of an IfcProductDefinitionShape, which its placement cannot"""
+    if not np.all(scales == 1.0):
+        _map_body(ifc_shape, [np.diag([*scales, 1.0])], f)
+
+
+def body_is_mirrored(shape, transforms: list | None = None) -> bool:
+    """Whether the body of ``shape`` is written as its mirror image: with transforms, when the first one and the
+    placement of the shape together are left-handed. The placement and the transformation operators then are not."""
+    transforms = body_transforms(shape) if transforms is None else transforms
+    return is_mirrored(shape) != bool(transforms and is_left_handed(transforms[0]))
+
+
 def update_ifc_shape(ifc_store: IfcStore, shape: Shape):
     logger.warning("Updating IFC shape not implemented yet")
 
 
 def write_ifc_shape(ifc_store: IfcStore, shape: Shape):
+    """The product of ``shape``. One in several places that is not one product (``plan.places.in_one_product``) gives
+    a product for each: the first is returned, the others are in ``IfcWriter.copies``."""
     if shape.parent is None:
         raise ValueError("Parent cannot be None for IFC export")
+    transforms = None if _is_raw_occ_shape(shape) else body_transforms(shape)
+    if transforms is None:
+        return _write_shape(ifc_store, shape, None)
+    try:
+        # Before anything of it is in the file
+        for matrix in transforms:
+            axis_scales(matrix)
+            if body_is_mirrored(shape, [matrix]):
+                mirror_geometry(shape.geom)
+            for boolean in shape.booleans:
+                if not isinstance(boolean.primitive, BoolHalfSpace):
+                    body_geometry(carried_primitive(boolean.primitive, shape, matrix)[0])
+    except MirrorNotSupported:
+        raise
+    except ValueError as exc:
+        logger.warning(f'"{shape.name}" is left out of the IFC file: {exc}')
+        return None
+    if in_one_product(shape, transforms):
+        return _write_shape(ifc_store, shape, transforms)
+
+    from ada.cadit.ifc.plan.model import copy_guid
+
+    first = _write_shape(ifc_store, shape, transforms[:1])
+    copies = ifc_store.writer.copies.setdefault(shape.guid, [])
+    for k, matrix in enumerate(transforms[1:], start=1):
+        element = _write_shape(ifc_store, shape, [matrix], copy_guid(shape.guid, k), f"{shape.name}_{k}")
+        ifc_store.writer.create_ifc_openings(shape, element, matrix)
+        copies.append(element)
+    return first
+
+
+def _write_shape(ifc_store: IfcStore, shape: Shape, transforms: list | None, guid: str = None, name: str = None):
+    """A product of ``shape`` with its body where the ``transforms`` of its geometry put it"""
 
     a = shape.parent.get_assembly()
     f = a.ifc_store.f
@@ -156,9 +237,10 @@ def write_ifc_shape(ifc_store: IfcStore, shape: Shape):
     # ``solid_geom()``) need the parametric path; we only switch to
     # tesselation when there's a concrete OCC body to mesh.
     use_tesselation = _is_raw_occ_shape(shape)
+    mirrored = body_is_mirrored(shape, transforms or [])
     if not use_tesselation:
         try:
-            ifc_shape = generate_parametric_solid(shape, f)
+            ifc_shape = generate_parametric_solid(shape, f, mirrored)
         except (NotImplementedError, AttributeError) as exc:
             # Last-resort fallback for shapes that LOOK parametric
             # (Geometry wrapper present) but whose geometry kind
@@ -174,12 +256,18 @@ def write_ifc_shape(ifc_store: IfcStore, shape: Shape):
             use_tesselation = True
     if use_tesselation:
         tol = Units.get_general_point_tol(a.units)
-        ifc_shape = add_tesselated_shape(f, shape.solid_occ(), tol)
+        ifc_shape = add_tesselated_shape(f, shape.solid_occ(), tol, mirrored)
+
+    if transforms:
+        # The placement of the shape places the mirror image (``plan.mirrored``), and so may a transform
+        before, after = (MIRROR if m else np.eye(4) for m in (is_mirrored(shape), mirrored))
+        _map_body(ifc_shape, [before @ m @ after for m in transforms], f)
 
     # Add colour
     if shape.color is not None:
         color_name = next(ifc_store.writer.color_name_gen)
-        add_colour(f, ifc_shape.Representations[0].Items[0], color_name, shape.color)
+        items = list(ifc_shape.Representations[0].Items)
+        add_colour(f, items if len(items) > 1 else items[0], color_name, shape.color)
 
     # Mark a MassPoint (sphere-bodied) so it reads back as MassPoint, not PrimSphere, and
     # persist its mass (geometry alone can't carry it).
@@ -192,9 +280,9 @@ def write_ifc_shape(ifc_store: IfcStore, shape: Shape):
     typing = choice.attributes() or {"ObjectType": None}
     ifc_elem = f.create_entity(
         choice.entity,
-        GlobalId=shape.guid,
+        GlobalId=guid or shape.guid,
         OwnerHistory=owner_history,
-        Name=shape.name,
+        Name=name or shape.name,
         ObjectPlacement=shape_placement,
         Representation=ifc_shape,
         **typing,
@@ -217,8 +305,8 @@ def _edge_as_polyline(e, f):
     return f.create_entity("IfcPolyline", Points=[cpt(f, e.start), cpt(f, e.end)])
 
 
-def generate_parametric_solid(shape: Shape | PrimSphere, f):
-    shape_representation = parametric_body_representation(shape, f)
+def generate_parametric_solid(shape: Shape | PrimSphere, f, mirrored: bool | None = None):
+    shape_representation = parametric_body_representation(shape, f, mirrored)
     ifc_shape = f.create_entity(
         "IfcProductDefinitionShape", Name=None, Description=None, Representations=[shape_representation]
     )
@@ -226,11 +314,10 @@ def generate_parametric_solid(shape: Shape | PrimSphere, f):
     return ifc_shape
 
 
-def parametric_body_representation(shape: Shape | PrimSphere, f):
+def parametric_body_representation(shape: Shape | PrimSphere, f, mirrored: bool | None = None):
     """The ``Body`` IfcShapeRepresentation of a shape's parametric geometry (a primitive, or a Shape carrying an
-    ada.geom solid/surface). Raises NotImplementedError for geometry with no parametric IFC form."""
-    from ada.api.primitives.bool_half_space import BoolHalfSpace
-
+    ada.geom solid/surface). Raises NotImplementedError for geometry with no parametric IFC form. ``mirrored``: whether
+    a carried geometry is written as its mirror image (``plan.mirrored``); that of its placement when not given."""
     a = shape.parent.get_assembly()
     body_context = a.ifc_store.get_context("Body")
 
@@ -287,6 +374,8 @@ def parametric_body_representation(shape: Shape | PrimSphere, f):
     if ifc_geom_converter is None:
         raise NotImplementedError(f'Shape type "{type(shape)}" is not yet supported for export to IFC')
 
+    if is_geom_shape and (is_mirrored(shape) if mirrored is None else mirrored):
+        param_geo = mirror_item(param_geo)
     solid_geom = ifc_geom_converter(param_geo, f)
 
     repr_type_map = {

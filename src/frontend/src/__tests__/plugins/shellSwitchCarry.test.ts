@@ -1,13 +1,9 @@
-// A UI-shell switch that cannot happen in place reloads the page. After a
-// deep-linked load the address bar is bare (useUrlParamLoad strips
-// ?scope&file), so the reload must put the stripped params back or the other
-// shell boots with an empty scene. (Ported from #484, which predates the
-// in-place switch.)
+// A UI-shell switch that cannot happen in place reloads the page at the address it has, plus the
+// params registered to be carried: code that takes its params out of the address puts them back here.
 
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 
-import { carryDeepLinkOnShellSwitch } from "@/hooks/deepLinkCarry";
 import {
   carryOnShellSwitch,
   resetUiShells,
@@ -106,32 +102,4 @@ test("a reloading setActiveUiShell goes to the URL with the carried params", () 
       // No storage in this runtime; nothing was written.
     }
   }
-});
-
-test("a deep link is carried whole while its load runs, minus ui", () => {
-  carryDeepLinkOnShellSwitch(
-    "?scope=user:me&file=deck.sin&derived=_derived/x.glb&mode=a&ui=core",
-    () => false,
-  );
-  assert.deepEqual(query(shellSwitchUrl("https://viewer.example/")), {
-    scope: "user:me",
-    file: "deck.sin",
-    derived: "_derived/x.glb",
-    mode: "a",
-  });
-});
-
-test("once settled, a deep link is carried only while its file is loaded", () => {
-  let loaded = true;
-  const carry = carryDeepLinkOnShellSwitch("?file=deck.sin", () => loaded);
-  carry.settle();
-  assert.deepEqual(query(shellSwitchUrl("https://viewer.example/")), { file: "deck.sin" });
-  loaded = false; // the user closed the model
-  assert.equal(shellSwitchUrl("https://viewer.example/"), "https://viewer.example/");
-});
-
-test("a disposed deep-link carry is not carried", () => {
-  const carry = carryDeepLinkOnShellSwitch("?file=deck.sin", () => true);
-  carry.dispose();
-  assert.equal(shellSwitchUrl("https://viewer.example/"), "https://viewer.example/");
 });

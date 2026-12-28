@@ -19,6 +19,15 @@ import asyncpg
 from ada.config import logger
 
 from .. import db as db_module
+from ..derived_cache import (
+    MAX_ATTEMPTS,
+    SourceReplaced,
+    ensure_current,
+    is_recorded,
+    is_usable,
+    read_versions,
+    result_state,
+)
 from ..formats.registry import JobContext, resolve
 from ..queue import (
     JOB_STATUS_DONE,
@@ -203,8 +212,9 @@ async def _process_one(
             logger.info("worker: job %s finished before delivery %d gave up on it; dropping", job_id, delivery_count)
         return
 
-    # Skip if a previous run already produced the derived blob. This is
-    # the cheap safety net for redelivered messages.
+    # Skip if a previous run already produced the derived blob, from the source
+    # as it is now (``_already_made``). This is the cheap safety net for
+    # redelivered messages.
     #
     # ``force_rebuild`` (set by the admin audit dispatcher when the
     # operator picks the cache-bypass option) makes us re-run even
@@ -219,27 +229,8 @@ async def _process_one(
     # cached preview would short-circuit every re-infer and the bbox would never be
     # (re)applied — leaving it stuck at the archetype default.
     handler = resolve(job)
-    # A handler whose derived blob can exist without being finished (the FEA bake
-    # ships a preliminary manifest at the derived key while it runs) says itself
-    # whether it is cached.
-    is_cached = getattr(handler, "is_cached", None)
-    if (
-        not getattr(job, "force_rebuild", False)
-        and not handler.skip_cached_short_circuit
-        and (
-            await is_cached(storage, scope, job)
-            if is_cached is not None
-            else await storage.exists(scope, job.derived_key)
-        )
-    ):
-        await queue.update(
-            job_id,
-            status=JOB_STATUS_DONE,
-            stage="cached",
-            progress=1.0,
-            error=None,
-        )
-        await _audit_done(db_pool, job_id, "done", None, started_at)
+    if await _already_made(handler, storage, scope, job):
+        await _finish_cached(queue, db_pool, storage, scope, job, started_at)
         return
 
     # Claimed for THIS delivery (compare-and-set): a job that finished since it was read is not
@@ -278,6 +269,57 @@ async def _process_one(
         delivery=delivery_count,
     )
 
+    recorded = is_recorded(job.source_key, job.derived_key)
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        # Before the source is fetched: a version read later could be newer than the bytes.
+        ctx.made_from = await read_versions(storage, scope, job.source_key, job.derived_key) if recorded else None
+        try:
+            await _run_handler(handler, job, ctx)
+            return
+        except SourceReplaced as exc:
+            logger.info("worker: job %s: %s (attempt %d)", job_id, exc, attempt)
+            error = str(exc)
+        # Another job may have converted the new version meanwhile.
+        if await _already_made(handler, storage, scope, job):
+            await _finish_cached(queue, db_pool, storage, scope, job, started_at)
+            return
+    error = f"{error}, {MAX_ATTEMPTS} times in a row; convert it again once it is no longer being written"
+    logger.warning("worker: job %s: %s", job_id, error)
+    await queue.update(job_id, status=JOB_STATUS_ERROR, stage="convert", error=error)
+    await _audit_done(db_pool, job_id, "error", error, started_at)
+
+
+async def _already_made(handler, storage: Storage, scope, job) -> bool:
+    """Is the job's result stored, and made from the source as it is now? Never for a job told to
+    make it again (``force_rebuild``)."""
+    if getattr(job, "force_rebuild", False) or handler.skip_cached_short_circuit:
+        return False
+    # A handler whose derived blob can exist without being finished (the FEA bake
+    # ships a preliminary manifest at the derived key while it runs) says itself
+    # whether it is cached.
+    is_cached = getattr(handler, "is_cached", None)
+    if is_cached is not None:
+        return await is_cached(storage, scope, job)
+    if is_recorded(job.source_key, job.derived_key):
+        return await is_usable(storage, scope, job.source_key, job.derived_key)
+    return await storage.exists(scope, job.derived_key)  # a hash of its inputs is in the key
+
+
+async def _finish_cached(
+    queue: JobQueue, db_pool: asyncpg.Pool | None, storage: Storage, scope, job, started_at: float
+) -> None:
+    lines = []
+    if is_recorded(job.source_key, job.derived_key):
+        lines = (await result_state(storage, scope, job.source_key, job.derived_key)).warnings
+    told = {"warnings": lines} if lines else {}
+    await queue.update(job.job_id, status=JOB_STATUS_DONE, stage="cached", progress=1.0, error=None, **told)
+    await _audit_done(db_pool, job.job_id, "done", None, started_at)
+
+
+async def _run_handler(handler, job, ctx: JobContext) -> None:
+    """Run the job's handler once, over a source fetched for it when it needs one."""
+    storage, scope, queue, db_pool = ctx.storage, ctx.scope, ctx.queue, ctx.db_pool
+    started_at, job_id = ctx.started_at, job.job_id
     # Synthetic jobs (no source file): the model doc lives in postgres or the job
     # carries its inputs in ``conversion_options`` — run before any source download.
     if not handler.needs_source:
@@ -304,6 +346,8 @@ async def _process_one(
             await _audit_done(db_pool, job_id, "error", str(exc), started_at)
             return
 
+        # What was fetched is what ``made_from`` names, not a version that came in between.
+        await ensure_current(storage, scope, job.source_key, ctx.made_from)
         ctx.settings = await read_conversion_settings(db_pool, job)
         ctx.on_progress = _progress_callback(queue, job_id)
         ctx.src_path = src_path

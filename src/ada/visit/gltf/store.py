@@ -1,13 +1,14 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterator
 
 import numpy as np
 
 from ada.config import logger
 from ada.visit.colors import Color, color_dict
-from ada.visit.gltf.graph import GraphNode, GraphStore, GroupRanges
-from ada.visit.gltf.meshes import MergedMesh, MeshStore, MeshType
+from ada.visit.gltf.graph import ROWS_AT_A_TIME, GraphNode, GraphStore, GroupRanges
+from ada.visit.gltf.json_text import JsonText, quoted
+from ada.visit.gltf.meshes import GroupReference, MergedMesh, MeshStore, MeshType
 from ada.visit.utils import m4x4_z_up_rot
 
 if TYPE_CHECKING:
@@ -168,27 +169,50 @@ def line_segments_path_class():
     return LineSegmentsPath3D
 
 
-def create_id_sequence(graph_store: GraphStore, merged_mesh: MergedMesh):
-    id_sequence = dict()
-    if isinstance(merged_mesh, MergedMesh):
-        for group in merged_mesh.groups:
-            if isinstance(group, GroupRanges):
-                ids, starts, lengths = (group.node_ids.tolist(), group.starts.tolist(), group.lengths.tolist())
-                for node_id, start, length in zip(ids, starts, lengths):
-                    id_sequence[str(node_id)] = (start, length)
-                continue
-            n = None
-            if isinstance(group.node_ref, GraphNode):
-                n = group.node_ref
-            if n is None:
-                n = graph_store.nodes.get(group.node_ref)
-            if n is None:
-                n = graph_store.hash_map.get(group.node_ref)
-            if n is None:
-                raise ValueError(f"Node {group.node_ref} not found in graph store")
-
-            id_sequence[n.node_id] = (group.start, group.length)
-    else:
-        logger.warning(f"{type(merged_mesh)=} is not a MergedMesh")
-
+def create_id_sequence(graph_store: GraphStore, merged_mesh: MergedMesh) -> dict[str, tuple[int, int]]:
+    """``{node_id: (start, length)}``: what each node draws of the merged mesh."""
+    id_sequence: dict[str, tuple[int, int]] = {}
+    for ids, starts, lengths in _draw_range_rows(graph_store, merged_mesh):
+        id_sequence.update(zip(ids, zip(starts, lengths)))
     return id_sequence
+
+
+def draw_ranges_text(graph_store: GraphStore, merged_mesh: MergedMesh) -> JsonText:
+    """:func:`create_id_sequence` as JSON text."""
+    return JsonText.object_of(
+        ",".join(map("%s:[%d,%d]".__mod__, zip(quoted(ids), starts, lengths)))
+        for ids, starts, lengths in _draw_range_rows(graph_store, merged_mesh)
+    )
+
+
+def _draw_range_rows(
+    graph_store: GraphStore, merged_mesh: MergedMesh
+) -> Iterator[tuple[list[str], list[int], list[int]]]:
+    """The node ids, starts and lengths of a merged mesh's draw ranges, some at a time."""
+    if not isinstance(merged_mesh, MergedMesh):
+        logger.warning(f"{type(merged_mesh)=} is not a MergedMesh")
+        return
+
+    # A node's last range counts, at the place of its first.
+    ranges: dict[str, tuple[int, int]] = {}
+    for group in merged_mesh.groups:
+        if isinstance(group, GroupRanges):
+            for k in range(0, len(group), ROWS_AT_A_TIME):
+                part = slice(k, k + ROWS_AT_A_TIME)
+                ids = list(map(str, group.node_ids[part].tolist()))
+                yield ids, group.starts[part].tolist(), group.lengths[part].tolist()
+        else:
+            ranges[_group_node(graph_store, group).node_id] = (group.start, group.length)
+    if ranges:
+        yield list(ranges), [start for start, _ in ranges.values()], [length for _, length in ranges.values()]
+
+
+def _group_node(graph_store: GraphStore, group: GroupReference) -> GraphNode:
+    if isinstance(group.node_ref, GraphNode):
+        return group.node_ref
+    node = graph_store.nodes.get(group.node_ref)
+    if node is None:
+        node = graph_store.hash_map.get(group.node_ref)
+    if node is None:
+        raise ValueError(f"Node {group.node_ref} not found in graph store")
+    return node

@@ -43,7 +43,7 @@ const { getPanel, listPanels, listToolbarPanels } = await import("@/layout/regis
 const { placementFor } = await import("@/layout/panel");
 const { CLASSIC_PRESET_ID, CLASSIC_ZONES } = await import("@/layout/layout");
 const { SEARCH_WINDOW_TITLE } = await import("@/state/searchWindowStore");
-const { CLASSIC_TOOLBAR, CLASSIC_ZONE_DEFS, classicDefaults, classicMounts, toolbarPresence } = await import(
+const { CLASSIC_TOOLBAR, CLASSIC_ZONE_DEFS, classicDefaults, classicMounts, toolbarNames, toolbarPresence } = await import(
   "@/layout/presets/classicRules"
 );
 
@@ -59,39 +59,21 @@ test("every core toolbar panel has a classic toggle recipe, and every recipe a p
   assert.deepEqual([...toolbar].sort(), Object.keys(CLASSIC_TOOLBAR).sort());
 });
 
-test("the recipes' tooltips and accessible names are the classic top bar's", () => {
-  // [closed, open] tooltip, and accessible name where the button has its own.
-  const expected: Record<string, { title: [string, string]; aria?: [string, string] }> = {
-    [CORE_PANEL_IDS.options]: { title: ["Toggle options drawer", "Toggle options drawer"] },
-    [CORE_PANEL_IDS.tree]: {
-      title: ["Show selection tree (Shift+T)", "Hide selection tree (Shift+T)"],
-      aria: ["Show selection tree", "Hide selection tree"],
-    },
-    [CORE_PANEL_IDS.storage]: { title: ["Storage", "Storage"] },
-    [CORE_PANEL_IDS.attributeSearch]: { title: [SEARCH_WINDOW_TITLE, SEARCH_WINDOW_TITLE], aria: [SEARCH_WINDOW_TITLE, SEARCH_WINDOW_TITLE] },
-    [CORE_PANEL_IDS.objectInfo]: { title: ["Toggle object info", "Toggle object info"] },
-    [CORE_PANEL_IDS.scene]: { title: ["Toggle scene info", "Toggle scene info"], aria: ["Toggle scene info", "Toggle scene info"] },
-    [CORE_PANEL_IDS.simulation]: { title: ["Toggle simulation panel", "Toggle simulation panel"] },
-    [CORE_PANEL_IDS.componentControls]: {
-      title: ["Toggle connections", "Toggle connections"],
-      aria: ["Toggle connections", "Toggle connections"],
-    },
-    [CORE_PANEL_IDS.cellbuilder]: {
-      title: ["Toggle procedural cellbuilder panel", "Toggle procedural cellbuilder panel"],
-      aria: ["Toggle procedural cellbuilder panel", "Toggle procedural cellbuilder panel"],
-    },
-    [CORE_PANEL_IDS.simulations]: {
-      title: ["Toggle simulations panel", "Toggle simulations panel"],
-      aria: ["Toggle simulations panel", "Toggle simulations panel"],
-    },
-  };
-  for (const [id, r] of Object.entries(CLASSIC_TOOLBAR)) {
-    if (r.statusMenu) continue; // the connection status draws its own button
-    const want = expected[id];
-    assert.ok(want, `${id}: no expected tooltip`);
-    assert.deepEqual([r.title(false), r.title(true)], want.title, `${id}: title`);
-    assert.deepEqual(r.ariaLabel ? [r.ariaLabel(false), r.ariaLabel(true)] : undefined, want.aria, `${id}: aria-label`);
-  }
+test("a toggle is named as its panel, whether open or closed", () => {
+  const shell = { title: "Outliner", shortcut: "Shift+T" };
+  assert.deepEqual(toolbarNames(shell), { title: "Outliner (Shift+T)", ariaLabel: "Outliner" });
+  const names = Object.fromEntries(
+    listToolbarPanels()
+      .filter((p) => p.owner === CORE_PANEL_OWNER)
+      .map((p) => [p.id, toolbarNames(p)]),
+  );
+  assert.deepEqual(names[CORE_PANEL_IDS.options], { title: "Options (Shift+Q)", ariaLabel: "Options" });
+  assert.deepEqual(names[CORE_PANEL_IDS.storage], { title: "Storage", ariaLabel: "Storage" });
+  assert.equal(names[CORE_PANEL_IDS.attributeSearch].ariaLabel, SEARCH_WINDOW_TITLE);
+  for (const [id, n] of Object.entries(names)) assert.ok(n.ariaLabel.trim(), `${id} has no accessible name`);
+  // "Simulation" is the result on show, "Simulation runs" the jobs: never the same name.
+  const all = Object.values(names).map((n) => n.ariaLabel);
+  assert.equal(new Set(all).size, all.length);
 });
 
 test("a toggle is left out, hidden or shown as in the classic top bar", () => {

@@ -9,18 +9,42 @@
 // Restoring them showed a stranger's "restoring" toast over the run the user asked for.
 //
 // CAPTURED AT MODULE LOAD, which is why index.tsx imports this first: useUrlParamLoad
-// strips the link's params from the URL once it has read them, so anything asking later
-// would see a plain page.
+// consumes the link's params, so anything asking later could see a plain page.
+//
+// NOT EVERY ?file= IS A LINK. The viewer keeps the file on screen in the address bar
+// (hooks/fileUrlSync), so a page the user reloads has one too. The file the page wrote
+// itself is noted for the tab, and a page opening with that one is a plain reload.
 
-/** Whether ``search`` (a location's query string) is a run's link. Pure, for tests. */
-export function isRunLinkSearch(search: string): boolean {
+const OWN_LINK_KEY = "ada:own-file-link";
+
+/** The page put ``file`` in its own address (null: took it out). */
+export function noteOwnLink(file: string | null): void {
+    try {
+        if (file === null) sessionStorage.removeItem(OWN_LINK_KEY);
+        else sessionStorage.setItem(OWN_LINK_KEY, file);
+    } catch {
+        // No session storage: a reload then reads as a link.
+    }
+}
+
+function ownLink(): string | null {
+    try {
+        return sessionStorage.getItem(OWN_LINK_KEY);
+    } catch {
+        return null;
+    }
+}
+
+/** Whether ``search`` (a location's query string) is a run's link; ``own``: the file the page itself put there. Pure, for tests. */
+export function isRunLinkSearch(search: string, own: string | null = null): boolean {
     const params = new URLSearchParams(search);
-    return !!(params.get("procedural") || params.get("file"));
+    const file = params.get("file");
+    return !!(params.get("procedural") || (file && file !== own));
 }
 
 const captured: boolean = (() => {
     try {
-        return isRunLinkSearch(globalThis.location?.search ?? "");
+        return isRunLinkSearch(globalThis.location?.search ?? "", ownLink());
     } catch {
         return false;
     }

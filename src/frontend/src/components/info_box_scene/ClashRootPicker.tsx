@@ -23,6 +23,7 @@ import { useTreeViewStore } from "@/state/treeViewStore";
 import type { TreeNodeData } from "@/components/tree_view/CustomNode";
 import { captureSelection } from "@/utils/groups/groupScene";
 import type { GroupMember, SavedGroup } from "@/utils/groups/savedGroups";
+import {useMenuEscape} from "@/components/common/menuEscape";
 
 export interface RootChoice {
   readonly name: string;
@@ -102,6 +103,7 @@ const ClashRootPicker: React.FC<{
     setRect({ top: box.bottom + 2, left: box.left, width: Math.max(box.width, 220) });
   }, [open]);
 
+  useMenuEscape(open, () => setOpen(false), anchorRef);
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (e: PointerEvent) => {
@@ -109,16 +111,11 @@ const ClashRootPicker: React.FC<{
       if (popoverRef.current?.contains(target) || anchorRef.current?.contains(target)) return;
       setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
     // `true` (capture): the canvas swallows pointer events for orbiting, so a bubble-phase listener
     // would never see a click that lands on the model.
     document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
-      document.removeEventListener("keydown", onKey);
     };
   }, [open]);
 

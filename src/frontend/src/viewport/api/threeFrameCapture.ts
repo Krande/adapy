@@ -8,6 +8,7 @@ import * as THREE from "three";
 
 import {requestRender, setRenderSuspended} from "@/state/perfStore";
 import {getViewerRuntime} from "@/state/viewerRuntime";
+import {drawSelectionOutline} from "@/utils/scene/selectionOutline";
 
 import {cameraForAspect} from "../capture";
 import type {BeginFrameCapture} from "./frameCapture";
@@ -72,6 +73,8 @@ export const beginThreeFrameCapture: BeginFrameCapture = (size) => {
             const bufW = gl.drawingBufferWidth;
             const bufH = gl.drawingBufferHeight;
             renderer.render(scene, cam);
+            // The selection outline, as wide against the frame as against the view on screen.
+            drawSelectionOutline(renderer, scene, cam, bufW / Math.max(1, viewSize.x), true);
             ctx.drawImage(renderer.domElement, 0, 0, bufW, bufH, 0, 0, w, h);
             return true;
         },

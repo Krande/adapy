@@ -7,6 +7,7 @@ from ada.cadit.sat.exceptions import ACISReferenceDataError, ACISUnsupportedSurf
 from ada.cadit.sat.read.bsplinesurface import create_bsplinesurface_from_sat
 from ada.cadit.sat.read.curves import iter_loop_coedges
 from ada.cadit.sat.read.sat_entities import AcisRecord
+from ada.geom.inner_edges import edge_key, loops_apart, without_inner_edges
 
 
 def _face_world_bbox(face_record: AcisRecord) -> tuple[float, float, float, float, float, float] | None:
@@ -83,10 +84,14 @@ def get_face_bound(acis_record: AcisRecord) -> list[geo_su.FaceBound]:
     loop of 4 lines plus an ``unknown`` loop of one closed NURBS edge, and reading only the first
     dropped the hole. Several loops with none marked and none enclosing the others is refused
     (:class:`ACISReferenceDataError`) rather than guessed.
+
+    An edge inside the face, where another plate stands on it, is in a loop there and back. It bounds
+    nothing and is left out; the writer finds it again from the plate that stands there.
     """
     loop_ptr = acis_record.chunks[7]
     seen: set[str] = set()
-    loops: list[tuple[AcisRecord, list]] = []
+    loops: list[tuple[AcisRecord | None, list]] = []
+    is_flat = acis_record.sat_store.get(acis_record.chunks[10]).type == "plane-surface"
 
     while loop_ptr and loop_ptr != "$-1" and loop_ptr not in seen:
         seen.add(loop_ptr)
@@ -94,14 +99,19 @@ def get_face_bound(acis_record: AcisRecord) -> list[geo_su.FaceBound]:
         if loop_rec is None:
             break
         edges = list(iter_loop_coedges(loop_rec))
-        if edges:
-            loops.append((loop_rec, edges))
+        if is_flat:
+            apart = [[edges[i] for i in loop] for loop in loops_apart([edge_key(oe) for oe in edges])]
+        else:
+            apart = [without_inner_edges(edges)]
+        # what the record says of its loop (kind, box) holds for the whole of it only
+        rec = loop_rec if len(apart) == 1 else None
+        loops += [(rec, loop) for loop in apart if loop]
         loop_ptr = loop_rec.chunks[6]
 
     if len(loops) <= 1:
         return [geo_su.FaceBound(bound=geo_cu.EdgeLoop(loops[0][1] if loops else []), orientation=True)]
 
-    outer = next((i for i, (rec, _e) in enumerate(loops) if _loop_kind(rec) == "periphery"), None)
+    outer = next((i for i, (rec, _e) in enumerate(loops) if rec is not None and _loop_kind(rec) == "periphery"), None)
     if outer is None:
         boxes = [_loop_box(rec, edges) for rec, edges in loops]
         enclosing = [i for i, b in enumerate(boxes) if all(_box_encloses(b, o) for o in boxes)]
@@ -122,9 +132,9 @@ def _loop_kind(loop_rec: AcisRecord) -> str | None:
     return None
 
 
-def _loop_box(loop_rec: AcisRecord, edges: list) -> tuple[float, ...]:
+def _loop_box(loop_rec: AcisRecord | None, edges: list) -> tuple[float, ...]:
     """The loop's box: the record's own when it carries one (``T`` + 6 reals), else its corners'."""
-    chunks = loop_rec.chunks
+    chunks = [] if loop_rec is None else loop_rec.chunks
     if len(chunks) > 16 and chunks[9] == "T":
         try:
             return tuple(float(x) for x in chunks[10:16])

@@ -6,6 +6,7 @@
 // (`end`) sits outside the clip.
 
 import React from "react";
+import {useMenuEscape} from "@/components/common/menuEscape";
 
 /** The "more" popover's look (also OverflowRow's panel). */
 export const MORE_POPOVER =
@@ -127,20 +128,16 @@ export const ModeToolbarRegion: React.FC<{
     if (!over) setOpen(false);
   }, [over]);
 
-  // Close the "More tools" popover on outside click or Escape.
+  useMenuEscape(open, () => setOpen(false));
+  // Close the "More tools" popover on outside click.
   React.useEffect(() => {
     if (!open) return;
     const onDown = (e: PointerEvent) => {
       if (!regionRef.current?.contains(e.target as Node)) setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
     window.addEventListener("pointerdown", onDown, true);
-    window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("pointerdown", onDown, true);
-      window.removeEventListener("keydown", onKey);
     };
   }, [open]);
 

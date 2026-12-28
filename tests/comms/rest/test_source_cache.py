@@ -109,6 +109,35 @@ def test_version_change_is_never_served_stale(tmp_path):
     assert dest2.read_bytes() == new_payload
 
 
+def test_a_source_replaced_as_its_download_starts_is_not_kept_under_the_version_before(tmp_path):
+    """The entry is named before the download. A store whose ETag is a digest of the content gives a
+    file that is put back its first ETag again, and the entry of that name would be the other file."""
+    storage, scope, cache = _storage(tmp_path), Scope.shared(), _cache(tmp_path)
+
+    async def head(scope_, key_):
+        data = await storage.get_bytes(scope_, key_)
+        return {"e_tag": data.decode(), "size": len(data)}
+
+    storage.head = head  # type: ignore[method-assign]
+    download = storage.stream_to_path
+
+    async def replaced_first(scope_, key, dest):
+        storage.stream_to_path = download
+        await storage.put_bytes(scope_, key, b"two")
+        return await download(scope_, key, dest)
+
+    async def run():
+        await storage.put_bytes(scope, "m.step", b"one")
+        storage.stream_to_path = replaced_first
+        mode = await cache.fetch(storage, scope, "m.step", tmp_path / "a.step")
+        assert (mode, (tmp_path / "a.step").read_bytes()) == (MODE_DIRECT, b"two")
+        await storage.put_bytes(scope, "m.step", b"one")
+        mode = await cache.fetch(storage, scope, "m.step", tmp_path / "b.step")
+        assert (mode, (tmp_path / "b.step").read_bytes()) == (MODE_MISS, b"one")
+
+    asyncio.run(run())
+
+
 def test_gzip_stored_source_is_cached_decompressed(tmp_path):
     # stream_to_path inflates gzip-at-rest sources; the cache must keep the
     # inflated form so hits hand the converter valid plain bytes.

@@ -205,6 +205,9 @@ listings are then deleted.
 
 ## Jobs
 
+A server conversion, as one kind of job. [One file, from upload to the picture on the screen](../explain/file_to_screen.html)
+shows what comes before and after it, with the formats and sizes of a recorded model.
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -215,8 +218,10 @@ sequenceDiagram
     participant S as Object storage
 
     B->>A: POST /api/scopes/{scope}/convert (source key, target)
-    A->>A: job_transport.build_transport()
-    alt QueueJobTransport
+    alt a derived file made from the source as it is now is stored (not for a re-conversion)
+        A-->>B: 200, cached, its key: no job, fetch it
+    else QueueJobTransport
+        A-->>B: 202, job_id
         A->>Q: KV put job status = queued
         A->>Q: publish job_id on ada.viewer.jobs.convert.CAP
         W->>Q: pull from capability pool
@@ -225,17 +230,18 @@ sequenceDiagram
         W->>S: write _derived/… artefacts
         W->>Q: KV put job status = done
     else LocalJobTransport (no NATS)
+        A-->>B: 202, job_id
         A->>A: LocalJobRegistry starts a job process<br/>(python -m ada.comms.rest.local_runner)
         A->>S: (job process) read source
         A->>A: (job process) worker pipeline → formats[kind]
         A->>S: (job process) write _derived/…
         A->>A: progress / verdict over the job process's stdout
     end
-    loop until done
+    loop until done (a job was started)
         B->>A: GET /api/convert/{job_id}
         A->>Q: KV get status
     end
-    B->>S: fetch artefacts (presigned URLs)
+    B->>S: fetch artefacts (presigned URLs, else through the API)
 ```
 
 - **Transport** (`job_transport.py`): `QueueJobTransport` (NATS) or `LocalJobTransport`
@@ -654,7 +660,7 @@ time it is read.
 | `GET /api/scopes/{scope}/simulations/{run_id}` | One run, with the live job's progress and artefacts laid over the record. |
 | `POST /api/scopes/{scope}/simulations/{run_id}/cancel` | Ask it to stop → `{run, cancelled}`. |
 
-In the viewer, the Simulations panel (`core:simulations`) lists providers by domain, builds a
+In the viewer, the **Simulation runs** panel (`core:simulations`) lists providers by domain, builds a
 start form from the parameter schema and lists runs with their artefacts. A frontend plugin adds
 what core cannot know through `simulationProviders` in the plugin registry: a parameter form
 section and an "open result" handler, registered for one provider id or for a whole domain.
@@ -675,7 +681,7 @@ domain may have one): an **activity feed**, JSON Lines, append-only, stored agai
 `t` is seconds on the run's own clock (the one its recording and its model's animation are on); a
 `state` is what the actor is doing from then on, a `plan` what it intends (an empty text: none),
 an `event` something that happened. The viewer reads the feed itself -- no plugin is involved --
-from the moment a run's result is opened in the Simulations panel, asking for the bytes beyond
+from the moment a run's result is opened in the **Simulation runs** panel, asking for the bytes beyond
 those it has while the run is going (`state/runConsoleStore.ts`). The playback transport then has
 a **Console** button: a panel over the view with a row per actor (what it is doing and planning at
 the playback clock's moment) and the log up to that moment, where a click on a line goes to it. It
@@ -709,12 +715,12 @@ validates it.
   finds it as `case.subject` (a `SubjectRef`) and reads it with `ctx.fetch_input(case.subject.key)`.
 * In the viewer, a producer **offers** a subject: a plugin calls `ctx.simulations.offerSubject(
   {kind, key, label, scope?, source?})` (plugin API 1.21.0; it returns `{withdraw}`), core chrome uses
-  `useSimulationSubjectStore`. The Simulations panel then shows a **Subject** picker (the newest offer
+  `useSimulationSubjectStore`. The **Simulation runs** panel then shows a **Subject** picker (the newest offer
   chosen, or "(none)"), lists the providers that accept its kind first and says "does not take a
   `<kind>`" against the rest, starts the run in the subject's scope with `subject` in the body, and
   names the subject on the run's row.
 
-The Simulations panel's **Refresh** asks for the scope's runs and the providers again: the panel
+The **Simulation runs** panel's **Refresh** asks for the scope's runs and the providers again: the panel
 follows the runs it knows are unfinished, and a run started elsewhere since it was opened (another
 tab, the API) is only found by asking.
 **Replaying a run in the viewer.** What a result of a run needs on screen is not specific to one

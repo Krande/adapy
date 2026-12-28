@@ -43,15 +43,14 @@ def test_import_source_ids_recorded(curved_plates_xml):
     assert all(f.source_id is not None for f in store.faces.values())
 
 
-def test_import_is_complete_no_silent_drops(curved_plates_xml):
+def test_import_is_complete_no_silent_drops(curved_plates_xml, tmp_path):
     """Completeness contract: every SAT edge/face is either built or recorded as
     unresolved — never silently absent. Faces match exactly; edges built plus
     unresolved-edge records equal the SAT edge count."""
     from ada.cadit.gxml.sat_helpers import write_xml_sat_text_to_file
 
-    sat_path = curved_plates_xml.with_suffix(".sat")
-    if not sat_path.exists():
-        write_xml_sat_text_to_file(xml_file=curved_plates_xml, out_file=sat_path)
+    sat_path = tmp_path / "body.sat"
+    write_xml_sat_text_to_file(xml_file=curved_plates_xml, out_file=sat_path)
     factory = SatReaderFactory(sat_path)
     factory.load_sat_data_from_file()
     ss = factory.sat_store

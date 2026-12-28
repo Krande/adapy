@@ -426,6 +426,9 @@ def from_genie_xml(
 
     A ``.gnx`` workspace is accepted too, and handed to :func:`from_gnx`.
 
+    Nothing is written beside the file. The ACIS body embedded in it is the one read; a ``.sat`` of the same name
+    beside it is read only when the XML embeds none but names faces or edges of one.
+
     With ``build_topology_store`` the source ACIS body is also read into a neutral
     :class:`~ada.geom.brep.BRepStore` and attached, so a subsequent
     ``to_genie_xml(embed_sat=True)`` re-exports the exact source topology (1 lump,
@@ -448,14 +451,15 @@ def from_genie_xml(
             build_topology_store=build_topology_store,
         )
 
-    return _genie_assembly(
-        GxmlStore(xml_path),
-        ifc_schema=ifc_schema,
-        name=name,
-        extract_joints=extract_joints,
-        cad_config=cad_config,
-        build_topology_store=build_topology_store,
-    )
+    with GxmlStore(xml_path) as gxml:
+        return _genie_assembly(
+            gxml,
+            ifc_schema=ifc_schema,
+            name=name,
+            extract_joints=extract_joints,
+            cad_config=cad_config,
+            build_topology_store=build_topology_store,
+        )
 
 
 def from_gnx(
@@ -471,8 +475,8 @@ def from_gnx(
     The mirror of :meth:`ada.Assembly.to_gnx`, and the arguments are
     :func:`from_genie_xml`'s because a workspace *is* a concept XML: the same
     ``DNV_structure_concept_protocol`` document zipped together with its ACIS body as a
-    separate member. The two are unpacked into a temporary directory, the body as the
-    ``.sat`` the reader looks for beside its XML, and read from there.
+    separate member. The two are unpacked into a temporary directory, the body as a
+    ``.sat`` the reader is given with its XML, and read from there.
 
     That temporary directory is the reason this is a function rather than two lines at
     the call site: the SAT beside the unpacked XML — the one
@@ -489,7 +493,10 @@ def from_gnx(
     with tempfile.TemporaryDirectory() as td:
         unpacked = unpack_gnx_for_reader(gnx_path, td)
         with named_as(unpacked, f"{gnx_path.name}::modelData.xml"):
-            gxml = GxmlStore(unpacked)
+            # Given, not left to be found: it holds every body, where the XML may embed a few surfaces only. There is
+            # none when the workspace was unpacked into an XML that embeds its body.
+            sat_file = unpacked.with_suffix(".sat")
+            gxml = GxmlStore(unpacked, sat_file=sat_file if sat_file.exists() else None)
         return _genie_assembly(
             gxml,
             ifc_schema=ifc_schema,

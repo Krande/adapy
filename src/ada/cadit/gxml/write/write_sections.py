@@ -3,6 +3,7 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from typing import TYPE_CHECKING
 
+from ada.cadit.gxml.read.read_sections import CONE_METADATA
 from ada.config import logger
 
 if TYPE_CHECKING:
@@ -28,6 +29,8 @@ def get_section_props(section: Section) -> ET.Element | None:
         return to_gxml_channel_section(section)
     elif section.type == section.TYPES.FLATBAR:
         return to_gxml_bar_section(section)
+    elif section.type == section.TYPES.GENERAL and CONE_METADATA in section.metadata:
+        return to_gxml_cone_section(section)
     elif section.type == section.TYPES.GENERAL:
         return to_gxml_general_section(section)
     else:
@@ -149,11 +152,20 @@ def to_gxml_i_section(section: Section):
             b=str(section.w_top),
             tw=str(section.t_w),
             tf=str(section.t_fbtn),
-            fillet_radius="0.00",  # note this will be used in genie cog calc!
+            fillet_radius=str(section.r or "0.00"),  # note this will be used in genie cog calc!
             fabrication="unknown",
             **_shear_factors(section),
             general_properties_method="computed",
         ),
+    )
+
+
+def to_gxml_cone_section(section: Section):
+    """A cone read from a Genie file (``read_sections.cone_section``), as the file stated it."""
+    return ET.Element(
+        "cone_section",
+        dict(**section.metadata[CONE_METADATA], fabrication="unknown", sfy="1", sfz="1")
+        | dict(general_properties_method="computed"),
     )
 
 

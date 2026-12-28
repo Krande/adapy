@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ada.api.beams.geom_beams import section_to_arbitrary_profile_def_with_voids
-from ada.api.curves import ArcSegment
+from ada.api.curves import ArcSegment, LineSegment, segment_edge
 from ada.api.nodes import Node
 from ada.base.physical_objects import BackendGeom
 from ada.base.units import Units
@@ -172,9 +172,8 @@ class PipeSegStraight(BackendGeom):
         return vector_length(self.p2.p - self.p1.p)
 
     def line_occ(self):
-        from ada.occ.utils import make_edge
-
-        return make_edge(self.p1.p, self.p2.p)
+        """The centre line, as an edge of the active CAD backend."""
+        return segment_edge(LineSegment(self.p1.p, self.p2.p))
 
     def shell_occ(self):
         from ada.cad.shape_cache import get_shell_occ
@@ -289,14 +288,8 @@ class PipeSegElbow(BackendGeom):
         return self._zvec1
 
     def line_occ(self):
-        from ada.occ.utils import make_edges_and_fillet_from_3points_using_occ
-
-        if self.arc_seg.edge_geom is None:
-            _, _, fillet = make_edges_and_fillet_from_3points_using_occ(self.p1, self.p2, self.p3, self.bend_radius)
-            edge = fillet
-        else:
-            edge = self.arc_seg.edge_geom
-        return edge
+        """The centre line of the bend, as an edge of the active CAD backend: the arc from its start to its end."""
+        return segment_edge(self.arc_seg)
 
     def shell_occ(self):
         from ada.cad.shape_cache import get_shell_occ
@@ -347,7 +340,7 @@ class PipeSegElbow(BackendGeom):
 
 
 def build_pipe_segments(pipe: Pipe) -> list[PipeSegStraight | PipeSegElbow]:
-    from ada.occ.utils import make_arc_segment_using_occ
+    from ada.core.curve_utils import make_arc_segment
 
     segs = []
     for p1, p2 in zip(pipe.points[:-1], pipe.points[1:]):
@@ -403,7 +396,9 @@ def build_pipe_segments(pipe: Pipe) -> list[PipeSegStraight | PipeSegElbow]:
         arc_center = prev_p[1]
         arc_end = p22.p
         try:
-            seg1, arc, seg2 = make_arc_segment_using_occ(arc_start, arc_center, arc_end, radius)
+            seg1, arc, seg2 = make_arc_segment(arc_start, arc_center, arc_end, radius)
+            if arc.midpoint is None:
+                raise ValueError(f"an arc of radius {radius} does not fit between the points")
         except (ValueError, VectorNormalizeError) as e:
             points = [arc_start.tolist(), arc_center.tolist(), arc_end.tolist()]
             logger.error(f"Arc build failed for {pipe} points: {points}. Error: {e}")

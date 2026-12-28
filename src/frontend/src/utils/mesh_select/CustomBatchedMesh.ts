@@ -1,6 +1,6 @@
 // CustomBatchedMesh.ts
 import * as THREE from 'three';
-import {selectedMaterial} from '../default_materials';
+import {selectionMaterial} from '../default_materials';
 import {buildEdgeGeometryAsync, buildEdgeGeometryWithRangeIds, makeEdgeShaderMaterial} from './EdgeShaderHelper';
 import {DesignDataExtension, SimulationDataExtensionMetadata} from "@/extensions/design_and_analysis_extension";
 import {clipWithModel} from "@/utils/scene/section_clipping";
@@ -50,6 +50,15 @@ export class CustomBatchedMesh extends THREE.Mesh {
 
     public isRangeHidden(id: string): boolean {
         return this.hiddenRanges.has(id);
+    }
+
+    /** Bumped every time the groups are rebuilt: after each select, hide, unhide, isolate or
+     *  Transparent-view change. Lets the selection outline tell that its mask is stale. */
+    public groupsVersion = 0;
+
+    /** The selected ranges, hidden ones included (to read only). */
+    public getSelectedRanges(): ReadonlySet<string> {
+        return this.selectedRanges;
     }
 
     /** True for this mesh's own selection / face-highlight overlay children, which draw the
@@ -130,7 +139,7 @@ export class CustomBatchedMesh extends THREE.Mesh {
         this.ada_ext_data = ada_ext_data;
 
         // Initialize cached materials to avoid per-click allocations
-        this._matSelected = selectedMaterial.clone();
+        this._matSelected = selectionMaterial();
         this._matInvisible = new THREE.MeshBasicMaterial({ visible: false });
         // Starts as a plain clone; `syncTransparentMaterial` (called whenever
         // `transparentRangeIds` is set) keeps its colour/map in step with `originalMaterial`
@@ -206,6 +215,7 @@ export class CustomBatchedMesh extends THREE.Mesh {
     }
 
     private updateGroups() {
+        this.groupsVersion++;
         const idxCount = this.geometry.index!.count;
         this.geometry.clearGroups();
         // Recompute whether we use vertex colors based on current state
@@ -821,9 +831,9 @@ export class CustomBatchedMesh extends THREE.Mesh {
             overlayGeom.morphTargetsRelative = srcGeom.morphTargetsRelative === true;
             followMorph(srcGeom, overlayGeom);
 
-            // Same blue as object selection — in Faces mode only the clicked face is painted (the rest
+            // The same colour as object selection — in Faces mode only the clicked face is painted (the rest
             // of the solid keeps its normal colour), so it reads as a face-granular selection.
-            const visMat = selectedMaterial.clone();
+            const visMat = selectionMaterial();
             visMat.side = THREE.DoubleSide;
             (visMat as any).morphTargets = true;
             (visMat as any).polygonOffset = true;
@@ -952,7 +962,7 @@ export class CustomBatchedMesh extends THREE.Mesh {
         } else {
             overlayGeom = sharedOverlayGeometry(srcGeom);
 
-            overlayMat = selectedMaterial.clone();
+            overlayMat = selectionMaterial();
             prepareOverlayMaterial(overlayMat);
 
             this._selectionOverlay = new THREE.Mesh(overlayGeom, overlayMat);

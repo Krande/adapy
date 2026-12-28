@@ -20,6 +20,7 @@
 
 import { loadModel } from "@/components/viewer/sceneHelpers/loadModel";
 import { useOptionsStore } from "@/state/optionsStore";
+import { hexLinear, useAppearanceStore } from "@/state/appearanceStore";
 import { usePartitionStore } from "@/state/partition/partitionStore";
 import { useSectionStore } from "@/state/sectionStore";
 import { useTreeViewStore } from "@/state/treeViewStore";
@@ -80,8 +81,10 @@ import type { NativeScene } from "@/viewport/native/nativeScene";
 export type StudioPane = "input" | "adjusted" | "partition" | "mesh" | "verify";
 const ORDER: StudioPane[] = ["input", "adjusted", "partition", "mesh", "verify"];
 const TITLES: Record<StudioPane, string> = { input: "Input solids", adjusted: "Adjusted solids", partition: "Partitioned solid", mesh: "Hex mesh", verify: "Verify" };
-const LINK = "#0000ff";
-const SEL: readonly [number, number, number] = [0, 0, 1];
+/** What is linked to the selection in the other panes is marked in the selection colour setting. */
+const linkColour = (): string => useAppearanceStore.getState().selectionColor;
+/** The topology selection's highlight: the selection colour setting, linear as overlays take it. */
+const selColour = (): readonly [number, number, number] => hexLinear(useAppearanceStore.getState().selectionColor);
 const HOVER: readonly [number, number, number] = [0.99, 0.88, 0.28];
 const MAX_LABELS = 400;
 const MICRO: readonly [number, number, number] = [1, 0.15, 0.85];
@@ -749,7 +752,7 @@ export function applyOverlays(): void {
     const selLayer = vp.overlays("partition-selection");
     selLayer.clear();
     const sel = useTopoSelection.getState();
-    drawTopoRefs(selLayer, index, sel.items, index.model.owner, SEL, matrix);
+    drawTopoRefs(selLayer, index, sel.items, index.model.owner, selColour(), matrix);
 
     // Crevices (report.json `crevices`): filled ones as solid weld-fill blocks, skipped candidates as
     // outlines; the user's fill / skip journal op wins over the run's status; the picked one thicker.
@@ -760,21 +763,21 @@ export function applyOverlays(): void {
       const box = creviceBox(cr, markerSize(cr, scale * 0.01));
       const hot = cr.index === picked;
       if (status === "filled") layer.addMesh({ positions: box.positions, indices: box.indices, color: WELD_FILL_COLOR, opacity: hot ? 1 : 0.85, onTop: hot, matrix, fitted: false, renderOrder: 8 });
-      layer.addLines({ segments: box.segments, color: hot ? SEL : WELD_FILL_COLOR, widthPx: hot ? 3 : status === "filled" ? 1 : 2, onTop: hot, clipped: true, matrix, fitted: false, renderOrder: 9 });
+      layer.addLines({ segments: box.segments, color: hot ? selColour() : WELD_FILL_COLOR, widthPx: hot ? 3 : status === "filled" ? 1 : 2, onTop: hot, clipped: true, matrix, fitted: false, renderOrder: 9 });
     }
 
     // The trace modes (contacts, crevices, an algorithm's changes): a point per row, a crevice's
-    // overlap and touching line, a contact's patch outline -- on top; the picked row's in SEL.
+    // overlap and touching line, a contact's patch outline -- on top; the picked row's in selColour().
     const tr = traceContext(s)?.overlay;
     if (tr) {
       const tris = (pos: number[], color: readonly [number, number, number], renderOrder: number) =>
         pos.length && layer.addMesh({ positions: new Float32Array(pos), indices: Uint32Array.from({ length: pos.length / 3 }, (_, i) => i), color, opacity: 0.55, depthWrite: false, onTop: true, matrix, fitted: false, renderOrder });
       tris(tr.triangles, TRACE_RGB, 15);
-      tris(tr.pickedTriangles, SEL, 16);
+      tris(tr.pickedTriangles, selColour(), 16);
       if (tr.segments.length) layer.addLines({ segments: new Float32Array(tr.segments), color: TRACE_RGB, widthPx: 3, onTop: true, matrix, fitted: false, renderOrder: 15 });
-      if (tr.pickedSegments.length) layer.addLines({ segments: new Float32Array(tr.pickedSegments), color: SEL, widthPx: 5, onTop: true, matrix, fitted: false, renderOrder: 16 });
+      if (tr.pickedSegments.length) layer.addLines({ segments: new Float32Array(tr.pickedSegments), color: selColour(), widthPx: 5, onTop: true, matrix, fitted: false, renderOrder: 16 });
       if (tr.points.length) layer.addPoints({ positions: new Float32Array(tr.points), color: TRACE_RGB, sizePx: 7, onTop: true, matrix, fitted: false, renderOrder: 15 });
-      if (tr.pickedPoints.length) layer.addPoints({ positions: new Float32Array(tr.pickedPoints), color: SEL, sizePx: 12, onTop: true, matrix, fitted: false, renderOrder: 16 });
+      if (tr.pickedPoints.length) layer.addPoints({ positions: new Float32Array(tr.pickedPoints), color: selColour(), sizePx: 12, onTop: true, matrix, fitted: false, renderOrder: 16 });
     }
   }
 
@@ -921,7 +924,7 @@ function applySelectionOverlays(): void {
     const selLayer = pVp.overlays("partition-selection");
     selLayer.clear();
     if (shown && s.index && s.index === shown.index && shown.sources.partition) {
-      drawTopoRefs(selLayer, s.index, sel.items, s.index.model.owner, SEL, translate(shown.offsets.partition));
+      drawTopoRefs(selLayer, s.index, sel.items, s.index.model.owner, selColour(), translate(shown.offsets.partition));
     }
   }
   const bodyLabels: Partial<Record<"input" | "adjusted", LabelItem[]>> = {};
@@ -936,7 +939,7 @@ function applySelectionOverlays(): void {
       bodyLabels[pane] = [];
       continue;
     }
-    drawTopoRefs(selLayer, it.index, sel.items, it.owner, SEL, translate(off));
+    drawTopoRefs(selLayer, it.index, sel.items, it.owner, selColour(), translate(off));
     bodyLabels[pane] = buildBodyTopoLabels(pane, it, off, s.labels, sel.items);
   }
   if (s.labels && pVp && shown && s.index && s.index === shown.index) {
@@ -1048,7 +1051,7 @@ function applyBodyTopoOverlays(pane: "input" | "adjusted"): LabelItem[] {
     if (seg.length) layer.addLines({ segments: new Float32Array(seg), color: [0.08, 0.09, 0.1], widthPx: 1, clipped: true, matrix, fitted: false });
   }
   const sel = useTopoSelection.getState();
-  drawTopoRefs(selLayer, index, sel.items, it.owner, SEL, matrix);
+  drawTopoRefs(selLayer, index, sel.items, it.owner, selColour(), matrix);
   return buildBodyTopoLabels(pane, it, off, s.labels, sel.items);
 }
 
@@ -1137,12 +1140,15 @@ function onStudioSelection(vp: ViewportApi): void {
 
 /** Mark what is linked to the selection in the other panes: a plate's cells (partition, mesh), a
  *  cell's plate (input) and its mesh block. */
+let lastLinked: {cells: readonly number[]; plates: readonly string[]} = {cells: [], plates: []};
+
 function markLinked(cells: readonly number[], plates: readonly string[]): void {
+  lastLinked = {cells, plates};
   if (!shown) return;
   const marks = new Map<string, Map<string, string>>();
   const mark = (r: ObjectRef | undefined) => {
     if (!r) return;
-    (marks.get(r.model) ?? marks.set(r.model, new Map()).get(r.model)!).set(r.id, LINK);
+    (marks.get(r.model) ?? marks.set(r.model, new Map()).get(r.model)!).set(r.id, linkColour());
   };
   for (const id of cellsOfPlates(shown.index, plates)) {
     mark(shown.cellRefs.get(id));
@@ -1804,6 +1810,12 @@ function hookPresses(vp: ViewportApi, taker: (e: PointerEvent) => ((move: Pointe
       if (s.frame && s.frame !== prev.frame) frame(s.frame.refs);
     }),
     useCreviceStore.subscribe(() => applyOverlays()),
+    // A new selection colour: the selection highlights and the linked marks are drawn again in it.
+    useAppearanceStore.subscribe((a, prev) => {
+      if (a.selectionColor === prev.selectionColor) return;
+      applyOverlays();
+      markLinked(lastLinked.cells, lastLinked.plates);
+    }),
     useTraceStore.subscribe((t, prev) => {
       if (t.contacts !== prev.contacts || t.crevices !== prev.crevices || t.selected !== prev.selected) {
         applyStyle();

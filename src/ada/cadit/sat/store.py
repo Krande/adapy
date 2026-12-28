@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import traceback
+from contextlib import closing
 from typing import Iterable
 
 import ada.geom.surfaces as geo_su
@@ -16,6 +17,7 @@ from ada.cadit.sat.read.sat_entities import AcisRecord
 from ada.config import Config, logger
 from ada.core.guid import create_guid
 from ada.geom import Geometry
+from ada.geom.inner_edges import loops_apart
 from ada.visit.colors import Color, color_dict
 
 
@@ -176,6 +178,8 @@ class SatReaderFactory:
 
     def __init__(self, sat_file):
         self.sat_file = sat_file
+        #: Whatever must live as long as the file is needed, such as the owner of a temporary one.
+        self.keeps_file: object | None = None
         self.sat_stores: list[SatStore] = []
         self._plate_factories: list[PlateFactory] = []
         self._loaded = False
@@ -271,10 +275,7 @@ class SatReaderFactory:
         ``None`` (those plates go out as ``curved_shell`` and carry the flag
         itself, so no vector is needed).
         """
-        if self._face_name_map is None:
-            self._face_name_map = self._named("face")
-
-        face_rec = self._face_name_map.get(face_ref)
+        face_rec = self.named_faces().get(face_ref)
         if face_rec is None:
             return None
         surf_rec = face_rec.sat_store.get(face_rec.chunks[10])
@@ -293,13 +294,15 @@ class SatReaderFactory:
         """Read every body of the file into its own store (again, from scratch, when called twice)."""
         self.sat_stores, self._plate_factories, self.headers = [], [], []
         self._edge_name_map = self._face_name_map = None
-        for header, records in SatReader(self.sat_file):
-            store = SatStore()
-            for sat_object_str in records:
-                store.add(sat_object_str)
-            self.sat_stores.append(store)
-            self._plate_factories.append(PlateFactory(store))
-            self.headers.append(header)
+        # Closed here, not when the iterator goes: an error holds on to that, and Windows deletes no open file.
+        with closing(iter(SatReader(self.sat_file))) as bodies:
+            for header, records in bodies:
+                store = SatStore()
+                for sat_object_str in records:
+                    store.add(sat_object_str)
+                self.sat_stores.append(store)
+                self._plate_factories.append(PlateFactory(store))
+                self.headers.append(header)
         # an empty SAT file has no header and no records
         self.header = self.headers[0] if self.headers else None
         self._loaded = True
@@ -328,28 +331,11 @@ class SatReaderFactory:
         silently changes the plate's area and stops it sharing an edge with the
         curved neighbour it was cut against.
 
-        Walks loop -> coedge ring -> edge -> curve. Chunk indices are the record
-        body offset by the leading id and type tokens.
+        An edge the face runs there and back is not of its boundary: another plate stands there.
         """
         store = face_record.sat_store
-        loop = store.get(face_record.chunks[7])
-        seen_loops = set()
-        while loop is not None and loop.type == "loop" and id(loop) not in seen_loops:
-            seen_loops.add(id(loop))
-            first = store.get(loop.chunks[7])
-            coedge, seen = first, set()
-            while coedge is not None and coedge.type == "coedge" and id(coedge) not in seen:
-                seen.add(id(coedge))
-                edge = store.get(coedge.chunks[9])
-                if edge is not None and edge.type == "edge":
-                    curve = store.get(edge.chunks[11])
-                    if curve is not None and curve.type != "straight-curve":
-                        return True
-                coedge = store.get(coedge.chunks[6])
-                if coedge is first:
-                    break
-            loop = store.get(loop.chunks[6])
-        return False
+        curves = (store.get(edge.chunks[11]) for loop in self._boundary_loops(face_record) for edge in loop)
+        return any(curve is not None and curve.type != "straight-curve" for curve in curves)
 
     def face_has_hole(self, face_record: AcisRecord) -> bool:
         """Does the face carry more than one loop that bounds something?
@@ -358,27 +344,35 @@ class SatReaderFactory:
         outline, and the flat path reads the periphery alone, so the hole would vanish without a
         word. A loop counts when one of its edges names a curve -- GeniE also writes loops of a
         single curve-less edge, a vertex embedded in the face (4 of 889 faces in a 250-plate
-        workspace), which bound nothing.
+        workspace), which bound nothing. Nor does one that runs its edges there and back, where
+        another plate stands on this one; taken for a hole, it made a curved plate of a flat one.
         """
-        n_real = 0
+        loops = self._boundary_loops(face_record)
+        return sum(any(edge.chunks[11] not in ("$-1", "") for edge in loop) for loop in loops) > 1
+
+    @staticmethod
+    def _boundary_loops(face_record: AcisRecord) -> list[list[AcisRecord]]:
+        """The edge records of each loop that bounds the flat face, without the edges inside it.
+
+        Walks loop -> coedge ring -> edge. Chunk indices are the record body offset by the leading id
+        and type tokens.
+        """
         store = face_record.sat_store
-        loop = store.get(face_record.chunks[7])
-        seen_loops = set()
+        loops = []
+        loop, seen_loops = store.get(face_record.chunks[7]), set()
         while loop is not None and loop.type == "loop" and id(loop) not in seen_loops:
             seen_loops.add(id(loop))
-            first = store.get(loop.chunks[7])
-            coedge, seen = first, set()
+            edges = []
+            coedge, seen = store.get(loop.chunks[7]), set()
             while coedge is not None and coedge.type == "coedge" and id(coedge) not in seen:
                 seen.add(id(coedge))
                 edge = store.get(coedge.chunks[9])
-                if edge is not None and edge.type == "edge" and edge.chunks[11] not in ("$-1", ""):
-                    n_real += 1
-                    break
+                if edge is not None and edge.type == "edge":
+                    edges.append(edge)
                 coedge = store.get(coedge.chunks[6])
-                if coedge is first:
-                    break
+            loops += [[edges[i] for i in apart] for apart in loops_apart([id(edge) for edge in edges])]
             loop = store.get(loop.chunks[6])
-        return n_real > 1
+        return loops
 
     def _plate_factory_of(self, record: AcisRecord) -> PlateFactory:
         """The plate factory of ``record``'s body."""
@@ -387,8 +381,17 @@ class SatReaderFactory:
         by_store = {id(st): pf for st, pf in zip(self.sat_stores, self._plate_factories)}
         return by_store[id(record.sat_store)]
 
-    def iter_flat_plates(self) -> Iterable[tuple[str, list[tuple[float, float, float]], list]]:
-        for face_record in self.iter_faces():
+    def named_faces(self) -> dict[str, AcisRecord]:
+        """The face records of every body, by their name."""
+        if self._face_name_map is None:
+            self._face_name_map = self._named("face")
+        return self._face_name_map
+
+    def iter_flat_plates(
+        self, faces: Iterable[AcisRecord] | None = None
+    ) -> Iterable[tuple[str, list[tuple[float, float, float]], list]]:
+        """The faces that make a flat plate: of ``faces``, or of every body."""
+        for face_record in self.iter_faces() if faces is None else faces:
             yield from self._flat_plate(face_record)
 
     def _flat_plate(self, face_record: AcisRecord) -> tuple:
@@ -531,14 +534,16 @@ class SatReaderFactory:
                     top_str,
                 )
 
-    def read_flat_and_curved(self) -> tuple[list[tuple], dict[str, Geometry]]:
-        """All of :meth:`iter_flat_plates` and, by name, of :meth:`iter_curved_face`. Each face is read both ways
+    def read_flat_and_curved(
+        self, faces: Iterable[AcisRecord] | None = None
+    ) -> tuple[list[tuple], dict[str, Geometry]]:
+        """All of :meth:`iter_flat_plates` and, by name, of :meth:`iter_curved_face`, of ``faces`` or of every body. Each face is read both ways
         before the next: the two walk the same loops, edges and points, which one pass after the other would have
         split anew."""
         flat = []
 
         def read_flat_first():
-            for face_record in self.iter_faces():
+            for face_record in self.iter_faces() if faces is None else faces:
                 flat.extend(self._flat_plate(face_record))
                 yield face_record
 

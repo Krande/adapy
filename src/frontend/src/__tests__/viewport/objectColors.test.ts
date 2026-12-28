@@ -20,7 +20,7 @@ globals.ResizeObserver = class {
 globals.requestAnimationFrame = () => 1;
 globals.cancelAnimationFrame = () => {};
 
-const {useAppearanceStore} = await import("@/state/appearanceStore");
+const {hexLinear, useAppearanceStore} = await import("@/state/appearanceStore");
 const {useViewerHistoryStore} = await import("@/state/viewerHistoryStore");
 const {redoViewerAction, undoViewerAction} = await import("@/utils/scene/viewerHistory");
 const {SegmentFlag} = await import("@/viewport/adacpp/types");
@@ -32,7 +32,12 @@ type Scene = import("@/viewport/native/nativeScene").NativeScene;
 
 const OUTLINE = 1000;
 const RED = 0xff0000ff; // linear RGBA8 as the renderer takes a segment's colour: r in the low byte
-const SELECTED = 0xffff0000;
+/** The selection's colour setting as a segment's colour: linear RGBA8, r in the low byte. */
+function selectedPacked(): number {
+    const q = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255)));
+    const [r, g, b] = hexLinear(useAppearanceStore.getState().selectionColor);
+    return (q(r) | (q(g) << 8) | (q(b) << 16) | 0xff000000) >>> 0;
+}
 
 /** A renderer that draws nothing: `count` objects under a root, each one segment of one instance,
  *  with their feature edges as a second instance. */
@@ -132,7 +137,7 @@ function picture(instance = 1): string {
     const out: string[] = [];
     for (let i = 0; i * 2 < states.length; i++) {
         const color = states[i * 2], flags = states[i * 2 + 1];
-        out.push(flags & SegmentFlag.Hidden ? "hidden" : color === SELECTED ? "selected" : color ? `#${(color & 0xffffff).toString(16).padStart(6, "0")}` : "own");
+        out.push(flags & SegmentFlag.Hidden ? "hidden" : color === selectedPacked() ? "selected" : color ? `#${(color & 0xffffff).toString(16).padStart(6, "0")}` : "own");
     }
     return out.join(" ");
 }
@@ -191,13 +196,32 @@ test("hidden wins, then the selection, then the colour; the edges keep their own
     const states = h.fake.states.get(1)!;
     assert.equal(states[3], SegmentFlag.Matte);
     assert.equal(states[1], 0);
-    assert.equal(picture(OUTLINE + 1), "own own hidden own");
+    // The selected object's own edges: a darker shade of the selection colour (#1a468c, in linear light
+    // with r in the low byte), as drawn on the three.js viewport.
+    assert.equal(picture(OUTLINE + 1), "own #431003 hidden own");
     api.clearSelection();
     api.showAll();
     assert.equal(picture(), "#0000ff #0000ff #0000ff own", "show and deselect give the colours back");
+    assert.equal(picture(OUTLINE + 1), "own own own own", "and the edges theirs");
     api.isolate([ref(0)]);
     api.showAll();
     assert.equal(picture(), "#0000ff #0000ff #0000ff own");
+});
+
+test("the selection is drawn in the selection colour setting, and a new one reaches it at once", () => {
+    api.setSelection([ref(1)]);
+    const states = () => {
+        h.scene.flushStates();
+        return h.fake.states.get(1)!;
+    };
+    // #2f80ff in linear light, r in the low byte.
+    assert.equal(states()[2], 0xffff3707);
+    useAppearanceStore.getState().setSelectionColor("#ff8800");
+    assert.equal(states()[2], 0xff003fff);
+    assert.equal(picture(), "own selected own own");
+    assert.equal(picture(OUTLINE + 1), "own #001243 own own", "the edges follow: #8c4b00");
+    api.clearSelection();
+    assert.equal(picture(OUTLINE + 1), "own own own own");
 });
 
 test("the elements of an FEA result are not recoloured: their colours are the result's", () => {

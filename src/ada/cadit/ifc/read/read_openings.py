@@ -19,29 +19,11 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ada.cadit.ifc.read.geom.placement import get_local_placement, rigid_axis2placement
 from ada.config import logger
 
 if TYPE_CHECKING:
     from ada.cadit.ifc.store import IfcStore
-
-
-def _axis2_matrix(pos) -> np.ndarray:
-    """An IfcAxis2Placement3D as a 4x4 (file units)."""
-    m = np.eye(4)
-    if pos is None:
-        return m
-    loc = np.asarray(pos.Location.Coordinates, dtype=float)
-    z = np.asarray(pos.Axis.DirectionRatios, dtype=float) if getattr(pos, "Axis", None) else np.array([0.0, 0.0, 1.0])
-    x = (
-        np.asarray(pos.RefDirection.DirectionRatios, dtype=float)
-        if getattr(pos, "RefDirection", None)
-        else np.array([1.0, 0.0, 0.0])
-    )
-    z = z / np.linalg.norm(z)
-    x = x - np.dot(x, z) * z
-    x = x / np.linalg.norm(x)
-    m[:3, 0], m[:3, 1], m[:3, 2], m[:3, 3] = x, np.cross(z, x), z, loc
-    return m
 
 
 def _profile_points(profile) -> list[tuple[float, float]] | None:
@@ -98,8 +80,6 @@ def _axis2_matrix_2d(pos) -> np.ndarray:
 def read_openings(product, ifc_store: IfcStore, scale: float) -> list:
     """The primitives of ``product``'s openings, world coordinates times ``scale`` (file units to the
     model's)."""
-    import ifcopenshell.util.placement as up
-
     from ada import Placement, PrimBox, PrimCyl, PrimExtrude
 
     out = []
@@ -107,7 +87,7 @@ def read_openings(product, ifc_store: IfcStore, scale: float) -> list:
         opening = rel.RelatedOpeningElement
         name = opening.Name or opening.GlobalId
         try:
-            obj = np.asarray(up.get_local_placement(opening.ObjectPlacement), dtype=float)
+            obj = get_local_placement(opening.ObjectPlacement)
             items = [i for r in opening.Representation.Representations for i in r.Items]
         except Exception as e:  # noqa: BLE001 - an opening that cannot be placed is left out, said
             logger.warning(f'opening "{name}" of "{product.Name}" could not be read ({e}); left out')
@@ -116,7 +96,8 @@ def read_openings(product, ifc_store: IfcStore, scale: float) -> list:
             logger.warning(f'opening "{name}" of "{product.Name}" has {len(items)} body items; left out')
             continue
         item = items[0]
-        m = obj @ _axis2_matrix(getattr(item, "Position", None))
+        position = getattr(item, "Position", None)
+        m = obj if position is None else obj @ rigid_axis2placement(position)
 
         def w(p, m=m):
             return tuple((m @ np.append(np.asarray(p, dtype=float), 1.0))[:3] * scale)

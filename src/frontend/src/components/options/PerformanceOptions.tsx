@@ -1,10 +1,10 @@
 import React from "react";
 import {usePerfStore, requestRender} from "@/state/perfStore";
-import {EdgeLodControls, LoadingScreenSelect} from "./EdgeLodControls";
+import {LoadingScreenSelect} from "./EdgeLodControls";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useViewMetricsStore} from "@/state/viewMetricsStore";
 import {useWebGpuAdapter} from "@/viewport/adacpp/rendererModule";
-import {useNativeViewport} from "@/viewport/native/nativeModel";
+import {useNativeViewport, useWebGpuView} from "@/viewport/native/nativeModel";
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
 import { useIsAdmin } from "@/state/role";
 
@@ -19,23 +19,24 @@ const Row: React.FC<{
     onChange: () => void;
     title: string;
     blurb?: string;
-    reloadHint?: boolean;
-}> = ({checked, onChange, title, blurb, reloadHint}) => (
+    /** Has no effect on the renderer that draws now. */
+    threeOnly?: boolean;
+}> = ({checked, onChange, title, blurb, threeOnly}) => {
+    const webgpu = useWebGpuView();
+    const off = !!threeOnly && webgpu;
+    return (
     <label className="flex items-start space-x-2">
-        <input type="checkbox" className="mt-1" checked={checked} onChange={onChange}/>
+        <input type="checkbox" className="mt-1" checked={checked} disabled={off} onChange={onChange}/>
         <span className="leading-tight">
             {title}
-            {reloadHint && (
-                <span className="ml-1 text-[10px] uppercase tracking-wide text-amber-300">
-                    (reload required)
-                </span>
-            )}
+            {off && <span className="ml-1 text-xs text-amber-300">(three.js renderer only)</span>}
             {blurb && (
                 <span className="block text-xs text-gray-400">{blurb}</span>
             )}
         </span>
     </label>
-);
+    );
+};
 
 /** The GPU the WebGPU renderer got, and why it may not be the fast one. Chrome on Windows ignores the
  *  "high-performance" request (crbug.com/369219127): on a machine with two GPUs the browser's Windows
@@ -64,8 +65,6 @@ const AdapterLine: React.FC = () => {
 const RendererBackendOptions: React.FC = () => {
     const renderBackend = usePerfStore((s) => s.renderBackend);
     const setRenderBackend = usePerfStore((s) => s.setRenderBackend);
-    const nativeFeatureEdges = usePerfStore((s) => s.nativeFeatureEdges);
-    const setNativeFeatureEdges = usePerfStore((s) => s.setNativeFeatureEdges);
     const native = useNativeViewport();
     // A result shown through result layers is not a model handed over as bytes: it is named here.
     const nativeResult = useFeaAnimationStore((s) => (s.resultLayer ? s.sourceName : null));
@@ -97,13 +96,6 @@ const RendererBackendOptions: React.FC = () => {
                         : nativeResult
                             ? <div className="truncate" title={nativeResult}>{nativeResult} · result</div>
                             : <div>No model loaded.</div>)}
-                    <Row
-                        checked={nativeFeatureEdges}
-                        onChange={() => setNativeFeatureEdges(!nativeFeatureEdges)}
-                        title="Feature edges"
-                        blurb="The black outline on boundaries and folds. Every edge is drawn every frame, hidden or not, so on very large scenes it costs more than the faces. Takes effect on the next loaded model."
-                    />
-                    {nativeFeatureEdges && <EdgeLodControls/>}
                     <LoadingScreenSelect/>
                     <div className="h-1"/>
                 </div>
@@ -116,10 +108,7 @@ const PerformanceOptions: React.FC = () => {
     const {
         materialMode, setMaterialMode,
         solidsBackfaceCull, setSolidsBackfaceCull,
-        solidsSmoothShading, setSolidsSmoothShading,
         disableShadowMap, setDisableShadowMap,
-        antialias, setAntialias,
-        pixelRatioCap, setPixelRatioCap,
         adaptivePixelRatio, setAdaptivePixelRatio,
         onDemandRender, setOnDemandRender,
         hideBeamSolids, setHideBeamSolids,
@@ -135,6 +124,7 @@ const PerformanceOptions: React.FC = () => {
     // modal so users can keep iterating.
 
     const {showPerf, setShowPerf} = useOptionsStore();
+    const webgpu = useWebGpuView();
 
     return (
         <div className="space-y-2">
@@ -156,14 +146,15 @@ const PerformanceOptions: React.FC = () => {
 
             <hr className="border-gray-600 my-1"/>
 
-            <div className="font-semibold text-xs uppercase tracking-wide text-gray-400">
-                Performance (A/B)
+            <div className="text-xs text-gray-400">
+                Edges, sharpness and the other settings of how the model looks are under Appearance.
             </div>
 
             <div className="space-y-1">
                 <div className="text-xs text-gray-300">Material</div>
                 <select
                     value={materialMode}
+                    disabled={webgpu}
                     onChange={(e) => setMaterialMode(e.target.value as any)}
                     className="bg-gray-700 text-white text-xs rounded-sm px-2 py-1 w-full"
                 >
@@ -171,7 +162,7 @@ const PerformanceOptions: React.FC = () => {
                     <option value="lambert">MeshLambert (cheap fragment, no PBR)</option>
                 </select>
                 <div className="text-xs text-gray-400">
-                    Takes effect on the next loaded model.
+                    {webgpu ? "three.js renderer only." : "Takes effect on the next loaded model."}
                 </div>
             </div>
 
@@ -179,57 +170,23 @@ const PerformanceOptions: React.FC = () => {
                 checked={solidsBackfaceCull}
                 onChange={() => setSolidsBackfaceCull(!solidsBackfaceCull)}
                 title="Backface-cull beam solids"
+                threeOnly
                 blurb="FrontSide instead of DoubleSide for feaBeamSolids — roughly halves rasterised fragments on the solid path."
             />
-            <Row
-                checked={solidsSmoothShading}
-                onChange={() => setSolidsSmoothShading(!solidsSmoothShading)}
-                title="Smooth-shade beam solids"
-                blurb="Drops flatShading on feaBeamSolids. Smoother look on swept beams, also slightly cheaper fragment work."
-            />
-
             <hr className="border-gray-600 my-1"/>
 
             <Row
                 checked={disableShadowMap}
                 onChange={() => setDisableShadowMap(!disableShadowMap)}
-                title="Disable shadow-sm map"
+                title="Disable shadow map"
+                threeOnly
                 blurb="renderer.shadowMap.enabled = false. No shadow-casting lights today, so this is mostly free anyway."
             />
-            <Row
-                checked={!antialias}
-                onChange={() => setAntialias(!antialias)}
-                title="Disable antialias (MSAA)"
-                blurb="WebGLRenderer's MSAA is the heaviest fragment-side knob on iGPUs."
-                reloadHint
-            />
-
-            <div className="space-y-1">
-                <div className="text-xs text-gray-300">
-                    Pixel ratio cap: <span className="font-mono">{pixelRatioCap.toFixed(2)}</span>
-                </div>
-                <input
-                    type="range"
-                    data-option="pixel-ratio"
-                    min={0.5}
-                    max={2.0}
-                    step={0.25}
-                    value={pixelRatioCap}
-                    onChange={(e) => {
-                        setPixelRatioCap(parseFloat(e.target.value));
-                        requestRender();
-                    }}
-                    className="w-full"
-                />
-                <div className="text-xs text-gray-400">
-                    Final DPR = min(devicePixelRatio, cap). Lower = fewer fragments.
-                </div>
-            </div>
-
             <Row
                 checked={adaptivePixelRatio}
                 onChange={() => setAdaptivePixelRatio(!adaptivePixelRatio)}
                 title="Adaptive DPR while orbiting"
+                threeOnly
                 blurb="Drops to DPR=1.0 while controls are in motion, restores the cap on release."
             />
 
@@ -237,6 +194,7 @@ const PerformanceOptions: React.FC = () => {
                 checked={onDemandRender}
                 onChange={() => setOnDemandRender(!onDemandRender)}
                 title="On-demand render"
+                threeOnly
                 blurb="Only renders on controls/animation activity. Big idle win; if a step-change appears stale, nudge the view."
             />
 
@@ -244,6 +202,7 @@ const PerformanceOptions: React.FC = () => {
                 checked={timeSlicedLoad}
                 onChange={() => setTimeSlicedLoad(!timeSlicedLoad)}
                 title="Time-sliced (non-blocking) load"
+                threeOnly
                 blurb="Process the model in small per-frame batches during load, yielding to the browser between them. The viewer stays interactive and geometry streams in instead of freezing in one long stall. Total load time is about the same. Takes effect on next model load."
             />
 
@@ -259,6 +218,7 @@ const PerformanceOptions: React.FC = () => {
                 checked={useFlatPicker}
                 onChange={() => setUseFlatPicker(!useFlatPicker)}
                 title="Flat-varying GPU picker"
+                threeOnly
                 blurb="Indexed picker with one provoking vertex per triangle (GLSL3 flat varying). Auto-applies only on meshes with high vertex sharing (α<1.55) — CAD models gain ~30-40%; FEA bakes with per-element vertex sets fall back to non-indexed since flat would cost more there. Takes effect on next model load."
             />
             <Row

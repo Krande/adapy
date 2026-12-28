@@ -144,8 +144,10 @@ export function enablePointSelectionMask(points: THREE.Points, selColor: THREE.C
     const mat = points.material as THREE.ShaderMaterial & { uniforms?: any, defines?: any };
     if (!mat || !(mat as any).isShaderMaterial) return;
     mat.defines = { ...(mat.defines || {}), USE_SELECTION: 1 } as any;
+    // The colour object itself, not a copy: the selection's colour (utils/default_materials) is one
+    // object that follows its setting, and the points follow it with it.
     if (mat.uniforms && mat.uniforms.uSelColor) {
-        mat.uniforms.uSelColor.value.copy(selColor);
+        mat.uniforms.uSelColor.value = selColor;
     }
     mat.needsUpdate = true;
     // Ensure selection attribute exists and is correct size

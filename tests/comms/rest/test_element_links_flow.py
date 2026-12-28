@@ -33,8 +33,11 @@ from ada.comms.rest.config import (  # noqa: E402
     QueueConfig,
     Settings,
 )
+from ada.comms.rest.scope import Scope  # noqa: E402
 from ada.simulation import register_simulation_provider  # noqa: E402
 from ada.simulation.testing import FakeSimulationProvider  # noqa: E402
+
+from .stored_results import record_local_result  # noqa: E402
 
 SCOPE = "user:me"
 SCOPE_DIR = "users/local-dev"
@@ -100,6 +103,7 @@ def client(tmp_path, frame_bytes):
     app = create_app(_settings(tmp_path / "store"))
     _stage(scope_dir, TARGET["source_key"], frame_bytes[0])
     _stage(scope_dir, GLB_KEY, frame_bytes[1])
+    record_local_result(tmp_path / "store", TARGET["source_key"], GLB_KEY, Scope.user("local-dev"))
     with TestClient(app) as c:
         c.scope_dir = scope_dir
         yield c

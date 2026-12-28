@@ -10,6 +10,9 @@ export interface ConversionJob {
     progress: number;
     stage: string;
     error: string | null;
+    /** On a finished job: what the result lacks of its source, or states less exactly. The toast
+     *  and the convert page show it until it is dismissed. */
+    warnings?: string[];
     startedAt: number;
     /** The store key of the operation this job is one step of (`services/operationTracking`): the
      *  toast shows it as a row under that entry rather than as a toast of its own. */

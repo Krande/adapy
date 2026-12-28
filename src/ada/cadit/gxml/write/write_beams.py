@@ -4,16 +4,21 @@ import itertools
 import xml.etree.ElementTree as ET
 from typing import TYPE_CHECKING, Iterable, Iterator
 
+import numpy as np
+
 from ada.api.beams.justification import Justification
 from ada.api.spatial.eq_types import EquipRepr
 from ada.api.spatial.equipment import Equipment
+from ada.cadit.gxml.stated_offset import StatedOffset
 from ada.cadit.sat.write.writer import SatWriter
 from ada.config import get_logger
+from ada.core.vector_utils import vectors_are_close
 
 from .write_utils import add_local_system
 
 if TYPE_CHECKING:
     from ada import Beam, Part
+    from ada.api.beams import BeamSweep
 
 STAGE = "genie xml writer"
 
@@ -54,67 +59,74 @@ def add_beams(root: ET.Element, part: Part, sw: SatWriter = None):
     iter_curved = part.get_all_physical_objects(by_type=BeamCurved)
 
     for beam in beams_to_write(itertools.chain(iter_beams, iter_taper, iter_revolve, iter_sweep, iter_curved)):
-        # A curved-axis beam round-trips as a Genie <curved_beam> only when its
-        # arc was authored into the embedded SAT (an EDGE it can point at). The
-        # arc's curvature lives nowhere else — a <curved_beam> whose guide holds
-        # only two endpoints and names no edge is not a curve — so without that
-        # edge fall back to the straight chord rather than emit an ambiguous one.
-        if isinstance(beam, (BeamRevolve, BeamSweep, BeamCurved)):
-            edge_refs = sw.edge_map.get(beam.guid, []) if sw is not None else []
-            if edge_refs:
-                add_curved_beam(beam, root, edge_refs, sw)
-                continue
-            logger.warning(
-                f"gxml-write: {type(beam).__name__} {beam.name!r} written as a straight chord beam "
-                "(no SAT arc edge available; curved axis not preserved)"
-            )
-        add_straight_beam(beam, root, sw)
+        add_beam(beam, root, sw)
+
+
+def add_beam(beam: Beam, root: ET.Element, sw: SatWriter = None) -> None:
+    """Write one beam as a ``<curved_beam>`` or a ``<straight_beam>``."""
+    from ada.api.beams import BeamCurved, BeamRevolve, BeamSweep
+
+    # A curved-axis beam round-trips as a Genie <curved_beam> only when its
+    # arc was authored into the embedded SAT (an EDGE it can point at). The
+    # arc's curvature lives nowhere else — a <curved_beam> whose guide holds
+    # only two endpoints and names no edge is not a curve — so without that
+    # edge fall back to the straight chord rather than emit an ambiguous one.
+    if isinstance(beam, (BeamRevolve, BeamSweep, BeamCurved)):
+        edge_refs = sw.edge_map.get(beam.guid, []) if sw is not None else []
+        if edge_refs:
+            add_curved_beam(beam, root, edge_refs, sw)
+            return
+        logger.warning(
+            f"gxml-write: {type(beam).__name__} {beam.name!r} written as a straight chord beam "
+            "(no SAT arc edge available; curved axis not preserved)"
+        )
+    add_straight_beam(beam, root, sw)
 
 
 def add_curved_beam(beam: Beam, xml_root: ET.Element, edge_refs: list[str], sw: SatWriter = None) -> None:
     """Emit a Genie ``<curved_beam>`` that points at its arc's SAT edge(s).
 
     Mirrors :func:`add_straight_beam` but writes a ``<curved_segment>`` whose
-    ``<wire>`` names the ACIS edge the arc was authored as. The guide still
+    ``<wire>`` names the ACIS edge the arc was authored as, and one for every leg of a
+    swept beam, as GeniE does for a beam on joined curves. The guide still
     carries the two endpoints, as Genie's own curved beams do — the edge is what
-    makes it a curve on import.
+    makes it a curve on import. End hinges are named as on a straight beam; GeniE
+    keeps them on a curved one.
     """
     structure_elem = ET.SubElement(xml_root, "structure")
     curved_beam = ET.SubElement(structure_elem, "curved_beam", {"name": beam.name})
 
-    curved_beam.append(add_local_system(beam.xvec, beam.yvec, beam.up))
+    swept = sw.leg_edges.get(beam.guid) if sw is not None else None
+    legs = swept or [(beam.axis_global(), edge_refs)]
+    curved_beam.append(add_local_system(*(_start_axes(beam) if swept else _axes_global(beam))))
 
     segments = ET.Element("segments")
-    props = dict(index="1", section_ref=beam.section.name, material_ref=beam.material.name)
-    curved_segment = ET.SubElement(segments, "curved_segment", props)
-
     d = ["x", "y", "z"]
-    p1, p2 = beam.axis_global()
-    geom = ET.SubElement(curved_segment, "geometry")
-    wire = ET.SubElement(geom, "wire")
-    guide = ET.SubElement(wire, "guide")
-    for i, pos in enumerate([p1, p2], start=1):
-        pos_props = {d[j]: str(k) for j, k in enumerate(pos)}
-        pos_props.update(dict(end=str(i)))
-        ET.SubElement(guide, "position", pos_props)
+    for index, (ends, refs) in enumerate(legs, start=1):
+        props = dict(index=str(index), section_ref=beam.section.name, material_ref=beam.material.name)
+        curved_segment = ET.SubElement(segments, "curved_segment", props)
+        geom = ET.SubElement(curved_segment, "geometry")
+        wire = ET.SubElement(geom, "wire")
+        guide = ET.SubElement(wire, "guide")
+        for i, pos in enumerate(ends, start=1):
+            pos_props = {d[j]: str(k) for j, k in enumerate(pos)}
+            pos_props.update(dict(end=str(i)))
+            ET.SubElement(guide, "position", pos_props)
 
-    sat_ref = ET.SubElement(wire, "sat_reference")
-    for edge_ref in edge_refs:
-        ET.SubElement(sat_ref, "edge", {"edge_ref": edge_ref})
+        sat_ref = ET.SubElement(wire, "sat_reference")
+        for edge_ref in refs:
+            ET.SubElement(sat_ref, "edge", {"edge_ref": edge_ref})
 
     curved_beam.append(segments)
+    add_end_hinges(beam, curved_beam)
 
-    add_curve_offset(beam, curved_beam)
+    add_curve_offset(beam, curved_beam, curved=True)
 
 
-def add_straight_beam(beam: Beam, xml_root: ET.Element, sw: SatWriter = None):
-    import numpy as np
-
+def _axes_global(beam: Beam) -> tuple:
+    """The beam's local axes ``(x, y, up)`` with its placement's rotation applied."""
     from ada import Placement
     from ada.core.vector_utils import is_identity_rot_matrix
-
-    structure_elem = ET.SubElement(xml_root, "structure")
-    straight_beam = ET.SubElement(structure_elem, "straight_beam", {"name": beam.name})
 
     xvec = beam.xvec
     yvec = beam.yvec
@@ -132,35 +144,88 @@ def add_straight_beam(beam: Beam, xml_root: ET.Element, sw: SatWriter = None):
             yvec = ori_vectors[1]
             up = ori_vectors[2]
 
-    straight_beam.append(add_local_system(xvec, yvec, up))
-    straight_beam.append(add_segments(beam, sw))
+    return xvec, yvec, up
 
+
+def _start_axes(beam: BeamSweep) -> tuple:
+    """The axes ``(x, y, up)`` of a swept beam's section where the path starts, x along the path."""
+    from ada.api.transforms import to_global_vectors
+
+    _, y, up = (v[0] for v in beam.sweep_frames())
+    return tuple(np.asarray(to_global_vectors(beam, v), dtype=float) for v in (np.cross(y, up), y, up))
+
+
+def add_end_hinges(beam: Beam, beam_elem: ET.Element) -> None:
     if beam.hinge1 is not None:
-        ET.SubElement(straight_beam, "end1", {"hinge_ref": beam.hinge1.name})
+        ET.SubElement(beam_elem, "end1", {"hinge_ref": beam.hinge1.name})
     if beam.hinge2 is not None:
-        ET.SubElement(straight_beam, "end2", {"hinge_ref": beam.hinge2.name})
+        ET.SubElement(beam_elem, "end2", {"hinge_ref": beam.hinge2.name})
+
+
+def add_straight_beam(beam: Beam, xml_root: ET.Element, sw: SatWriter = None):
+    structure_elem = ET.SubElement(xml_root, "structure")
+    straight_beam = ET.SubElement(structure_elem, "straight_beam", {"name": beam.name})
+
+    straight_beam.append(add_local_system(*_axes_global(beam)))
+    straight_beam.append(add_segments(beam, sw))
+    add_end_hinges(beam, straight_beam)
 
     add_curve_offset(beam, straight_beam)
 
 
-def add_curve_offset(beam: Beam, straight_beam: ET.Element) -> None:
-    """Write the beam's ``<curve_offset>``.
+def _in_end_axes(beam: Beam, end1: tuple, end2: tuple) -> tuple[tuple, tuple]:
+    """The offsets at the two ends of a curved beam, from its own axes (x along the chord) to the axes at each end
+    (x along the curve), which are the ones GeniE reads a local offset of a curved beam in."""
+    from ada.api.beams.curved_axis import curved_end_axes
+
+    own = np.array([beam.xvec, beam.yvec, beam.up], dtype=float)
+    return tuple(
+        o if axes is None else tuple(float(c) for c in np.array(axes) @ (np.array(o) @ own))
+        for o, axes in zip((end1, end2), curved_end_axes(beam))
+    )
+
+
+def add_curve_offset(beam: Beam, straight_beam: ET.Element, curved: bool = False) -> None:
+    """Write the beam's ``<curve_offset>``. ``curved``: it goes on a ``<curved_beam>``, where one global vector at
+    both ends is written as such: in local axes it would turn with the curve between them.
 
     Genie rejects an empty ``<curve_offset/>`` ("Unable to build model from
     element"), so the element is only created once it is known which child goes
     in it. A beam with no offset still needs one: ``reparameterized_beam_curve_
     offset`` names the same rule the exported journal sets as the default
     (``GenieRules.BeamCreation.DefaultCurveOffset``, see gxml/utils.py).
+
+    An offset read from a Genie XML on a beam that bends is written as it was stated there.
     """
+    stated = StatedOffset.of(beam)
+    if stated is not None:
+        straight_beam.append(stated.to_element(beam))
+        return
+    from ada.api.beams import BeamSweep
+
     data = beam.offset_helper.curve_offset_local()
-    (ox1, oy1, oz1) = data.end1
-    (ox2, oy2, oz2) = data.end2
+    end1, end2, is_varying = data.end1, data.end2, data.is_varying
+    local = "true"
+    if curved and (beam.e1 is not None or beam.e2 is not None):
+        in_end_axes = _in_end_axes(beam, end1, end2)
+        if isinstance(beam, BeamSweep):
+            axes = np.array(_axes_global(beam), dtype=float)
+            end1, end2 = (tuple(float(c) for c in np.array(o) @ axes) for o in (end1, end2))
+            local = "false"
+        elif is_varying or vectors_are_close(*in_end_axes):
+            end1, end2 = in_end_axes
+            is_varying = not vectors_are_close(end1, end2)
+        else:
+            end1 = end2 = tuple(float(c) for c in np.array(end1) @ np.array(_axes_global(beam), dtype=float))
+            local = "false"
+    (ox1, oy1, oz1) = end1
+    (ox2, oy2, oz2) = end2
 
     curve_offset = ET.Element("curve_offset")
 
-    if data.is_varying:
+    if is_varying:
         # Ends differ: only explicit numerics can express that.
-        lvo = ET.SubElement(curve_offset, "linear_varying_curve_offset", {"use_local_system": "true"})
+        lvo = ET.SubElement(curve_offset, "linear_varying_curve_offset", {"use_local_system": local})
         ET.SubElement(lvo, "offset_end1", {"x": f"{ox1:.12g}", "y": f"{oy1:.12g}", "z": f"{oz1:.12g}"})
         ET.SubElement(lvo, "offset_end2", {"x": f"{ox2:.12g}", "y": f"{oy2:.12g}", "z": f"{oz2:.12g}"})
     elif beam.justification in (Justification.FLUSH_TOP, Justification.FLUSH_BOTTOM, Justification.TOS):
@@ -174,7 +239,7 @@ def add_curve_offset(beam: Beam, straight_beam: ET.Element) -> None:
         # No offset to state. The default rule, named explicitly.
         ET.SubElement(curve_offset, "reparameterized_beam_curve_offset")
     else:
-        cco = ET.SubElement(curve_offset, "constant_curve_offset", {"use_local_system": "true"})
+        cco = ET.SubElement(curve_offset, "constant_curve_offset", {"use_local_system": local})
         ET.SubElement(
             cco,
             "constant_offset",

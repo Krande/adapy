@@ -94,7 +94,7 @@ function init(viewport: ViewportApi, h: OverlayHandle): (() => void) | void {
   rebuild();
 
   // Click an equipment icon (including the red "!" missing-input warning) to
-  // select that equipment and open the Selected Object Info panel, where its
+  // select that equipment and open the Object info panel, where its
   // unconnected I/O is listed. Runs on 'click' (after the cellbuilder's
   // pointerup selection) so it wins.
   const offClick = layer.onClick((tags, ev) => {

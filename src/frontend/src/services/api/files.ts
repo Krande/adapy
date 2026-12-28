@@ -65,6 +65,24 @@ export interface DerivedStatus {
   size: number | null;
   last_modified: string | null;
   reason: string | null;
+  /** What the stored product lacks of its source, a line each (absent from an older server). */
+  warnings?: string[];
+}
+
+/** The most of a request line the warnings take: proxies refuse one over 8 KB. */
+const WARNINGS_QUERY_CHARS = 3000;
+
+/** `&warning=...` for each line, as many as fit; the last one then says how many are missing. */
+export function warningsQuery(lines: readonly string[] = []): string {
+  let out = "";
+  for (const [i, line] of lines.entries()) {
+    const next = `&warning=${encodeURIComponent(line.toWellFormed())}`;
+    if (out.length + next.length > WARNINGS_QUERY_CHARS) {
+      return `${out}&warning=${encodeURIComponent(`and ${lines.length - i} more, shown only when it was converted`)}`;
+    }
+    out += next;
+  }
+  return out;
 }
 
 export const filesApi = {
@@ -393,7 +411,7 @@ export const filesApi = {
     body: BodyInit,
     /** The source revision the conversion read (derivedStatus's `source_etag`): the server
      * refuses the copy (409) when the source has changed since. */
-    opts?: { sourceEtag?: string | null },
+    opts?: { sourceEtag?: string | null; warnings?: readonly string[] },
   ): Promise<string> {
     // managed_audit=1: the WASM pipeline records its own metrics-rich
     // audit row via auditLocalCreate/Update, so tell the derived-PUT
@@ -401,7 +419,8 @@ export const filesApi = {
     const url =
       `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/derived` +
       `?source=${encodeURIComponent(sourceKey)}&target=${encodeURIComponent(target)}&managed_audit=1` +
-      (opts?.sourceEtag ? `&source_etag=${encodeURIComponent(opts.sourceEtag)}` : "");
+      (opts?.sourceEtag ? `&source_etag=${encodeURIComponent(opts.sourceEtag)}` : "") +
+      warningsQuery(opts?.warnings);
     const r = await authedFetch(url, {
       method: "PUT",
       body,
@@ -424,7 +443,8 @@ export const filesApi = {
   async derivedStatus(
     scope: ScopeUrl,
     sourceKey: string,
-    target: TargetFormat,
+    /** ``fea_artefacts``: the source's streaming-viewer bake. */
+    target: TargetFormat | "fea_artefacts",
   ): Promise<DerivedStatus> {
     const url =
       `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/derived` +

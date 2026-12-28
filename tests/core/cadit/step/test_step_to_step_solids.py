@@ -227,11 +227,16 @@ def _loses_a_solid(source, target, **_):
     return {"solids_in": 1, "solids_out": 1}
 
 
+def _says_it_wrote_a_definition(source, target, **_):
+    return {**_copies(source, target), "not_brep": {"REVOLVED_AREA_SOLID": 1}}
+
+
 @pytest.mark.parametrize(
     ("entry_points", "good"),
     [
         ({"stream_step_to_step": _copies}, True),
         ({"stream_step_to_step": _loses_a_solid}, False),
+        ({"stream_step_to_step": _says_it_wrote_a_definition}, False),
         ({"stream_step_to_step": None}, False),
         # A build that cannot read a STEP file back cannot show that its own is right.
         ({"stream_step_to_step": _copies, "read_step_shapes": None}, False),

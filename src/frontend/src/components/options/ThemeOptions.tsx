@@ -33,7 +33,7 @@ const ThemeOptions: React.FC = () => {
         <div className="space-y-3 text-xs">
             <label className="flex items-center justify-between gap-2 cursor-pointer">
                 <span>
-                    Gallery mode
+                    Gallery walk
                     <span className="block text-[10px] text-gray-400">
                         Prev/next HUD cycling this scope's files (Shift+W)
                     </span>

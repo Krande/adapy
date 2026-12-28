@@ -288,6 +288,97 @@ def test_a_body_that_is_geometry_only_is_a_plate_when_its_faces_say_so(tmp_path)
     assert beam["metadata"]["not_a_plate"]
 
 
+def _holed_plate(*holes):
+    import ada
+
+    plate = ada.Plate("body", [(0, 0), (1, 0), (1, 1), (0, 1)], 0.02)
+    for k, (x, r) in enumerate(holes):
+        plate.add_boolean(ada.PrimCyl(f"hole{k}", (x, 0.5, -1), (x, 0.5, 1), r))
+    return plate
+
+
+def _cylinder():
+    import ada
+
+    return ada.PrimCyl("body", (0, 0, 0), (0, 0, 1), 0.2)
+
+
+def _elbow_pipe():
+    import ada
+
+    return ada.Pipe("body", [(0, 0, 0), (1, 0, 0), (1, 1, 0)], ada.Section("ps", "PIPE", r=0.1, wt=0.01))
+
+
+ROUND_BODIES = {
+    "one round hole": (lambda: _holed_plate((0.5, 0.2)), [0.02 * (1 - math.pi * 0.04)]),
+    "two round holes": (lambda: _holed_plate((0.25, 0.1), (0.75, 0.2)), [0.02 * (1 - math.pi * 0.05)]),
+    "cylinder": (_cylinder, [math.pi * 0.04]),
+    "pipe": (_elbow_pipe, None),
+}
+
+
+@pytest.mark.parametrize("writer", ["occ", "stream"])
+@pytest.mark.parametrize("body", sorted(ROUND_BODIES))
+def test_a_body_with_round_faces_read_from_a_step_file_keeps_its_volume(tmp_path, body, writer):
+    """The reader gives such a solid as the shell of its faces, a full circle run both ways among its edges."""
+    import ada
+    from ada.comms.rest.formats.selection_specs import specs_from_model
+    from ada.fem.hexpipe.geom.facade import Kernel
+
+    make, volumes = ROUND_BODIES[body]
+    path = tmp_path / "model.step"
+    (ada.Assembly("a") / (ada.Part("p") / make())).to_stp(path, writer=writer)
+    bk = Kernel().backend
+    if volumes is None:  # what the kernel itself reads from the file
+        volumes = [bk.volume(s) for d in bk.read_step_shapes(path.read_bytes(), "M") for s in bk.solids(d.shape)]
+        assert len(volumes) == 3
+    specs, warnings = specs_from_model(ada.from_step(path))
+    assert not [w for w in warnings if "left out" in w]
+    shapes = [bk.deserialize_brep(s["brep"]) for s in specs["solids"]] + [_built(p)[1] for p in specs["plates"]]
+    assert all(bk.is_valid(s) for s in shapes)
+    assert sorted(bk.volume(s) for s in shapes) == pytest.approx(sorted(volumes), rel=1e-6)
+
+
+@pytest.mark.parametrize("fault", ["invalid", "inside out", "another volume"])
+def test_a_body_that_makes_no_valid_solid_is_left_out_with_the_reason(monkeypatch, tmp_path, fault):
+    """Never handed on: the run would mesh and weigh the wrong body."""
+    import ada
+    from ada.cad import active_backend
+    from ada.cadit.step.write import cut_solids
+    from ada.comms.rest.formats.selection_specs import specs_from_model
+
+    plates = [_holed_plate((0.5, 0.2)), ada.PrimBox("good", (3, 0, 0), (4, 1, 1))]
+    (ada.Assembly("a") / (ada.Part("p") / plates)).to_stp(tmp_path / "model.step")
+    model = ada.from_step(tmp_path / "model.step")
+    backend = type(active_backend())
+    sewn, volume, valid = backend.solid_from_faces, backend.volume, backend.is_valid
+    shell_solid = cut_solids.shell_solid
+    bad = []
+
+    def spoiled(self, faces, *args):
+        bad.append(sewn(self, faces, *args))
+        return bad[-1]
+
+    def is_bad(shape):
+        return any(shape is b for b in bad)
+
+    monkeypatch.setattr(
+        cut_solids, "shell_solid", lambda g, *a, **k: shell_solid(g, *a, **k) if len(g.cfs_faces) == 6 else None
+    )
+    monkeypatch.setattr(backend, "solid_from_faces", spoiled)
+    monkeypatch.setattr(backend, "solids", lambda self, s, _of=backend.solids: [] if is_bad(s) else _of(self, s))
+    if fault == "invalid":
+        monkeypatch.setattr(backend, "is_valid", lambda self, s: not is_bad(s) and valid(self, s))
+    else:
+        factor = -1.0 if fault == "inside out" else 1.19
+        monkeypatch.setattr(backend, "volume", lambda self, s: volume(self, s) * (factor if is_bad(s) else 1.0))
+    specs, warnings = specs_from_model(model)
+    assert [s["name"] for s in specs["solids"] + specs["plates"]] == ["good"]
+    (warning,) = warnings
+    said = {"invalid": "invalid", "inside out": "inside out", "another volume": "its faces enclose"}[fault]
+    assert warning.startswith("body: no valid solid, ") and said in warning and warning.endswith("left out")
+
+
 def test_a_plate_that_its_outline_does_not_describe_is_given_as_its_solid(monkeypatch):
     import ada
     from ada.comms.rest.formats import selection_specs

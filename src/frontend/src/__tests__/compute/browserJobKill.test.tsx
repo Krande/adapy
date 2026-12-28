@@ -288,3 +288,46 @@ test("the worker ships nothing more once killed, and releases what it holds", ()
     // KeyboardInterrupt runs through (a terminated worker releases them with it).
     assert.match(w, /\} finally \{\s*if \(cache\) \{\s*await cache\.close\(\);/);
 });
+
+test("what the result lacks of its source is told before the result", async () => {
+    const mod = await converter(["hang"]);
+    const told: string[][] = [];
+    const p = mod.convertViaPyodide("ifc", new ArrayBuffer(4), {target: "step", onWarnings: (lines) => told.push(lines)});
+    await untilConvertPosted();
+    const w = FakeWorker.spawned[0];
+    const {reqId} = w.posted.find((m) => m.type === "convert") as {reqId: number};
+    w.emit({type: "result", reqId, bytes: new Uint8Array([7]), warnings: ["1 colours: gone"]});
+    assert.deepEqual(Array.from(await p), [7]);
+    assert.deepEqual(told, [["1 colours: gone"]]);
+    mod.__pyodideTesting.reset();
+});
+
+test("the pipeline keeps it on the job and stores it with the result", async () => {
+    reset();
+    const mod = await converter(["hang"]);
+    const {viewerApi} = await import("@/services/viewerApi");
+    const {convertViaPyodideAndUpload} = await import("@/services/conversion/pyodidePipeline");
+    const api = viewerApi as unknown as Record<string, unknown>;
+    const puts: unknown[][] = [];
+    const stubs: Record<string, unknown> = {
+        auditLocalCreate: async () => null,
+        getBlob: async () => new ArrayBuffer(4),
+        putDerivedBlob: async (...a: unknown[]) => (puts.push(a), "k.step"),
+    };
+    const saved = Object.fromEntries(Object.keys(stubs).map((k) => [k, api[k]]));
+    Object.assign(api, stubs);
+    try {
+        const p = convertViaPyodideAndUpload("s", "a.ifc", "step", {sourceEtag: "v1"});
+        await untilConvertPosted();
+        const w = FakeWorker.spawned[0];
+        const {reqId} = w.posted.find((m) => m.type === "convert") as {reqId: number};
+        w.emit({type: "result", reqId, bytes: new Uint8Array([7]), warnings: ["1 colours: gone"]});
+        assert.equal(await p, "k.step");
+        assert.deepEqual(puts[0][4], {sourceEtag: "v1", warnings: ["1 colours: gone"]});
+        assert.deepEqual(useConversionStore.getState().jobs["a.ifc::step"].warnings, ["1 colours: gone"]);
+    } finally {
+        Object.assign(api, saved);
+        mod.__pyodideTesting.reset();
+        reset();
+    }
+});

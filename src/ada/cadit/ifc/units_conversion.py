@@ -6,6 +6,7 @@ import ifcopenshell.util.unit
 
 from ada.base.units import Units
 from ada.cadit.ifc.convert_length_unit_patch import Patcher
+from ada.cadit.ifc.sections_props import scale_profile_section_props
 
 
 def convert_units(units: Units, f: ifcopenshell.file):
@@ -104,6 +105,9 @@ def convert_file_length_units(ifc_file: ifcopenshell.file, units: Units) -> ifco
         else:
             new_value = ifcopenshell.util.unit.convert_unit(val, old_length, new_length)
             setattr(element, attr.name(), new_value)
+
+    # adapy's own section parameters are plain numbers in the file's unit, with no measure type
+    scale_profile_section_props(file_patched, ifcopenshell.util.unit.convert_unit(1.0, old_length, new_length))
 
     file_patched.remove(old_length)
     unit_assignment.Units = tuple([new_length, *unit_assignment.Units])

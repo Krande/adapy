@@ -6,6 +6,7 @@
 // Every load through `loadModel` is recorded here. A replace starts the list over, an overlay joins it
 // (replacing an earlier load of the same source), and a model unloaded from the viewer leaves it (the
 // list follows the loaded source names). No three.js here: the switch reads it without the loader.
+import {holdLinksOverReload} from "@/hooks/fileUrlSync";
 import {useModelState} from "@/state/modelState";
 import {pinSceneFrame, sceneOffset} from "@/state/sceneFrameStore";
 import type {LoadModelSource} from "./loadModel";
@@ -46,6 +47,7 @@ export async function replayModelJournal(snapshot: readonly LoadModelSource[], i
     // derived again from whichever of them is first now: what was placed, measured, boxed or kept in
     // the models' own coordinates stays where it was. Held across the first load's teardown.
     const release = sceneOffset() ? pinSceneFrame("renderer switch") : null;
+    const releaseLinks = holdLinksOverReload();
     try {
         const {loadModel} = await import("./loadModel");
         for (let i = 0; i < snapshot.length; i++) {
@@ -59,5 +61,6 @@ export async function replayModelJournal(snapshot: readonly LoadModelSource[], i
         }
     } finally {
         release?.();
+        releaseLinks();
     }
 }

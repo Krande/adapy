@@ -379,6 +379,38 @@ def sif_index_key_for(source_key: str) -> str:
     return f"_derived/{src}{_SIF_INDEX_SUFFIX}"
 
 
+#: What a stored result was made from (``ada.comms.rest.derived_cache``): ``<result key>`` + this.
+#: Hidden from listings; renamed, purged and deleted with the result.
+RECORD_SUFFIX = ".madefrom.json"
+
+
+def is_record_key(key: str) -> bool:
+    return key.endswith(RECORD_SUFFIX)
+
+
+#: Files a worker also fetches from beside a source, by the source's extension, because the reader
+#: looks for them there by basename: ``.adapy_fem.json`` is the code_aster lineage + per-element
+#: tessellation companion. An absent one is skipped; each entry costs a request per fetch.
+SIDECAR_SIBLINGS: dict[str, tuple[str, ...]] = {".rmed": (".adapy_fem.json",)}
+
+
+#: Where a Sesam result's SESTRA.LIS (its eigenfrequencies) is kept beside it in storage: the same
+#: folder, or a simulation run's ``logs/`` beside its artefacts.
+SESTRA_LIS_CANDIDATES = ("SESTRA.LIS", "logs/SESTRA.LIS")
+
+
+def sestra_lis_keys(source_key: str) -> list[str]:
+    """The storage keys a ``.SIN``'s SESTRA.LIS may be at, nearest first."""
+    folder = source_key.rsplit("/", 1)[0] + "/" if "/" in source_key else ""
+    return [folder + c for c in SESTRA_LIS_CANDIDATES]
+
+
+def file_meta_record_key(key: str) -> str:
+    """Where the record of ``key``'s provenance sidecar is (``x/A.meta.json``, shared by the files of
+    one stem): under the file's own derived prefix, one for each file."""
+    return f"_derived/{key.strip('/')}.file-meta{RECORD_SUFFIX}"
+
+
 def is_simulation_key(key: str) -> bool:
     """A key under the simulation runs' prefix, which only a run's job may write."""
     return key.lstrip("/").startswith("_simulations/")

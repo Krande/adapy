@@ -212,7 +212,9 @@ def validate_report(body: dict) -> ValidReport:
     trail = _trail(body.get("trail"))
     console_errors = _console(body.get("console_errors"))
     env = _small_dict(body.get("env"), "env")
-    model = _small_dict(body.get("model"), "model") or None
+    # What only the server writes there (:mod:`ada.comms.rest.report_model`) is not taken from a client.
+    model = _small_dict(body.get("model"), "model")
+    model = {k: v for k, v in model.items() if k not in ("refs", "view")} or None
 
     screenshot = None
     if body.get("screenshot"):
@@ -362,6 +364,8 @@ _PUBLIC_ENV_KEYS = (
     ("renderer", "Renderer"),
 )
 
+#: The graphics card as the browser names it ("intel gen-11", "ANGLE (vendor, model (0x1234) Direct3D11 ...)").
+_GPU_NAME = re.compile(r"^[\w.+:@/ (),-]{1,120}$")
 _VERSIONISH = re.compile(r"^[\w.+:@/-]{1,80}$")
 
 
@@ -435,6 +439,9 @@ def report_issue_body(
         v = _versionish(report.env.get(key))
         if v:
             versions.append(f"- {label}: `{v}`")
+    gpu = str(report.env.get("gpu") or "").strip()
+    if _GPU_NAME.match(gpu):
+        versions.append(f"- Graphics card: `{gpu}`")
     plugins = report.env.get("plugins")
     if isinstance(plugins, list):
         named = [

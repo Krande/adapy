@@ -41,6 +41,7 @@ from typing import Any
 from ada.config import logger
 from ada.visit.gltf.materials import default_black_materials_glb
 
+from ..derived_cache import MadeFrom, record_file_meta, store_result, version_of
 from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, Job
 from ..search_export import (
     EXPORT_SEARCH_KIND,
@@ -428,12 +429,34 @@ def _cut_subtrees(glb_path: pathlib.Path, names: list[str], out_dir: pathlib.Pat
     return out
 
 
-def _convert(ifc_path: pathlib.Path, fmt: str, out_dir: pathlib.Path) -> pathlib.Path:
+async def _store_meta(storage, scope, key: str, meta: dict, derived: dict) -> None:
+    """Store ``key``'s provenance sidecar, and record it (with the thumbnail stored before it) as
+    describing each file of its stem as it is now: the export, and the formats made from it."""
+    await storage.put_bytes(
+        scope, meta_sidecar_key(key), json.dumps(meta, indent=1).encode("utf-8"), content_encoding=None
+    )
+    stem = meta_sidecar_key(key)
+    files = {key, *(derived.get(k) for k in ("glb", "step", "mesh"))} - {None}
+    for file in sorted(f for f in files if meta_sidecar_key(f) == stem):
+        await record_file_meta(storage, scope, file)
+
+
+def _convert(ifc_path: pathlib.Path, fmt: str, out_dir: pathlib.Path, notes: list[str] | None = None) -> pathlib.Path:
     """GLB/STEP from the written IFC through the converter registry -- the same ``convert()`` an
-    uploaded ``.ifc`` goes through -- materialised as a file in ``out_dir``."""
+    uploaded ``.ifc`` goes through -- materialised as a file in ``out_dir``. ``notes`` receives what a
+    STEP file lacks of the IFC, or states less exactly."""
     from ..converter import convert
 
-    result = convert(ifc_path, ifc_path.name, fmt)
+    if fmt == "step":
+        from ada.cadit.step.ifc_to_step_check import findings_as_lines
+        from ada.fem.formats import conversion_report
+
+        with conversion_report.collect() as report:
+            result = convert(ifc_path, ifc_path.name, fmt)
+        if notes is not None:
+            notes.extend(findings_as_lines(report))
+    else:
+        result = convert(ifc_path, ifc_path.name, fmt)
     out = out_dir / f"{ifc_path.stem}.{fmt}"
     if isinstance(result, pathlib.Path):
         shutil.move(str(result), out)
@@ -680,12 +703,7 @@ class ExportSearchAssetHandler(SyntheticFormatHandler):
                     derived=derived,
                     elements=element_sources(model),
                 )
-                await ctx.storage.put_bytes(
-                    target_scope,
-                    meta_sidecar_key(key),
-                    json.dumps(meta, indent=1).encode("utf-8"),
-                    content_encoding=None,
-                )
+                await _store_meta(ctx.storage, target_scope, key, meta, derived)
                 timings["upload_ms"] += _ms(t)
                 row.update(
                     meta=meta_sidecar_key(key),
@@ -761,7 +779,9 @@ class ExportSearchAssetHandler(SyntheticFormatHandler):
                     row["derived_error"] = f"glb: {exc}"
         if "step" in also:
             try:
-                step_path = await loop.run_in_executor(None, _convert, ifc_path, "step", work)
+                notes: list[str] = []
+                step_path = await loop.run_in_executor(None, _convert, ifc_path, "step", work, notes)
+                warnings.extend(f"{step_path.name}: {note}" for note in notes)
                 patch_step_description(step_path, step_lines)
                 local["step"] = step_path
             except Exception as exc:  # noqa: BLE001
@@ -783,7 +803,7 @@ class ExportSearchAssetHandler(SyntheticFormatHandler):
         timings["thumb_ms"] += _ms(t)
 
         t = time.perf_counter()
-        await ctx.storage.put_path(target_scope, key, ifc_path, content_encoding="gzip")
+        written = await ctx.storage.put_path(target_scope, key, ifc_path, content_encoding="gzip")
         for fmt, path in local.items():
             dest = thumb_sidecar_key(key) if fmt == "thumb" else key.rsplit(".", 1)[0] + f".{fmt}"
             await ctx.storage.put_path(target_scope, dest, path, content_encoding="gzip" if fmt == "step" else None)
@@ -793,7 +813,15 @@ class ExportSearchAssetHandler(SyntheticFormatHandler):
             # needs no convert job. Stored gzip-at-rest like every converted GLB.
             from ..converters.keys import derived_key_for
 
-            await ctx.storage.put_path(target_scope, derived_key_for(key, "glb"), local["glb"], content_encoding="gzip")
+            glb_key = derived_key_for(key, "glb")
+            await store_result(
+                ctx.storage,
+                target_scope,
+                key,
+                glb_key,
+                MadeFrom(version_of(written)),
+                lambda: ctx.storage.put_path(target_scope, glb_key, local["glb"], content_encoding="gzip"),
+            )
         timings["upload_ms"] += _ms(t)
         return derived
 
@@ -1035,12 +1063,7 @@ class ExportSearchAssetHandler(SyntheticFormatHandler):
                     elements=element_sources(model),
                 )
                 meta["joints"] = joints
-                await ctx.storage.put_bytes(
-                    target_scope,
-                    meta_sidecar_key(key),
-                    json.dumps(meta, indent=1).encode("utf-8"),
-                    content_encoding=None,
-                )
+                await _store_meta(ctx.storage, target_scope, key, meta, derived)
                 timings["upload_ms"] += _ms(t)
                 merged = {
                     "file": key,
@@ -1236,12 +1259,7 @@ class ExportSearchAssetHandler(SyntheticFormatHandler):
                     ),
                 )
                 meta["joints"] = joints
-                await ctx.storage.put_bytes(
-                    target_scope,
-                    meta_sidecar_key(key),
-                    json.dumps(meta, indent=1).encode("utf-8"),
-                    content_encoding=None,
-                )
+                await _store_meta(ctx.storage, target_scope, key, meta, derived)
                 timings["upload_ms"] += _ms(t)
                 merged = {
                     "file": key,
@@ -1415,12 +1433,7 @@ class ExportSearchAssetHandler(SyntheticFormatHandler):
                     derived=derived,
                     elements=mesh_elements(hit, provider=provider, collection=collection, scope=source_scope),
                 )
-                await ctx.storage.put_bytes(
-                    target_scope,
-                    meta_sidecar_key(key),
-                    json.dumps(meta, indent=1).encode("utf-8"),
-                    content_encoding=None,
-                )
+                await _store_meta(ctx.storage, target_scope, key, meta, derived)
                 timings["upload_ms"] += _ms(t)
                 row.update(meta=meta_sidecar_key(key), thumb=derived["thumb"], glb=key)
                 files.append(row)

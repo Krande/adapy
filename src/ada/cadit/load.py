@@ -70,7 +70,7 @@ def assembly_cache_path(src_path: pathlib.Path, ext: str, variant: str = "") -> 
         return None
     import hashlib
 
-    h = hashlib.sha1()  # noqa: S324 - cache key, not security
+    h = hashlib.sha1(usedforsecurity=False)  # noqa: S324 - cache key, not security
     h.update(ASSEMBLY_CACHE_VERSION.encode())
     h.update(ext.encode())
     h.update(variant.encode())
