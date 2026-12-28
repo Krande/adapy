@@ -313,7 +313,27 @@ const QUEUE_WAIT_MS = 30_000;
 // a fresh session and registering a stale group over the newer load's. `withLoadWindow` (below)
 // ends this load's own window on a timeout too, and the `ticket.abandoned` checks threaded through
 // loadFrom/loadStoredBlob/loadAndRegister make that late settlement register nothing.
+//
+// Not for bytes the viewer has already ("bytes"): nothing is fetched that could hang, only work that takes
+// as long as the model is large and the computer slow. Such a load runs to its end, and the ones after it
+// wait for that, past QUEUE_WAIT_MS too: it would otherwise register over what they loaded meanwhile.
 const LOAD_WINDOW_MS = 30_000;
+
+/** The replace loads of bytes already in memory that have not settled, queued ones included. */
+let loadsFromMemory = 0;
+
+/** Wait until `prev` settles, at most QUEUE_WAIT_MS unless a load from memory is under way. False when it has not. */
+async function waitForTurn(prev: Promise<unknown>): Promise<boolean> {
+    let settled = false;
+    const waited = prev.then(() => {
+        settled = true;
+    });
+    do {
+        const {promise: capped, timer} = capTimer(QUEUE_WAIT_MS);
+        await Promise.race([waited, capped]).finally(() => clearTimeout(timer));
+    } while (!settled && loadsFromMemory > 0);
+    return settled;
+}
 
 /** Resolves after `ms`, handing back the timer so a winning race can cancel it -- otherwise every
  *  call leaves a pending timer behind even once its predecessor settles promptly. */
@@ -381,17 +401,12 @@ export async function loadModel(source: LoadModelSource): Promise<THREE.Group | 
     // Chained onto the queue (above) rather than run directly: an earlier replace/replaceSource
     // still in flight must finish -- registration included -- before this one's own
     // `treatAsReplace` snapshot is taken, whatever its own result. Capped (above): a predecessor
-    // that never settles is waited for at most QUEUE_WAIT_MS, then this load proceeds anyway.
+    // that never settles is waited for at most QUEUE_WAIT_MS (but see `waitForTurn`), then this load proceeds anyway.
     const prev = replaceQueue.catch(() => {});
-    let settled = false;
-    const waited = prev.then(() => {
-        settled = true;
-    });
-    const {promise: capped, timer} = capTimer(QUEUE_WAIT_MS);
+    const fromMemory = source.bytes.from === "bytes";
     const ticket: ReplaceTicket = {gen: ++replaceGen, abandoned: false};
-    const run: Promise<THREE.Group | undefined> = Promise.race([waited, capped])
-        .finally(() => clearTimeout(timer))
-        .then(() => {
+    const run: Promise<THREE.Group | undefined> = waitForTurn(prev)
+        .then((settled) => {
             if (!settled) {
                 console.warn(
                     `[loadModel] a queued replace/replaceSource load has not settled after ${QUEUE_WAIT_MS}ms; proceeding anyway`,
@@ -399,7 +414,17 @@ export async function loadModel(source: LoadModelSource): Promise<THREE.Group | 
                 );
             }
         })
-        .then(() => duringSceneReplace(() => withLoadWindow(loadAndRegister(source, ticket), ticket)));
+        .then(() =>
+            duringSceneReplace(() => {
+                const load = loadAndRegister(source, ticket);
+                return fromMemory ? load : withLoadWindow(load, ticket);
+            }),
+        );
+    if (fromMemory) {
+        loadsFromMemory += 1;
+        const done = () => void (loadsFromMemory -= 1);
+        run.then(done, done);
+    }
     // What the NEXT load waits on: swallowed here so this load's own timeout (or any other
     // rejection) cannot itself become something a later load has to wait out past QUEUE_WAIT_MS.
     // The ORIGINAL caller still awaits `run` itself, unswallowed, below.

@@ -328,6 +328,18 @@ export function onActiveViewportChange(listener: () => void): () => void {
     return () => void listeners.delete(listener);
 }
 
+/** Resolves once a viewport is on screen, however long that takes: at once when one is. */
+export function whenViewportUp(): Promise<void> {
+    if (active) return Promise.resolve();
+    return new Promise((resolve) => {
+        const off = onActiveViewportChange(() => {
+            if (!active) return;
+            off();
+            resolve();
+        });
+    });
+}
+
 /** Called whenever the selection on screen may have changed: the viewport's selection did, or another
  *  viewport took its place. What a panel subscribes to (see `useViewportSelection`). */
 export function subscribeSelection(listener: () => void): () => void {
