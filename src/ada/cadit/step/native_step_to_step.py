@@ -40,7 +40,8 @@ def native_step_to_step(
     """Re-export ``step_path`` to AP242 STEP at ``out_path`` with the native adacpp writer.
     ``num_threads`` 0 = the cgroup-aware allotment. Returns the losslessness audit dict; raises if
     adacpp is unavailable, the installed build writes solids that do not read back, no solid converted, or the
-    output is incomplete (dropped faces/solids)."""
+    output is incomplete (dropped faces/solids; faces the reader passed over because they span no area are reported
+    instead)."""
     import adacpp
 
     if fault := native_step_to_step_fault():
@@ -66,11 +67,12 @@ def native_step_to_step(
     )
     if not stats or stats.get("solids_out", 0) <= 0:
         raise RuntimeError(f"adacpp native stream_step_to_step produced no solids for {step_path}: {stats}")
-    require_complete_native_output(stats, "STEP->STEP", step_path)
     if entity := ifc_entity_in_step(out_path):
         raise RuntimeError(
             f"native STEP->STEP wrote IFC's {entity} for {step_path}: STEP readers find no solid in that"
         )
+    # Last of the checks: it reports the faces left out, which must only be said of output that is kept.
+    require_complete_native_output(stats, "STEP->STEP", step_path, allow_faces_without_area=True)
     logger.info(
         "adacpp-native STEP->STEP: solids %s/%s -> %s", stats.get("solids_out"), stats.get("solids_in"), out_path
     )

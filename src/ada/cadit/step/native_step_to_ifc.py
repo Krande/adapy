@@ -48,7 +48,8 @@ def native_step_to_ifc(
     discretize→IfcPolyline fallback for curves with no analytic IFC entity (hyperbola/parabola/...).
     ``num_threads`` 0 = the cgroup-aware streaming allotment. Returns the losslessness audit dict
     (solids_in/out, faces_in/out/dropped, drop_reasons); raises if adacpp is unavailable, no solid
-    converted, or the output is incomplete (dropped faces or fewer solids out than in), and
+    converted, or the output is incomplete (dropped faces or fewer solids out than in; faces the reader
+    passed over because they span no area are reported instead), and
     ``NativeStepKnotsUnsupported`` for a file with B-splines whose knots are implied.
     """
     import adacpp
@@ -85,7 +86,7 @@ def native_step_to_ifc(
     )
     if not stats or stats.get("solids_out", 0) <= 0:
         raise RuntimeError(f"adacpp native stream_step_to_ifc produced no solids for {step_path}: {stats}")
-    require_complete_native_output(stats, "STEP->IFC", step_path)
+    require_complete_native_output(stats, "STEP->IFC", step_path, allow_faces_without_area=True)
     logger.info(
         "adacpp-native STEP->IFC (%s): solids %s/%s faces %s/%s -> %s (threads=%s)",
         schema,
