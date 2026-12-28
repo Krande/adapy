@@ -5,6 +5,7 @@
 // All of it goes to the server's admin-only issue-report log, never to the issue tracker
 // (`ada.comms.rest.issue_report.report_issue_body` quotes versions and counts only).
 
+import {sourceOrigin} from "@/hooks/fileUrlSync";
 import {PLUGIN_API_VERSION, getRegisteredPlugins} from "@/plugins/registry";
 import {activeUiShellId} from "@/plugins/uiShells";
 import {runtime} from "@/runtime/config";
@@ -69,25 +70,25 @@ export function captureEnv(): Record<string, unknown> {
     };
 }
 
+/** The procedural model open in the builder, with its undo depth, or null. */
+export function captureBuilder(): Record<string, unknown> | null {
+    const {active, past, future} = useCellBuilderStore.getState() as unknown as {active?: object | null; past?: readonly unknown[]; future?: readonly unknown[]};
+    return active ? {...active, undoable: past?.length ?? 0, redoable: future?.length ?? 0} : null;
+}
+
 /** The models open in the viewer and the builder (scope, source keys, builder model and its undo depth). */
 export function captureModel(): Record<string, unknown> | null {
     const session = useModelSessionStore.getState().session;
-    const builder = useCellBuilderStore.getState() as unknown as {
-        active?: {modelId: string; name: string; revision: number; replay?: boolean} | null;
-        past?: readonly unknown[];
-        future?: readonly unknown[];
-    };
+    const builder = captureBuilder();
     const sources = session ? [...session.groups.keys()] : [];
-    const active = builder.active ?? null;
-    if (!sources.length && !active && !session?.identity.sourceName) return null;
+    if (!sources.length && !builder && !session?.identity.sourceName) return null;
     return {
-        scope: currentScopePart(),
+        // The scope the model came from: the storage browser may be in another one by now.
+        scope: sourceOrigin(session?.identity.sourceName ?? "")?.scope ?? currentScopePart(),
         kind: session?.identity.kind ?? null,
         source: session?.identity.sourceName ?? null,
         sources,
-        builder: active
-            ? {...active, undoable: builder.past?.length ?? 0, redoable: builder.future?.length ?? 0}
-            : null,
+        builder,
     };
 }
 

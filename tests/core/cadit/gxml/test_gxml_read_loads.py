@@ -60,10 +60,7 @@ ALL_KINDS_REFUSED: dict[str, str] = {}
 
 
 def _read(example_files, tmp_path, fixture):
-    # Read a copy: the reader writes a .sat beside the XML it is given.
-    src = example_files / "fem_files" / "sesam" / fixture
-    dst = tmp_path / fixture
-    shutil.copy(src, dst)
+    dst = shutil.copy(example_files / "fem_files" / "sesam" / fixture, tmp_path)
     with conversion_report.collect() as report:
         a = ada.from_genie_xml(dst)
     (part,) = a.get_all_subparts()

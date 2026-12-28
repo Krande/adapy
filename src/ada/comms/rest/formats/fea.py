@@ -20,6 +20,15 @@ from ada.config import logger
 
 from .. import db as db_module
 from .. import subprocess_convert
+from ..converters.keys import sestra_lis_keys
+from ..derived_cache import (
+    MadeFrom,
+    SourceReplaced,
+    ensure_current,
+    is_usable,
+    store_result,
+    write_record,
+)
 from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, Job, JobQueue
 from ..storage import Storage
 from ..worker.audit import _audit_done
@@ -111,17 +120,6 @@ class ArtefactUploader:
                 self._error = exc
 
 
-#: Where a Sesam result's SESTRA.LIS (its eigenfrequencies) is kept beside it in storage: the same
-#: folder, or a simulation run's ``logs/`` beside its artefacts.
-SESTRA_LIS_CANDIDATES = ("SESTRA.LIS", "logs/SESTRA.LIS")
-
-
-def sestra_lis_keys(source_key: str) -> list[str]:
-    """The storage keys a ``.SIN``'s SESTRA.LIS may be at, nearest first."""
-    folder = source_key.rsplit("/", 1)[0] + "/" if "/" in source_key else ""
-    return [folder + c for c in SESTRA_LIS_CANDIDATES]
-
-
 async def fetch_sestra_lis(storage, scope, source_key: str, dest_dir: pathlib.Path) -> pathlib.Path | None:
     """Put the ``.SIN``'s SESTRA.LIS beside the local source, where the Sesam reader looks for the
     eigenfrequencies (``read_lis_eigen_data``). A mode set baked without it is labelled by mode number only.
@@ -151,6 +149,7 @@ async def _run_fea_artefact_bake(
     started_at: float,
     _on_progress: Callable[[str, float], Awaitable[None]],
     progressive=None,
+    made_from: MadeFrom | None = None,
 ) -> None:
     """Bake the streaming-viewer artefact tree for ``job.source_key``.
 
@@ -174,6 +173,9 @@ async def _run_fea_artefact_bake(
     far storage has got, so a viewer polling ``/convert/{job_id}`` draws the mesh
     and adds fields while the bake runs; the manifest route serves the
     preliminary manifest while this job is alive. The final manifest replaces it.
+
+    ``made_from``: the versions the bake reads. Each manifest is recorded as made from them; when
+    the source is replaced meanwhile the bake stops at its next upload with ``SourceReplaced``.
 
     A failed upload fails the job. A cancelled job (its audit row flipped by the
     kill endpoint, checked on the heartbeat) stops the download, the decode (at
@@ -219,6 +221,10 @@ async def _run_fea_artefact_bake(
     loop = asyncio.get_running_loop()
     prefix = f"_derived/{job.source_key}.fea/"
     ready: dict = {}
+    if made_from is not None:
+        # From here to this bake's first manifest there is none to serve: an earlier bake's
+        # would name blobs this one is overwriting.
+        await write_record(storage, scope, job.derived_key, made_from, None, job_id=job_id)
 
     def upload(name: str, path: pathlib.Path | None, data: bytes | None, encoding: str | None) -> None:
         # Compression policy mirrors the API-side endpoint: gzip only the JSON
@@ -227,11 +233,21 @@ async def _run_fea_artefact_bake(
         # uncompressed lets the viewer HTTP-Range a single step out of a multi-step
         # field blob (see the blobs route) instead of pulling every step. Streamed
         # from disk: a large deck's bake runs to GBs across its blobs.
-        if data is not None:
-            coro = storage.put_bytes(scope, prefix + name, data, content_encoding=encoding)
-        else:
-            coro = storage.put_path(scope, prefix + name, path, content_encoding=encoding)
-        asyncio.run_coroutine_threadsafe(coro, loop).result()
+        key = prefix + name
+
+        def put():
+            if data is not None:
+                return storage.put_bytes(scope, key, data, content_encoding=encoding)
+            return storage.put_path(scope, key, path, content_encoding=encoding)
+
+        async def store() -> None:
+            if key in (job.derived_key, prefix + "fea.sin_index.bin"):
+                await store_result(storage, scope, job.source_key, key, made_from, put, job_id=job_id)
+            else:
+                await ensure_current(storage, scope, job.source_key, made_from)
+                await put()
+
+        asyncio.run_coroutine_threadsafe(store(), loop).result()
 
     def on_uploaded(name: str, data: bytes | None) -> None:
         # The stamp is the last file of each manifest write: once it is in storage,
@@ -360,6 +376,8 @@ async def _run_fea_artefact_bake(
                 await queue.update(job_id, status="cancelled", stage="cancelled", error=None)
                 await _audit_done(db_pool, job_id, "cancelled", None, started_at)
                 return
+            # Also when it is a replaced source that made the bake fail, in the reader or an upload.
+            await ensure_current(storage, scope, job.source_key, made_from)
             logger.exception("worker: fea bake failed for %s", job.source_key)
             await queue.update(job_id, status=JOB_STATUS_ERROR, stage="convert", error=str(exc))
             await _audit_done(
@@ -570,6 +588,7 @@ async def _run_fea_meta_compute(
     db_pool: "asyncpg.Pool | None",
     started_at: float,
     _on_progress: Callable[[str, float], Awaitable[None]],
+    made_from: MadeFrom | None = None,
 ) -> None:
     """Compute the legacy FieldPickerModal step/field inventory.
 
@@ -589,6 +608,7 @@ async def _run_fea_meta_compute(
     try:
         meta = await loop.run_in_executor(None, compute_fea_meta, src_path)
     except Exception as exc:
+        await ensure_current(storage, scope, job.source_key, made_from)
         logger.exception("worker: fea_meta compute failed for %s", job.source_key)
         trace = tb_module.format_exc()
         await queue.update(job_id, status=JOB_STATUS_ERROR, stage="convert", error=str(exc))
@@ -606,12 +626,18 @@ async def _run_fea_meta_compute(
     import json as _json
 
     try:
-        await storage.put_bytes(
+        body = _json.dumps(meta).encode("utf-8")
+        await store_result(
+            storage,
             scope,
+            job.source_key,
             job.derived_key,
-            _json.dumps(meta).encode("utf-8"),
-            content_encoding="gzip",
+            made_from,
+            lambda: storage.put_bytes(scope, job.derived_key, body, content_encoding="gzip"),
+            job_id=job.job_id,
         )
+    except SourceReplaced:
+        raise
     except Exception as exc:
         logger.exception("worker: fea_meta upload failed for %s", job.source_key)
         trace = tb_module.format_exc()
@@ -659,13 +685,25 @@ def _range_fetcher(storage: "Storage", scope, prefix: str, loop: asyncio.Abstrac
     return fetch
 
 
-async def _upload_dir(storage: "Storage", scope, prefix: str, out_dir: pathlib.Path, last: str) -> None:
+async def _upload_dir(
+    storage: "Storage", scope, prefix: str, out_dir: pathlib.Path, last: str, *, job: Job, made_from: MadeFrom | None
+) -> None:
     """Upload every file of ``out_dir`` under ``prefix``; ``last`` (the JSON that
-    says the set is complete) goes up last, gzipped like the manifest."""
+    says the set is complete) goes up last, gzipped like the manifest, with the
+    record of what the set was made from."""
+    await ensure_current(storage, scope, job.source_key, made_from)
     files = sorted(p for p in out_dir.iterdir() if p.is_file() and p.name != last)
     for produced in files:
         await storage.put_path(scope, prefix + produced.name, produced)
-    await storage.put_path(scope, prefix + last, out_dir / last, content_encoding="gzip")
+    await store_result(
+        storage,
+        scope,
+        job.source_key,
+        prefix + last,
+        made_from,
+        lambda: storage.put_path(scope, prefix + last, out_dir / last, content_encoding="gzip"),
+        job_id=job.job_id,
+    )
 
 
 async def _fail(queue, db_pool, job_id: str, started_at: float, stage: str, exc: BaseException) -> None:
@@ -690,6 +728,7 @@ async def _run_fea_case(
     queue: "JobQueue",
     db_pool: "asyncpg.Pool | None",
     started_at: float,
+    made_from: MadeFrom | None = None,
 ) -> None:
     """Materialise one lazy load combination (``job.step``) of a base bake.
 
@@ -718,6 +757,7 @@ async def _run_fea_case(
             manifest = await _load_base_manifest(storage, scope, job.source_key)
             entry = find_combination(manifest, int(job.step))
         except Exception as exc:
+            await ensure_current(storage, scope, job.source_key, made_from)
             await _fail(queue, db_pool, job_id, started_at, "loading", exc)
             return
         out = work / "case"
@@ -740,12 +780,15 @@ async def _run_fea_case(
                     functools.partial(materialise_case_from_source, src_path, manifest, entry, out, work_dir=work),
                 )
         except Exception as exc:
+            await ensure_current(storage, scope, job.source_key, made_from)
             await _fail(queue, db_pool, job_id, started_at, "combining", exc)
             return
         await queue.update(job_id, stage="uploading", progress=0.85)
         try:
             prefix = fea_case_prefix_for(job.source_key, case_dir_name(entry))
-            await _upload_dir(storage, scope, prefix, out, CASE_OVERLAY_NAME)
+            await _upload_dir(storage, scope, prefix, out, CASE_OVERLAY_NAME, job=job, made_from=made_from)
+        except SourceReplaced:
+            raise
         except Exception as exc:
             await _fail(queue, db_pool, job_id, started_at, "upload", exc)
             return
@@ -763,6 +806,7 @@ async def _run_fea_envelope(
     queue: "JobQueue",
     db_pool: "asyncpg.Pool | None",
     started_at: float,
+    made_from: MadeFrom | None = None,
 ) -> None:
     """Max / min of one field (``job.field``) over the lazy combinations of a base bake.
 
@@ -785,6 +829,7 @@ async def _run_fea_envelope(
         try:
             manifest = await _load_base_manifest(storage, scope, job.source_key)
         except Exception as exc:
+            await ensure_current(storage, scope, job.source_key, made_from)
             await _fail(queue, db_pool, job_id, started_at, "loading", exc)
             return
         out = work / "envelope"
@@ -794,12 +839,15 @@ async def _run_fea_envelope(
             fetch = _range_fetcher(storage, scope, fea_artefact_prefix_for(job.source_key), loop)
             await loop.run_in_executor(None, functools.partial(write_envelope, manifest, fetch, str(job.field), out))
         except Exception as exc:
+            await ensure_current(storage, scope, job.source_key, made_from)
             await _fail(queue, db_pool, job_id, started_at, "combining", exc)
             return
         await queue.update(job_id, stage="uploading", progress=0.85)
         try:
             prefix = job.derived_key.rsplit("/", 1)[0] + "/"
-            await _upload_dir(storage, scope, prefix, out, "fea.envelope.json")
+            await _upload_dir(storage, scope, prefix, out, "fea.envelope.json", job=job, made_from=made_from)
+        except SourceReplaced:
+            raise
         except Exception as exc:
             await _fail(queue, db_pool, job_id, started_at, "upload", exc)
             return
@@ -819,6 +867,7 @@ async def _run_fea_source_index(
     db_pool: "asyncpg.Pool | None",
     started_at: float,
     _on_progress: Callable[[str, float], Awaitable[None]],
+    made_from: MadeFrom | None = None,
 ) -> None:
     """Write a SIN's record index (``_derived/<src>.fea/fea.sin_index.bin``), and nothing else.
 
@@ -839,11 +888,23 @@ async def _run_fea_source_index(
             if entry is None:
                 raise RuntimeError(f"no record index could be built for {job.source_key}")
         except Exception as exc:
+            await ensure_current(storage, scope, job.source_key, made_from)
             await _fail(queue, db_pool, job_id, started_at, "indexing", exc)
             return
         await _on_progress("uploading", 0.9)
         try:
-            await storage.put_path(scope, job.derived_key, out_dir / str(entry["url"]))
+            index = out_dir / str(entry["url"])
+            await store_result(
+                storage,
+                scope,
+                job.source_key,
+                job.derived_key,
+                made_from,
+                lambda: storage.put_path(scope, job.derived_key, index),
+                job_id=job.job_id,
+            )
+        except SourceReplaced:
+            raise
         except Exception as exc:
             await _fail(queue, db_pool, job_id, started_at, "upload", exc)
             return
@@ -868,6 +929,7 @@ class FeaSourceIndexHandler(SourceFormatHandler):
             db_pool=ctx.db_pool,
             started_at=ctx.started_at,
             _on_progress=ctx.on_progress,
+            made_from=ctx.made_from,
         )
 
 
@@ -885,6 +947,7 @@ class FeaCaseHandler(SyntheticFormatHandler):
             queue=ctx.queue,
             db_pool=ctx.db_pool,
             started_at=ctx.started_at,
+            made_from=ctx.made_from,
         )
 
 
@@ -901,6 +964,7 @@ class FeaEnvelopeHandler(SyntheticFormatHandler):
             queue=ctx.queue,
             db_pool=ctx.db_pool,
             started_at=ctx.started_at,
+            made_from=ctx.made_from,
         )
 
 
@@ -908,12 +972,12 @@ class FeaArtefactsHandler(SyntheticFormatHandler if not True else SourceFormatHa
     kind = "fea_artefacts"
 
     async def is_cached(self, storage: "Storage", scope, job: Job) -> bool:
-        """The manifest exists AND is a finished bake's: a bake ships a preliminary
+        """The manifest is of the source as it is now AND is a finished bake's: a bake ships a preliminary
         manifest (stamp ``preliminary: true``) at the derived key while it runs, and
         one left behind by a crashed run must not pass a redelivery off as cached."""
         import json as _json
 
-        if not await storage.exists(scope, job.derived_key):
+        if not await is_usable(storage, scope, job.source_key, job.derived_key):
             return False
         stamp_key = job.derived_key.rsplit("/", 1)[0] + "/fea.stamp.json"
         try:
@@ -935,6 +999,7 @@ class FeaArtefactsHandler(SyntheticFormatHandler if not True else SourceFormatHa
             src_path=ctx.src_path,
             _on_progress=ctx.on_progress,
             progressive=getattr(ctx.fetch, "progressive", None),
+            made_from=ctx.made_from,
         )
 
 
@@ -951,4 +1016,5 @@ class FeaMetaHandler(SyntheticFormatHandler if not True else SourceFormatHandler
             started_at=ctx.started_at,
             src_path=ctx.src_path,
             _on_progress=ctx.on_progress,
+            made_from=ctx.made_from,
         )

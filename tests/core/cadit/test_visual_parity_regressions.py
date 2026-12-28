@@ -31,7 +31,7 @@ PARITY_SOURCES = [
     "ifc_files/fixed-reference-swept-area-solid.ifc",
     "sat_files/single_beam_sesam.sat",
     "sat_files/bsplinesurfacewithknots.sat",
-    "fem_files/sesam/xml_all_basic_props.sat",
+    "fem_files/sesam/xml_all_basic_props.xml",  # the ACIS body it embeds, on its own
     "ifc_files/bs_samples/tessellation-with-image-texture.ifc",
     "ifc_files/bs_samples/column-straight-rectangle-tessellation.ifc",
     "ifc_files/mapped_shapes/mapped-shape-with-multiple-items.ifc",
@@ -39,13 +39,19 @@ PARITY_SOURCES = [
 
 
 @pytest.mark.parametrize("rel_path", PARITY_SOURCES)
-def test_cross_format_parity(example_files, monkeypatch, rel_path):
+def test_cross_format_parity(example_files, tmp_path, monkeypatch, rel_path):
     monkeypatch.setenv("ADA_IFC_IMPORT_SHAPE_GEOM", "true")
     import ada
 
     ada.config.Config().reload_config()
 
-    res = parity_for_source_file(example_files / rel_path, ("ifc", "xml", "step"))
+    source = example_files / rel_path
+    if source.suffix == ".xml":
+        from ada.cadit.gxml.sat_helpers import write_xml_sat_text_to_file
+
+        write_xml_sat_text_to_file(source, tmp_path / "body.sat")
+        source = tmp_path / "body.sat"
+    res = parity_for_source_file(source, ("ifc", "xml", "step"))
     assert res.consistent, f"{rel_path}: counts={res.counts} mismatches={res.mismatches} errors={res.errors}"
 
 

@@ -98,6 +98,11 @@ export function expectLinkedFile(link: FileLink): void {
     expected = link;
 }
 
+/** What is known of the model in the scene under `name`: the scope it came from, and whether storage has it. */
+export function sourceOrigin(name: string): Readonly<SourceOrigin> | null {
+    return origins.get(name) ?? null;
+}
+
 /** The link's file is in the scene, or did not open. The restore may have loaded other models on top
  *  of it: the address stays the link's until the user opens (or closes) something. */
 export function linkedFileSettled(): void {

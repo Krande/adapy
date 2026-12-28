@@ -25,6 +25,7 @@ from ada.config import logger
 from .. import auth as auth_module
 from .. import db as db_module
 from ..auth import User
+from ..derived_cache import is_usable
 from ..job_transport import JobRequest
 from ..scope import Scope
 from ..scope import can_access as scope_can_access
@@ -103,7 +104,7 @@ async def audit_dispatch(
 ) -> None:
     """Enumerate the scope's files × the converter matrix and
     enqueue one regular convert job per cell. Cached cells
-    (derived blob already present) are audited as ``done``
+    (a stored result of the file as it is now) are audited as ``done``
     immediately. Runs in a BackgroundTask so the request returns
     202 immediately; the operator polls the run row for progress.
 
@@ -259,10 +260,10 @@ async def audit_dispatch(
             cached = False
         else:
             try:
-                cached = await storage.exists(scope_obj, derived_key)
+                cached = await is_usable(storage, scope_obj, source_key, derived_key)
             except Exception:
                 logger.exception(
-                    "audit run %s: storage.exists failed for %s",
+                    "audit run %s: the look for %s failed",
                     run_id,
                     derived_key,
                 )

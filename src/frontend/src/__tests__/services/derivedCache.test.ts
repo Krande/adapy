@@ -207,7 +207,11 @@ describe("opening a file for viewing", () => {
   it("both browser GLB pipelines hand their product to storeDerived", () => {
     for (const f of ["services/conversion/nativeCadGlbPipeline.ts", "services/conversion/pyodidePipeline.ts"]) {
       const src = read(f);
-      assert.match(src, /await storeDerived\(scope, sourceKey, targetFormat, outBytes, opts\)/, f);
+      assert.match(src, /await storeDerived\(scope, sourceKey, targetFormat, outBytes, \{\.\.\.opts, sourceEtag\}\)/, f);
+      // The version is asked for before a byte of the source is.
+      const asked = src.indexOf("await sourceVersion(scope, sourceKey, targetFormat, opts?.sourceEtag)");
+      assert.ok(asked > 0 && asked < src.indexOf("viewerApi.requestDownloadUrl("), f);
+      assert.ok(asked < src.indexOf("viewerApi.getBlob(scope, sourceKey)"), f);
       assert.doesNotMatch(src, /viewerApi\.putDerivedBlob/, f);
     }
   });

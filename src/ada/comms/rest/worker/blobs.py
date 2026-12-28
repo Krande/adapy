@@ -13,11 +13,12 @@ from dataclasses import dataclass
 from ada.config import logger
 
 from .. import source_cache
+from ..converters.keys import SIDECAR_SIBLINGS
+from ..derived_cache import MadeFrom, is_usable, store_result
 from ..queue import Job, JobQueue
 from ..scope import Scope
 from ..storage import Storage
 from . import state
-from .state import _SIDECAR_SIBLINGS
 
 
 async def _wait_for_blob(
@@ -98,6 +99,9 @@ async def _try_reduced_sif_source(
 
     index_key = sif_index_key_for(source_key)
     try:
+        # The offsets of another version of the deck would cut this one anywhere.
+        if not await is_usable(storage, scope, source_key, index_key):
+            return False
         idx_bytes = await storage.get_bytes(scope, index_key)
     except FileNotFoundError:
         return False
@@ -199,8 +203,12 @@ async def sin_index_files(
     if src_path.suffix.lower() != ".sin" or job.target_format != "glb":
         return None, None
     index_in: pathlib.Path | None = src_path.parent / _SIN_INDEX_IN
+    index_key = _sin_index_key(job.source_key)
     try:
-        await storage.stream_to_path(scope, _sin_index_key(job.source_key), index_in)
+        if await is_usable(storage, scope, job.source_key, index_key):
+            await storage.stream_to_path(scope, index_key, index_in)
+        else:
+            index_in = None
     except FileNotFoundError:
         index_in = None
     except Exception:  # noqa: BLE001 - an optimisation: the reader scans without it
@@ -212,21 +220,27 @@ async def sin_index_files(
     return index_in, index_out
 
 
-async def store_sin_index(storage: Storage, scope: Scope, job: Job, index_out: pathlib.Path | None) -> None:
+async def store_sin_index(
+    storage: Storage, scope: Scope, job: Job, index_out: pathlib.Path | None, made_from: MadeFrom | None = None
+) -> None:
     """Upload the record index the conversion wrote at ``index_out`` (it does when it scanned a
     remote SIN, see :func:`sin_index_files`). Never fails the job: a later read just scans again."""
     if index_out is None or not index_out.is_file():
         return
     key = _sin_index_key(job.source_key)
     try:
-        await storage.put_path(scope, key, index_out)
+        await store_result(
+            storage, scope, job.source_key, key, made_from, lambda: storage.put_path(scope, key, index_out)
+        )
         logger.info("worker: stored the SIN record index of %s (%d bytes)", job.source_key, index_out.stat().st_size)
     except Exception:  # noqa: BLE001 - see the docstring
         logger.warning("worker: SIN record index of %s not stored", job.source_key, exc_info=True)
 
 
-async def _ensure_sif_index(storage: Storage, scope: Scope, source_key: str, src_path: pathlib.Path) -> None:
-    """Build + upload the SIF byte-offset index sidecar if absent.
+async def _ensure_sif_index(
+    storage: Storage, scope: Scope, source_key: str, src_path: pathlib.Path, made_from: MadeFrom | None = None
+) -> None:
+    """Build + upload the SIF byte-offset index sidecar if this version of the deck has none.
 
     One-time cheap byte scan (no float parsing) of the full local deck so later
     picks of other steps range-fetch a reduced file. Best-effort: a failure
@@ -238,10 +252,12 @@ async def _ensure_sif_index(storage: Storage, scope: Scope, source_key: str, src
 
     index_key = sif_index_key_for(source_key)
     try:
-        if await storage.exists(scope, index_key):
+        if await is_usable(storage, scope, source_key, index_key):
             return
         idx = await asyncio.to_thread(build_sif_index, src_path)
-        await storage.put_bytes(scope, index_key, idx.to_json())
+        await store_result(
+            storage, scope, source_key, index_key, made_from, lambda: storage.put_bytes(scope, index_key, idx.to_json())
+        )
         logger.info("worker: built SIF index for %s (%d steps)", source_key, len(idx.steps))
     except Exception:
         logger.exception("worker: building SIF index for %s failed (non-fatal)", source_key)
@@ -369,7 +385,7 @@ async def fetch_source(storage: Storage, scope: Scope, job: Job, src_path: pathl
     # ``rmed_path.with_suffix(...)``. Sidecars are optional —
     # a 404 just means a third-party source without one, in
     # which case the reader falls back to its no-sidecar path.
-    sibling_suffixes = _SIDECAR_SIBLINGS.get(src_suffix.lower(), ())
+    sibling_suffixes = SIDECAR_SIBLINGS.get(src_suffix.lower(), ())
     for sib_suffix in sibling_suffixes:
         sib_key = job.source_key[: -len(src_suffix)] + sib_suffix
         sib_path = src_path.with_suffix(sib_suffix)

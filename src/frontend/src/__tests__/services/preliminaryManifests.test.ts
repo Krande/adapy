@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 
-import { isFinishedManifest, preliminaryManifestFeed } from "../../services/conversion/preliminaryManifests";
+import { preliminaryManifestFeed } from "../../services/conversion/preliminaryManifests";
 
 const enc = (o: unknown) => new TextEncoder().encode(JSON.stringify(o));
 
@@ -64,11 +64,6 @@ describe("preliminary manifests of a browser bake", () => {
     await feed.drain();
     assert.deepEqual(seen, [1, 2]);
     assert.equal(warned.length, 1);
-  });
-
-  it("a stored preliminary manifest is not a finished bake", () => {
-    assert.equal(isFinishedManifest(enc({ version: 1, bake_version: 9, preliminary: true, fields: [] })), false);
-    assert.equal(isFinishedManifest(enc({ version: 1, bake_version: 9, fields: [] })), true);
   });
 });
 

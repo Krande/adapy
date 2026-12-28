@@ -6,11 +6,16 @@
 // source in the store. The local-open path marks the names it loads; a load from storage clears
 // the mark for its key.
 
-const local = new Set<string>();
+const local = new Map<string, number | null>();
 
-/** `name` was just loaded from the user's disk. */
-export function markLocalSource(name: string): void {
-  local.add(name);
+/** `name` was just loaded from the user's disk; `size`: the file's, in bytes. */
+export function markLocalSource(name: string, size: number | null = null): void {
+  local.set(name, size);
+}
+
+/** The size in bytes of the file opened from disk under `name`, or null when it is not known. */
+export function localSourceSize(name: string): number | null {
+  return local.get(name) ?? null;
 }
 
 /** `name` was loaded from storage: whatever was opened from disk under it before is gone. */

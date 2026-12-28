@@ -16,9 +16,12 @@ import type {DerivedStatus} from "@/services/api/files";
 import {viewerApi} from "@/services/viewerApi";
 import {derivedShown, dropLocalDerived, keepLocalDerivedUnstored, putLocalDerived} from "./localDerived";
 
+/** What the server can be asked for a stored copy of: a conversion's product, or an FEA bake. */
+export type StoredTarget = TargetFormat | "fea_artefacts";
+
 /** What this module asks of the server (viewerApi; a fake in tests). */
 export interface DerivedStoreApi {
-    derivedStatus(scope: ScopeUrl, sourceKey: string, target: TargetFormat): Promise<DerivedStatus>;
+    derivedStatus(scope: ScopeUrl, sourceKey: string, target: StoredTarget): Promise<DerivedStatus>;
     putDerivedBlob(
         scope: ScopeUrl,
         sourceKey: string,
@@ -59,17 +62,31 @@ export interface StoredDerived {
 export async function lookupStoredDerived(
     scope: ScopeUrl,
     sourceKey: string,
-    target: TargetFormat,
+    target: StoredTarget,
     deps: Partial<DerivedCacheDeps> = {},
 ): Promise<StoredDerived | null> {
     const {api, log} = {...defaultDeps(), ...deps};
     try {
         const s = await api.derivedStatus(scope, sourceKey, target);
+        // Bytes this browser made and could not store may be of an earlier source.
+        if (s.valid) dropLocalDerived(scope, s.key);
         return {key: s.key, valid: Boolean(s.valid), sourceEtag: s.source_etag ?? null};
     } catch (err) {
         log(`[derived] ${sourceKey} -> ${target}: stored-copy lookup unavailable (${reason(err)}); converting`);
         return null;
     }
+}
+
+/** The version of the source a browser conversion is about to read, to name with its product: the
+ * caller's, when it looked already. Asked BEFORE the source is read, so it is never newer than the
+ * bytes. Null when the server cannot say; what is stored without one is not used again. */
+export async function sourceVersion(
+    scope: ScopeUrl,
+    sourceKey: string,
+    target: StoredTarget,
+    known?: string | null,
+): Promise<string | null> {
+    return known ?? (await lookupStoredDerived(scope, sourceKey, target))?.sourceEtag ?? null;
 }
 
 export type UploadOutcome = "uploaded" | "present" | "skipped" | "failed";

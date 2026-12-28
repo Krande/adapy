@@ -127,6 +127,7 @@ async def api_scope_convert(
     if not await ctx.storage.exists(scope_obj, source_key):
         raise HTTPException(status_code=404, detail=f"source not found: {source_key}")
     ctx.jobs.require("conversion")
+    from ..derived_cache import is_usable
 
     # A re-conversion (gallery "Re-convert") always re-runs and writes to the SEPARATE
     # ``_reconvert/`` namespace, so it never overwrites the ``_derived/`` audit product in a
@@ -141,7 +142,7 @@ async def api_scope_convert(
             derived_key = derived_key_for(source_key, target_format, step=step, field=field)
     except UnsupportedFormat as exc:
         raise HTTPException(status_code=415, detail=str(exc)) from exc
-    if not reconvert and await ctx.storage.exists(scope_obj, derived_key):
+    if not reconvert and await is_usable(ctx.storage, scope_obj, source_key, derived_key):
         await ctx.audit(
             request,
             user,

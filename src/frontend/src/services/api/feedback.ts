@@ -26,6 +26,13 @@ export interface FeedbackConfig {
     limits?: FeedbackLimits;
 }
 
+export interface FeedbackModelRef {
+    kind: "stored" | "local" | "other";
+    path: string;
+    scope?: string;
+    claimed?: {size?: number; last_modified?: string};
+}
+
 export interface FeedbackBody {
     category: FeedbackCategory;
     summary: string;
@@ -36,7 +43,12 @@ export interface FeedbackBody {
     trail: TrailStep[];
     console_errors: ReportConsoleEntry[];
     env: Record<string, unknown>;
+    /** The procedural model in the builder: `{builder}`. */
     model: Record<string, unknown> | null;
+    /** The models it refers to: references, never their bytes. */
+    models?: FeedbackModelRef[];
+    /** How the view looked (`utils/feedback/reportView.ts`). */
+    view?: object;
     /** base64 (data URLs accepted): PNG, JPEG or WebP. */
     images: string[];
     /** The recorded trace's JSON text (`ada.viewer/feedback-trace@1`). */
