@@ -1330,7 +1330,7 @@ def convert_step_stream_to_glb(
         if _merge_siblings_enabled(source):
             spill.coalesce_by_node()
 
-        # Register each material's picking ranges so ``to_json_hierarchy`` emits the
+        # Register each material's picking ranges so ``to_json_texts`` emits the
         # ``draw_ranges_node{mat_id}`` sequences. ``create_id_sequence`` only reads
         # ``.groups``, so a groups-only MergedMesh (empty buffers) is enough — the heavy
         # vertex/index data already lives in the spill files.
@@ -1345,7 +1345,7 @@ def convert_step_stream_to_glb(
                     m.mat_id, MergedMesh(empty_idx, empty_pos, None, color, MeshType.TRIANGLES, m.groups)
                 )
 
-        scene_metadata = dict(graph.to_json_hierarchy())
+        scene_metadata = graph.to_json_texts()
         scene_metadata["ada_stream_stats"] = stats
 
         write_glb_from_spill(

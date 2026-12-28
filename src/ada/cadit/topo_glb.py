@@ -350,7 +350,7 @@ def write_topo_glb(
 
         line_pos, line_idx, edge_ranges = _edge_lines(topo, table, cell_nid)
 
-        extras = dict(graph.to_json_hierarchy())
+        extras = graph.to_json_texts()
         extras["face_ranges_node0"] = face_ranges
         extras["edge_ranges"] = edge_ranges
         extras[TOPO_EXTRAS_KEY] = table

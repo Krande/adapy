@@ -25,7 +25,6 @@ replaces. It deliberately omits the degenerate zeroed ``TEXCOORD_0`` trimesh emi
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import struct
@@ -172,6 +171,19 @@ def _base_color_factor(color: Color | None) -> list[float]:
     return [r / 255.0, g / 255.0, b / 255.0, float(color.opacity)]
 
 
+def _json_safe_extras(scene_metadata: dict) -> dict:
+    """The scene extras trimesh writes of ``scene_metadata`` (numpy values as plain ones, no key
+    that starts with ``_``), with a :class:`~ada.visit.gltf.json_text.JsonText` left as it is."""
+    from trimesh.exchange.gltf import _jsonify
+
+    from ada.visit.gltf.json_text import JsonText
+
+    extras: dict = {}
+    for key, value in scene_metadata.items():
+        extras.update({key: value} if isinstance(value, JsonText) else _jsonify({key: value}))
+    return extras
+
+
 def write_glb_from_spill(
     glb_path: str | Path,
     spill: GlbSpillStore,
@@ -191,7 +203,7 @@ def write_glb_from_spill(
     node named ``lines_name`` under the root, after the material nodes: ``positions`` float32
     ``(n, 3)`` and ``indices`` uint32 vertex pairs. The topology GLB (``ada.cadit.topo_glb``)
     carries its B-rep edge polylines this way; it is small, so it is held in memory."""
-    from trimesh.exchange.gltf import _jsonify
+    from ada.visit.gltf.json_text import HeldTexts
 
     mats = [m for m in spill.materials() if m.index_count > 0 and m.vert_count > 0]
     line_pos = line_idx = None
@@ -329,7 +341,7 @@ def write_glb_from_spill(
     tree: dict = {
         "asset": {"version": "2.0", "generator": "ada-stream-glb"},
         "scene": 0,
-        "scenes": [{"nodes": [0], "extras": _jsonify(scene_metadata)}],
+        "scenes": [{"nodes": [0], "extras": _json_safe_extras(scene_metadata)}],
         "nodes": nodes,
         "buffers": [{"byteLength": bin_len}],
         "bufferViews": buffer_views,
@@ -340,15 +352,14 @@ def write_glb_from_spill(
         "extensions": {"ADA_EXT_data": ada_ext_json},
     }
 
-    json_bytes = json.dumps(tree, separators=(",", ":")).encode("utf-8")
-    json_bytes += b" " * _pad4(len(json_bytes))  # space-pad JSON chunk to 4 bytes
-    json_len = len(json_bytes)
+    json_parts = HeldTexts().dump(tree)
+    json_len = sum(map(len, json_parts))
     total_len = 12 + 8 + json_len + 8 + bin_len
 
     with open(glb_path, "wb") as out:
         out.write(struct.pack("<III", _GLB_MAGIC, 2, total_len))
         out.write(struct.pack("<II", json_len, _CHUNK_JSON))
-        out.write(json_bytes)
+        out.writelines(json_parts)
         out.write(struct.pack("<II", bin_len, _CHUNK_BIN))
         written = 0
         for m in mats:
