@@ -11,6 +11,7 @@ import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 import {gpuMeshPicker} from "@/utils/mesh_select/GpuMeshPicker";
 import {createPlaneStencilGroup, createCapMesh, orientCapToPlane} from "@/utils/scene/section_caps";
 import {applyClippingPlanes, setSectionClippingPlanes} from "@/utils/scene/section_clipping";
+import {sectionBounds} from "@/viewport/api/sectionBounds";
 import {viewportInputElement} from "@/viewport/input";
 
 // Headless: reconciles the section-plane store with three.js (per-material
@@ -296,9 +297,18 @@ function init(
 
             applyMaterialClipping(planes);
 
-            const bb = useModelState.getState().boundingBox;
-            modelCenter = bb ? bb.getCenter(new THREE.Vector3()) : new THREE.Vector3();
-            const size = bb ? bb.getSize(new THREE.Vector3()).length() * 1.1 : 50;
+            const b = sectionBounds();
+            // Nothing on screen: the planes stay set for what comes next, with nothing drawn for them.
+            if (!b) {
+                gizmo.detach();
+                gizmo.enabled = false;
+                gizmoHelper.visible = false;
+                requestRender();
+                return;
+            }
+            const bb = new THREE.Box3(new THREE.Vector3(b[0], b[1], b[2]), new THREE.Vector3(b[3], b[4], b[5]));
+            modelCenter = bb.getCenter(new THREE.Vector3());
+            const size = bb.getSize(new THREE.Vector3()).length() * 1.1 || 1;
             const capColor = new THREE.Color(st.capColor);
             const meshes = planes.length && st.capsVisible ? batchedMeshes() : [];
             const solidMeshes = meshes.filter((m) => {

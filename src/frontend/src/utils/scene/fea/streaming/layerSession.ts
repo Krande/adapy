@@ -427,6 +427,8 @@ function makeFaces(
             indices: local ? local.indices : mesh.indices,
             topology: mesh.topology,
             matrix: mesh.matrix,
+            // Element-local faces leave out the nodes only beams use, which are part of the model all the same.
+            extent: mesh.positions,
             // An element's range of the index list is the same in either numbering.
             objects: mesh.topology === "triangles" && mesh.indices ? s.objects ?? undefined : undefined,
         },
