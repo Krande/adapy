@@ -944,7 +944,9 @@
 //          sea, a sun with shadows and painted steel, on the native viewport), and in `/scene`:
 //          `listLoadedStructures`, `subscribeLoadedStructures`, `structureGeometry`,
 //          `currentCameraPose`.
-export const VIEWER_CORE_API_VERSION = "1.53.0";
+//   1.54.0 No new exports. Kept in step with PLUGIN_API_VERSION 1.54.0: clouds, foam, wet steel and
+//          floating models on `ctx.presentation`, and its `save(file)`.
+export const VIEWER_CORE_API_VERSION = "1.54.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —

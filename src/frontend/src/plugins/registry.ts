@@ -25,7 +25,7 @@ export type { ScenePick, ScenePickOptions, ScenePickSession } from "./scenePicks
 export type { PluginModes, PluginModeActivateOptions } from "./pluginModes";
 export type { PluginAppearance, PluginAppearanceSnapshot } from "./pluginAppearance";
 export type { PluginEffects, EffectsDescription } from "./pluginEffects";
-export type { PluginPresentation, PresentationAppearance, PresentationDescription, PresentationMaterial, PresentationObjects, PresentationOcean } from "./pluginPresentation";
+export type { PluginPresentation, PresentationAppearance, PresentationDescription, PresentationFile, PresentationFloating, PresentationMaterial, PresentationObjects, PresentationOcean } from "./pluginPresentation";
 export type { PluginTimeline, PluginTimelineKey, PluginTimelineTrack, PluginTimelineTrackHandle, PluginSceneCameraInfo, PluginSequenceChannel } from "./pluginTimeline";
 export type { PluginAccess, PluginAccessSpec, PluginAccessAnswer } from "./pluginAccess";
 export { isGateOpen as isPluginGateOpen, subscribePluginAccess } from "./pluginAccess";
@@ -909,7 +909,11 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          model shown with a sea and its sky, a sun with shadows, and weathered, painted steel
 //          (`PresentationDescription`), kept across loads and viewport switches. The native (WebGPU)
 //          viewport draws it, with a renderer that has the presentation mode; `drawn()` says so.
-export const PLUGIN_API_VERSION = "1.53.0";
+//   1.54.0 Additive, on `ctx.presentation`: `PresentationDescription` gets `floating` (the models that move
+//          on the waves), `ocean.structureFoam`, `ocean.wetness`, `ocean.motion`, `appearance.cloudCover`
+//          and `appearance.cloudCoverHigh`, which an older renderer ignores. `save(file)` saves the view as
+//          a picture, or as a film of `file.seconds`; feature-detect it.
+export const PLUGIN_API_VERSION = "1.54.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(

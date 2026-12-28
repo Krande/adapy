@@ -32,6 +32,12 @@ export interface PresentationOcean {
     transparent?: boolean;
     clarity?: number;
     opacity?: number;
+    /** How much foam, spray and piled-up water the model makes where the waves meet it, 0..2 [1]. */
+    structureFoam?: number;
+    /** How much the steel shows that the waves have wetted it, 0..1 [1]. */
+    wetness?: number;
+    /** How much the `floating` models move on the waves, 0 held still .. 2 [1]. */
+    motion?: number;
     quality?: "low" | "high";
     /** The model's reflection in the water [true], and its shadow on and in it [true]. */
     reflections?: boolean;
@@ -55,6 +61,10 @@ export interface PresentationAppearance {
     sunColor?: readonly [number, number, number];
     /** A grey sky instead of a clear one [false]. */
     overcast?: boolean;
+    /** The shares of the sky that low, heaped clouds and high, thin ones cover, 0..1 [0 each]. They are
+     *  part of the sea's sky, so there are none without the sea. */
+    cloudCover?: number;
+    cloudCoverHigh?: number;
     /** Sun shadows [true], and finer ones [false]. */
     shadows?: boolean;
     highQualityShadows?: boolean;
@@ -93,8 +103,18 @@ export interface PresentationObjects {
     roughness?: number;
 }
 
+/** A model that floats: it heaves, rolls and pitches on the sea, for the eye, not as a motion analysis. */
+export interface PresentationFloating {
+    /** The source name the model was loaded from. */
+    model: string;
+    /** 1..3: models with the same number move as one body [1]. */
+    body?: number;
+}
+
 /** The most `materials` a presentation can have. */
 export const MAX_PRESENTATION_MATERIALS = 64;
+/** The most bodies that can float apart from each other. */
+export const MAX_FLOATING_BODIES = 3;
 
 export interface PresentationDescription {
     /** The sea; none when absent. */
@@ -104,6 +124,8 @@ export interface PresentationDescription {
     materials?: readonly PresentationMaterial[];
     /** A later entry wins over an earlier one for the objects both name. */
     objects?: readonly PresentationObjects[];
+    /** The models that float; the others stand still. Nothing moves without the sea. */
+    floating?: readonly PresentationFloating[];
     /** The tone mapping, exposure and bloom it is shown with [ACES, 1, on]. */
     look?: {toneMapping?: "none" | "neutral" | "aces"; exposure?: number; bloom?: boolean};
 }
@@ -115,4 +137,8 @@ export interface ViewportPresentation {
     remove(): void;
     /** The object ids that named nothing in their model, as last applied. */
     unresolved(): readonly string[];
+    /** The moment that is shown, seconds on the clock the sea and the effects follow. */
+    time(): number;
+    /** Show the moment `seconds` and stay there, for a film's frames; null: run on from there. */
+    holdTime(seconds: number | null): void;
 }

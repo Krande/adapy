@@ -369,6 +369,9 @@ export interface WebRendererApi {
     setSegmentMaterial?(instance: number, segments: number, count: number, material: number): void;
     /** `count` segment indices (u32, heap pointer) have this roughness (< 0: their instance's). */
     setSegmentFinish?(instance: number, segments: number, count: number, roughness: number): void;
+    /** The instance moves on the waves with the others of floating structure `group` (1..3); 0: it stands
+     *  still. Newer than the rest of the mode. */
+    setInstanceFloating?(instance: number, group: number): void;
     delete(): void;
 }
 

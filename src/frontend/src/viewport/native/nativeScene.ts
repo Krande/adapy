@@ -276,6 +276,8 @@ export class NativeScene {
     // loaded, and the loop keeps drawing for as long as the renderer says something still moves.
     private effectsSince = 0;
     private timelineTime: number | null = null;
+    /** The moment a film's frame shows (`holdEffects`), whatever the time is; null: the clocks run. */
+    private heldTime: number | null = null;
     /** The pickable objects by path; null until asked for since the models last changed. */
     private objectList: NativeObject[] | null = [];
     private pickableCount = 0;
@@ -835,17 +837,23 @@ export class NativeScene {
      *  with a clock of their own (the playback clock) are drawn at its time. */
     private advanceEffects(now: number): boolean {
         if (!this.drawsEffects || !(this.hasEffects || this.presentation.hasOcean)) return false;
-        const clock = this.externalClock();
-        if (clock) {
-            this.renderer.setTime!(clock.time());
-            return false;
-        }
-        if (this.timelineTime !== null) {
-            this.renderer.setTime!(this.timelineTime);
-            return false;
-        }
-        this.renderer.setTime!((now - this.effectsSince) / 1000);
-        return this.renderer.animating?.() ?? false;
+        const still = this.stillTime();
+        this.renderer.setTime!(still ?? (now - this.effectsSince) / 1000);
+        return still === null && (this.renderer.animating?.() ?? false);
+    }
+
+    /** The effects' time when it is not the wall clock that moves them, else null. */
+    private stillTime(): number | null {
+        return this.heldTime ?? this.externalClock()?.time() ?? this.timelineTime;
+    }
+
+    /** Hold the effects' clock at `seconds`; null: it runs again, the wall clock from where it was held. */
+    private holdEffects(seconds: number | null): void {
+        if (seconds === null && this.heldTime !== null) this.effectsSince = performance.now() - this.heldTime * 1000;
+        this.heldTime = seconds;
+        // Told at once: a hidden tab runs no frames of its own, but a film is made in it all the same.
+        if (seconds !== null) this.renderer.setTime?.(seconds);
+        this.invalidate();
     }
 
     // ----- effects from outside a model's file (`applyEffects`, viewport/api/viewportEffects.ts) -----
@@ -1030,6 +1038,17 @@ export class NativeScene {
                 };
             },
             stage: (indices) => this.stageIndices(indices),
+            setFloating: (source, body) => {
+                for (const model of this.models.values()) {
+                    if (model.sourceName !== source) continue;
+                    for (const instance of model.instances) {
+                        for (const drawn of [instance, this.ghosts.get(instance), this.transparentGhosts.get(instance)]) {
+                            if (drawn !== undefined) this.renderer.setInstanceFloating?.(drawn, body);
+                        }
+                    }
+                }
+                this.outlineFor = null; // it leaves out what floats
+            },
         });
     }
 
@@ -1049,6 +1068,8 @@ export class NativeScene {
                 this.present(null);
             },
             unresolved: () => (this.presenter === token ? this.presentation.unresolved : []),
+            time: () => this.stillTime() ?? (performance.now() - this.effectsSince) / 1000,
+            holdTime: (seconds) => this.holdEffects(seconds),
         };
     }
 
@@ -1890,7 +1911,8 @@ export class NativeScene {
     /** The triangles of the selected objects that are shown, where they are drawn (`shiftSource`
      *  included), as one geometry; null for none. Read from each model's file as `objectFeatureEdges`
      *  reads them, which gives them where the model was placed (and missing in the same cases: result
-     *  models, models whose parts move). */
+     *  models, models whose parts move). A model that floats moves in the renderer alone, so it has none:
+     *  there the selection's colour shows it. */
     private outlineGeometry(): OutlineGeometry | null {
         const parts: OutlineGeometry[] = [];
         for (const key of [...this.outlineParts.keys()]) if (!this.selected.has(key)) this.outlineParts.delete(key);
@@ -1898,7 +1920,7 @@ export class NativeScene {
             if (this.hidden.has(key)) continue;
             const at = this.where.get(key);
             const model = at?.model;
-            if (!at || !model?.file || model.animations || model.pose) continue;
+            if (!at || !model?.file || model.animations || model.pose || this.presentation.bodyOf(model.sourceName)) continue;
             let cached = this.outlineParts.get(key);
             const offset = this.offset;
             if (!cached || cached.model !== model || cached.offset.some((v, i) => v !== offset[i])) {
@@ -2282,6 +2304,7 @@ export class NativeScene {
             if (geometry === undefined) return;
             ghost = this.renderer.addInstance(geometry);
             this.ghosts.set(instance, ghost);
+            this.renderer.setInstanceFloating?.(ghost, this.presentation.bodyOf(model.sourceName));
         }
         const p = (this.matrixRoom ||= this.module._malloc(64));
         const matrix = this.renderer.instanceMatrix?.(instance);
@@ -2349,6 +2372,7 @@ export class NativeScene {
             if (geometry === undefined) return;
             ghost = this.renderer.addInstance(geometry);
             this.transparentGhosts.set(instance, ghost);
+            this.renderer.setInstanceFloating?.(ghost, this.presentation.bodyOf(model.sourceName));
         }
         const p = (this.matrixRoom ||= this.module._malloc(64));
         const matrix = this.renderer.instanceMatrix?.(instance);

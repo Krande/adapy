@@ -32,8 +32,8 @@ type Scene = import("@/viewport/native/nativeScene").NativeScene;
 type PresentationDescription = import("@/viewport/api/viewportPresentation").PresentationDescription;
 
 type Call = [name: string, ...args: unknown[]];
-const MODE = ["setPresentationMode", "setOcean", "setAppearance", "setSteelMaterials", "setSegmentMaterial", "setSegmentFinish"];
-const RECORDED = ["setPresentationMode", "setOcean", "setAppearance", "setSteelMaterials", "setPost", "setEnvironment", "setBackground", "setEdgeMinFace", "setTime"];
+const MODE = ["setPresentationMode", "setOcean", "setAppearance", "setSteelMaterials", "setSegmentMaterial", "setSegmentFinish", "setInstanceFloating"];
+const RECORDED = ["setPresentationMode", "setOcean", "setAppearance", "setSteelMaterials", "setPost", "setEnvironment", "setBackground", "setEdgeMinFace", "setTime", "setInstanceFloating"];
 
 /** A model of three objects: a root "o0" (instance a, segment 0), its child "o1" (instance a, segment 1) and "o2"
  *  under "o1" (instance b, segment 0). Each load gets new instance numbers. `older`: without the mode. */
@@ -259,6 +259,42 @@ test("the loop draws on while there is a sea, and only then", () => {
     s.forget();
     runFrame();
     assert.equal(s.named("setTime").length, 0);
+});
+
+test("models float together or apart, also after a load, and stand still again without the sea", () => {
+    const s = makeScene();
+    s.load("hull");
+    s.load("deck", {add: true});
+    s.forget();
+    const floating = [{model: "hull.glb"}, {model: "deck.glb", body: 7}];
+    const shown = s.scene.applyPresentation({ocean: {}, floating})!;
+    assert.deepEqual(s.paints("setInstanceFloating"), [[1, 1], [2, 1], [3, 3], [4, 3]], "three bodies at most");
+    s.forget();
+    shown.update({ocean: {windSpeed: 9}, floating: [{model: "hull.glb"}]});
+    assert.deepEqual(s.paints("setInstanceFloating"), [[3, 0], [4, 0]], "only what differs");
+    s.forget();
+    s.load("hull");
+    assert.deepEqual(s.paints("setInstanceFloating"), [[5, 1], [6, 1]]);
+    s.forget();
+    shown.update({floating});
+    assert.deepEqual(s.paints("setInstanceFloating"), [[5, 0], [6, 0]]);
+});
+
+test("the clock held for a film: told at once, no frames in between, and running on from there", () => {
+    const s = makeScene();
+    s.load();
+    const shown = s.scene.applyPresentation(SPEC)!;
+    s.forget();
+    shown.holdTime(500);
+    assert.deepEqual(s.named("setTime"), [["setTime", 500]]);
+    assert.equal(shown.time(), 500);
+    runFrame();
+    s.forget();
+    runFrame();
+    assert.deepEqual(s.named("setTime"), [], "nothing moves");
+    shown.holdTime(null);
+    assert.ok(shown.time() >= 500 && shown.time() < 510);
+    assert.ok(runFrame());
 });
 
 test("one is shown at a time: the one applied last, and the one before it no longer changes anything", () => {

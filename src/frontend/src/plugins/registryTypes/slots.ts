@@ -250,8 +250,8 @@ export interface AdaPluginContext {
   /**
    * The model shown as a picture (1.53.0): `apply(spec)` / `clear()` -- a sea with its sky, a sun with
    * shadows, weathered and painted steel, kept across loads and viewport switches -- and `drawn()` /
-   * `subscribe` (whether the viewport on screen can: the native one). Absent on an older core, so a
-   * plugin asks first.
+   * `subscribe` (whether the viewport on screen can: the native one). `save(file)` (1.54.0) makes a
+   * picture or a film of it. Absent on an older core, so a plugin asks first.
    */
   presentation?: PluginPresentation;
   /**

@@ -602,12 +602,15 @@ It is off until a plugin asks for it, and the plain view costs nothing extra.
 `ctx.presentation` (plugin API 1.53.0, `plugins/pluginPresentation.ts`):
 
 - `apply(spec)` shows a `PresentationDescription`: `ocean`, `appearance` (sun and steel), `materials` (paints),
-  `objects` (which model or objects have which paint) and `look` (tone mapping, exposure, bloom). Every setting is
-  optional and has the renderer's name and unit. Heights are in the model's own coordinates, so a sea level holds
+  `objects` (which model or objects have which paint), `floating` (which models move on the waves; the others stand
+  still) and `look` (tone mapping, exposure, bloom). Every setting is optional and has the renderer's name and unit. Heights are in the model's own coordinates, so a sea level holds
   wherever the scene's offset puts the model.
 - `clear()` is back to the plain view. With several plugins the one that came last is shown.
 - `drawn()` and `subscribe()` say whether the viewport on screen can show it, so a plugin can offer to change to
   this one.
+- `save(file)` (1.54.0, `utils/scene/presentationExport.ts`) saves the view as a PNG, or as an MP4 when it is given a
+  length in `seconds`. A film moves the clock on by one frame at a time instead of recording the screen, so it runs
+  evenly on a slow computer too. The camera may be moved meanwhile, and the film follows it.
 
 It changes what is drawn and nothing else: selecting, hiding, colouring, cutting and measuring work as before.
 The native scene (`NativeScene.applyPresentation`, `native/nativePresentation.ts`) looks after the rest:
@@ -617,7 +620,9 @@ The native scene (`NativeScene.applyPresentation`, `native/nativePresentation.ts
   tone mapping and bloom are used, and a sea brings its own background and sky;
 - the paints are put on again after every load, since a model loaded again has other instances;
 - `apply` may be called for every step of a slider: only the settings that differ are sent to the renderer;
-- the loop keeps drawing while there is a sea, on the effects' clock.
+- the loop keeps drawing while there is a sea, on the effects' clock;
+- a floating model moves in the renderer alone: a selected object of it has the selection's colour without the
+  outline, and labels stay where the model is at rest.
 
 ## What the next slices have to settle
 

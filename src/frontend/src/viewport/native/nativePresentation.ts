@@ -1,8 +1,8 @@
 // What NativeScene holds of a presentation (viewport/api/viewportPresentation.ts): the renderer's
-// presentation mode, and what it is told of the sea, the light, the materials and the objects that have them.
-// Put on again after each load, since a model loaded again has other instances.
+// presentation mode, and what it is told of the sea, the light, the materials, the objects that have them and
+// the models that float. Put on again after each load, since a model loaded again has other instances.
 import type {WebRendererApi} from "@/viewport/adacpp/types";
-import {MAX_PRESENTATION_MATERIALS, type PresentationDescription} from "@/viewport/api/viewportPresentation";
+import {MAX_FLOATING_BODIES, MAX_PRESENTATION_MATERIALS, type PresentationDescription} from "@/viewport/api/viewportPresentation";
 
 /** What a presentation needs of the scene it is shown in. */
 export interface PresentationHost {
@@ -14,6 +14,8 @@ export interface PresentationHost {
     /** The segments of the objects `ids` (all without them) of the model loaded from `model` and of
      *  everything below them; ids that name nothing go into `unresolved`. */
     segmentsOf(model: string, ids: readonly string[] | undefined, unresolved: string[]): ModelSegments;
+    /** Everything drawn of the model loaded from `model` moves with floating body `body`; 0: it stands still. */
+    setFloating(model: string, body: number): void;
     /** `indices` where the renderer reads them, until the next thing staged. */
     stage(indices: readonly number[]): number;
 }
@@ -32,6 +34,8 @@ export class NativePresentation {
     private painted: ModelSegments[] = [];
     /** The host's epoch `painted` is of. */
     private epoch = 0;
+    /** The body each floating model moves with, by its source name. */
+    private bodies: ReadonlyMap<string, number> = new Map();
 
     constructor(private readonly host: PresentationHost) {}
 
@@ -55,12 +59,18 @@ export class NativePresentation {
         return this.missing;
     }
 
+    /** The body the model loaded from `model` floats with; 0 when it stands still. */
+    bodyOf(model: string): number {
+        return this.bodies.get(model) ?? 0;
+    }
+
     /** Show `spec`, in place of what was shown. */
     show(spec: PresentationDescription): void {
         const before = this.spec;
         this.spec = spec;
         this.settings(spec);
         if (spec.objects !== before?.objects) this.paint();
+        this.float(spec);
         // Last, so the first picture is already the right one.
         if (!before) this.host.renderer.setPresentationMode!(true);
     }
@@ -70,6 +80,7 @@ export class NativePresentation {
         this.spec = null;
         this.missing = [];
         this.unpaint();
+        this.float(null);
         this.host.renderer.setPresentationMode!(false);
     }
 
@@ -78,6 +89,20 @@ export class NativePresentation {
         if (!this.spec) return;
         this.settings(this.spec);
         this.paint();
+        for (const [model, body] of this.bodies) this.host.setFloating(model, body);
+    }
+
+    private float(spec: PresentationDescription | null): void {
+        const before = this.bodies;
+        const bodies = new Map<string, number>();
+        for (const {model, body = 1} of (spec?.ocean && spec.floating) || []) {
+            bodies.set(model, Math.min(MAX_FLOATING_BODIES, Math.max(1, Math.round(body))));
+        }
+        this.bodies = bodies;
+        for (const model of new Set([...before.keys(), ...bodies.keys()])) {
+            const body = this.bodyOf(model);
+            if (body !== (before.get(model) ?? 0)) this.host.setFloating(model, body);
+        }
     }
 
     private settings(spec: PresentationDescription): void {
