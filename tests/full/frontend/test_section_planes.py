@@ -22,6 +22,7 @@ from .test_render_backends import (
     _open_viewer,
     _pixels,
     _select_field,
+    _show_result,
     _until,
 )
 
@@ -86,11 +87,24 @@ async def _add_x_plane(page: Page, at: str) -> None:
 
 async def _assert_cut(page: Page, what: str, predicate, whole: tuple[int, int] | None = None, least: int = 1000):
     """Nothing is left of the plane, and right of it the content is drawn (as it was, given `whole`)."""
-    left, right = await _strips(page, predicate)
+    _assert_cut_in(await _pixels(page), what, predicate, whole, least)
+
+
+def _assert_cut_in(image, what: str, predicate, whole: tuple[int, int] | None = None, least: int = 1000) -> None:
+    left, right = (_count(image.crop(strip), predicate) for strip in (LEFT, RIGHT))
     assert left < 0.01 * max(right, least), f"{what}: {left} pixels are drawn on the side that is cut away"
     assert right > least, f"{what}: only {right} pixels are drawn on the side that is kept"
     if whole:
         assert abs(right - whole[1]) < 0.1 * whole[1], f"{what}: the kept side went from {whole[1]} to {right} pixels"
+
+
+async def _assert_result_cut(page: Page, what: str, whole: tuple[int, int] | None = None, edges: int = 200) -> bytes:
+    """The painted faces and the element edges are cut, both in one picture; its kept side. `edges`: the
+    fewest pixels of the edges there, fewer where the deformation slants them and they are drawn softer."""
+    image = await _pixels(page)
+    _assert_cut_in(image, f"{what}, the faces", _is_coloured, whole)
+    _assert_cut_in(image, f"{what}, the element edges", _is_edge, least=edges)
+    return image.crop(RIGHT).tobytes()
 
 
 @pytest.mark.parametrize("backend", WAYS)
@@ -122,25 +136,22 @@ async def test_a_mesh_without_results_is_cut_from_the_panel(local_viewer, backen
 
 
 @pytest.mark.parametrize("backend", WAYS)
-async def test_a_result_stays_cut_while_it_changes(local_viewer, backend, fem_files):
+async def test_a_result_stays_cut_while_it_moves(local_viewer, backend, fem_files):
     """A plane through a result cuts its faces and element edges, and goes on doing so at another step, with
-    a larger deformation, while it plays, in another result opened in its place, and in element fields
-    and result points, whose drawing is made again."""
-    results = fem_files / "cantilever/sesam"
+    a larger deformation, and wherever playing takes it."""
     async with async_playwright() as playwright:
         browser, page, state = await _open_viewer(playwright, local_viewer, backend)
         try:
             await _open_clip_panel(page)
-            await _open_file(page, local_viewer, results / "eigen/shell/EIGEN_SHELL_CANTILEVER_SESAMR1.SIF")
+            result_file = fem_files / "cantilever/sesam/eigen/shell/EIGEN_SHELL_CANTILEVER_SESAMR1.SIF"
+            await _open_file(page, local_viewer, result_file)
             whole = await _drawn(page, "Alt+3", _is_coloured, 5000)
             edges = await _strips(page, _is_edge)
             assert min(edges) > 200, f"{backend}: the element edges are not drawn ({edges})"
             await _add_x_plane(page, "1.5")
-            await _assert_cut(page, f"{backend}: the faces", _is_coloured, whole)
-            await _assert_cut(page, f"{backend}: the element edges", _is_edge, least=200)
+            before = await _assert_result_cut(page, backend, whole)
 
             # another step, and a deformation that takes the kept half well out of the undeformed box
-            before = (await _pixels(page)).crop(RIGHT).tobytes()
             steps = page.locator("select").filter(has=page.locator("option", has_text="1/20")).first
             await steps.select_option(index=1)
             await page.get_by_label("Deformation scale").fill("5")
@@ -151,15 +162,36 @@ async def test_a_result_stays_cut_while_it_changes(local_viewer, backend, fem_fi
 
             await _until(page, moved, f"{backend}: the next step to be drawn")
             await page.wait_for_timeout(700)
-            await _assert_cut(page, f"{backend}: another step, deformed", _is_coloured)
-            await page.evaluate("document.activeElement.blur()")
-            await _command(page, "Play / pause")
-            for frame in range(4):
-                await _assert_cut(page, f"{backend}: playing ({frame})", _is_coloured)
-            await _command(page, "Play / pause")
+            places = {await _assert_result_cut(page, f"{backend}: another step, deformed", edges=40)}
 
-            # another result while the plane is there: cut as it arrives, and in each kind of field
-            await _open_file(page, local_viewer, results / "static/shell/STATIC_SHELL_CANTILEVER_SESAMR1.SIF")
+            # Playing: cut wherever it is paused. The pictures are of the paused result, as the software
+            # renderer can keep a page that never stops drawing from giving one.
+            await page.evaluate("document.activeElement.blur()")
+            for stop in range(3):
+                await _command(page, "Play / pause results")
+                await _command(page, "Play / pause results")
+                places.add(await _assert_result_cut(page, f"{backend}: played, stop {stop}", edges=40))
+            assert len(places) > 2, f"{backend}: playing did not move the result ({len(places)} distinct pictures)"
+            await _assert_drawing_with(page, backend, state)
+        finally:
+            await browser.close()
+
+
+@pytest.mark.parametrize("backend", WAYS)
+async def test_a_result_that_arrives_later_is_cut(local_viewer, backend, fem_files):
+    """A result opened in the place of another while a plane exists is cut as it arrives, and in element
+    fields and result points, whose drawing is made again."""
+    cantilever = fem_files / "cantilever"
+    async with async_playwright() as playwright:
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend)
+        try:
+            await _open_clip_panel(page)
+            await _show_result(page, local_viewer, cantilever / "calculix/static_shell_cantilever_calculix.frd")
+            await _drawn(page, "Alt+3", _is_coloured, 1500)
+            await _add_x_plane(page, "1.5")
+            await _assert_cut(page, f"{backend}: the first result", _is_coloured)
+
+            await _open_file(page, local_viewer, cantilever / "sesam/static/shell/STATIC_SHELL_CANTILEVER_SESAMR1.SIF")
             points = "sesam.resultpoints.g_stress"
 
             async def replaced():
@@ -168,11 +200,10 @@ async def test_a_result_stays_cut_while_it_changes(local_viewer, backend, fem_fi
             await _until(page, replaced, f"{backend}: the second result to be opened", seconds=40)
             await page.keyboard.press("Alt+3")
             await page.wait_for_timeout(1500)
-            await _assert_cut(page, f"{backend}: a result that arrived later", _is_coloured)
+            await _assert_result_cut(page, f"{backend}: a result that arrived later")
             for field in ("sesam.element_average.g_stress", points):
                 await _select_field(page, field)
-                await _assert_cut(page, f"{backend}: {field}", _is_coloured)
-                await _assert_cut(page, f"{backend}: the edges with {field}", _is_edge, least=200)
+                await _assert_result_cut(page, f"{backend}: {field}")
             await _assert_drawing_with(page, backend, state)
         finally:
             await browser.close()

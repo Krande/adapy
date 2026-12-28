@@ -100,3 +100,17 @@ test("with the last model gone the plane is kept and nothing is drawn for it", a
         assert.equal(material(b).clippingPlanes?.length, 1, "the next model is cut");
     });
 });
+
+test("nothing drawn for a plane has its material changed by being drawn", async () => {
+    await controller(async ({scene, add}) => {
+        add(0);
+        useSectionStore.getState().addPlane("x");
+        const drawn: THREE.Material[] = [];
+        scene.getObjectByName("__section_planes__")!.traverse((o) => {
+            if ((o as THREE.Mesh).material) drawn.push(...[(o as THREE.Mesh).material].flat());
+        });
+        assert.ok(drawn.length > 0);
+        // three.js draws a transparent two-sided material as two passes, each a new version of it.
+        for (const m of drawn) assert.ok(!(m.transparent && m.side === THREE.DoubleSide) || m.forceSinglePass);
+    });
+});

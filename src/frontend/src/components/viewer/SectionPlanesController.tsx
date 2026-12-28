@@ -136,6 +136,9 @@ function init(
                 transparent: true,
                 opacity: active ? 0.06 : 0.03,
                 side: THREE.DoubleSide,
+                // Flat, so its back never shows through its front: without this three.js draws it once per
+                // side, and looks its program up again for each, every frame.
+                forceSinglePass: true,
                 depthWrite: false,
                 polygonOffset: true,
                 polygonOffsetFactor: -1,
