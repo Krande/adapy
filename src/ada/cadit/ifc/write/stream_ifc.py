@@ -37,7 +37,9 @@ import pathlib
 import re
 from typing import TYPE_CHECKING, Callable
 
+from ada.cadit.ifc.plan.mirrored import body_geometry, is_mirrored
 from ada.config import logger
+from ada.geom.mirror import mirror_item
 
 if TYPE_CHECKING:
     from ada.api.spatial.assembly import Assembly
@@ -212,7 +214,7 @@ class _Emitter:
 
     def plate(self, pl, lines: list[str]) -> int:
         """Append the SPF lines for ``pl``; return its IfcPlate id."""
-        g = pl.solid_geom().geometry  # ExtrudedAreaSolid
+        g = body_geometry(pl).geometry  # ExtrudedAreaSolid
         op = pl.placement.to_axis2placement3d()
         pos = g.position
         sa = g.swept_area
@@ -309,6 +311,21 @@ def _spf_str(s) -> str:
     if s is None:
         return "$"
     return "'" + str(s).replace("'", "''") + "'"
+
+
+def _written_faces(faces: list, part):
+    """Faces in the system of ``part`` as a surface model in the system the part is written in."""
+    from ada.geom.surfaces import OpenShell, ShellBasedSurfaceModel
+
+    model = ShellBasedSurfaceModel(sbsm_boundary=[OpenShell(cfs_faces=faces)])
+    return mirror_item(model) if is_mirrored(part) else model
+
+
+def _part_placement(emitter, part, lines: list[str]) -> int:
+    """The absolute placement of ``part``, as the flat plates of its mesh are placed; returns its id."""
+    place = part.placement.get_absolute_placement(include_rotations=True)
+    axes = (tuple(float(c) for c in v) for v in (place.origin, place.zdir, place.xdir))
+    return emitter._emit(lines, f"IfcLocalPlacement($,#{emitter._axis2(lines, *axes)})")
 
 
 def _register_plate_materials(part, shells, GeomRepr) -> dict:
@@ -427,7 +444,7 @@ def stream_assembly_to_ifc(
             if isinstance(obj, PlateCurved):
                 if obj.geom is None:  # from_occ_face plates carry no ada.geom tree
                     return None
-                g = obj.solid_geom()
+                g = body_geometry(obj)
                 if g is None or not isinstance(g.geometry, geo_su.ClosedShell):
                     # thickening off -> the Python writer's bare-face body is what keeps the
                     # PlateCurved round-trip; don't wrap an open face in a "closed" shell.
@@ -436,14 +453,9 @@ def stream_assembly_to_ifc(
                 # spline-boundary flat plate: the same analytic extruded shell the normal
                 # writer emits (write_plates._plate_body), so the parametric Plate round-trip
                 # via _plate_from_extruded_brep is preserved.
-                from ada.config import Config
-                from ada.geom.primitive_brep import (
-                    extruded_loop_to_shell,
-                    thickness_anchor_base_offset,
-                )
+                from ada.cadit.ifc.plan.model import plate_brep_shell
 
-                base_off = thickness_anchor_base_offset(Config().geom_thickness_anchor, obj.t)
-                shell = extruded_loop_to_shell(obj.poly.segments3d, obj.poly.normal, obj.t, base_offset=base_off)
+                shell = plate_brep_shell(obj)
                 if shell is None:
                     return None
                 g = Geometry(obj.guid, shell, getattr(obj, "color", None))
@@ -503,13 +515,14 @@ def stream_assembly_to_ifc(
         if el is None:
             continue
         writer.create_ifc_openings(obj, el)
-        write_elem_property_sets(obj.metadata, el, f, store.owner_history)
-        if isinstance(obj, Pipe):
-            continue  # a Pipe contains its own segments in the spatial structure
-        _record_spatial(obj.parent.guid, el.id())
-        mat = getattr(obj, "material", None)
-        if mat is not None and not isinstance(obj, Beam):
-            _record_material(mat.guid, el.id())
+        for product in [el, *writer.copies.get(obj.guid, ())]:
+            write_elem_property_sets(obj.metadata, product, f, store.owner_history)
+            if isinstance(obj, Pipe):
+                continue  # a Pipe contains its own segments in the spatial structure
+            _record_spatial(obj.parent.guid, product.id())
+            mat = getattr(obj, "material", None)
+            if mat is not None and not isinstance(obj, Beam):
+                _record_material(mat.guid, product.id())
     store.flush_rel_defines_by_type()  # beam→IfcBeamType rels (reference resident beams)
 
     # Features that reference objects by GlobalId can't be reproduced for the
@@ -623,17 +636,16 @@ def stream_assembly_to_ifc(
             # NEXT id; _IfcBrepEmitter._emit pre-increments, so seed at nid-1).
             from ada.cadit.step.write.stream_step_to_ifc import _IfcBrepEmitter
             from ada.fem.formats.mesh_faces import iter_fem_analytic_faces
-            from ada.geom.surfaces import OpenShell, ShellBasedSurfaceModel
 
             be = _IfcBrepEmitter(emitter.nid - 1)
             be._flush = lambda buf: (out.write("\n".join(buf) + "\n"), buf.clear())
-            ident_place = be._emit(lines, f"IfcLocalPlacement($,#{be._axis2(lines, (0, 0, 0), (0, 0, 1), (1, 0, 0))})")
             for part, n_shells in fused:
                 try:
                     faces = list(iter_fem_analytic_faces(part))
                     if not faces:
                         continue
-                    shell = ShellBasedSurfaceModel(sbsm_boundary=[OpenShell(cfs_faces=faces)])
+                    place = _part_placement(be, part, lines)
+                    shell = _written_faces(faces, part)
                     brep, rep_type = be.solid(lines, shell)
                     if brep is None:
                         skipped += 1
@@ -643,7 +655,7 @@ def stream_assembly_to_ifc(
                     pid = be._emit(
                         lines,
                         f"IfcBuildingElementProxy('{create_guid()}',#{owner_id},"
-                        f"{_spf_str((part.name or 'model') + '_analytic')},$,$,#{ident_place},#{pds},$,$)",
+                        f"{_spf_str((part.name or 'model') + '_analytic')},$,$,#{place},#{pds},$,$)",
                     )
                     total += 1
                     _record_spatial(part.guid, pid)
@@ -663,14 +675,14 @@ def stream_assembly_to_ifc(
             # hand-authored flat-plate text — they buffer (tens of objects by construction)
             # and emit as B-rep products after the flat stream, since the B-rep emitter
             # must own the id counter while it runs.
-            curved_pending: list = []  # (owning part guid, PlateCurved)
+            curved_pending: list = []  # (owning part, PlateCurved)
             for part, n_shells in fused:
                 cnt = 0
                 for pl in part.iter_objects_from_fem(
                     beams=False, plates=True, detached=True, mat_cache=mat_cache, merge_strategy=merge_strategy
                 ):
                     if isinstance(pl, PlateCurved):
-                        curved_pending.append((part.guid, pl))
+                        curved_pending.append((part, pl))
                         continue
                     _emit(pl)
                     cnt += 1
@@ -687,16 +699,15 @@ def stream_assembly_to_ifc(
 
             if curved_pending:
                 from ada.cadit.step.write.stream_step_to_ifc import _IfcBrepEmitter
-                from ada.geom.surfaces import OpenShell, ShellBasedSurfaceModel
 
                 be = _IfcBrepEmitter(emitter.nid - 1)
                 be._flush = lambda buf: (out.write("\n".join(buf) + "\n"), buf.clear())
-                ident_place = be._emit(
-                    lines, f"IfcLocalPlacement($,#{be._axis2(lines, (0, 0, 0), (0, 0, 1), (1, 0, 0))})"
-                )
-                for part_guid, pl in curved_pending:
+                placed: dict = {}  # one placement for the plates of a part
+                for part, pl in curved_pending:
                     try:
-                        shell = ShellBasedSurfaceModel(sbsm_boundary=[OpenShell(cfs_faces=[pl.geom.geometry])])
+                        if part.guid not in placed:
+                            placed[part.guid] = _part_placement(be, part, lines)
+                        shell = _written_faces([pl.geom.geometry], part)
                         brep, rep_type = be.solid(lines, shell)
                         if brep is None:
                             skipped += 1
@@ -706,10 +717,10 @@ def stream_assembly_to_ifc(
                         pid = be._emit(
                             lines,
                             f"IfcPlate('{create_guid()}',#{owner_id},{_spf_str(pl.name)},$,$,"
-                            f"#{ident_place},#{pds},$,$)",
+                            f"#{placed[part.guid]},#{pds},$,$)",
                         )
                         total += 1
-                        _record_spatial(part_guid, pid)
+                        _record_spatial(part.guid, pid)
                         mat = getattr(pl, "material", None)
                         if mat is not None:
                             _record_material(mat.guid, pid)

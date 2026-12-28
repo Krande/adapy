@@ -30,7 +30,11 @@ from ada.cadit.ifc.plan.classes import (
     spatial_entity,
     system_predefined_type,
 )
+from ada.cadit.ifc.plan.mirrored import body_geometry, is_mirrored, local_point
+from ada.cadit.ifc.plan.places import body_transforms, carried_primitive
 from ada.config import logger
+from ada.geom.mirror import MIRROR, mirror_item, right_handed
+from ada.geom.scaling import scale_geometry
 
 __all__ = [
     "PlanObject",
@@ -119,17 +123,20 @@ def opening_guid(boolean) -> str:
     return boolean.guid
 
 
-def world_placement(obj) -> list[float]:
-    """The object's world matrix as 16 floats, column-major (identity where it has none)."""
+def world_placement(obj, mirrored: bool | None = None) -> list[float]:
+    """The object's world matrix as 16 floats, column-major (identity where it has none). Always right-handed: of a
+    mirrored object, the matrix that places its mirror image (``plan.mirrored``)."""
     world = obj.world_matrix() if hasattr(obj, "world_matrix") else None
     if world is None:
         world = np.eye(4)
+    elif mirrored is None or mirrored:
+        world = right_handed(world)
     return [float(v) for v in np.asarray(world, dtype=float).flatten(order="F")]
 
 
 def _part_placement(part) -> list[float]:
     place = part.placement.get_absolute_placement(include_rotations=True)
-    return [float(v) for v in np.asarray(place.get_matrix4x4(), dtype=float).flatten(order="F")]
+    return [float(v) for v in right_handed(place.get_matrix4x4()).flatten(order="F")]
 
 
 def element_psets(metadata, flat_only: bool = False) -> dict[str, dict]:
@@ -234,7 +241,7 @@ def csg_items(shape) -> list[dict] | None:
     from ada.cadit.ifc.write.shapes.swept_primitives import swept_primitives_wanted
 
     if type(shape) is PrimBox:
-        g = shape.solid_geom().geometry
+        g = body_geometry(shape).geometry
         return [
             {
                 "kind": "block",
@@ -245,7 +252,7 @@ def csg_items(shape) -> list[dict] | None:
             }
         ]
     if type(shape) is PrimSphere:
-        cog = tuple(float(c) for c in shape.cog)
+        cog = tuple(float(c) for c in local_point(shape.cog, is_mirrored(shape)))
         return [
             {
                 "kind": "sphere",
@@ -254,7 +261,7 @@ def csg_items(shape) -> list[dict] | None:
             }
         ]
     if type(shape) in (PrimCyl, PrimCone) and not swept_primitives_wanted(shape):
-        g = shape.solid_geom().geometry
+        g = body_geometry(shape).geometry
         if type(shape) is PrimCyl:
             return [
                 {
@@ -277,7 +284,7 @@ def csg_items(shape) -> list[dict] | None:
 
 def plate_brep_shell(plate):
     """The analytic closed shell a plate with a B-spline edge is written as (planar caps and sides
-    plus the spline side face), in the plate's own frame, or None for a plate written as an
+    plus the spline side face), in the system the plate is written in, or None for a plate written as an
     extrusion. IfcExtrudedAreaSolid cannot take a spline boundary through the tools that matter, so
     both writers state such a plate as an IfcAdvancedBrep of this shell."""
     from ada.api.curves import SplineSegment
@@ -294,7 +301,8 @@ def plate_brep_shell(plate):
     shell = extruded_loop_to_shell(segs, plate.poly.normal, plate.t, base_offset=base_off)
     if shell is None:
         logger.warning("plate %r: analytic B-rep build failed; falling back to the extruded solid", plate.name)
-    return shell
+        return None
+    return mirror_item(shell) if is_mirrored(plate) else shell
 
 
 def mesh_items(geometry) -> list[dict] | None:
@@ -324,6 +332,13 @@ def mesh_items(geometry) -> list[dict] | None:
     return None
 
 
+def copy_guid(guid: str, k: int) -> str:
+    """The GlobalId of the ``k``-th further product of an object that is in several places (``plan.places``)."""
+    from ada.core.guid import create_guid
+
+    return create_guid(f"{guid}:instance:{k}")
+
+
 def instances_guid(instance) -> str:
     """The GlobalId of the proxy a Part instance's mapped items are written on (derived from the
     instanced object's, so every write of the model states the same one)."""
@@ -332,14 +347,17 @@ def instances_guid(instance) -> str:
     return create_guid(f"ifc-instances:{instance.instance_ref.guid}")
 
 
-def instance_transform(place) -> list[float]:
-    """An instance placement (axes, origin, uniform scale) as 16 floats column-major."""
+def instance_transform(place, mirrored: bool = False) -> list[float]:
+    """An instance placement (axes, origin, uniform scale) as 16 floats column-major. ``mirrored``: the body it places
+    is written as its mirror image (``plan.mirrored``), which the transform turns back."""
     m = np.eye(4)
     s = float(place.scale)
     m[:3, 0] = np.asarray(place.xdir, dtype=float) * s
     m[:3, 1] = np.asarray(place.ydir, dtype=float) * s
     m[:3, 2] = np.asarray(place.zdir, dtype=float) * s
     m[:3, 3] = np.asarray(place.origin, dtype=float)
+    if mirrored:
+        m = m @ MIRROR
     return [float(v) for v in m.flatten(order="F")]
 
 
@@ -513,13 +531,19 @@ class ExportOpening:
     boolean: Any
     #: The primitive's world matrix (16 floats column-major).
     placement: list[float]
+    #: The primitive, where the first transform of the geometry it cuts puts it (``plan.places``).
+    primitive: Any = None
+    scale: float = 1.0
 
     def blob(self) -> bytes:
-        """The opening's solid as an NGEOM blob in the primitive's own frame."""
+        """The opening's solid as an NGEOM blob in the frame ``placement`` states."""
         from ada.cadit.ngeom.serialize import _Encoder
 
         enc = _Encoder()
-        idx = enc.root(self.boolean.primitive.solid_geom())
+        geometry = body_geometry(self.primitive or self.boolean.primitive)
+        if self.scale != 1.0:
+            geometry = scale_geometry(geometry, self.scale)
+        idx = enc.root(geometry)
         return bytes(enc.finish([(idx, self.name)]))
 
 
@@ -535,6 +559,8 @@ class ExportProduct(PlanObject):
     cuts: list[Any] = field(default_factory=list)
     #: An axis polyline (weld path), product-local points; None: no axis representation.
     axis: list[tuple[float, float, float]] | None = None
+    #: Whether its placement in the world is left-handed: it is written as its mirror image then (``plan.mirrored``).
+    mirrored: bool = False
     #: True when an ``IfcBeamType`` of the object's section types it.
     typed_by_section: bool = False
 
@@ -659,8 +685,12 @@ _FLOW_DIRECTION_MAP = {"IN": "SINK", "OUT": "SOURCE", "INOUT": "SOURCEANDSINK"}
 
 
 def _port(port, description: str | None = None) -> PlanObject:
+    # In the equipment, as the port is, and so placed with it; a site's port has none.
     world = np.eye(4)
-    world[:3, 3] = [float(v) for v in port.position]
+    if port.parent is not None:
+        world = np.reshape(_part_placement(port.parent), (4, 4), order="F")
+    position = local_point(port.position, port.parent is not None and is_mirrored(port.parent))
+    world[:3, 3] = world[:3, :3] @ position + world[:3, 3]
     return PlanObject(
         ifc_class="IfcDistributionPort",
         guid=port.guid,
@@ -684,8 +714,9 @@ def _spatial_ancestor_guid(part, plan_levels: dict[str, SpatialLevel]) -> str | 
 
 
 def _product(obj, schema: IfcSchemaInfo, parent_guid: str | None) -> ExportProduct:
-    from ada import Beam, BoolHalfSpace, PipeSegElbow, PipeSegStraight
+    from ada import Beam, BoolHalfSpace, PipeSegElbow, PipeSegStraight, Shape
 
+    mirrored = is_mirrored(obj)
     choice = product_entity(obj, schema)
     typed = False
     description = None
@@ -704,17 +735,19 @@ def _product(obj, schema: IfcSchemaInfo, parent_guid: str | None) -> ExportProdu
     meta = obj.metadata or {}
     psets = element_psets(meta)
     if isinstance(obj, PipeSegElbow):
+        p1, p2, midpoint = (local_point(getattr(obj.arc_seg, k), mirrored) for k in ("p1", "p2", "midpoint"))
         psets.setdefault(
             "Properties",
             {
                 "bend_radius": obj.bend_radius,
-                "p1": [float(c) for c in obj.arc_seg.p1],
-                "p2": [float(c) for c in obj.arc_seg.p2],
-                "midpoint": [float(c) for c in obj.arc_seg.midpoint],
+                "p1": [float(c) for c in p1],
+                "p2": [float(c) for c in p2],
+                "midpoint": [float(c) for c in midpoint],
             },
         )
     col = getattr(obj, "color", None)
     openings, cuts = [], []
+    transforms = body_transforms(obj) if isinstance(obj, Shape) and obj.booleans else None
     for pen in getattr(obj, "booleans", None) or []:
         prim = getattr(pen, "primitive", None)
         if prim is None:
@@ -722,9 +755,15 @@ def _product(obj, schema: IfcSchemaInfo, parent_guid: str | None) -> ExportProdu
         if isinstance(prim, BoolHalfSpace):
             cuts.append(pen)
         else:
-            openings.append(
-                ExportOpening(guid=opening_guid(pen), name=str(pen.name), boolean=pen, placement=world_placement(prim))
+            opening = ExportOpening(
+                guid=opening_guid(pen), name=str(pen.name), boolean=pen, placement=world_placement(prim)
             )
+            if transforms:
+                opening.primitive, scales = carried_primitive(prim, obj, transforms[0])
+                if np.ptp(scales) > 1e-5 * scales.max():
+                    raise ValueError("cut in a system that scales its axes differently")
+                opening.placement, opening.scale = world_placement(opening.primitive), float(scales.mean())
+            openings.append(opening)
     return ExportProduct(
         ifc_class=choice.entity,
         guid=obj.guid,
@@ -732,9 +771,10 @@ def _product(obj, schema: IfcSchemaInfo, parent_guid: str | None) -> ExportProdu
         description=description,
         object_type=choice.object_type,
         predefined_type=choice.predefined_type,
-        placement=world_placement(obj),
+        placement=world_placement(obj, mirrored),
         parent=parent_guid,
         psets=psets,
+        mirrored=mirrored,
         source=obj,
         material=material_record(getattr(obj, "material", None)),
         color=[float(c) for c in col][:4] if col is not None else None,
@@ -746,12 +786,15 @@ def _product(obj, schema: IfcSchemaInfo, parent_guid: str | None) -> ExportProdu
 
 def _weld_product(weld, parent_guid: str | None) -> ExportProduct:
     axis = None
+    mirrored = getattr(weld, "geometry", None) is not None and is_mirrored(weld.geometry)
     if weld.p1 is not None and weld.p2 is not None:
         axis = [tuple(float(c) for c in weld.p1.p), tuple(float(c) for c in weld.p2.p)]
     else:
         pts = getattr(weld.sweep_curve, "points3d", None)
         if pts:
             axis = [tuple(float(c) for c in p) for p in pts]
+    if axis is not None and mirrored:
+        axis = [tuple(float(c) for c in local_point(p, True)) for p in axis]
     return ExportProduct(
         ifc_class="IfcFastener",
         guid=weld.guid,
@@ -822,7 +865,8 @@ def build_export_plan(assembly, schema: IfcSchemaInfo | None = None) -> IfcExpor
                 name=f"{elem.name}_instances",
                 description="Mapped Instances",
             )
-            plan.instances.append((proxy, [(elem.guid, instance_transform(p)) for p in instance.placements]))
+            mirrored = is_mirrored(elem)
+            plan.instances.append((proxy, [(elem.guid, instance_transform(p, mirrored)) for p in instance.placements]))
 
     _groups(assembly, plan, levels_by_guid, pipe_segments)
     return plan

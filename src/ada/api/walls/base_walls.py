@@ -151,6 +151,7 @@ class Wall(BackendGeom):
     @placement.setter
     def placement(self, value: Placement):
         self._placement = value
+        value.parent = self  # it is in the placement of the part the wall is in
 
     @property
     def points(self):
@@ -240,8 +241,16 @@ class Wall(BackendGeom):
             op_extrudes.append([p1.tolist(), p2.tolist(), p3.tolist(), p4.tolist(), p1.tolist()])
         return op_extrudes
 
+    def _footprint(self) -> CurvePoly2d:
+        """The outline of the wall on the floor, seen from above whichever way the wall turns"""
+        points = self.extrusion_area()
+        poly = CurvePoly2d.from_3d_points(points, parent=self)
+        if poly.normal[2] < 0.0:
+            poly = CurvePoly2d.from_3d_points(points, parent=self, flip_n=True)
+        return poly
+
     def shell_occ(self):
-        poly = CurvePoly2d.from_3d_points(self.extrusion_area(), parent=self)
+        poly = self._footprint()
         return poly.entity()
 
     def solid_occ(self):
@@ -250,11 +259,11 @@ class Wall(BackendGeom):
         return get_solid_occ(self)
 
     def solid_geom(self) -> Geometry:
-        poly = CurvePoly2d.from_3d_points(self.extrusion_area(), parent=self)
+        poly = self._footprint()
         profile = poly.get_face_geom()
 
-        # Origin location is already included in the outer_curve definition
-        place = Axis2Placement3D(axis=poly.normal, ref_direction=poly.xdir)
+        # The outline is stated from its own first corner
+        place = Axis2Placement3D(location=poly.origin, axis=poly.normal, ref_direction=poly.xdir)
         solid = ExtrudedAreaSolid(profile, place, self.height, Direction(0, 0, 1))
         booleans = [x.operation(self) for x in self.booleans]
         return Geometry(self.guid, solid, self.color, bool_operations=booleans)

@@ -17,9 +17,15 @@ from typing import TYPE_CHECKING
 
 import ifcopenshell
 
-from ada.cadit.ifc.utils import create_local_placement, write_elem_property_sets
+from ada.cadit.ifc.plan.mirrored import is_mirrored, local_point
+from ada.cadit.ifc.utils import (
+    create_local_placement,
+    create_object_placement,
+    write_elem_property_sets,
+)
 from ada.config import logger
 from ada.core.guid import create_guid
+from ada.geom.mirror import MirrorNotSupported
 
 if TYPE_CHECKING:
     from ada.api.spatial.equipment import Equipment
@@ -62,13 +68,7 @@ def write_ifc_equipment(ifc_store: IfcStore, equipment: Equipment) -> ifcopenshe
     owner_history = ifc_store.owner_history
     parent = ifc_store.get_by_guid(equipment.parent.guid)
 
-    placement = create_local_placement(
-        f,
-        origin=equipment.placement.origin,
-        loc_x=equipment.placement.xdir,
-        loc_z=equipment.placement.zdir,
-        relative_to=parent.ObjectPlacement,
-    )
+    placement = create_object_placement(f, equipment, relative_to=parent.ObjectPlacement)
 
     ifc_elem = f.create_entity(
         equipment.ifc_element_class,
@@ -119,7 +119,7 @@ def _write_distribution_port(
     f = ifc_store.f
     placement = create_local_placement(
         f,
-        origin=[float(v) for v in port.position],
+        origin=[float(v) for v in local_point(port.position, port.parent is not None and is_mirrored(port.parent))],
         relative_to=ifc_parent.ObjectPlacement,
     )
     return f.create_entity(
@@ -167,7 +167,7 @@ def _resolve_port_entity(ifc_store: IfcStore, port: Port) -> ifcopenshell.entity
 
 def _write_beam_run_distribution_system(
     ifc_store: IfcStore, system: System, beams: list
-) -> ifcopenshell.entity_instance:
+) -> ifcopenshell.entity_instance | None:
     """Write a routed duct/cable-tray run (straight :class:`ada.Beam` segments)
     as a proper IFC distribution system: each beam becomes its
     ``segment_ifc_class`` flow element (IfcDuctSegment / IfcCableSegment),
@@ -188,10 +188,16 @@ def _write_beam_run_distribution_system(
 
     for beam in beams:
         seg_class = routed_run_class(beam) or "IfcDuctSegment"
-        seg = writer.create_ifc_beam(beam, entity_class=seg_class)
+        try:
+            seg = writer.create_ifc_beam(beam, entity_class=seg_class)
+        except MirrorNotSupported as exc:
+            logger.warning(f'"{beam.name}" is left out of the IFC file: {exc} cannot be mirrored')
+            continue
         # Its metadata as property sets, as every other product's (plan.model element_psets).
         write_elem_property_sets(beam.metadata, seg, f, owner_history)
         segments.append(seg)
+    if not segments:
+        return None
 
     ifc_store.writer.add_related_elements_to_spatial_container(segments, spatial.GlobalId)
 

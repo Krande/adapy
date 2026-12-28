@@ -2,7 +2,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ada.cadit.ifc.utils import create_axis, write_elem_property_sets
+from ada.cadit.ifc.plan.mirrored import is_mirrored, local_point
+from ada.cadit.ifc.utils import (
+    create_absolute_placement,
+    create_axis,
+    write_elem_property_sets,
+)
 from ada.cadit.ifc.write.shapes.prim_extrude_area import generate_ifc_prim_extrude_geom
 from ada.cadit.ifc.write.shapes.prim_sweep_area import generate_ifc_prim_sweep_geom
 
@@ -47,7 +52,7 @@ def _solid_body(weld: Weld, geometry, f) -> ifcopenshell.entity_instance:
     except (NotImplementedError, AttributeError) as exc:
         logger.debug(f"ifc-write: the bead of weld {weld.name} has no parametric IFC form ({exc}); tessellating it")
     tol = Units.get_general_point_tol(weld.parent.get_assembly().units)
-    return add_tesselated_shape(f, geometry.solid_occ(), tol).Representations[0]
+    return add_tesselated_shape(f, geometry.solid_occ(), tol, is_mirrored(geometry)).Representations[0]
 
 
 def write_ifc_fastener(weld: Weld) -> ifcopenshell.entity_instance:
@@ -75,16 +80,14 @@ def write_ifc_fastener(weld: Weld) -> ifcopenshell.entity_instance:
         body = f.createIfcShapeRepresentation(ifc_store.get_context("Body"), "Body", "SweptSolid", [geom])
     else:
         body = _solid_body(weld, geometry, f)
-        # The solid is in its shape's local system: put it in the world (the swept bodies are written in it).
-        place = getattr(geometry, "placement", None)
-        if place is not None and not place.is_identity(use_absolute_placement=True):
-            from ada.cadit.ifc.utils import create_absolute_placement
-
-            placement = create_absolute_placement(f, geometry)
+    # The body is in the local system of its shape: put it in the world
+    if geometry.world_matrix() is not None:
+        placement = create_absolute_placement(f, geometry)
 
     representations = [body]
     axis_points = _weld_axis_points(weld)
     if axis_points is not None:
+        axis_points = [local_point(p, is_mirrored(geometry)) for p in axis_points]
         axis = create_axis(f, axis_points, ifc_store.get_context("Axis"))
         representations.insert(0, axis)
 

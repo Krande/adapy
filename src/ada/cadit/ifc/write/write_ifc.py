@@ -10,10 +10,9 @@ import ifcopenshell.geom
 
 import ada
 from ada.base.changes import ChangeAction
-from ada.cadit.ifc.read.reader_utils import (
-    get_ifc_body,
-    get_ifc_body_shape_representation,
-)
+from ada.cadit.ifc.plan.mirrored import body_geometry, cutting_half_space, is_mirrored
+from ada.cadit.ifc.plan.places import body_transforms
+from ada.cadit.ifc.read.reader_utils import get_ifc_body_shape_representation
 from ada.cadit.ifc.utils import add_negative_extrusion, write_elem_property_sets
 from ada.cadit.ifc.write.geom.surfaces import create_plane
 from ada.cadit.ifc.write.write_beams import update_ifc_beam, write_ifc_beam
@@ -28,7 +27,11 @@ from ada.cadit.ifc.write.write_plates import (
     write_ifc_plate_curved,
 )
 from ada.cadit.ifc.write.write_sections import export_beam_section_profile_def
-from ada.cadit.ifc.write.write_shapes import update_ifc_shape, write_ifc_shape
+from ada.cadit.ifc.write.write_shapes import (
+    body_is_mirrored,
+    update_ifc_shape,
+    write_ifc_shape,
+)
 from ada.cadit.ifc.write.write_spatial_elements import (
     write_ifc_part,
     write_ifc_spatial_hierarchy,
@@ -36,19 +39,10 @@ from ada.cadit.ifc.write.write_spatial_elements import (
 from ada.cadit.ifc.write.write_wall import update_ifc_wall, write_ifc_wall
 from ada.config import logger
 from ada.core.guid import create_guid
+from ada.geom.mirror import MirrorNotSupported, mirror_point
 
 if TYPE_CHECKING:
-    from ada import (
-        Beam,
-        BoolHalfSpace,
-        Material,
-        Part,
-        Pipe,
-        Plate,
-        Section,
-        Shape,
-        Wall,
-    )
+    from ada import Beam, Material, Part, Pipe, Plate, Section, Shape, Wall
     from ada.cadit.ifc.store import IfcStore
 
 
@@ -73,6 +67,8 @@ class IfcWriter:
     ifc_store: IfcStore
     callback: Callable[[int, int], None] = None
     color_name_gen: ada.Counter = field(default_factory=_default_color_name_gen)
+    #: The further products of a shape that is in several places, by its GlobalId (``write_shapes.write_ifc_shape``).
+    copies: dict[str, list] = field(default_factory=dict)
 
     def sync_spatial_hierarchy(self, include_fem=False) -> int:
         if len(list(self.ifc_store.f.by_type("IfcSite"))) == 0:
@@ -151,17 +147,19 @@ class IfcWriter:
 
             self.create_ifc_openings(to_be_added, ifc_elem)
 
-            write_elem_property_sets(
-                to_be_added.metadata,
-                ifc_elem,
-                self.ifc_store.f,
-                self.ifc_store.owner_history,
-            )
+            products = [ifc_elem, *self.copies.get(to_be_added.guid, ())]
+            for product in products:
+                write_elem_property_sets(
+                    to_be_added.metadata,
+                    product,
+                    self.ifc_store.f,
+                    self.ifc_store.owner_history,
+                )
 
             # A Pipe writes an IfcDistributionSystem (not a spatially-containable product) and
             # contains its own segments in the spatial structure, so skip the generic step.
             if not isinstance(to_be_added, Pipe):
-                contained_in_spatial[to_be_added.parent.guid].append(ifc_elem)
+                contained_in_spatial[to_be_added.parent.guid].extend(products)
             to_be_added.change_type = ChangeAction.NOCHANGE
 
             if self.callback is not None:
@@ -217,7 +215,7 @@ class IfcWriter:
                 # Prefer the IFC instance we just created
                 ifc_elem = created_ifc_by_obj_guid.get(obj.guid)
                 if ifc_elem is not None:
-                    ifc_elems.append(ifc_elem)
+                    ifc_elems.extend([ifc_elem, *self.copies.get(obj.guid, ())])
                     continue
 
                 # Fallback: try lookup, but don't crash if missing
@@ -253,22 +251,43 @@ class IfcWriter:
     def sync_modified_physical_objects(self) -> int:
         num_mod = 0
         for to_be_modified in filter(is_modified, self.ifc_store.assembly.get_all_physical_objects()):
-            self.create_ifc_openings(to_be_modified)
+            self._cut_again(to_be_modified)
             to_be_modified.change_type = ChangeAction.NOCHANGE
             num_mod += 1
         return num_mod
+
+    def _cut_again(self, obj) -> None:
+        """The cuts of an object that is in the file already. It keeps those it has where one cannot be written."""
+        if not self.entities(obj):
+            logger.warning(f'"{obj.name}" is not in the IFC file: its changes are not written')
+            return
+        try:
+            self._check_cuts(obj)
+        except MirrorNotSupported as exc:
+            logger.warning(f'The cuts of "{obj.name}" in the IFC file are not changed: {exc} cannot be mirrored')
+            return
+        self.create_ifc_openings(obj)
 
     def sync_added_welds(self):
         # Welds may live on any part, not just the top-level assembly.
         welds = [w for p in self.ifc_store.assembly.get_all_parts_in_assembly(include_self=True) for w in p.welds]
         for weld in welds:
-            ifc_weld = write_ifc_fastener(weld)
+            try:
+                if weld.groove is not None:
+                    body_geometry(weld.groove)
+                ifc_weld = write_ifc_fastener(weld)
+            except MirrorNotSupported as exc:
+                logger.warning(f'Weld "{weld.name}" is left out of the IFC file: {exc} cannot be mirrored')
+                continue
             self.add_related_elements_to_spatial_container([ifc_weld], weld.parent.guid)
             if weld.groove is None:
                 continue
 
             for mem in weld.members:
-                rel_ifc_mem = self.ifc_store.f.by_guid(mem.guid)
+                rel_ifc_mem = self.entities(mem)
+                if not rel_ifc_mem:
+                    logger.warning(f'The groove of weld "{weld.name}" does not cut "{mem.name}": it is not in the file')
+                    continue
                 ifc_opening = generate_ifc_opening(weld.groove)
                 self.ifc_store.f.create_entity(
                     "IfcRelVoidsElement",
@@ -276,50 +295,63 @@ class IfcWriter:
                     OwnerHistory=self.ifc_store.owner_history,
                     Name=None,
                     Description=None,
-                    RelatingBuildingElement=rel_ifc_mem,
+                    RelatingBuildingElement=rel_ifc_mem[0],
                     RelatedOpeningElement=ifc_opening,
                 )
 
     def sync_deleted_physical_objects(self) -> int:
         num_mod = 0
         for to_be_modified in filter(is_deleted, self.ifc_store.assembly.get_all_physical_objects()):
-            self.create_ifc_openings(to_be_modified)
+            self._cut_again(to_be_modified)
             to_be_modified.change_type = ChangeAction.NOCHANGE
             num_mod += 1
         return num_mod
 
     def sync_groups(self):
-        f = self.ifc_store.f
         for p in self.ifc_store.assembly.get_all_parts_in_assembly(include_self=True):
             for group in p.groups.values():
-                if group.change_type == ChangeAction.ADDED:
-                    ifc_group = f.create_entity(
-                        "IfcGroup",
-                        GlobalId=group.guid,
-                        OwnerHistory=self.ifc_store.owner_history,
-                        Name=group.name,
-                        Description=group.description,
-                    )
-                    f.create_entity(
-                        "IfcRelAssignsToGroup",
-                        GlobalId=create_guid(),
-                        OwnerHistory=self.ifc_store.owner_history,
-                        Name=None,
-                        Description=None,
-                        RelatingGroup=ifc_group,
-                        RelatedObjects=[f.by_guid(x.guid) for x in group.members if hasattr(x, "guid")],
-                    )
-                elif group.change_type == ChangeAction.MODIFIED:
-                    ifc_group = f.by_guid(group.guid)
-                    ifc_group.Name = group.name
-                    ifc_group.Description = group.description
-                    ifc_group.RelatedObjects = [f.by_guid(x.guid) for x in group.members]
+                if group.change_type in (ChangeAction.ADDED, ChangeAction.MODIFIED):
+                    self._write_group(group)
                 elif group.change_type == ChangeAction.NOCHANGE:
                     pass
                 else:
                     raise NotImplementedError(f"Group change type {group.change_type} is not supported")
 
                 group.change_type = ChangeAction.NOCHANGE
+
+    def _write_group(self, group) -> None:
+        """An IfcGroup, new or as it now is. Its members are in the IfcRelAssignsToGroup that refers to it."""
+        f = self.ifc_store.f
+        members, missing = [], []
+        for member in group.members:
+            if not hasattr(member, "guid"):
+                continue
+            entities = self.entities(member)
+            members.extend(entities)
+            if not entities:
+                missing.append(f'"{member.name}"')
+        if missing:
+            logger.warning(f'Group "{group.name}" has no {", ".join(missing)} in the IFC file: not written there')
+
+        ifc_group = next(iter(self.entities(group)), None)
+        if ifc_group is None:
+            ifc_group = f.create_entity("IfcGroup", GlobalId=group.guid, OwnerHistory=self.ifc_store.owner_history)
+        ifc_group.Name = group.name
+        ifc_group.Description = group.description
+
+        rel, *others = ifc_group.IsGroupedBy or [None]
+        for other in others:
+            f.remove(other)
+        if rel is None:
+            f.create_entity(
+                "IfcRelAssignsToGroup",
+                GlobalId=create_guid(),
+                OwnerHistory=self.ifc_store.owner_history,
+                RelatingGroup=ifc_group,
+                RelatedObjects=members,
+            )
+        else:
+            rel.RelatedObjects = members
 
     def prune_empty_relationships(self) -> int:
         """Drop relationships whose required member set ended up empty.
@@ -347,25 +379,19 @@ class IfcWriter:
         num_added = 0
         f = self.ifc_store.f
 
-        def append_bodies(ifc_ref: str | ifcopenshell.entity_instance, assigned_items_):
-            if isinstance(ifc_ref, str):
-                ifc_obj_ = f.by_guid(ifc_ref)
-            else:
-                ifc_obj_ = ifc_ref
-
-            ifc_body_ = get_ifc_body(ifc_obj_, allow_multiple=True)
-            if isinstance(ifc_body_, list):
-                for body_ in ifc_body_:
-                    assigned_items_.append(body_)
-            else:
-                assigned_items_.append(ifc_body_)
+        def append_bodies(ifc_obj_: ifcopenshell.entity_instance, assigned_items_):
+            # A shape in several places has a mapped item for each
+            for representation in ifc_obj_.Representation.Representations:
+                if representation.RepresentationIdentifier != "Axis":
+                    assigned_items_.extend(representation.Items)
 
         for layer in self.ifc_store.assembly.presentation_layers.layers.values():
             assigned_items = []
             for member in layer.members:
                 if isinstance(member, Pipe):
                     for seg in member.segments:
-                        append_bodies(seg.guid, assigned_items)
+                        for product in self.entities(seg):
+                            append_bodies(product, assigned_items)
 
                 elif isinstance(member, Part):
                     continue
@@ -376,7 +402,8 @@ class IfcWriter:
                         append_bodies(ifc_opening, assigned_items)
 
                 else:
-                    append_bodies(member.guid, assigned_items)
+                    for product in self.entities(member):  # none for one that could not be written
+                        append_bodies(product, assigned_items)
 
             exist_layer = None
             for ifc_layer in f.by_type("IfcPresentationLayerAssignment"):
@@ -412,6 +439,10 @@ class IfcWriter:
     def sync_mapped_instances(self):
         for part in self.ifc_store.assembly.get_all_parts_in_assembly(include_self=True):
             for instance in part.instances.values():
+                if not self.entities(instance.instance_ref):
+                    name = instance.instance_ref.name
+                    logger.warning(f'The instances of "{name}" are left out of the IFC file, as it is itself')
+                    continue
                 write_mapped_instance(instance, self.ifc_store.f)
 
     def sync_sections(self):
@@ -459,8 +490,10 @@ class IfcWriter:
         if len(mat_map - rel_mats_map) != 0:
             raise ValueError("Syncing of Materials failed")
 
-    def create_ifc_openings(self, obj: Beam | Plate | Pipe | Shape | Wall, ifc_obj=None):
-        from ada import BoolHalfSpace, Part, Wall
+    def create_ifc_openings(self, obj: Beam | Plate | Pipe | Shape | Wall, ifc_obj=None, transform=None):
+        """``transform``: the one of the geometry of a shape that places this product of it (``plan.places``); its
+        first one when not given."""
+        from ada import BoolHalfSpace, Part, Shape, Wall
         from ada.core.constants import O, X, Z
 
         f = self.ifc_store.f
@@ -471,24 +504,33 @@ class IfcWriter:
         if isinstance(obj, Wall):
             if len(obj.inserts) > 0:
                 for i, insert in enumerate(obj.inserts):
-                    add_negative_extrusion(f, O, Z, X, insert.height, obj.openings_extrusions[i], ifc_obj)
+                    outline = obj.openings_extrusions[i]
+                    if is_mirrored(obj):
+                        outline = [mirror_point(p) for p in reversed(outline)]
+                    add_negative_extrusion(f, O, Z, X, insert.height, outline, ifc_obj)
                     if issubclass(type(insert), Part) is False:
                         raise ValueError(f'Unrecognized type "{type(insert)}"')
 
         else:
             if len(obj.booleans) > 0:
+                transforms = body_transforms(obj) if isinstance(obj, Shape) else None
+                if transforms and transform is None:
+                    transform = transforms[0]
+                mirrored = is_mirrored(obj) if transform is None else body_is_mirrored(obj, [transform])
                 for pen in obj.booleans:
                     if hasattr(pen, "primitive") and isinstance(pen.primitive, BoolHalfSpace):
-                        hs: BoolHalfSpace = pen.primitive
-                        geometry = hs.solid_geom()
-                        plane = create_plane(geometry.geometry.base_surface, f)
+                        geometry = cutting_half_space(pen, obj, mirrored)
+                        plane = create_plane(geometry.base_surface, f)
                         half_space = f.create_entity(
                             "IfcHalfSpaceSolid",
                             BaseSurface=plane,
-                            AgreementFlag=geometry.geometry.agreement_flag,
+                            AgreementFlag=geometry.agreement_flag,
                         )
-                        shape_rep = get_ifc_body_shape_representation(ifc_obj)
-                        body = get_ifc_body(ifc_obj)
+                        if transform is None:
+                            shape_rep = get_ifc_body_shape_representation(ifc_obj)
+                        else:  # what the mapped items of the product map
+                            shape_rep = ifc_obj.Representation.Representations[0].Items[0].MappingSource[1]
+                        body = shape_rep.Items[0]
                         # A clipping result cuts a swept solid or another clipping result only; any
                         # other body, such as a B-rep, is cut by the plain boolean result.
                         clips = any(
@@ -506,7 +548,7 @@ class IfcWriter:
                         # readers enforce (IfcShapeRepresentationTypes) by dropping the body.
                         shape_rep.RepresentationType = "Clipping" if clips else "CSG"
                     else:
-                        ifc_opening = generate_ifc_opening(pen)
+                        ifc_opening = generate_ifc_opening(pen, transform)
                         f.create_entity(
                             "IfcRelVoidsElement",
                             GlobalId=create_guid(),
@@ -589,6 +631,39 @@ class IfcWriter:
         return rel_profile_def
 
     def add(self, obj: Beam | Plate | Pipe | Shape | Wall) -> ifcopenshell.entity_instance:
+        try:
+            self._check_cuts(obj)
+            return self._add(obj)
+        except MirrorNotSupported as exc:
+            # Written as it is it would be in the wrong place: IFC has no left-handed placement
+            logger.warning(f'"{obj.name}" ({type(obj).__name__}) is left out of the IFC file: {exc} cannot be mirrored')
+            return None
+
+    @staticmethod
+    def _check_cuts(obj) -> None:
+        """Raises MirrorNotSupported for an object with a cut that cannot be written: without its holes it is not the
+        object. A primitive can be mirrored by its own placement, too."""
+        for boolean in getattr(obj, "booleans", None) or []:
+            if is_mirrored(boolean.primitive):
+                body_geometry(boolean.primitive)
+
+    def entities(self, obj) -> list[ifcopenshell.entity_instance]:
+        """What the file has of ``obj``: nothing when it could not be written, by this sync or an earlier one, and
+        several products for a shape in several places (``write_shapes.write_ifc_shape``)."""
+        from ada import Shape
+        from ada.cadit.ifc.plan.model import copy_guid
+
+        f = self.ifc_store.f
+        found = []
+        try:
+            found.append(f.by_guid(obj.guid))
+            while isinstance(obj, Shape):
+                found.append(f.by_guid(copy_guid(obj.guid, len(found))))
+        except RuntimeError:
+            pass  # no such GlobalId
+        return found
+
+    def _add(self, obj: Beam | Plate | Pipe | Shape | Wall) -> ifcopenshell.entity_instance:
         from ada import Beam, Pipe, Plate, PlateCurved, Shape, Wall
 
         if isinstance(obj, Beam):
