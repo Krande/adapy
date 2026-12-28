@@ -188,7 +188,9 @@ def write_selection(
 
         # The converter's ifc->step leg writes the same way: a body the CAD backend cannot build
         # comes from the kernel-free writer.
-        write_step_leaving_nothing_out(asm, out_path, schema=options["step_schema"])
+        stats = write_step_leaving_nothing_out(asm, out_path, schema=options["step_schema"])
+        if not stats.get("emitted"):
+            raise SelectionExportError("nothing of the selection could be written to STEP")
         return out_path
     if fmt == "ifc":
         # The in-memory writer, never the streaming one: the streamer rebuilds the file from

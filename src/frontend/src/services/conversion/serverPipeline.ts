@@ -18,6 +18,7 @@ function buildJob(sourceKey: string, payload: ConvertResponse): ConversionJob {
         progress: payload.progress,
         stage: payload.stage,
         error: payload.error,
+        warnings: payload.warnings ?? undefined,
         startedAt: Date.now(),
     };
 }
@@ -84,6 +85,7 @@ export async function convertViaServer(
             progress: payload.progress,
             stage: payload.stage,
             error: payload.error,
+            warnings: payload.warnings ?? undefined,
             derivedKey: payload.derived_key || job.derivedKey,
         };
         store.setJob(storeKey, job);

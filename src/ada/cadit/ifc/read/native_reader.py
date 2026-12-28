@@ -206,6 +206,8 @@ def native_read_ifc_into(
                 logger.debug(f"native IFC reader: member {rec.get('name')!r} kept as a shape ({exc})")
                 obj = None
             if obj is not None:
+                if color is not None:
+                    obj.color = color
                 parent.add_object(obj)
                 n += 1
                 continue

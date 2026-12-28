@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from ada.api.beams import BeamSweep
+from ada.cadit.ifc.plan.mirrored import body_geometry, is_mirrored
 from ada.cadit.ifc.utils import (
     add_colour,
     create_ifc_placement,
     create_local_placement,
+    create_object_placement,
     ifc_dir,
 )
 from ada.cadit.ifc.write.write_curves import write_curve_poly
@@ -13,6 +15,8 @@ from ada.cadit.ifc.write.write_curves import write_curve_poly
 def create_swept_beam(beam: BeamSweep, f, profile):
     from ada.api.curves import CurveOpen2d
 
+    if is_mirrored(beam):
+        return _create_mirrored_swept_beam(beam, f)
     if not isinstance(beam.curve, CurveOpen2d):
         return _create_swept_beam_from_directrix(beam, f, profile)
 
@@ -24,7 +28,7 @@ def create_swept_beam(beam: BeamSweep, f, profile):
 
     extrude_dir = ifc_dir(f, (0.0, 0.0, 1.0))
 
-    placement = create_local_placement(f)
+    placement = _placement(beam, f)
     place = create_ifc_placement(f, beam.n1.p, beam.curve.normal)
     extrude_area_solid = f.create_entity(
         "IfcFixedReferenceSweptAreaSolid", profile, place, ifc_polyline, FixedReference=extrude_dir
@@ -70,7 +74,29 @@ def _create_swept_beam_from_directrix(beam: BeamSweep, f, profile):
     if beam.color is not None:
         add_colour(f, solid, str(beam.color), beam.color)
 
-    return axis, body, create_local_placement(f)
+    return axis, body, _placement(beam, f)
+
+
+def _placement(beam: BeamSweep, f):
+    """The placement of the beam, whose path and body are in its local system"""
+    if beam.world_matrix() is None:
+        return create_local_placement(f)
+    return create_object_placement(f, beam, relative_to=f.by_guid(beam.parent.guid).ObjectPlacement)
+
+
+def _create_mirrored_swept_beam(beam: BeamSweep, f):
+    """The mirror image of a sweep has another profile or another direction than the beam: it is written as the sweep
+    of its own solid, outline and all."""
+    from ada.cadit.ifc.write.geom.solids import fixed_reference_swept_area_solid
+
+    a = beam.parent.get_assembly()
+    solid = fixed_reference_swept_area_solid(body_geometry(beam).geometry, f)
+    axis_context, body_context = a.ifc_store.get_context("Axis"), a.ifc_store.get_context("Body")
+    axis = f.create_entity("IfcShapeRepresentation", axis_context, "Axis", "Curve3D", [solid.Directrix])
+    body = f.create_entity("IfcShapeRepresentation", body_context, "Body", "SweptSolid", [solid])
+    if beam.color is not None:
+        add_colour(f, solid, str(beam.color), beam.color)
+    return axis, body, _placement(beam, f)
 
 
 def sweep_beam(beam, f, profile, global_placement, extrude_dir):

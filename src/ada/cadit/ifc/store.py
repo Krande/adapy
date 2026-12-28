@@ -43,6 +43,15 @@ def open_ifc_file(ifc_file_path: str | os.PathLike) -> ifcopenshell.file:
     return ifcopenshell.open(path)
 
 
+def source_ifc_file(model, ifc_file_path: str | os.PathLike) -> ifcopenshell.file:
+    """The IFC file ``model`` was read from, opened: its reader's own, or ``ifc_file_path`` read again when that is
+    gone (a model from the parse cache, or read by the native reader)."""
+    store = getattr(model, "_ifc_store", None)
+    if store is not None and store.f is not None and store.ifc_file_path is not None:
+        return store.f
+    return open_ifc_file(ifc_file_path)
+
+
 @dataclass
 class IfcStore:
     ifc_file_path: pathlib.Path | os.PathLike = None

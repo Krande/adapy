@@ -42,6 +42,12 @@ from .deps import (
     scope_from_path,
     worker_advertised_utilities,
 )
+from .report_scope import (
+    keep_job,
+    plain_conversion,
+    refuse_when_full,
+    scope_with_reports,
+)
 
 router = APIRouter()
 
@@ -49,13 +55,15 @@ router = APIRouter()
 @router.post("/scopes/{scope}/convert")
 async def api_scope_convert(
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(scope_with_reports("body", "source_key")),
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     body = await request.json()
     source_key = (body.get("source_key") or "").strip()
     target_format = (body.get("target_format") or "glb").strip().lower()
+    if scope_obj.kind == "report":
+        body = plain_conversion(body, target_format)
     # Optional FEA result selection: present only for SIF picks. We
     # don't 400 if these arrive on a non-SIF source — the
     # derived_key helper just ignores them.
@@ -127,7 +135,7 @@ async def api_scope_convert(
     if not await ctx.storage.exists(scope_obj, source_key):
         raise HTTPException(status_code=404, detail=f"source not found: {source_key}")
     ctx.jobs.require("conversion")
-    from ..derived_cache import is_usable
+    from ..derived_cache import result_state
 
     # A re-conversion (gallery "Re-convert") always re-runs and writes to the SEPARATE
     # ``_reconvert/`` namespace, so it never overwrites the ``_derived/`` audit product in a
@@ -142,7 +150,8 @@ async def api_scope_convert(
             derived_key = derived_key_for(source_key, target_format, step=step, field=field)
     except UnsupportedFormat as exc:
         raise HTTPException(status_code=415, detail=str(exc)) from exc
-    if not reconvert and await is_usable(ctx.storage, scope_obj, source_key, derived_key):
+    stored = None if reconvert else await result_state(ctx.storage, scope_obj, source_key, derived_key)
+    if stored is not None and stored.usable:
         await ctx.audit(
             request,
             user,
@@ -164,9 +173,12 @@ async def api_scope_convert(
                 "scope_kind": scope_obj.kind,
                 "scope_id": scope_obj.id,
                 "cached": True,
+                **({"warnings": stored.warnings} if stored.warnings else {}),
             }
         )
 
+    if scope_obj.kind == "report":
+        await refuse_when_full(ctx, request)
     try:
         # Without a queue this runs here, in a job process of this environment (the
         # worker's pipeline: job_transport / local_runner); with one, a worker picks it up.
@@ -199,6 +211,8 @@ async def api_scope_convert(
         )
         raise HTTPException(status_code=503, detail=f"enqueue failed: {exc}") from exc
 
+    if scope_obj.kind == "report":
+        await keep_job(ctx, request, scope_obj, job.job_id)
     await ctx.audit(
         request,
         user,

@@ -441,12 +441,22 @@ async def _store_meta(storage, scope, key: str, meta: dict, derived: dict) -> No
         await record_file_meta(storage, scope, file)
 
 
-def _convert(ifc_path: pathlib.Path, fmt: str, out_dir: pathlib.Path) -> pathlib.Path:
+def _convert(ifc_path: pathlib.Path, fmt: str, out_dir: pathlib.Path, notes: list[str] | None = None) -> pathlib.Path:
     """GLB/STEP from the written IFC through the converter registry -- the same ``convert()`` an
-    uploaded ``.ifc`` goes through -- materialised as a file in ``out_dir``."""
+    uploaded ``.ifc`` goes through -- materialised as a file in ``out_dir``. ``notes`` receives what a
+    STEP file lacks of the IFC, or states less exactly."""
     from ..converter import convert
 
-    result = convert(ifc_path, ifc_path.name, fmt)
+    if fmt == "step":
+        from ada.cadit.step.ifc_to_step_check import findings_as_lines
+        from ada.fem.formats import conversion_report
+
+        with conversion_report.collect() as report:
+            result = convert(ifc_path, ifc_path.name, fmt)
+        if notes is not None:
+            notes.extend(findings_as_lines(report))
+    else:
+        result = convert(ifc_path, ifc_path.name, fmt)
     out = out_dir / f"{ifc_path.stem}.{fmt}"
     if isinstance(result, pathlib.Path):
         shutil.move(str(result), out)
@@ -769,7 +779,9 @@ class ExportSearchAssetHandler(SyntheticFormatHandler):
                     row["derived_error"] = f"glb: {exc}"
         if "step" in also:
             try:
-                step_path = await loop.run_in_executor(None, _convert, ifc_path, "step", work)
+                notes: list[str] = []
+                step_path = await loop.run_in_executor(None, _convert, ifc_path, "step", work, notes)
+                warnings.extend(f"{step_path.name}: {note}" for note in notes)
                 patch_step_description(step_path, step_lines)
                 local["step"] = step_path
             except Exception as exc:  # noqa: BLE001

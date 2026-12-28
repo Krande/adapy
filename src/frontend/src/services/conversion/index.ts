@@ -55,11 +55,13 @@ export function conversionPlan(
     targetFormat: TargetFormat,
     opts?: {nativeOff?: boolean; browserOff?: boolean},
 ): ExecutionPlan {
-    return planExecution(
-        op,
-        sourceQualifier(sourceKey),
-        conversionSupport(sourceKey, targetFormat, opts?.nativeOff, opts?.browserOff),
-    );
+    const supports = conversionSupport(sourceKey, targetFormat, opts?.nativeOff, opts?.browserOff);
+    const plan = planExecution(op, sourceQualifier(sourceKey), supports);
+    // The policy lists the native engine, and it is passed over: say so, not only that nothing is allowed.
+    if (plan.engines.length === 0 && !supports("native") && allowedEngines(op, plan.qualifier).includes("native")) {
+        plan.detail = `it allows the native engine, and no native module converts ${sourceQualifier(sourceKey)} to ${targetFormat}`;
+    }
+    return plan;
 }
 
 /**
@@ -208,6 +210,20 @@ export async function ensureConverted(
         const stored = await lookupStoredDerived(scope, sourceKey, targetFormat);
         if (stored?.valid) {
             console.info(`[derived] ${sourceKey} -> ${stored.key}: loading the stored copy, not converting`);
+            if (stored.warnings) {
+                const storeKey = `${sourceKey}::${targetFormat}`;
+                useConversionStore.getState().setJob(storeKey, {
+                    sourceKey: storeKey,
+                    jobId: "",
+                    derivedKey: stored.key,
+                    status: "done",
+                    progress: 1,
+                    stage: "ready",
+                    error: null,
+                    warnings: stored.warnings,
+                    startedAt: Date.now(),
+                });
+            }
             return stored.key;
         }
         // Converted here: shown at once, stored on the server in the background for the next open.

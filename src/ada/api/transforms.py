@@ -391,6 +391,11 @@ class Placement:
         return np.column_stack([self.xdir, self.ydir, self.zdir]).astype(float)
 
     @cached_property
+    def is_mirrored(self) -> bool:
+        """Whether the axes are left-handed. For a placement in the world, ask its ``get_absolute_placement``."""
+        return bool(np.linalg.det(self.rot_matrix) < 0.0)
+
+    @cached_property
     def rot_matrix_inv(self):
         """Inverse of :attr:`rot_matrix`, resolved once per placement.
 

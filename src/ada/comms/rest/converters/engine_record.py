@@ -10,7 +10,9 @@ The child writes one marker line per event to stderr, the channel the worker alr
 other per-conversion markers from (``worker.audit._attach_cpp_profiles``):
 
 * ``fell_back(source, to, reason)`` -- an engine gave up and the next takes over;
-* ``ran(engine, stats)`` -- the engine whose output is the result, with any solids it skipped.
+* ``ran(engine, stats)`` -- the engine whose output is the result, with any solids it skipped;
+* ``warn(text)`` -- something of the source the result lacks or states less exactly, in words for the
+  user: the worker puts it on the job (``Job.warnings``), where the page that asked for it reads it.
 
 :func:`parse` reads them back. Stdlib-only: both sides import it.
 """
@@ -50,8 +52,18 @@ def ran(engine: str, stats: dict | None = None) -> None:
     _emit(event)
 
 
+#: At most this many warnings are kept of one conversion, each cut to this length: they ride on the job record.
+MAX_WARNINGS = 20
+MAX_WARNING_CHARS = 500
+
+
+def warn(text: str) -> None:
+    """Tell the user who asked for the conversion ``text``."""
+    _emit({"event": "warning", "text": str(text)[:MAX_WARNING_CHARS]})
+
+
 def parse(log: bytes | str | None) -> dict | None:
-    """``{"engine", "fallbacks": [...], "skipped"?, "total"?, "reasons"?}`` from a child's output,
+    """``{"engine", "fallbacks": [...], "skipped"?, "total"?, "reasons"?, "warnings"?}`` from a child's output,
     or None when it says nothing. The last ``ran`` wins: an engine that ran and was then replaced
     did not make the result."""
     if not log:
@@ -59,6 +71,7 @@ def parse(log: bytes | str | None) -> dict | None:
     text = log.decode("utf-8", "replace") if isinstance(log, bytes) else log
     fallbacks: list[dict] = []
     last_ran: dict | None = None
+    warnings: list[str] = []
     for line in text.splitlines():
         i = line.find(MARKER)
         if i < 0:
@@ -73,7 +86,10 @@ def parse(log: bytes | str | None) -> dict | None:
             fallbacks.append({k: event.get(k) for k in ("from", "to", "reason")})
         elif event.get("event") == "ran":
             last_ran = event
-    if last_ran is None and not fallbacks:
+        elif event.get("event") == "warning" and event.get("text"):
+            if (text_ := str(event["text"])) not in warnings and len(warnings) < MAX_WARNINGS:
+                warnings.append(text_)
+    if last_ran is None and not fallbacks and not warnings:
         return None
     out: dict = {"fallbacks": fallbacks}
     if last_ran is not None:
@@ -81,7 +97,14 @@ def parse(log: bytes | str | None) -> dict | None:
         for key in ("skipped", "total", "reasons"):
             if key in last_ran:
                 out[key] = last_ran[key]
+    if warnings:
+        out["warnings"] = warnings
     return out
 
 
-__all__ = ["MARKER", "fell_back", "parse", "ran"]
+def warnings_in(log: bytes | str | None) -> list[str]:
+    """What a child's output has to tell the user (:func:`warn`)."""
+    return (parse(log) or {}).get("warnings", [])
+
+
+__all__ = ["MARKER", "fell_back", "parse", "ran", "warn", "warnings_in"]

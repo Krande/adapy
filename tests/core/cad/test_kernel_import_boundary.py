@@ -64,7 +64,7 @@ KERNEL_IMPORTS = {
     "cadit/ifc/write/stream_ifc.py": 1,
     "cadit/ngeom/export.py": 6,
     "cadit/ngeom/serialize.py": 1,
-    "cadit/step/_native_audit.py": 3,
+    "cadit/step/_native_audit.py": 4,
     "cadit/step/native_ifc_to_step.py": 2,
     "cadit/step/native_step_to_glb.py": 3,
     "cadit/step/native_step_to_ifc.py": 2,

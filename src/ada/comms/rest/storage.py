@@ -328,6 +328,15 @@ class InvalidKey(ValueError):
     """A storage key that could name something outside its scope on a filesystem store."""
 
 
+class ShareEnded(RuntimeError):
+    """What was written belongs to a report's shared copies, and the sharing has ended: it was removed again."""
+
+
+#: The object that says a report's copies are shared (``report_share.write_marker``). Whoever ends the
+#: sharing deletes it before anything else, so a write that finds it gone removes what it wrote.
+SHARE_MARKER = "_open"
+
+
 def check_key(key: str) -> str:
     """``key`` when it is a plain relative storage key; raises :class:`InvalidKey` otherwise.
 
@@ -486,6 +495,18 @@ class Storage:
             return None
         return pathlib.Path(str(root)).joinpath(*self._full_key(scope, key).split("/"))
 
+    async def _still_shared(self, scope: Scope, key: str) -> None:
+        """After every write into a report's shared copies: when the sharing ended meanwhile, delete what
+        was written and raise :class:`ShareEnded`. A no-op for every other scope.
+
+        Here and not in the callers, so that a worker's conversion, which knows nothing of reports, can't
+        leave its result behind. The order closes the gap: an end deletes the marker first and lists the
+        folder afterwards, so a write either still finds the marker, and is in that listing, or doesn't."""
+        if scope.kind != "report" or key.lstrip("/") == SHARE_MARKER or await self.exists(scope, SHARE_MARKER):
+            return
+        await self.delete_many(scope, [key])
+        raise ShareEnded("the report's files are no longer shared")
+
     def _strip_scope_prefix(self, scope: Scope, full: str) -> str:
         prefix = self._scope_prefix(scope)
         if prefix and full.startswith(prefix + "/"):
@@ -558,6 +579,19 @@ class Storage:
         async for page in stream:
             entries.extend(self._entry(scope, meta) for meta in page)
         return entries
+
+    async def list_report_copies(self, *, incoming: bool = False) -> list[FileEntry]:
+        """Every shared copy of a report (or every upload on its way into one) of every server on this
+        store, keyed ``<instance>/<report>/...`` (``<instance>/<upload>``). For the one job that clears
+        them away (``report_share_sweep``) and the total in bytes; no route lists them."""
+        root = "/".join(p for p in (self._prefix, "report_copies_incoming" if incoming else "report_copies") if p)
+        out: list[FileEntry] = []
+        async for page in obs.list(self._store, prefix=root):
+            for meta in page:
+                lm = meta.get("last_modified")
+                key = str(meta["path"]).removeprefix(f"{root}/")
+                out.append(FileEntry(key=key, size=int(meta["size"]), last_modified=lm.isoformat() if lm else None))
+        return out
 
     # ── The server's own state ──────────────────────────────────────
     # Small files beside the scopes' folders, for a server without a database. Every file route
@@ -663,7 +697,11 @@ class Storage:
         if content_encoding is not None and content_encoding != "gzip":
             raise ValueError(f"unsupported content_encoding: {content_encoding!r}")
 
-        full = self._full_key(scope, key)
+        written = await self._put_payload(self._full_key(scope, key), data, content_encoding, pre_compressed)
+        await self._still_shared(scope, key)
+        return written
+
+    async def _put_payload(self, full: str, data: bytes, content_encoding: str | None, pre_compressed: bool) -> dict:
         if content_encoding == "gzip":
             payload = data if pre_compressed else gzip.compress(data)
             try:
@@ -738,11 +776,13 @@ class Storage:
                     gz_path.unlink()
                 except OSError:
                     pass
+            await self._still_shared(scope, key)
             return {"compress_ms": compress_ms, "upload_ms": upload_ms, "stored_bytes": stored_bytes, **written}
 
         t1 = time.monotonic()
         written = await self._put_file_stream(full, src_path, content_encoding=content_encoding)
         upload_ms = round((time.monotonic() - t1) * 1000)
+        await self._still_shared(scope, key)
         try:
             stored_bytes = src_path.stat().st_size
         except OSError:
@@ -812,6 +852,7 @@ class Storage:
             chunk_size=chunk_size,
             max_concurrency=max_concurrency,
         )
+        await self._still_shared(scope, key)
 
     async def open_seekable(
         self,
@@ -907,6 +948,7 @@ class Storage:
         if full_src == full_dst:
             return
         await obs.rename_async(self._store, full_src, full_dst, overwrite=overwrite)
+        await self._still_shared(scope, dst_key)
 
     async def copy(
         self,
@@ -920,12 +962,16 @@ class Storage:
         """Server-side copy a stored key from one scope to another. Both scopes
         live in the same bucket (distinguished by their key prefix), so this is a
         single object-store CopyObject (Garage / S3 family) — no download/reupload.
-        ``overwrite=False`` raises if the destination key already exists."""
+        ``overwrite=False`` raises if the destination key already exists.
+        A report's shared copy is never copied out of its folder: PermissionError."""
+        if src_scope.kind == "report" and dst_scope != src_scope:
+            raise PermissionError("a report's shared copies stay in their own folder")
         full_src = self._full_key(src_scope, src_key)
         full_dst = self._full_key(dst_scope, dst_key)
         if full_src == full_dst:
             return
         await obs.copy_async(self._store, full_src, full_dst, overwrite=overwrite)
+        await self._still_shared(dst_scope, dst_key)
 
     @property
     def supports_presigned_uploads(self) -> bool:
@@ -955,6 +1001,8 @@ class Storage:
         """
         if not self.supports_presigned_uploads:
             raise NotImplementedError("presigned uploads require an HTTP object store; LocalStore is not supported")
+        if scope.kind == "report":
+            raise NotImplementedError("a report's shared copies are written by the server only")
         return await obs.sign_async(
             self._presign_store,
             "PUT",
@@ -993,6 +1041,9 @@ class Storage:
         """
         if not self.supports_presigned_uploads:
             raise NotImplementedError("presigned downloads require an HTTP object store; LocalStore is not supported")
+        if scope.kind in ("report", "report_incoming"):
+            # A URL can't be taken back: every read of a copy passes the server's check.
+            raise NotImplementedError("a report's shared copies have no presigned URLs")
         url = await obs.sign_async(
             self._store if internal else self._presign_store,
             "GET",
@@ -1036,6 +1087,8 @@ class Storage:
         default is the public one, for a URL handed to someone else."""
         if not self.can_sign_requests:
             raise PresignOverridesUnavailable("this store cannot sign requests with query parameters")
+        if scope.kind in ("report", "report_incoming"):
+            raise PresignOverridesUnavailable("a report's shared copies have no presigned URLs")
         url = await obs.sign_async(
             self._store if internal else self._presign_store,
             "GET",

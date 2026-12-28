@@ -132,7 +132,7 @@ def convert_step_to_occ_clickable_glb(
                 spill.add(mat_id, node.hash, merged_pos, merged_idx)
                 face_ranges_by_mat.setdefault(mat_id, {})[node.node_id] = sub
 
-        # Register each material's picking ranges so to_json_hierarchy emits draw_ranges_node<m>.
+        # Register each material's picking ranges so to_json_texts emits draw_ranges_node<m>.
         empty_pos = np.empty(0, dtype=np.float32)
         empty_idx = np.empty(0, dtype=np.uint32)
         for m in spill.materials():
@@ -142,7 +142,7 @@ def convert_step_to_occ_clickable_glb(
                     MergedMesh(empty_idx, empty_pos, None, color_by_mat.get(m.mat_id), MeshType.TRIANGLES, m.groups),
                 )
 
-        scene_metadata = dict(graph.to_json_hierarchy())  # id_hierarchy + draw_ranges_node<m>
+        scene_metadata = graph.to_json_texts()  # id_hierarchy + draw_ranges_node<m>
         # Attach the per-face sub-ranges keyed identically to draw_ranges (node<m> / node_id).
         for mat_id, node_faces in face_ranges_by_mat.items():
             scene_metadata[f"face_ranges_node{mat_id}"] = node_faces

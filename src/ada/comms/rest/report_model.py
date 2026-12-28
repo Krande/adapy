@@ -17,10 +17,12 @@ holds ``{"refs": [...], "view": {...}}`` beside what the report carried there be
 from __future__ import annotations
 
 import asyncio
+import codecs
 import math
 import re
 import unicodedata
 from datetime import datetime, timezone
+from urllib.parse import unquote_to_bytes
 
 from . import issue_report as ir
 from .scope import Scope, can_access
@@ -296,8 +298,8 @@ def stored_refs(model) -> list[dict]:
     return [r for r in refs if isinstance(r, dict) and isinstance(r.get("path"), str)] if isinstance(refs, list) else []
 
 
-async def _state(ref: dict, user, storage, pool) -> dict:
-    out = {"kind": ref.get("kind"), "path": ref["path"]}
+async def _state(index: int, ref: dict, user, storage, pool) -> dict:
+    out = {"index": index, "kind": ref.get("kind"), "path": ref["path"]}
     if ref.get("kind") != "stored":
         return {**out, "state": "refused", "reason": "local" if ref.get("kind") == "local" else "not_stored"}
     try:
@@ -326,10 +328,13 @@ async def _state(ref: dict, user, storage, pool) -> dict:
 
 
 async def model_states(model, user, storage, pool) -> list[dict]:
-    """Per reference, in order, whether ``user`` can open it now: ``state`` ``ok`` | ``changed`` |
+    """Per reference, in order, its ``index`` in the report's ``models`` (which a shared copy names as its
+    ``model``) and whether ``user`` can open it now: ``state`` ``ok`` | ``changed`` |
     ``gone`` | ``refused`` (with a ``reason``), and ``scope`` as the routes take it -- only when
     ``user`` may read it by the ordinary rule."""
-    return list(await asyncio.gather(*(_state(r, user, storage, pool) for r in stored_refs(model))))
+    refs = model.get("refs") if isinstance(model, dict) else None
+    places = [(i, r) for i, r in enumerate(refs) if stored_refs({"refs": [r]})] if isinstance(refs, list) else []
+    return list(await asyncio.gather(*(_state(i, r, user, storage, pool) for i, r in places)))
 
 
 # ── Keeping the names out of the issue tracker ───────────────────────────────────────────────────
@@ -337,6 +342,8 @@ async def model_states(model, user, storage, pool) -> list[dict]:
 MODEL_WORD = "[model]"
 #: A name without its extension is replaced from this length on: a shorter one is a common word.
 STEM_MIN = 5
+#: An encoded character is at most this long: four bytes of ``%2525xx``.
+_ENCODED_MAX = 28
 _ENDS_ADDRESS = frozenset(" \t\r\n\f\v'\"<>()[]`|,;")
 
 
@@ -434,14 +441,59 @@ def _decoded(units: list) -> list:
     return out
 
 
-def hide_models(text: str | None, words: list[str]) -> str:
+def _cut_character(text: str) -> int:
+    """Where an URL-encoded character starts that the end of ``text`` cuts off; its length when there is none."""
+    for at in range(max(0, len(text) - _ENCODED_MAX), len(text)):
+        if text[at] != "%":
+            continue
+        rest = text[at:].encode("utf-8", "replace")
+        for _ in range(3):
+            rest = unquote_to_bytes(rest)
+            whole = re.sub(rb"%[0-9a-fA-F]?$", b"", rest)
+            try:
+                if whole != rest or whole[:1] >= b"\x80":
+                    if not codecs.getincrementaldecoder("utf-8")().decode(whole):
+                        return at
+            except UnicodeDecodeError:
+                pass
+    return len(text)
+
+
+def _cut_word(text: str, words: list[str]) -> tuple[int, bool] | None:
+    """Where in ``text`` the longest beginning of one of ``words`` (folded) starts that ``text`` ends in --
+    what a length limit left of a name -- and whether a ``/`` stands before it. None when it ends in none
+    of :data:`STEM_MIN` characters."""
+    found: list[tuple[int, bool]] = []
+    for end in {len(text), _cut_character(text)}:
+        folded, starts, _ = _folded(text[:end])
+        for word in words:
+            for n in range(min(len(word), len(folded)), STEM_MIN - 1, -1):
+                if folded[-1] == word[n - 1] and folded.endswith(word[:n]):
+                    i = len(folded) - n
+                    found.append((starts[i], folded[i - 1 : i] == "/"))
+                    break
+    return min(found, default=None)
+
+
+def _at_limit(text: str, limit: int) -> bool:
+    """Whether ``text`` is what a cut to ``limit`` characters leaves: by the server's count, or by the
+    browser's, whose fields count a character outside the basic plane as two."""
+    return limit in (len(text), len(text.encode("utf-16-le", "surrogatepass")) // 2)
+
+
+def hide_models(text: str | None, words: list[str], *, limit: int | None = None) -> str:
     """``text`` with each of ``words`` (:func:`private_words`) replaced by ``[model]``, in any letter
-    case and URL-encoded too. A name inside an address or a longer path takes all of that with it."""
+    case and URL-encoded too. A name inside an address or a longer path takes all of that with it.
+
+    ``limit``: the length ``text`` was cut to before. When it is that long, the beginning of a word that it
+    ends in is replaced too. A shorter one ends as it was written, maybe in a common word that a path
+    starts with."""
     if not text or not words:
         return text or ""
     folded, starts, ends = _folded(text)
     spans: list[tuple[int, int]] = []
-    for word in dict.fromkeys(_folded(w)[0] for w in words):
+    names = list(dict.fromkeys(_folded(w)[0] for w in words))
+    for word in names:
         # A very short name without an extension only as a word of its own.
         alone = len(word) < STEM_MIN and "." not in word
         i = folded.find(word)
@@ -456,6 +508,12 @@ def hide_models(text: str | None, words: list[str]) -> str:
                         end += 1
                 spans.append((start, end))
             i = folded.find(word, j)
+    cut = _cut_word(text, names) if limit is not None and _at_limit(text, limit) else None
+    if cut is not None:
+        start, in_address = cut
+        while in_address and start > 0 and text[start - 1] not in _ENDS_ADDRESS:
+            start -= 1
+        spans.append((start, len(text)))
     out: list[str] = []
     at = 0
     for start, end in sorted(spans):

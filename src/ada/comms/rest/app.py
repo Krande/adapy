@@ -109,6 +109,52 @@ class _Mount:
         self._app.include_router(router, prefix=self._prefix, dependencies=self._dependencies)
 
 
+class _RequestChoices:
+    """Gives each request a user (set later) and choices of its own: what its headers ask of workers, browsers and
+    the job's execution.
+
+    Plain ASGI, not ``@app.middleware("http")``: that one sends the end of the answer also when the route
+    raises on the way, and a download that was broken off reads as a whole, shorter file."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        from starlette.datastructures import Headers
+
+        from .browser_jobs import (
+            requests_browser,
+            reset_browser_choice,
+            set_browser_choice,
+        )
+        from .execution_policy import (
+            requested_operation,
+            reset_requested_operation,
+            set_requested_operation,
+        )
+        from .worker_access import (
+            requests_worker,
+            reset_explicit_worker_choice,
+            set_explicit_worker_choice,
+        )
+
+        headers = Headers(scope=scope)
+        token = auth_module.set_request_user(None)
+        choice = set_explicit_worker_choice(requests_worker(headers))
+        browser = set_browser_choice(requests_browser(headers))
+        operation = set_requested_operation(requested_operation(headers))
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            reset_requested_operation(operation)
+            reset_browser_choice(browser)
+            reset_explicit_worker_choice(choice)
+            auth_module.reset_request_user(token)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or load_settings()
     storage = Storage.from_settings(settings)
@@ -335,6 +381,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 staging_retention_loop(app.state.db_pool, storage),
                 name="staging-retention",
             )
+        # The files reporters shared with the admins: their end in time, and what is left in storage
+        # (report_share_sweep.py). Also while sharing is switched off.
+        app.state.report_share_task = None
+        app.state.report_post_task = None
+        if app.state.db_pool is not None:
+            from .private_tmp import remove_leftovers
+            from .report_share_post import loop as report_post_loop
+            from .report_share_sweep import loop as report_share_loop
+
+            await asyncio.to_thread(remove_leftovers)
+
+            app.state.report_share_task = asyncio.create_task(
+                report_share_loop(rest_ctx, app.state.db_pool),
+                name="report-share",
+            )
+            # The issues of reports whose files did not all arrive in time (report_share_post.py).
+            app.state.report_post_task = asyncio.create_task(
+                report_post_loop(app.state.db_pool),
+                name="report-post",
+            )
         # Stale-worker GC. A pod that crashes / scales down can leave its registry entry behind
         # (unregister_worker is best-effort); without pruning these accumulate and pollute the
         # capability matrix. Drop entries unseen for WORKER_PRUNE_AFTER_S (2 days), checked hourly.
@@ -405,6 +471,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "profile_parser_task",
             "db_retention_task",
             "staging_retention_task",
+            "report_share_task",
+            "report_post_task",
             "worker_prune_task",
             "worker_registry_task",
             "job_cleanup_task",
@@ -459,35 +527,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # A key that could leave its scope on a filesystem store (storage.check_key): the caller's mistake.
         return JSONResponse(status_code=400, content={"detail": str(exc)})
 
-    @app.middleware("http")
-    async def _reset_request_user_middleware(request, call_next):
-        from .browser_jobs import (
-            requests_browser,
-            reset_browser_choice,
-            set_browser_choice,
-        )
-        from .execution_policy import (
-            requested_operation,
-            reset_requested_operation,
-            set_requested_operation,
-        )
-        from .worker_access import (
-            requests_worker,
-            reset_explicit_worker_choice,
-            set_explicit_worker_choice,
-        )
-
-        token = auth_module.set_request_user(None)
-        choice = set_explicit_worker_choice(requests_worker(request.headers))
-        browser = set_browser_choice(requests_browser(request.headers))
-        operation = set_requested_operation(requested_operation(request.headers))
-        try:
-            return await call_next(request)
-        finally:
-            reset_requested_operation(operation)
-            reset_browser_choice(browser)
-            reset_explicit_worker_choice(choice)
-            auth_module.reset_request_user(token)
+    app.add_middleware(_RequestChoices)
 
     # A connection library served live (`ada dev connections`), when ADA_DEV_CONNECTIONS names one.
     # Built here, so a bad ada_connections.toml fails the start with its own message.
@@ -731,6 +771,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .routes.feedback import router as feedback_router
 
     api.include_router(feedback_router)
+    # The files a reporter shared with the admins (routes/report_shares.py): ``/feedback/{id}/share...``.
+    from .routes.report_shares import router as report_shares_router
+
+    api.include_router(report_shares_router)
 
     # ── /api/admin/* ────────────────────────────────────────────────
     #
@@ -793,6 +837,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .routes.feedback import admin_router as admin_feedback_router
 
     admin.include_router(admin_feedback_router)
+    from .routes.report_shares import admin_router as admin_report_shares_router
+
+    admin.include_router(admin_report_shares_router)
 
     if settings.static_path:
         static_dir = pathlib.Path(settings.static_path)

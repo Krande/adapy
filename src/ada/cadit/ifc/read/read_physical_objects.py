@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ada import Beam, PipeSegElbow, PipeSegStraight, Plate, Wall
 from ada.config import logger
 
 from .exceptions import NoIfcAxesAttachedError, UnableToConvertBoolResToBeamException
 from .read_beams import import_ifc_beam
+from .read_color import set_product_color
 from .read_fasteners import import_ifc_fastener
 from .read_pipe import PIPE_SEGMENT_CLASSES, import_pipe_segment, is_pipe_zone
 from .read_plates import import_ifc_plate
@@ -32,6 +34,9 @@ def import_physical_ifc_elem(product, name, ifc_store: IfcStore):
     from .read_openings import attach_openings
 
     obj = _import_physical_ifc_elem(product, name, ifc_store)
+    if isinstance(obj, (Beam, Plate, Wall, PipeSegStraight, PipeSegElbow)):
+        # A shape is made with its colour; what is rebuilt from its section, outline or axis is not.
+        set_product_color(obj, product, ifc_store.f)
     attach_openings(product, obj, ifc_store)
     return obj
 

@@ -3,14 +3,22 @@
 * ``GET  /api/feedback/config`` -- whether the panel is offered: the admin's switch is on AND an
   issue target is configured with its token present. Otherwise ``{"enabled": false}`` and the
   viewer hides the button. Says whether the user's notes go to the tracker (a private repository),
-  never which repository.
+  never which repository. ``share`` says whether copies of models can be shared with the admins, why
+  not (``no_database``, ``feedback_off``, ``off``, ``full``), how large they may be together, how many,
+  whether one from disk goes ``direct`` to storage or as a ``stream`` through the server, and how
+  many days a copy is kept (``kept_days``).
 * ``POST /api/feedback`` -- file a feedback item: 404 while the panel is off, 422 naming what is
   missing, 413 / 429 for size / rate. Stored in the admin-only issue-report log (attachments in its
   corpus) with the version of each stored model it refers to, posted to the forge in the background.
-  The answer never says whether a model it refers to exists.
+  The answer never says whether a model it refers to exists. ``share``: the models the user chose to
+  share with the admins, ``[{"model": <index in models>, "size": <bytes, of a local file>}]``; the answer
+  then has what became of each (:func:`ada.comms.rest.report_share_files.start`). Without it nothing
+  is shared, and nothing in it refuses the report. The issue of such a report waits for the files,
+  two minutes at most (:mod:`ada.comms.rest.report_share_post`).
 * ``GET  /api/feedback/mine`` -- the caller's own feedback and the automatic failure reports their
-  conversions raised, each with its issue's status read from the forge (cached). ``?all=1``: an
-  admin sees everyone's.
+  conversions raised, each with its issue's status read from the forge (cached) and ``share``: null, or
+  whether something is shared, how it ended, and how often others opened it and when last. ``?all=1``:
+  an admin sees everyone's.
 * ``GET  /api/feedback/{id}/assets/{name}`` -- an attachment, for its reporter or an admin.
 * ``GET/PUT /api/admin/feedback/settings`` -- the switch, and where items are posted.
 """
@@ -21,6 +29,7 @@ import asyncio
 import json
 import time
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
@@ -33,6 +42,7 @@ from .. import feedback as fb
 from .. import issue_client
 from .. import issue_report as ir
 from .. import report_model as rm
+from .. import report_share, report_share_files, report_share_post
 from ..auth import User
 from .deps import RestContext, require_pool, rest_context
 from .issue_reports import (
@@ -44,6 +54,7 @@ from .issue_reports import (
     _server_version,
     public_url,
 )
+from .report_shares import summary as share_summary
 
 router = APIRouter()
 admin_router = APIRouter()
@@ -155,11 +166,14 @@ async def feedback_target(pool) -> dict | None:
 
 
 @router.get("/feedback/config")
-async def feedback_config(request: Request, _user: User = Depends(auth_module.current_user)) -> JSONResponse:
+async def feedback_config(
+    request: Request, _user: User = Depends(auth_module.current_user), ctx: RestContext = Depends(rest_context)
+) -> JSONResponse:
     pool = getattr(request.app.state, "db_pool", None)
     cfg = await feedback_target(pool) if pool is not None else None
     if cfg is None:
-        return JSONResponse({"enabled": False})
+        reason = "no_database" if pool is None else "feedback_off"
+        return JSONResponse({"enabled": False, "share": {"enabled": False, "reason": reason}})
     private = await repo_private(cfg)
     return JSONResponse(
         {
@@ -168,6 +182,8 @@ async def feedback_config(request: Request, _user: User = Depends(auth_module.cu
             # The panel's warning: the title always goes to the tracker; the notes only to a
             # private repository.
             "notes_to_tracker": private is True,
+            # Whether copies of models can be shared with the admins (report_share.py), and how.
+            "share": await report_share.public_config(pool, ctx.storage),
             "limits": {
                 "images": fb.IMAGES_MAX,
                 "image_bytes": fb.IMAGE_MAX_BYTES,
@@ -183,9 +199,12 @@ async def feedback_config(request: Request, _user: User = Depends(auth_module.cu
 # ── Filing ──────────────────────────────────────────────────────────────────────────────────────
 
 
-async def post_feedback_issue(pool, row: dict, client=None, cfg: dict | None = None) -> dict:
+async def post_feedback_issue(
+    pool, row: dict, client=None, cfg: dict | None = None, *, look_first: bool = False
+) -> dict:
     """Open the forge issue for the stored feedback ``row``; the outcome is stored on the row and
-    returned. Never raises."""
+    returned. A forge that fails never raises. ``look_first``: an earlier attempt may have made the issue
+    without saving its number, so one with this title (it has the report's id) is taken instead."""
     from .admin_audit_perf import load_issue_target_config
 
     report_id = row["id"]
@@ -206,14 +225,21 @@ async def post_feedback_issue(pool, row: dict, client=None, cfg: dict | None = N
             else None
         )
         category = row.get("category") or "bug"
-        created = await client.create_issue(
-            title=fb.issue_title(category, report_id, row["summary"], row.get("model")),
+        title = fb.issue_title(category, report_id, row["summary"], row.get("model"))
+        link = ir.report_link(await public_url(pool), report_id)
+        # One that can't be looked for is not made either: the attempt fails, and can be repeated.
+        since = datetime.fromisoformat(str(row["created_at"])) if look_first else None
+        created = await client.find_issue_by_title(title, since=since) if look_first else None
+        # Asked last: what the issue says is so when it is posted.
+        shared = created is None and await db_module.report_has_shared_copy(pool, report_id)
+        created = created or await client.create_issue(
+            title=title,
             body=fb.issue_body(
                 report_id=report_id,
                 category=category,
                 created_at=row.get("created_at"),
                 facts=ir.ReportFacts.of_row(row),
-                link=ir.report_link(await public_url(pool), report_id),
+                link=link,
                 attachments={
                     "images": sum(1 for n in assets if n.startswith("image-")),
                     "trace": bool(trace),
@@ -222,14 +248,17 @@ async def post_feedback_issue(pool, row: dict, client=None, cfg: dict | None = N
                 },
                 text=text,
                 model=row.get("model"),
+                shared=shared,
             ),
             labels=fb.issue_labels(category),
         )
     except Exception as exc:  # noqa: BLE001 - recorded on the row, shown in Admin > Reports
         error_id = _error_id()
-        logger.warning("feedback: posting %s failed (error id %s): %s", report_id, error_id, ir.redact(str(exc))[:300])
+        # A forge may quote what it was sent, and a store or a client an address.
+        why = ir.redact(rm.hide_models(str(exc), rm.private_words(row.get("model"))))
+        logger.warning("feedback: posting %s failed (error id %s): %s", report_id, error_id, why[:300])
         await db_module.set_issue_report_post(
-            pool, report_id, status="failed", error=f"{ir.redact(str(exc))[:480]} (error id {error_id})"
+            pool, report_id, status="failed", error=f"{why[:480]} (error id {error_id})"
         )
         return {"status": "failed", "error": f"posting the issue failed (error id {error_id})", "error_id": error_id}
     await db_module.set_issue_report_post(
@@ -318,6 +347,7 @@ async def file_feedback(
     if item.view:
         model["view"] = item.view
 
+    share, now = report_share_files.wishes(body.get("share")), datetime.now(timezone.utc)
     row = await db_module.insert_issue_report(
         pool,
         report_id=report_id,
@@ -335,9 +365,18 @@ async def file_feedback(
         model=model or None,
         assets=assets,
         category=item.category,
+        **({"share": (now + report_share.MAX_AGE, now + report_share_post.WAIT)} if share else {}),
     )
-    background_tasks.add_task(post_feedback_issue, pool, row)
-    return JSONResponse({"id": report_id, "created_at": row.get("created_at")}, status_code=201)
+    answer = {"id": report_id, "created_at": row.get("created_at")}
+    if share:
+        # The report is stored; whatever happens to its files, it stays and its issue is due.
+        started = await report_share_files.start(ctx, pool, user, report_id, item.models, share, now=now)
+        answer["share"] = started.answers
+        background_tasks.add_task(report_share_files.copy_stored, ctx, pool, report_id, started.copies)
+        background_tasks.add_task(report_share_post.post_when_settled, pool, report_id)
+    else:
+        background_tasks.add_task(post_feedback_issue, pool, row)
+    return JSONResponse(answer, status_code=201)
 
 
 # ── The log ─────────────────────────────────────────────────────────────────────────────────────
@@ -365,6 +404,7 @@ async def feedback_log(
     sub = None if everyone else user.sub
     reports = await db_module.list_issue_reports(pool, limit=100, user_sub=sub)
     failures = await db_module.list_user_failures(pool, user_sub=sub, days=90, limit=50)
+    shares = await db_module.report_share_summaries(pool, [r["id"] for r in reports])
 
     items: list[dict] = []
     for r in reports:
@@ -381,6 +421,11 @@ async def feedback_log(
                 "post_status": post,
                 "attachments": sorted(n for n in (r.get("assets") or {}) if fb.content_type(n)),
                 "issue_number": r.get("issue_number"),
+                "share": (
+                    {**share_summary(share, share["states"]), "opened": share["opened"]}
+                    if (share := shares.get(r["id"]))
+                    else None
+                ),
                 "issue": None,
                 "status": {"code": code, "label": words, "release": [], "tags": []},
             }
