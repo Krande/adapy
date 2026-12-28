@@ -1945,6 +1945,7 @@ class Part(BackendGeom):
         )
         for i, (obj, shape) in enumerate(shape_iter, start=1):
             step_writer.add_shape(shape, obj.name, rgb_color=obj.color.rgb)
+            first.check(obj, shape)
             if solids and obj is not last and is_shell(shape, backend):
                 shells.append(obj.name)
             num_written += obj is not last  # an object with several instances comes once for each
