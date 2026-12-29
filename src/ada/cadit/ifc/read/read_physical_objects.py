@@ -43,6 +43,7 @@ def import_physical_ifc_elem(product, name, ifc_store: IfcStore):
 
 def _import_physical_ifc_elem(product, name, ifc_store: IfcStore):
     pr_type = product.is_a()
+    force_geom = False
 
     # Typed imports are best-effort: a product the concept importer can't
     # express (tessellated body, missing material/axis, unusual profile) must
@@ -63,6 +64,7 @@ def _import_physical_ifc_elem(product, name, ifc_store: IfcStore):
             logger.debug(e)
         except Exception as e:  # noqa: BLE001
             logger.warning(f'Plate import of "{name}" failed ("{e}"); importing as a generic shape')
+            force_geom = True  # as the plates that ``import_ifc_plate`` itself makes a shape of
 
     if pr_type in ["IfcWall", "IfcWallStandardCase"]:
         try:
@@ -113,6 +115,6 @@ def _import_physical_ifc_elem(product, name, ifc_store: IfcStore):
     if sphere is not None:
         return sphere
 
-    obj = import_ifc_shape(product, name, ifc_store)
+    obj = import_ifc_shape(product, name, ifc_store, force_geom=force_geom)
 
     return obj

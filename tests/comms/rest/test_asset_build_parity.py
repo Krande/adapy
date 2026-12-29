@@ -15,6 +15,7 @@ import time
 
 import pytest
 from fastapi import HTTPException
+from tests.core.assets.test_parts import drawn
 from tests.core.assets.test_parts import glb as one_element_glb
 
 from ada.assets.build import (
@@ -24,7 +25,7 @@ from ada.assets.build import (
     patch_glb_provenance,
 )
 from ada.assets.builders import clear_asset_builders, register_asset_builder
-from ada.comms.rest import local_jobs
+from ada.comms.rest import local_jobs, local_queue
 from ada.comms.rest.job_transport import JobRequest, LocalJobTransport
 from ada.comms.rest.queue import Job
 from ada.comms.rest.scope import Scope
@@ -156,7 +157,7 @@ async def _files(storage) -> dict:
     return out
 
 
-async def _on_a_worker(storage, builder, options, cancel=False) -> _Outcome:
+async def _on_a_worker(storage, builder, options, cancel=False, force=False) -> _Outcome:
     job = Job(
         job_id="job-1",
         source_key="_synthetic/asset_build/x",
@@ -166,6 +167,7 @@ async def _on_a_worker(storage, builder, options, cancel=False) -> _Outcome:
         scope_kind="shared",
         scope_id=None,
         conversion_options=options,
+        force_rebuild=force,
     )
     queue = _Queue(job)
     run = asyncio.create_task(_process_one("job-1", queue, storage, None, None))
@@ -200,11 +202,11 @@ async def _ended(job, timeout=30.0) -> None:
         await asyncio.sleep(0.02)
 
 
-async def _without_a_queue(storage, builder, options, monkeypatch, cancel=False) -> _Outcome:
+async def _without_a_queue(storage, builder, options, monkeypatch, cancel=False, force=False) -> _Outcome:
     updates = []
     apply = local_jobs._apply_update
     monkeypatch.setattr(local_jobs, "_apply_update", lambda job, f: (updates.append(dict(f)), apply(job, f))[1])
-    job = await _submit(storage, options)
+    job = await _submit(storage, options, force)
     if cancel:
         await asyncio.to_thread(builder.started.wait, 30)
         assert local_jobs.registry.cancel(job.job_id)
@@ -278,22 +280,79 @@ async def test_the_nodes_to_leave_out_reach_the_builder(tmp_path, monkeypatch):
     assert local.files == worker.files
 
 
-async def test_several_nodes_are_built_one_by_one_and_merged(tmp_path, monkeypatch):
-    def one_element(request, storage, derived_prefix, cancel_event):
+def _one_element(x):
+    """Builds a node as one triangle at ``x``."""
+
+    def act(request, storage, derived_prefix, cancel_event):
         glb = patch_glb_provenance(
-            one_element_glb({"1": [request.node, "*"]}, {"1": 0.0}), _summary(request, derived_prefix).provenance
+            one_element_glb({"1": [request.node, "*"]}, {"1": x}), _summary(request, derived_prefix).provenance
         )
         storage.put_bytes(f"{derived_prefix}/model.glb", glb)
         return _summary(request, derived_prefix)
 
-    parts = [
-        {**OPTIONS, "node": node, "derived_prefix": PREFIX.replace("/part-b/0123", f"/{node}/0123")}
-        for node in ("part-c", "part-d")
-    ]
-    worker, local = await _both(tmp_path, monkeypatch, one_element, parts=parts)
+    return act
+
+
+PART_PREFIXES = {node: PREFIX.replace("/part-b/0123", f"/{node}/0123") for node in ("part-c", "part-d")}
+PARTS = [{**OPTIONS, "node": node, "derived_prefix": prefix} for node, prefix in PART_PREFIXES.items()]
+
+
+async def test_several_nodes_are_built_one_by_one_and_merged(tmp_path, monkeypatch):
+    worker, local = await _both(tmp_path, monkeypatch, _one_element(0.0), parts=PARTS)
     assert worker.status == local.status == "done", (worker.error, local.error)
     assert set(local.files) == set(worker.files) and len(local.files) == 6  # a GLB and a summary each, and the merge
     assert local.files[KEY]["counts"] == worker.files[KEY]["counts"]
+
+
+@pytest.fixture(params=["worker", "local"])
+def build_group(request, tmp_path, monkeypatch):
+    """Builds a group of two nodes, on a worker or without a queue: ``(storage, builder, build)``."""
+    builder = _Builder(_one_element(1.0))
+    register_asset_builder(CAPABILITY, lambda: builder)
+    storage = _storage(tmp_path, request.param)
+
+    async def build(force=False) -> dict:
+        """What is stored after it."""
+        options = {**OPTIONS, "parts": PARTS}
+        if request.param == "worker":
+            outcome = await _on_a_worker(storage, builder, options, force=force)
+        else:
+            outcome = await _without_a_queue(storage, builder, options, monkeypatch, force=force)
+        assert (outcome.status, outcome.stage) == ("done", "ready"), outcome.error
+        return outcome.files
+
+    return storage, builder, build
+
+
+def _places(files) -> dict:
+    """Where the triangles of each stored model are."""
+    return {key: sorted(drawn(data).values()) for key, data in files.items() if key.endswith(".glb")}
+
+
+async def test_force_builds_every_node_of_a_group_again(build_group):
+    _, builder, build = build_group
+    nodes = [f"{prefix}/model.glb" for prefix in PART_PREFIXES.values()]
+    merged = f"{PREFIX}/model.glb"
+    assert _places(await build()) == {merged: [1.0, 1.0], **{key: [1.0] for key in nodes}}
+
+    builder.calls, builder.act = [], _one_element(2.0)
+    files = await build(force=True)
+
+    assert [request.node for _, request, *_ in builder.calls] == list(PART_PREFIXES)
+    assert _places(files) == {merged: [2.0, 2.0], **{key: [2.0] for key in nodes}}
+
+
+async def test_a_group_without_force_is_merged_from_its_stored_nodes(build_group):
+    storage, builder, build = build_group
+    first = await build()
+    for key in (KEY, f"{PREFIX}/model.glb"):
+        await storage.delete(Scope.shared(), key)
+
+    builder.calls, builder.act = [], _one_element(2.0)
+    files = await build()
+
+    assert builder.calls == []
+    assert set(files) == set(first) and _places(files) == _places(first)
 
 
 async def test_a_capability_without_a_builder_is_refused_before_a_job_starts(tmp_path, monkeypatch):
@@ -353,7 +412,17 @@ async def test_the_build_uses_nothing_of_the_servers_loop(tmp_path):
     assert set(await _files(real)) == {KEY, f"{PREFIX}/model.glb"}
 
 
-async def test_a_builder_that_blocks_holds_up_neither_the_server_nor_another_job(tmp_path):
+@pytest.fixture
+def two_slots():
+    """At least two local jobs at once: the default is one on a machine of fewer than four cores."""
+    queue = local_queue.queue
+    earlier = queue.limits
+    queue.configure(dataclasses.replace(earlier, max_parallel=max(2, earlier.max_parallel)))
+    yield
+    queue.configure(earlier)
+
+
+async def test_a_builder_that_blocks_holds_up_neither_the_server_nor_another_job(tmp_path, two_slots):
     release = threading.Event()
 
     def blocks(request, storage, derived_prefix, cancel_event):

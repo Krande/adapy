@@ -1361,9 +1361,10 @@ async def submit_group_build(
     """Several nodes of one published subject as ONE model (``ada.assets.parts``).
 
     Every node is planned as a build of its own, so the claim, the exclusions and the overrides are
-    the ones it would have alone, and the job reuses whichever of them are built already. The answer
-    is :func:`submit_node_build`'s with ``nodes`` (sorted, each once) and, as ``node``, the token the
-    set is stored under. The same set answers from the store the next time, whatever its order."""
+    the ones it would have alone, and the job reuses whichever of them are built already; with
+    ``force`` it builds them all again. The answer is :func:`submit_node_build`'s with ``nodes``
+    (sorted, each once) and, as ``node``, the token the set is stored under. The same set answers
+    from the store the next time, whatever its order."""
     if not isinstance(nodes, list) or not all(isinstance(n, str) and n for n in nodes):
         raise HTTPException(status_code=400, detail="'nodes' must be a list of node ids")
     wanted = sorted(set(nodes))

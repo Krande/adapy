@@ -83,7 +83,7 @@ async def _run_asset_build(
         builder = asset_builder(capability)
         if opts.get("parts"):
             # Several nodes as one model: this builder once per node, then the merge.
-            builder = PartsBuilder(builder, opts["parts"])
+            builder = PartsBuilder(builder, opts["parts"], rebuild=job.force_rebuild)
     except AssetBuilderError as exc:
         # Routing put this job on a pool that cannot serve it. That is a deployment fact, not a
         # provider bug, and the message says which capability went unserved.

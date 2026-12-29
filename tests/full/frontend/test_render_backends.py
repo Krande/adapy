@@ -1177,3 +1177,80 @@ async def test_fea_number_labels_follow_whichever_viewport_is_on_screen(local_vi
             await _assert_drawing_with(page, backend, state)
         finally:
             await browser.close()
+
+
+# A cube cut open by a plane, drawn at one sample a pixel by the renderer the page carries, on a canvas and a
+# device of its own: the section caps go on and off, and each frame's middle pixel and GPU errors are kept.
+CAPS_AT_ONE_SAMPLE = """async () => {
+    const bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const inline = window.ADACPP_RENDER_INLINE;
+    if (!inline) throw new Error("the page carries no inlined renderer");
+    const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+    const errors = [];
+    device.addEventListener("uncapturederror", (e) => errors.push(e.error.message));
+    const url = URL.createObjectURL(new Blob([bytes(inline.js)], {type: "text/javascript"}));
+    const factory = (await import(url)).default;
+    const compiled = await WebAssembly.compile(bytes(inline.wasm));
+    const instantiateWasm = (imports, receive) => {
+        WebAssembly.instantiate(compiled, imports).then((instance) => receive(instance, compiled));
+        return {};
+    };
+    const module = await factory({preinitializedWebGPUDevice: device, instantiateWasm});
+    const canvas = document.createElement("canvas");
+    canvas.id = "caps-at-one-sample";
+    canvas.width = canvas.height = 100;
+    document.body.append(canvas);
+    const renderer = new module.WebRenderer("#" + canvas.id, navigator.gpu.getPreferredCanvasFormat());
+    renderer.resize(100, 100);
+    const put = (values, heap) => {
+        const at = module._malloc(values.length * 4);
+        heap.set(values, at >>> 2);
+        return at;
+    };
+    const floats = (values) => put(values, module.HEAPF32);
+    const corners = [-1,-1,-1, 1,-1,-1, 1,1,-1, -1,1,-1, -1,-1,1, 1,-1,1, 1,1,1, -1,1,1];
+    const triangles = [0,2,1,0,3,2, 4,5,6,4,6,7, 0,1,5,0,5,4, 3,7,6,3,6,2, 0,4,7,0,7,3, 1,2,6,1,6,5];
+    const identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
+    const closed = 2 | 2048 | 65536; // visible, and a solid that is capped where a plane cuts it
+    const geometry = renderer.addGeometry(
+        0, floats(corners), 8, 0, 0, 0, put(triangles, module.HEAPU32), triangles.length, 0, 0, 0);
+    const instance = renderer.addInstance(geometry);
+    renderer.setInstance(instance, floats(identity), 0.5, 0.5, 0.5, 1, closed, 0, 0, 1, false, 1, 0, 0);
+    const projection = [0.5,0,0,0, 0,0.5,0,0, 0,0,-0.1,0, 0,0,0.5,1];
+    renderer.setCamera(floats(identity), floats(projection), true);
+    renderer.setBackground(0, 0, 0);
+    renderer.setClipPlanes(floats([0, 0, -1, 0]), 1);
+    renderer.setSectionCapColor(1, 0, 0, 1);
+    renderer.setSampleCount(1);
+    const copy = document.createElement("canvas").getContext("2d", {willReadFrequently: true});
+    const frames = [];
+    for (const caps of [false, true, false, true]) {
+        errors.length = 0;
+        renderer.setSectionCaps(caps);
+        renderer.render();
+        copy.clearRect(0, 0, 100, 100);
+        copy.drawImage(canvas, 0, 0);
+        const pixel = [...copy.getImageData(50, 50, 1, 1).data].slice(0, 3);
+        await device.queue.onSubmittedWorkDone();
+        await new Promise((resolve) => setTimeout(resolve, 50)); // errors are reported after the frame
+        frames.push({caps, pixel, errors: [...errors]});
+    }
+    canvas.remove();
+    device.destroy();
+    return frames;
+}"""
+
+
+async def test_section_caps_switch_at_one_sample_a_pixel(local_viewer):
+    """The caps need a stencil the scene without them has not. Switched on at one sample a pixel, as while the
+    view moves, the renderer has to make its depth target anew, or the GPU refuses every frame."""
+    async with async_playwright() as playwright:
+        browser, page, _ = await _open_viewer(playwright, local_viewer, NATIVE)
+        try:
+            frames = await page.evaluate(CAPS_AT_ONE_SAMPLE)
+        finally:
+            await browser.close()
+    assert [f["errors"] for f in frames] == [[]] * 4
+    for frame in frames:
+        red, green, blue = frame["pixel"]
+        assert (red > 150 and green < 80 and blue < 80) == frame["caps"], f"the middle of the cut: {frame}"
