@@ -7,6 +7,7 @@ the page and whatever is drawn left of it should have been cut, however the mode
 """
 
 import asyncio
+import time
 
 import pytest
 from playwright.async_api import Page, async_playwright
@@ -32,14 +33,35 @@ NO_MODEL = "Load a model to add section planes."
 # right (and of the plane's own outline between them).
 LEFT = (510, 60, CENTRE[0] - 8, 780)
 RIGHT = (CENTRE[0] + 8, 60, 2 * CENTRE[0] - 510, 780)
+# A view is at rest when this many pictures in a row are the same, the first and the last at least this many
+# seconds apart: well over the 150 ms after which the WebGPU viewport draws a view that has stopped moving
+# with all its samples again (thin lines cover more pixels then than while it moves).
+REST_PICTURES = 3
+REST_SECONDS = 0.6
 
 
 def _is_edge(px) -> bool:  # an element edge: a thin dark line, darker than the viewport's grey
     return max(px) < 45
 
 
-async def _strips(page: Page, predicate) -> tuple[int, int]:
-    image = await _pixels(page)
+async def _at_rest(page: Page, seconds: float = 40.0):
+    """The page once both strips have stopped changing: the only kind of picture to compare with another."""
+    deadline = time.monotonic() + seconds
+    shown, same, since = None, 0, 0.0
+    while time.monotonic() < deadline:
+        asked = time.monotonic()
+        image = await _pixels(page)
+        strips = image.crop(LEFT).tobytes(), image.crop(RIGHT).tobytes()
+        if strips != shown:
+            shown, same, since = strips, 0, time.monotonic()
+        same += 1
+        if same >= REST_PICTURES and asked - since >= REST_SECONDS:
+            return image
+        await page.wait_for_timeout(100)
+    raise AssertionError(f"the view did not come to rest in {seconds:.0f} s")
+
+
+def _strips_of(image, predicate) -> tuple[int, int]:
     return _count(image.crop(LEFT), predicate), _count(image.crop(RIGHT), predicate)
 
 
@@ -61,12 +83,12 @@ async def _open_file(page: Page, local_viewer, path) -> None:
 
 
 async def _drawn(page: Page, view_key: str, predicate, pixels: int) -> tuple[int, int]:
-    """What each strip shows of the content, seen from `view_key`, once it is on both sides of the middle."""
+    """What each strip shows of the content, seen from `view_key`, once the view is at rest with the content
+    on both sides of the middle."""
 
     async def both():
         await page.keyboard.press(view_key)
-        await page.wait_for_timeout(1000)
-        strips = await _strips(page, predicate)
+        strips = _strips_of(await _at_rest(page), predicate)
         return strips if min(strips) > pixels else None
 
     return await _until(page, both, "the content to be drawn on both sides of the middle", seconds=40)
@@ -82,16 +104,15 @@ async def _add_x_plane(page: Page, at: str) -> None:
     # its outline and arrow lie over the model
     await page.get_by_label("Show gizmo").uncheck()
     await page.mouse.move(*CENTRE)
-    await page.wait_for_timeout(700)
 
 
 async def _assert_cut(page: Page, what: str, predicate, whole: tuple[int, int] | None = None, least: int = 1000):
     """Nothing is left of the plane, and right of it the content is drawn (as it was, given `whole`)."""
-    _assert_cut_in(await _pixels(page), what, predicate, whole, least)
+    _assert_cut_in(await _at_rest(page), what, predicate, whole, least)
 
 
 def _assert_cut_in(image, what: str, predicate, whole: tuple[int, int] | None = None, least: int = 1000) -> None:
-    left, right = (_count(image.crop(strip), predicate) for strip in (LEFT, RIGHT))
+    left, right = _strips_of(image, predicate)
     assert left < 0.01 * max(right, least), f"{what}: {left} pixels are drawn on the side that is cut away"
     assert right > least, f"{what}: only {right} pixels are drawn on the side that is kept"
     if whole:
@@ -101,7 +122,7 @@ def _assert_cut_in(image, what: str, predicate, whole: tuple[int, int] | None = 
 async def _assert_result_cut(page: Page, what: str, whole: tuple[int, int] | None = None, edges: int = 200) -> bytes:
     """The painted faces and the element edges are cut, both in one picture; its kept side. `edges`: the
     fewest pixels of the edges there, fewer where the deformation slants them and they are drawn softer."""
-    image = await _pixels(page)
+    image = await _at_rest(page)
     _assert_cut_in(image, f"{what}, the faces", _is_coloured, whole)
     _assert_cut_in(image, f"{what}, the element edges", _is_edge, least=edges)
     return image.crop(RIGHT).tobytes()
@@ -146,7 +167,7 @@ async def test_a_result_stays_cut_while_it_moves(local_viewer, backend, fem_file
             result_file = fem_files / "cantilever/sesam/eigen/shell/EIGEN_SHELL_CANTILEVER_SESAMR1.SIF"
             await _open_file(page, local_viewer, result_file)
             whole = await _drawn(page, "Alt+3", _is_coloured, 5000)
-            edges = await _strips(page, _is_edge)
+            edges = _strips_of(await _pixels(page), _is_edge)
             assert min(edges) > 200, f"{backend}: the element edges are not drawn ({edges})"
             await _add_x_plane(page, "1.5")
             before = await _assert_result_cut(page, backend, whole)
@@ -161,7 +182,6 @@ async def test_a_result_stays_cut_while_it_moves(local_viewer, backend, fem_file
                 return (await _pixels(page)).crop(RIGHT).tobytes() != before
 
             await _until(page, moved, f"{backend}: the next step to be drawn")
-            await page.wait_for_timeout(700)
             places = {await _assert_result_cut(page, f"{backend}: another step, deformed", edges=40)}
 
             # Playing: cut wherever it is paused. The pictures are of the paused result, as the software
@@ -199,7 +219,6 @@ async def test_a_result_that_arrives_later_is_cut(local_viewer, backend, fem_fil
 
             await _until(page, replaced, f"{backend}: the second result to be opened", seconds=40)
             await page.keyboard.press("Alt+3")
-            await page.wait_for_timeout(1500)
             await _assert_result_cut(page, f"{backend}: a result that arrived later")
             for field in ("sesam.element_average.g_stress", points):
                 await _select_field(page, field)

@@ -1,10 +1,10 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # `pixi run wbuild` rebuilds the bundle and rewrites this. Only main's release workflow commits the two.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 e799ce17edf07e9b472e53ab388986f79a1f96aeb2f7697a5b5659ad3237b099
-bundle-sha256 5155e78d9e9242b9dcda8f6995ee3604fb2d2cd3da61f3b6bfe977b61675b91d
-pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.62.0
-pin:ADACPP_RENDER_REF 03138da43239c5176d8bfee4492d4f98dc3cc4ed
+inputs-sha256 4ebdc723c6339e566808d5837eab46ce9c452fcf907722ed567aee8518e00927
+bundle-sha256 a2613532f833193192f45da7a53ee3b8cb23191307212a79a3dee81530509e1a
+pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.63.1
+pin:ADACPP_RENDER_REF ae49f6f82989185f0f2c8213cf124db9557eabed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
 src/frontend/embed-script.cjs a09bde7356880726a91aac77d7c33a38a008861e
 src/frontend/package-lock.json 86d99b19c6cd553eeed14164ca507968f18e0ac2
@@ -992,7 +992,7 @@ src/frontend/src/services/conversion/preliminaryManifests.ts e2801220aa42499dbeb
 src/frontend/src/services/conversion/pyodidePipeline.ts 1a2437dcdd0de837fe9003e80cf3dc2471009e24
 src/frontend/src/services/conversion/serializerMatrix.ts 21a000674dec250cb892d2d178f1f8924ca1a14b
 src/frontend/src/services/conversion/serverPipeline.ts a531dc06d84251f30d928aab9fbedc712fa1af48
-src/frontend/src/services/conversion/wasmSupport.ts 1693a25ba7f6ea4a35d6da75971a316ca7218a1c
+src/frontend/src/services/conversion/wasmSupport.ts 55590b409726236e765d3c851ef305effbbcefa5
 src/frontend/src/services/devConnections/connectionBuilderSession.ts 4684e42c7acb8b5bed2153c3a603cd1eb7319e0a
 src/frontend/src/services/devConnections/previewOnShow.ts 8bf4253950e37cb6fe3471f171a88306ec110bb9
 src/frontend/src/services/devConnections/simulateDetail.ts 118edee7138413629ed9853b60c985e325bb0771
@@ -1861,7 +1861,7 @@ src/frontend/src/viewport/native/nativeImages.ts 56dd94125cf9034aa41504da4cdcc84
 src/frontend/src/viewport/native/nativeModel.ts f721dc46dd70ffce2d1800531be41c0e736715b5
 src/frontend/src/viewport/native/nativeOverlays.ts eaf1a7315421c79f70fab0f4f7743c06222b4e14
 src/frontend/src/viewport/native/nativeResultLayer.ts 6441477f74b4c002399713c47af48add745e4112
-src/frontend/src/viewport/native/nativeScene.ts 73a6c7e522738f41f8606c56232ca69a034a7875
+src/frontend/src/viewport/native/nativeScene.ts c93636a16f4e062af9d1f7abb8b4d93b04c2f450
 src/frontend/src/viewport/native/nativeSelectionOutline.ts 9e39ba0edeb3342eaa81f6168aa0817a8caf3117
 src/frontend/src/viewport/native/nativeViewportApi.ts fba50729e600ff8311f346276b075e9552097631
 src/frontend/src/viewport/native/nativeViewportHistory.ts 84f53000bb879c6929042bf82461a94e432323a5

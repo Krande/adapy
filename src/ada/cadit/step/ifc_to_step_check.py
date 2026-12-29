@@ -17,6 +17,7 @@ import gzip
 import pathlib
 import re
 from dataclasses import dataclass, field
+from typing import BinaryIO
 
 _STAGE = "IFC to STEP"
 _CHUNK = 4 * 1024 * 1024
@@ -82,13 +83,18 @@ def step_content(path: str | pathlib.Path) -> StepContent:
             tail = window[limit:]
 
 
-def states_colours(ifc_path: str | pathlib.Path) -> bool:
-    """Whether an IFC file has a colour in it, by its text alone. One compressed with gzip under a plain name is
-    inflated piece by piece, as ``ada.cadit.ifc.store.open_ifc_file`` opens it too."""
+def open_ifc_text(ifc_path: str | pathlib.Path) -> BinaryIO:
+    """An IFC file's text to read in pieces. One compressed with gzip under a plain name is inflated piece by piece,
+    as ``ada.cadit.ifc.store.open_ifc_file`` opens it too."""
     with open(ifc_path, "rb") as fh:
         compressed = fh.read(2) == b"\x1f\x8b"
+    return gzip.open(ifc_path, "rb") if compressed else open(ifc_path, "rb")
+
+
+def states_colours(ifc_path: str | pathlib.Path) -> bool:
+    """Whether an IFC file has a colour in it, by its text alone."""
     tail = b""
-    with gzip.open(ifc_path, "rb") if compressed else open(ifc_path, "rb") as fh:
+    with open_ifc_text(ifc_path) as fh:
         while chunk := fh.read(_CHUNK):
             window = tail + chunk
             if b"IFCCOLOURRGB" in window:
@@ -342,6 +348,7 @@ __all__ = [
     "StepContent",
     "check_ifc_to_step",
     "findings_as_lines",
+    "open_ifc_text",
     "same_colour",
     "states_colours",
     "step_content",

@@ -441,6 +441,7 @@ def _iter_native_solids(src_path, left_out: Counter):
         deserialize_geometries,
         iter_connected_face_set_faces,
     )
+    from ada.cadit.step.read.native_names import with_plain_strings
     from ada.cadit.step.read.native_reader import NativeReadStats, decode_step_root_meta
     from ada.cadit.step.write._solid_source import (
         NATIVE_DECODE_ERRORS,
@@ -450,25 +451,26 @@ def _iter_native_solids(src_path, left_out: Counter):
 
     stats = NativeReadStats()
     try:
-        for nbytes, meta in adacpp.cad.StepNgeomStream(str(src_path)):
-            stats.buffers += 1
-            gid, color, mats, paths = decode_step_root_meta(meta)
-            rgb = color.rgb if color is not None else None
-            streamed = iter_connected_face_set_faces(nbytes)
-            if streamed is not None and streamed[1] == 0:  # a shell without a face
-                yield (None, None, gid, rgb, (mats or [None]), (paths or None))
-            elif streamed is not None:
-                yield (
-                    None,
-                    (lambda nb=nbytes: iter_connected_face_set_faces(nb)[2]),
-                    gid,
-                    rgb,
-                    (mats or [None]),
-                    (paths or None),
-                )
-            else:
-                dec = deserialize_geometries(nbytes)
-                yield (dec[0][1] if dec else None, None, gid, rgb, (mats or [None]), (paths or None))
+        with with_plain_strings(src_path) as source:
+            for nbytes, meta in adacpp.cad.StepNgeomStream(str(source)):
+                stats.buffers += 1
+                gid, color, mats, paths = decode_step_root_meta(meta)
+                rgb = color.rgb if color is not None else None
+                streamed = iter_connected_face_set_faces(nbytes)
+                if streamed is not None and streamed[1] == 0:  # a shell without a face
+                    yield (None, None, gid, rgb, (mats or [None]), (paths or None))
+                elif streamed is not None:
+                    yield (
+                        None,
+                        (lambda nb=nbytes: iter_connected_face_set_faces(nb)[2]),
+                        gid,
+                        rgb,
+                        (mats or [None]),
+                        (paths or None),
+                    )
+                else:
+                    dec = deserialize_geometries(nbytes)
+                    yield (dec[0][1] if dec else None, None, gid, rgb, (mats or [None]), (paths or None))
     except NATIVE_DECODE_ERRORS as exc:
         raise _NativeReadFailed(str(exc)) from exc
 
