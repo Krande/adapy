@@ -85,7 +85,7 @@ class ShapeProxy(Shape):
                 # hydration -- no decode now (a millimetre STEP read into a metre model
                 # rescales every solid on import).
                 self._store_index = self._shape_store.add_scaled(self._store_index, scale_factor)
-                self._drop_cad_bodies()
+                self._convert_booleans(value)
                 self._bbox = None
                 self._units = value
                 return
@@ -98,7 +98,7 @@ class ShapeProxy(Shape):
             self._store_index = self._shape_store.add_geometry(scaled)
             if self._pinned_geom is not None:
                 self._pinned_geom = scaled
-            self._drop_cad_bodies()
+            self._convert_booleans(value)
             self._bbox = None
             self._units = value
 
