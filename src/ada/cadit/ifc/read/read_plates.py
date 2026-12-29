@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import math
+from collections import defaultdict
 from typing import TYPE_CHECKING
 
 import ifcopenshell
 
 from ada import Plate
+from ada.api.curves import CurvePoly2d
 from ada.config import logger
+from ada.core.vector_utils import unit_vector
+from ada.geom import curves as geo_cu
 from ada.geom import solids as geo_so
 from ada.geom import surfaces as geo_su
 
@@ -22,10 +27,75 @@ if TYPE_CHECKING:
 _CURVED_PLATE_DEFAULT_T = 0.01
 
 
-def _is_extruded_arbitrary(geometry) -> bool:
-    return isinstance(geometry, geo_so.ExtrudedAreaSolid) and isinstance(
-        getattr(geometry, "swept_area", None), geo_su.ArbitraryProfileDef
-    )
+def _plate_outline(geometry) -> list[tuple] | None:
+    """The corners of the ``Plate`` that fills the same space as ``geometry``, or None when there is none.
+
+    A plate has one outline without voids, and its thickness is along the normal of that outline."""
+    if type(geometry) is not geo_so.ExtrudedAreaSolid or not isinstance(
+        geometry.swept_area, geo_su.ArbitraryProfileDef
+    ):
+        return None
+    if geometry.swept_area.inner_curves:
+        return None
+    x, y, z = (float(c) for c in unit_vector(geometry.extruded_direction))
+    if z < 0.0 or max(abs(x), abs(y)) > 1e-9:
+        return None
+    outline = geometry.swept_area.outer_curve
+    if not isinstance(outline, (geo_cu.IndexedPolyCurve, geo_cu.CompositeCurve)):
+        return None
+    try:
+        points = outline.to_points2d()
+        if isinstance(outline, geo_cu.IndexedPolyCurve) and not _same_outline(
+            outline, CurvePoly2d(points).curve_geom()
+        ):
+            return None  # an arc that rounds no corner, such as a half circle
+    except Exception as exc:  # noqa: BLE001 - the shape reader takes any outline
+        logger.debug(f"no plate outline: {exc}")
+        return None
+    return points
+
+
+def _same_outline(a: geo_cu.IndexedPolyCurve, b) -> bool:
+    """Whether two outlines have the same corners and the same arcs, wherever they start and whichever way they run.
+    Raises ValueError or OverflowError for a coordinate that is no finite number."""
+    if not isinstance(b, geo_cu.IndexedPolyCurve):
+        return False
+
+    def ends(curve) -> list[tuple]:
+        return [_xy(p) for s in curve.segments for p in (s.start, s.end)]
+
+    def arcs(curve) -> list[tuple]:
+        return [_xy(s.midpoint) for s in curve.segments if isinstance(s, geo_cu.ArcLine)]
+
+    corners = ends(a)
+    tol = 1e-5 * max(max(c) - min(c) for c in zip(*corners))
+    return _same_places(corners, ends(b), tol) and _same_places(arcs(a), arcs(b), tol)
+
+
+def _xy(point) -> tuple[float, float]:
+    return float(point[0]), float(point[1])
+
+
+def _same_places(p: list[tuple], q: list[tuple], tol: float) -> bool:
+    """Whether each point of ``p`` has one of ``q`` within ``tol``, and the other way round. Only points in the same or
+    the next cell of a grid of ``tol`` are compared, so time and memory grow with the number of points, where a table of
+    all distances grows with its square."""
+
+    def grid(points) -> dict[tuple[int, int], set[tuple]]:
+        cells = defaultdict(set)
+        for x, y in points:
+            cells[math.floor(x / tol), math.floor(y / tol)].add((x, y))
+        return cells
+
+    def beside(some: dict, others: dict) -> bool:
+        for (i, j), points in some.items():
+            near = [o for di in (0, -1, 1) for dj in (0, -1, 1) for o in others.get((i + di, j + dj), ())]
+            if not all(any(math.dist(point, o) <= tol for o in near) for point in points):
+                return False
+        return True
+
+    here, there = grid(p), grid(q)
+    return beside(here, there) and beside(there, here)
 
 
 def _object_placement(ifc_elem):
@@ -214,16 +284,16 @@ def import_ifc_plate(ifc_elem: ifcopenshell.entity_instance, name, ifc_store: If
         if pl is not None:
             return pl
 
-    # Only an extruded arbitrary profile maps to a parametric Plate. Anything else
-    # (e.g. another BREP form) is imported as a generic geometry-backed Shape so it
+    # Only an outline extruded along its normal maps to a parametric Plate. Anything else (one with voids, a reversed
+    # or oblique extrusion, another BREP form) is imported as a generic geometry-backed Shape so it
     # still renders and round-trips.
-    if len(geometries) != 1 or not _is_extruded_arbitrary(geometries[0]):
+    points2d = _plate_outline(geometries[0]) if len(geometries) == 1 else None
+    if points2d is None:
         from .read_shapes import import_ifc_shape
 
         return import_ifc_shape(ifc_elem, name, ifc_store, force_geom=True)
 
     body: geo_so.ExtrudedAreaSolid = geometries[0]
-    points2d = body.swept_area.outer_curve.to_points2d()
     ifc_mat = get_associated_material(ifc_elem)
 
     mat = None

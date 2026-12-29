@@ -10,6 +10,8 @@ import tempfile
 
 from ada.config import logger
 
+from ._ifc_sweeps import Kind, curved_sweeps, may_have_curved_sweeps, sample
+
 #: A profile definition is an IFC entity: STEP states a swept area as a bounded surface.
 _IFC_ENTITY = re.compile(rb"=\s*([A-Z_]*_PROFILE_DEF[A-Z_]*)\s*\(")
 #: adacpp's name for a face its STEP reader passes over: it has no surface for the face (none is stated, or one of a
@@ -163,9 +165,14 @@ def native_ifc_to_step_fault() -> str | None:
         return f"{type(exc).__name__}: {exc}"
 
 
-def _ifc_to_step_fault() -> str | None:
+def _written_from_ifc(source: pathlib.Path, written: pathlib.Path) -> dict:
+    """The installed adacpp's own IFC to STEP writer, on a small file of a check."""
     import adacpp
 
+    return adacpp.cad.stream_ifc_to_step(str(source), str(written), deflection=1.0, angular_deg=20.0)
+
+
+def _ifc_to_step_fault() -> str | None:
     import ada
     from ada.geom import Geometry
     from ada.geom.sweep_brep import extrusion_to_shell
@@ -186,11 +193,40 @@ def _ifc_to_step_fault() -> str | None:
     with tempfile.TemporaryDirectory() as folder:
         source, written = pathlib.Path(folder) / "source.ifc", pathlib.Path(folder) / "written.stp"
         model.to_ifc(source)
-        stats = adacpp.cad.stream_ifc_to_step(str(source), str(written), deflection=1.0, angular_deg=20.0)
+        stats = _written_from_ifc(source, written)
         if fault := _not_read_back(written, [v for _, v in made], [tuple(obj.color.rgb) for obj, _ in made]):
             return fault
         require_complete_native_output(stats, "IFC->STEP", "the check's own file")
         return None
+
+
+@functools.lru_cache(maxsize=None)
+def native_ifc_sweep_fault(kind: Kind) -> str | None:
+    """What is wrong with the STEP solid the installed adacpp writes from an IFC sweep of ``kind``, or None when a
+    CAD kernel finds it with its exact volume. Asked of the build once a process for each kind that is met: round
+    faces stated as flat ones, and corners left sharp, are in none of the writer's own counts."""
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            source, written = pathlib.Path(folder) / "source.ifc", pathlib.Path(folder) / "written.stp"
+            volume = sample(kind, source)
+            if volume is None:
+                return "not checked"
+            stats = _written_from_ifc(source, written)
+            require_complete_native_output(stats, "IFC->STEP", "the check's own file")
+            return _not_read_back(written, [volume])
+    except Exception as exc:  # noqa: BLE001 - as above
+        return f"{type(exc).__name__}: {exc}"
+
+
+def ifc_sweeps_not_kept(ifc_path: str | pathlib.Path) -> dict[Kind, str]:
+    """The kinds of curved sweeps in an IFC file that the installed adacpp does not write as they are, each with
+    what is wrong. A file without any is not opened, only its text is looked through."""
+    if not may_have_curved_sweeps(ifc_path):
+        return {}
+    from ada.cadit.ifc.store import open_ifc_file
+
+    faults = {kind: native_ifc_sweep_fault(kind) for kind in curved_sweeps(open_ifc_file(ifc_path))}
+    return {kind: fault for kind, fault in faults.items() if fault}
 
 
 def _names_lost(path: pathlib.Path, wanted: dict[str, str | None]) -> str | None:
