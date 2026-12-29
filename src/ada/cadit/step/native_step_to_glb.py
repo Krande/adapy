@@ -173,6 +173,7 @@ def native_step_to_glb(
 
     from ada.cad.registry import DEFAULT_STREAM_TESS_ADAPTIVE_NATIVE
     from ada.cad.tess_settings import TessSettings
+    from ada.cadit.step.read.native_names import with_plain_strings
 
     if settings is None:
         settings = TessSettings.current()
@@ -252,7 +253,8 @@ def native_step_to_glb(
     # An older ada-cpp returns -1 when the conversion fails; a newer one raises RuntimeError with its own
     # reason. Both come out as the same adapy error, the native reason kept.
     try:
-        n = adacpp.cad.stream_step_to_glb(str(step_path), str(glb_path), **glb_kwargs)
+        with with_plain_strings(step_path) as source:
+            n = adacpp.cad.stream_step_to_glb(str(source), str(glb_path), **glb_kwargs)
     except RuntimeError as exc:
         raise RuntimeError(f"adacpp native stream_step_to_glb failed for {step_path} ({exc})") from exc
     if n < 0:
