@@ -5,6 +5,7 @@ into the AP242 / IFC4 / Genie XML writers and the native IFC → GLB pipeline.
 from __future__ import annotations
 
 import pathlib
+import re
 from typing import TYPE_CHECKING
 
 from ada.core.file_system import new_temp_path
@@ -27,11 +28,22 @@ if TYPE_CHECKING:
 #: The largest STEP file the B-rep writer re-exports: it holds the whole model in memory, many times the file.
 _BREP_REEXPORT_LIMIT = 64_000_000
 
+_NATIVE_WRITER, _PYTHON_WRITER, _BREP_WRITER = "adacpp:native STEP writer", "python STEP writer", "occ STEP writer"
 
-def _copy_step_shapes(src_path: pathlib.Path, out_path: pathlib.Path) -> None:
+
+#: The statements of a STEP file that are a body.
+_BODY = re.compile(
+    rb"=\s*(?:MANIFOLD_SOLID_BREP|BREP_WITH_VOIDS|SHELL_BASED_SURFACE_MODEL|TESSELLATED_SOLID|TESSELLATED_SHELL)\s*\("
+)
+
+
+def _copy_step_shapes(src_path: pathlib.Path, out_path: pathlib.Path) -> tuple[int, int]:
     """Every shape of a STEP file, with its name and colour, to a new one by the CAD kernel's own reader and writer.
 
-    Not by way of ``ada.from_step``: a solid it reads comes out of ``to_stp`` as a shell."""
+    Not by way of ``ada.from_step``: a solid it reads comes out of ``to_stp`` as a shell. Returns how many solids the
+    kernel read, as one whose faces it cannot close is copied as loose faces, and how many bodies are in the new file,
+    each face without a solid being one. Raises ``RuntimeError`` when it reads no
+    shape."""
     from ada.cad import active_backend
 
     backend = active_backend()
@@ -41,6 +53,7 @@ def _copy_step_shapes(src_path: pathlib.Path, out_path: pathlib.Path) -> None:
     names = [s.name or f"solid_{i}" for i, s in enumerate(shapes)]
     colors = [tuple(s.color) for s in shapes]
     backend.write_step_solids([s.shape for s in shapes], names, colors, str(out_path))
+    return sum(len(backend.solids(s.shape)) for s in shapes), len(_BODY.findall(out_path.read_bytes()))
 
 
 def _via_step_stream_to_step(
@@ -58,41 +71,132 @@ def _via_step_stream_to_step(
     ``to_stp`` now stream through. No tessellation, no OCC anywhere in the path.
 
     adacpp's own writer goes first only when the installed build is seen to write solids a CAD kernel
-    reads back. A solid the Python writer has no form for sends the file through the B-rep writer,
-    unless it is too large to hold in memory: it is then left out, counted and named by its kind.
+    reads back. Its result is kept when the way below would write no more bodies, and also when whole bodies are all
+    it lacks and that way ends without a result, or with fewer bodies. What goes on from there is
+    :func:`_python_step_to_step`. The report has the findings of the writer whose result it is, and no others.
     """
-    from ada.config import logger
-
-    out_path = new_temp_path(suffix=".step")
+    from ada.cadit.step._native_audit import BodiesLeftOut
     from ada.cadit.step.native_step_to_step import (
         native_step_to_step,
         native_step_to_step_available,
     )
+    from ada.config import logger
+    from ada.fem.formats import conversion_report
 
+    out_path = new_temp_path(suffix=".step")
+    brep_writer_follows = src_path.stat().st_size <= _BREP_REEXPORT_LIMIT
+
+    def native(**how) -> pathlib.Path:
+        stats = native_step_to_step(src_path, out_path, on_progress=on_progress, **how)
+        logger.info("native STEP->STEP: %s", stats)
+        engine_record.ran(_NATIVE_WRITER, stats)
+        return out_path
+
+    refused: BodiesLeftOut | None = None
     if native_step_to_step_available():
         try:
-            stats = native_step_to_step(src_path, out_path, on_progress=on_progress)
-            logger.info("native STEP->STEP: %s", stats)
-            engine_record.ran("adacpp:native STEP writer", stats)
-            return out_path
+            return native(brep_writer_follows=brep_writer_follows)
         except Exception as exc:  # noqa: BLE001 - degrade to the Python AP242 writer
             logger.warning("native STEP->STEP failed (%s); falling back to per-solid Python", exc)
-            engine_record.fell_back("adacpp:native STEP writer", "python STEP writer", exc)
+            engine_record.fell_back(_NATIVE_WRITER, _PYTHON_WRITER, exc)
+            refused = exc if isinstance(exc, BodiesLeftOut) else None
 
-    from ada.cadit.step.write.stream_step_to_step import stream_step_to_step
-
-    stats = stream_step_to_step(src_path, out_path, on_progress=on_progress)
-    logger.info("stream STEP->STEP (python): %s", stats)
-    if skipped := stats.get("skipped", 0):
-        why = f"{skipped} of {stats['total']} solid(s) have no form in it: {stats['reasons']}"
-        if src_path.stat().st_size <= _BREP_REEXPORT_LIMIT:
-            logger.warning("STEP->STEP: %s; falling back to the B-rep writer", why)
-            engine_record.fell_back("python STEP writer", "occ STEP writer", why)
-            _copy_step_shapes(src_path, out_path)
-            return out_path
-        logger.warning("STEP->STEP: %s; left out, as the file is too large for the B-rep writer", why)
-    engine_record.ran("python STEP writer", stats)
+    writer = _PYTHON_WRITER
+    try:
+        with conversion_report.collect() as findings:
+            writer, written, stats = _python_step_to_step(src_path, out_path, on_progress, brep_writer_follows)
+        why = f"it wrote {written} bodies, fewer than the {refused.written} of the native writer" if refused else ""
+    except Exception as exc:  # noqa: BLE001 - the reader stops at the first entity it does not know
+        if refused is None:
+            conversion_report.current().absorb(findings)
+            raise
+        written, why = 0, exc
+    if refused is not None and written < refused.written:
+        logger.warning("STEP->STEP by way of Python failed (%s); keeping the native result", why)
+        engine_record.fell_back(writer, _NATIVE_WRITER, why)
+        return native(refuse_missing_bodies=False)
+    conversion_report.current().absorb(findings)
+    engine_record.ran(writer, stats)
     return out_path
+
+
+def _python_step_to_step(
+    src_path: pathlib.Path, out_path: pathlib.Path, on_progress: ProgressFn, brep_writer_follows: bool
+) -> tuple[str, int, dict]:
+    """Write ``out_path`` with the Python STEP writer, or, for a solid that has no form in it, with the B-rep writer.
+
+    That one leaves out what the Python writer does write, primitives and booleans among it. So it takes over only
+    when it can copy as many bodies as the Python writer wrote, and never when ``brep_writer_follows`` is False, as for
+    a file too large to hold in memory.
+
+    Returns the writer whose result it is, how many bodies that wrote, each counted once however often it is placed,
+    and ``skipped``, ``total`` and ``reasons``: the bodies it left out, by kind. The findings of that writer, and of
+    the reader it used, are in the report. Raises what the readers and writers raise."""
+    from ada.cadit.step._not_kept import (
+        bodies_for_brep_writer,
+        bodies_of,
+        in_words,
+        left_out_by_python_writer,
+    )
+    from ada.cadit.step.write.stream_step_to_step import stream_step_to_step
+    from ada.config import logger
+    from ada.fem.formats import conversion_report
+
+    with conversion_report.collect() as findings:
+        stats = stream_step_to_step(src_path, out_path, on_progress=on_progress)
+    logger.info("stream STEP->STEP (python): %s", stats)
+    written = stats["emitted"]
+    no_form = left_out_by_python_writer(stats, src_path) if stats.get("skipped") else {}
+    if no_form:
+        why = f"{stats['skipped']} of {stats['total']} solid(s) have no form in it: {stats['reasons']}"
+        not_the_brep_writer = "the file is too large for the B-rep writer"
+        if brep_writer_follows:
+            can_copy = bodies_for_brep_writer(src_path)
+            if can_copy is None or can_copy >= written:
+                logger.warning("STEP->STEP: %s; falling back to the B-rep writer", why)
+                engine_record.fell_back(_PYTHON_WRITER, _BREP_WRITER, why)
+                return _BREP_WRITER, *_brep_step_to_step(src_path, out_path, can_copy)
+            not_the_brep_writer = f"the B-rep writer would copy {can_copy} bodies, and {written} are written"
+        logger.warning("STEP->STEP: %s; left out %s, as %s", why, in_words(no_form), not_the_brep_writer)
+    report = conversion_report.current()
+    report.absorb(findings)
+    for kind, n in no_form.items():
+        report.omitted("python step writer", kind, str(src_path), "the writer has no form for it", count=n)
+    return _PYTHON_WRITER, written, _lacking(written, bodies_of({**stats.get("not_read", {}), **no_form}, src_path))
+
+
+def _lacking(written: int, bodies: dict[str, int]) -> dict:
+    """The statistics of a result with ``written`` bodies and without ``bodies``, for the engine record."""
+    skipped = sum(bodies.values())
+    return {"skipped": skipped, "total": written + skipped, "reasons": bodies}
+
+
+def _brep_step_to_step(src_path: pathlib.Path, out_path: pathlib.Path, can_copy: int | None) -> tuple[int, dict]:
+    """Write ``out_path`` with the B-rep writer, which says nothing itself of what it leaves out: that is counted and
+    reported here. ``can_copy`` is how many bodies of the source it can copy, None when that is not known.
+    Returns the last two of :func:`_python_step_to_step`."""
+    from ada.cadit.step._not_kept import (
+        bodies_of,
+        in_words,
+        left_out_by_brep_writer,
+        no_solids,
+    )
+    from ada.config import logger
+    from ada.fem.formats import conversion_report
+
+    report, subject = conversion_report.current(), str(src_path)
+    solids, bodies = _copy_step_shapes(src_path, out_path)
+    # A placement is a body of its own in the file, and so is each face of a B-rep that does not close.
+    written = bodies if can_copy is None else min(bodies, can_copy)
+    for kind, n in no_solids(src_path, solids).items():
+        why = "faces that do not close, written as surfaces"
+        logger.warning("STEP->STEP: %d %s of %s: %s", n, kind, src_path, why)
+        report.approximated("b-rep step writer", kind, subject, why, count=n)
+    if lacks := left_out_by_brep_writer(src_path):
+        logger.warning("STEP->STEP: the B-rep writer left out %s of %s", in_words(lacks), src_path)
+    for kind, n in lacks.items():
+        report.omitted("b-rep step writer", kind, subject, "the CAD kernel does not read this", count=n)
+    return written, _lacking(written, bodies_of(lacks, src_path))
 
 
 def _via_ifc_to_step(
@@ -164,10 +268,17 @@ def _via_step_stream_to_ifc(
             logger.warning("native STEP->IFC failed (%s); falling back to per-solid Python", exc)
             engine_record.fell_back("adacpp:native IFC writer", "python IFC writer", exc)
 
+    from ada.cadit.step.write._solid_source import file_census
     from ada.cadit.step.write.stream_step_to_ifc import stream_step_to_ifc
 
     stats = stream_step_to_ifc(src_path, out_path, on_progress=on_progress)
     logger.info("stream STEP->IFC (python): %s", stats)
+    if mapped_items := getattr(file_census(src_path), "mapped_items", 0):  # said by the reader, and not in its counts
+        stats = {
+            "skipped": stats["skipped"] + mapped_items,
+            "total": stats["total"] + mapped_items,
+            "reasons": {**stats["reasons"], "not read:MAPPED_ITEM": mapped_items},
+        }
     engine_record.ran("python IFC writer", stats)
     return out_path
 

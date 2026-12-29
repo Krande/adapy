@@ -72,7 +72,7 @@ def test_converters_fall_back_to_python_writer_on_incomplete_native(monkeypatch,
     monkeypatch.setattr("ada.cadit.step.native_step_to_step.native_step_to_step_available", lambda: True)
     calls = []
     monkeypatch.setattr(py_ifc, "stream_step_to_ifc", lambda *a, **k: calls.append("ifc") or {"solids": 3})
-    monkeypatch.setattr(py_step, "stream_step_to_step", lambda *a, **k: calls.append("step") or {"solids": 3})
+    monkeypatch.setattr(py_step, "stream_step_to_step", lambda *a, **k: calls.append("step") or {"emitted": 3})
     src = tmp_path / "a.step"
     src.write_text("")
 

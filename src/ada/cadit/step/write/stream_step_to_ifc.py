@@ -444,9 +444,13 @@ def _iter_native_solids(src_path, left_out: Counter):
     from ada.cadit.step.read.native_names import with_plain_strings
     from ada.cadit.step.read.native_reader import NativeReadStats, decode_step_root_meta
     from ada.cadit.step.write._solid_source import (
+        MESH_SET,
         NATIVE_DECODE_ERRORS,
+        NATIVE_ROOT_KINDS,
         file_census,
         native_losses,
+        roots_but,
+        roots_nobody_reads,
     )
 
     stats = NativeReadStats()
@@ -474,21 +478,39 @@ def _iter_native_solids(src_path, left_out: Counter):
     except NATIVE_DECODE_ERRORS as exc:
         raise _NativeReadFailed(str(exc)) from exc
 
-    losses = native_losses(stats, file_census(src_path))
+    census = file_census(src_path)
+    losses = native_losses(stats, census)
     if losses.skipped:
         left_out["not resolved"] += losses.skipped
-    for kind, n in losses.not_indexed.items():
-        if kind != "CSG_SOLID":  # it wraps a boolean or a primitive, which is a root of its own
+    nobody_reads = roots_nobody_reads(census)
+    for kind, n in roots_but(census, NATIVE_ROOT_KINDS | {MESH_SET}).items():
+        if losses.unread or kind not in nobody_reads:  # a build may take those too
             left_out[f"not read:{kind}"] += n
+    _add_mesh_sets(left_out, src_path, getattr(census, "mesh_sets", 0))
+    if mapped_items := getattr(census, "mapped_items", 0):
+        logger.warning("native STEP reader does not place the %d MAPPED_ITEM of %s", mapped_items, src_path)
     if losses.skipped_unknown:
         logger.info("whether the native STEP reader passed over a solid of %s is unknown", src_path)
+
+
+def _add_mesh_sets(left_out: Counter, src_path, n: int) -> None:
+    """Add those of ``n`` TESSELLATED_GEOMETRIC_SETs that are a body, no drawing."""
+    from ada.cadit.step._not_kept import bodies_of
+    from ada.cadit.step.write._solid_source import MESH_SET
+
+    for kind, bodies in bodies_of({MESH_SET: n}, src_path).items():
+        left_out[f"not read:{kind}"] += bodies
 
 
 def _iter_python_solids(src_path, left_out: Counter):
     """The same per solid of the pure-Python reader, always fully hydrated. The solids it cannot
     build are added to ``left_out``, by reason, when it is through."""
     from ada.cadit.step.read.stream_reader import stream_read_step
-    from ada.cadit.step.write._solid_source import report_python_losses
+    from ada.cadit.step.write._solid_source import (
+        MESH_SET,
+        file_census,
+        report_python_losses,
+    )
 
     skipped: Counter = Counter()
     # local_pool=False: valid for any order of the statements
@@ -501,7 +523,9 @@ def _iter_python_solids(src_path, left_out: Counter):
     for reason, n in skipped.items():
         left_out[f"not built:{reason}"] += n
     for kind, n in report_python_losses(src_path).items():  # the kinds of root only the native reader takes
-        left_out[f"not read:{kind}"] += n
+        if kind != MESH_SET:
+            left_out[f"not read:{kind}"] += n
+    _add_mesh_sets(left_out, src_path, getattr(file_census(src_path), "unread_mesh_sets", 0))
 
 
 def _declare_length_unit(f, metres_per_unit: float) -> None:

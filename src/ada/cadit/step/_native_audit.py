@@ -7,9 +7,9 @@ import math
 import pathlib
 import re
 import tempfile
+from typing import Sequence
 
-from ada.config import logger
-
+from . import _not_kept
 from ._ifc_sweeps import Kind, curved_sweeps, may_have_curved_sweeps, sample
 
 #: A profile definition is an IFC entity: STEP states a swept area as a bounded surface.
@@ -44,57 +44,126 @@ def _solids_not_brep(stats: dict) -> int:
     return sum(not_brep.values()) if isinstance(not_brep, dict) else not_brep
 
 
-def _only_faces_without_area(stats: dict) -> int:
-    """How many faces without area the reader passed over, when that is all that is missing; 0 in every other case,
-    also when the stats do not say that every solid and every face it did read was written."""
-    reasons = stats.get("drop_reasons") or {}
+def _nothing_else_missing(stats: dict, not_read: dict[str, int], allowed: set[str]) -> bool:
+    """Whether the ``allowed`` drop reasons, and the solids of ``not_read``, are all that is missing. Not when the
+    stats do not say that every other solid, and every face that was read, was written."""
+    reasons = {why for why in stats.get("drop_reasons") or {} if why.partition("not-read:")[2] not in not_read}
     solids_in = stats.get("solids_in")
-    if set(reasons) != {FACES_WITHOUT_AREA} or stats.get("faces_dropped") != 0 or solids_in is None:
-        return 0
-    return reasons[FACES_WITHOUT_AREA] if stats.get("solids_out", 0) >= solids_in else 0
+    if not reasons <= allowed or stats.get("faces_dropped") != 0 or solids_in is None:
+        return False
+    return stats.get("solids_out", 0) + sum(not_read.values()) >= solids_in
 
 
-def _report_faces_without_area(count: int, label: str, source) -> None:
-    """One WARNING with the count, and a finding in the conversion report when one is being collected."""
-    reason = "no surface that could be read, and a boundary that spans no area"
-    logger.warning("native %s left out %d face(s) of %s: %s", label, count, source, reason)
-
-    from ada.fem.formats import conversion_report
-
-    if conversion_report.is_collecting():
-        conversion_report.current().omitted("native step reader", "STEP face", str(source), reason, count=count)
+_WITHOUT_AREA = "no surface that could be read, and a boundary that spans no area"
 
 
-def require_complete_native_output(stats: dict, label: str, source, *, allow_faces_without_area: bool = False) -> None:
-    """Raise ``RuntimeError`` when a native writer's audit ``stats`` show it left geometry behind, or wrote solids
-    in a form many STEP readers do not open.
+class BodiesLeftOut(RuntimeError):
+    """A native writer left out whole solids or surface bodies that another route may write, and nothing else is
+    wrong with its output: where the other route fails, or writes fewer, the output is still the best there is."""
 
-    Incomplete means any dropped face / recorded drop reason, or fewer solids written than read. The
-    callers catch the error and fall back to the complete (per-solid Python / OCC) path rather than
-    hand out a silently partial file.
+    def __init__(self, message: str, written: int):
+        super().__init__(message)
+        #: The bodies in the refused output, each counted once however often it is placed.
+        self.written = written
+
+
+def report_what_is_missing(stats: dict, label: str, source, *, census: dict[str, int] | None = None) -> None:
+    """Report what an output that is kept lacks or states as something else: one WARNING with kinds and counts, and
+    findings in the conversion report when one is being collected. ``census`` as for
+    :func:`require_complete_native_output`, which must have accepted the output. Raises nothing."""
+    without_area = (stats.get("drop_reasons") or {}).get(FACES_WITHOUT_AREA, 0)
+    missing = _not_kept.left_out(stats, census)
+    _not_kept.report(stats, label, source, missing, faces_without_area=without_area, why_no_area=_WITHOUT_AREA)
+
+
+def require_complete_native_output(
+    stats: dict,
+    label: str,
+    source,
+    *,
+    allow_faces_without_area: bool = False,
+    refuse_open_shells: bool = False,
+    census: dict[str, int] | None = None,
+    next_routes: Sequence[_not_kept.NextRoute] = (_not_kept.NextRoute(),),
+    refuse_missing_bodies: bool = True,
+    report: bool = True,
+) -> None:
+    """Raise ``RuntimeError`` when a native writer's audit ``stats`` show it left geometry behind, wrote solids
+    in a form many STEP readers do not open, or with flat faces for round ones; ``BodiesLeftOut``, which is one,
+    when all that is wrong is that whole bodies are missing.
+
+    Incomplete means any dropped face / recorded drop reason, fewer solids written than read, or a solid or surface
+    body left out that the caller's other route may write (``_not_kept.worth_another_route``). The callers catch
+    the error and fall back to the complete (per-solid Python / OCC) path rather than hand out a silently partial
+    file. Lost links, colours, properties and curves are reported, and the output is kept; so are bodies the other
+    route loses too. An entry a build does not have is no reason for anything.
 
     ``allow_faces_without_area`` is for the writers that read STEP: faces the reader passed over as
     ``FACES_WITHOUT_AREA`` are then reported and the output is kept, if nothing else is missing. The per-solid
     Python writers read through the same resolver, so falling back leaves out the same faces.
+
+    ``refuse_open_shells`` is for the routes whose fallback writes a surface as a surface: one that became a closed
+    solid is then a reason too, else it is reported.
+
+    ``census`` is that of the STEP file that was converted (``_solid_source.file_census``), for the writers that read
+    STEP: it tells what a build passed over without counting it, and what the Python route would lose as well.
+    ``next_routes`` tells what the routes that may follow lack: the output is refused only when one of them adds more
+    bodies than it loses.
+
+    ``refuse_missing_bodies`` False is for a caller without another route, or whose other route has failed: what is
+    left out is then reported.
+
+    ``report`` False leaves the reporting to the caller, who has more to check first
+    (:func:`report_what_is_missing`).
     """
     solids_in = stats.get("solids_in")
     solids_out = stats.get("solids_out", 0)
     faces_dropped = stats.get("faces_dropped", 0)
     reasons = stats.get("drop_reasons")
     short = solids_in is not None and solids_out < solids_in
-    without_area = _only_faces_without_area(stats) if allow_faces_without_area else 0
-    if (faces_dropped or reasons or short) and not without_area:
-        raise RuntimeError(
-            f"native {label} incomplete for {source} (solids_in={solids_in}, solids_out={solids_out}, "
-            f"faces_dropped={faces_dropped}, reasons={reasons})"
+    missing = _not_kept.left_out(stats, census)
+    not_read = _not_kept.not_read(stats) if census is not None else {}
+    allowed = {FACES_WITHOUT_AREA} if allow_faces_without_area else set()
+    if (faces_dropped or reasons or short) and not (reasons and _nothing_else_missing(stats, not_read, allowed)):
+        whole_solids = {**not_read, _not_kept.NO_GEOMETRY: (reasons or {}).get(_not_kept.NO_GEOMETRY, 0)}
+        only_those = census is not None and _nothing_else_missing(
+            stats, whole_solids, allowed | {_not_kept.NO_GEOMETRY}
         )
+        if refuse_missing_bodies or not only_those:
+            message = (
+                f"native {label} incomplete for {source} (solids_in={solids_in}, solids_out={solids_out}, "
+                f"faces_dropped={faces_dropped}, reasons={reasons})"
+            )
+            raise BodiesLeftOut(message, solids_out) if only_those else RuntimeError(message)
     if _solids_not_brep(stats) > 0:
         raise RuntimeError(
             f"native {label} wrote solids of {source} that are no B-rep (not_brep={stats['not_brep']}): many STEP "
             "readers find no solid in those"
         )
-    if without_area:
-        _report_faces_without_area(without_area, label, source)
+    if not_exact := _not_kept.counts(stats, "not_exact"):
+        raise RuntimeError(
+            f"native {label} did not write the exact shape of every solid of {source} (not_exact={not_exact}): an "
+            "outline that is read as a polygon gives flat faces for round ones"
+        )
+    shells = _not_kept.counts(stats, "shell_notes")
+    if refuse_open_shells and any(shells.get(note) for note in _not_kept.WRITTEN_AS_SOLID):
+        raise RuntimeError(f"native {label} wrote open surfaces of {source} as closed solids (shell_notes={shells})")
+    # Last: it may have to look into the file.
+    for route in next_routes if refuse_missing_bodies else ():
+        if bodies := _not_kept.worth_another_route(missing, source, census, route):
+            raise BodiesLeftOut(
+                f"native {label} incomplete for {source}: it left out {_not_kept.in_words(bodies)}", solids_out
+            )
+    if report:
+        report_what_is_missing(stats, label, source, census=census)
+
+
+def _unreported():
+    """A context for a check of the build: what is found in the check's own file is no finding of the conversion that
+    asks for the check first."""
+    from ada.fem.formats import conversion_report
+
+    return conversion_report.collect()
 
 
 @functools.lru_cache(maxsize=1)
@@ -106,7 +175,8 @@ def native_step_to_step_fault() -> str | None:
     written as loose faces, or without its cavity, as written, and says nothing of a lost colour, name or
     assembly."""
     try:
-        return _step_to_step_fault()
+        with _unreported():
+            return _step_to_step_fault()
     except Exception as exc:  # noqa: BLE001 - a build without one of the entry points, or one that fails
         return f"{type(exc).__name__}: {exc}"
 
@@ -151,7 +221,7 @@ def _step_to_step_fault() -> str | None:
             return fault
         if fault := _names_lost(copy, {name: inside.get(name) for name in made}):
             return fault
-        require_complete_native_output(stats, "STEP->STEP", "the check's own file")
+        require_complete_native_output(stats, "STEP->STEP", "the check's own file", report=False)
         return None
 
 
@@ -160,7 +230,8 @@ def native_ifc_to_step_fault() -> str | None:
     """What is wrong with the STEP file the installed adacpp writes from an IFC file, or None when a CAD kernel
     finds every solid in it, with its colour. Asked as ``native_step_to_step_fault`` is."""
     try:
-        return _ifc_to_step_fault()
+        with _unreported():
+            return _ifc_to_step_fault()
     except Exception as exc:  # noqa: BLE001 - as above
         return f"{type(exc).__name__}: {exc}"
 
@@ -196,7 +267,7 @@ def _ifc_to_step_fault() -> str | None:
         stats = _written_from_ifc(source, written)
         if fault := _not_read_back(written, [v for _, v in made], [tuple(obj.color.rgb) for obj, _ in made]):
             return fault
-        require_complete_native_output(stats, "IFC->STEP", "the check's own file")
+        require_complete_native_output(stats, "IFC->STEP", "the check's own file", report=False)
         return None
 
 
@@ -206,13 +277,13 @@ def native_ifc_sweep_fault(kind: Kind) -> str | None:
     CAD kernel finds it with its exact volume. Asked of the build once a process for each kind that is met: round
     faces stated as flat ones, and corners left sharp, are in none of the writer's own counts."""
     try:
-        with tempfile.TemporaryDirectory() as folder:
+        with _unreported(), tempfile.TemporaryDirectory() as folder:
             source, written = pathlib.Path(folder) / "source.ifc", pathlib.Path(folder) / "written.stp"
             volume = sample(kind, source)
             if volume is None:
                 return "not checked"
             stats = _written_from_ifc(source, written)
-            require_complete_native_output(stats, "IFC->STEP", "the check's own file")
+            require_complete_native_output(stats, "IFC->STEP", "the check's own file", report=False)
             return _not_read_back(written, [volume])
     except Exception as exc:  # noqa: BLE001 - as above
         return f"{type(exc).__name__}: {exc}"
@@ -275,7 +346,8 @@ def native_ngeom_to_step_fault() -> str | None:
     kernel finds every solid in it. Asked as ``native_step_to_step_fault`` is; what a file states in IFC's form is
     looked for in each file (``ifc_entity_in_step``)."""
     try:
-        return _ngeom_to_step_fault()
+        with _unreported():
+            return _ngeom_to_step_fault()
     except Exception as exc:  # noqa: BLE001 - as above
         return f"{type(exc).__name__}: {exc}"
 

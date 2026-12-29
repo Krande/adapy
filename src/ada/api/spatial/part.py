@@ -864,6 +864,7 @@ class Part(BackendGeom):
                             if fall_back
                             else "they are missing from the model"
                         ),
+                        python_next=fall_back,
                     )
                 if fall_back:
                     # Native recognised no solids, or passed over some; the pure-Python reader
