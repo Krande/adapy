@@ -95,26 +95,57 @@ def _root_regex() -> re.Pattern:
 # B-splines that leave their knots to be implied by their type. adacpp's reader takes them without an error,
 # and gives an edge without its curve, or a plane for the surface.
 _IMPLIED_KNOTS_ENTITY = re.compile(rb"(?<![A-Za-z0-9_])(?:QUASI_)?(?:BEZIER|UNIFORM)_(?:CURVE|SURFACE)\s*\(")
-_STATEMENT_START = re.compile(rb";\s*(?:/\*.*?\*/\s*)*#\d+\s*=", re.S)
+#: All up to a string or a comment that is not closed, or a slash at the end, which may open one.
+_WHOLE = re.compile(rb"(?:[^'/]++|'[^']*+'|/\*(?s:.*?)\*/|/(?=[^*]))*+")
+_CLOSED_BY = {b"'": b"'", b"/*": b"*/"}
 
 
-def _in_string(data: bytes, pos: int, previous: bytes | memoryview) -> bool:
-    """Whether ``data[pos]`` is inside a string: an odd number of quotes since its statement began (a quote in a
-    string is written as two). ``previous`` is what the file has before ``data``, for a statement that began
-    there; False when it began earlier still."""
-    end = pos
-    while (end := data.rfind(b";", 0, end)) >= 0:
-        if start := _STATEMENT_START.match(data, end, pos):
-            return data.count(b"'", start.end(), pos) % 2 == 1
-    return bool(previous) and _in_string(b"".join((previous, data[:pos])), len(previous) + pos, b"")
+class _Quoted:
+    """Whether a place in a STEP file is in a string or a comment. Asked for places in rising order: the file is read
+    once, up to the last of them, and what is open there is remembered."""
+
+    def __init__(self, src_path: str | pathlib.Path):
+        self._path = src_path
+        self._at = 0
+        self._left = b""  # read, but it may be half of a comment's opening or closing
+        self._inside = b""
+
+    def __call__(self, place: int) -> bool:
+        with open(self._path, "rb") as fh:
+            fh.seek(self._at)
+            while self._at < place and (data := fh.read(min(place - self._at, _CENSUS_CHUNK))):
+                self._at += len(data)
+                self._pass(self._left + data)
+        return bool(self._inside)
+
+    def _pass(self, data: bytes) -> None:
+        self._left = b""
+        at = 0
+        if self._inside:
+            closing = _CLOSED_BY[self._inside]
+            at = data.find(closing)
+            if at < 0:
+                self._left = b"*" if closing == b"*/" and data.endswith(b"*") else b""
+                return
+            at += len(closing)
+            self._inside = b""
+        at = _WHOLE.match(data, at).end()
+        if data.startswith(b"'", at):
+            self._inside = b"'"
+        elif data.startswith(b"/*", at):
+            self._inside = b"/*"
+            self._left = b"*" if data.endswith(b"*", at + 2) else b""
+        else:
+            self._left = data[at:]
 
 
-def _implied_knots_entity(data: bytes, begin: int, limit: int, previous: bytes | memoryview) -> str | None:
+def _implied_knots_entity(data: bytes, begin: int, limit: int, quoted: _Quoted, offset: int) -> str | None:
     """An entity that starts in ``data[begin:limit]`` and is a B-spline with implied knots, a statement of its own or
-    a part of a complex one. ``previous`` is what the file has before ``data``."""
+    a part of a complex one. ``data`` is at ``offset`` in the file that ``quoted`` is of."""
     names = [b"UNIFORM_CURVE", b"UNIFORM_SURFACE"]
     if b"Z" in data:  # a letter few files have, and one letter is found ten times as fast as a name
         names += [b"BEZIER_CURVE", b"BEZIER_SURFACE"]
+    found = []
     for name in names:
         # Found by name first: the expression alone takes many times as long over a whole file.
         at = begin - 1
@@ -122,10 +153,48 @@ def _implied_knots_entity(data: bytes, begin: int, limit: int, previous: bytes |
             start = at - 6 if data.endswith(b"QUASI_", 0, at) else at
             if start >= limit:
                 break
-            m = _IMPLIED_KNOTS_ENTITY.match(data, start)
-            if m and not _in_string(data, start, previous):
-                return m.group()[:-1].decode("ascii").rstrip()
-    return None
+            if start >= begin and (m := _IMPLIED_KNOTS_ENTITY.match(data, start)):
+                found.append((start, m.group()[:-1].decode("ascii").rstrip()))
+    return next((entity for start, entity in sorted(found) if not quoted(offset + start)), None)
+
+
+#: Directives adacpp's reader leaves as they are written: OCCT's line break and tab, and the pages B to I of ISO 8859.
+_ODD_DIRECTIVE = re.compile(rb"\\(?:P[B-I]|[NT])\\")
+#: Where a name is stated beside the root itself (the end of the entity's name is enough).
+_NAMED = (b"PRODUCT", b"USAGE_OCCURRENCE")
+#: Arguments up to a string that is broken over two lines, or up to where the data ends (``cut``) with the statement
+#: not over. What is no string and no comment is passed over: ``$``, ``*``, references and lists.
+_BROKEN_STRING = re.compile(
+    rb"(?:\s|%(comment)s)*+"
+    rb"(?:\((?:[^'/;]++|/(?!\*)|%(comment)s|(?P<string>'[^'\r\n]*'))*+(?:'[^'\r\n]*(?:[\r\n]|(?P<cut>\Z))|(?P<cut_after>/\*|\Z))"
+    rb"|(?P<cut_before>/\*|\Z))" % {b"comment": rb"/\*(?s:.*?)\*/"}
+)
+
+
+def _has_broken_string(data: bytes, at: int, limit: int, name_first: bool = False) -> bool:
+    """Whether the statement whose entity's name ends at ``data[at]`` has a string broken over two lines. One that
+    starts before ``limit`` and is not over at the end of ``data`` is taken to have one, but for one whose name comes
+    first (``name_first``) and is seen to be whole: what is so long is a list of faces."""
+    m = _BROKEN_STRING.match(data, at)
+    if m is None:
+        return False
+    if m["cut"] is None and m["cut_after"] is None and m["cut_before"] is None:
+        return True
+    return at < limit and not (name_first and m["string"])
+
+
+def _has_odd_strings(data: bytes, limit: int) -> bool:
+    """Whether the name of a product or an occurrence in ``data``, or a directive anywhere in it, may be spelled in a
+    way adacpp's reader does not decode (see ``native_names``). It may say so of a name that only looks like it:
+    writing that one anew changes nothing. ``limit``: see :func:`_has_broken_string`."""
+    if b"\\" in data and _ODD_DIRECTIVE.search(data):
+        return True
+    for name in _NAMED:
+        at = -1
+        while (at := data.find(name, at + 1)) >= 0:
+            if _has_broken_string(data, at + len(name), limit):
+                return True
+    return False
 
 
 class RootCensus(dict):
@@ -144,6 +213,8 @@ class RootCensus(dict):
     exact: bool
     #: The type of a B-spline with implied knots in the file (``QUASI_UNIFORM_CURVE``), if it has one.
     implied_knots: str | None
+    #: True when a name in the file may be in a spelling adacpp's reader does not decode.
+    odd_strings: bool
 
     def __init__(
         self,
@@ -153,12 +224,14 @@ class RootCensus(dict):
         operands: int = 0,
         exact: bool = True,
         implied_knots: str | None = None,
+        odd_strings: bool = False,
     ):
         super().__init__(counts)
         self.statements = dict(self) if statements is None else statements
         self.operands = operands
         self.exact = exact
         self.implied_knots = implied_knots
+        self.odd_strings = odd_strings
 
 
 _ID_BYTES = frozenset(b"0123456789")
@@ -226,7 +299,8 @@ def step_root_census(src_path: str | pathlib.Path) -> RootCensus | None:
     yields the boolean tree). For that the pass keeps the id of each counted statement (eight
     bytes each) and the operand ids, and subtracts at the end. See :class:`RootCensus`.
 
-    The same pass looks for a B-spline whose knots are implied (``RootCensus.implied_knots``)."""
+    The same pass looks for a B-spline whose knots are implied (``RootCensus.implied_knots``) and for names in a
+    spelling the native reader does not decode (``RootCensus.odd_strings``)."""
     from array import array
 
     regex = _root_regex()
@@ -234,7 +308,10 @@ def step_root_census(src_path: str | pathlib.Path) -> RootCensus | None:
     operand_ids: set[int] = set()
     exact = True
     implied_knots = None
-    previous = carry = b""
+    odd_strings = False
+    quoted = _Quoted(src_path)
+    offset = 0  # of ``data`` in the file
+    carry = b""
     first = True
     overlap = min(_CENSUS_OVERLAP, _CENSUS_CHUNK // 2)  # never the whole chunk
     try:
@@ -249,11 +326,13 @@ def step_root_census(src_path: str | pathlib.Path) -> RootCensus | None:
                 limit = len(data) if at_end else len(data) - overlap
                 begin = 0 if first else _CENSUS_LOOKBEHIND
                 if implied_knots is None:
-                    implied_knots = _implied_knots_entity(data, begin, limit, previous)
+                    implied_knots = _implied_knots_entity(data, begin, limit, quoted, offset)
+                odd_strings = odd_strings or _has_odd_strings(data, limit)
                 for m in regex.finditer(data):
                     if not begin <= m.start() < limit:
                         continue
                     kind = m.group(1).decode("ascii")
+                    odd_strings = odd_strings or _has_broken_string(data, m.end() - 1, limit, name_first=True)
                     sid = _statement_id(data, m.start())
                     ids.setdefault(kind, array("q")).append(-1 if sid is None else sid)
                     if kind == "BOOLEAN_RESULT":
@@ -267,8 +346,8 @@ def step_root_census(src_path: str | pathlib.Path) -> RootCensus | None:
                                 operand_ids.add(int(ref.group(1)))
                 if at_end:
                     break
-                previous = memoryview(data)[: limit - _CENSUS_LOOKBEHIND]  # not copied: it is rarely looked at
                 carry = data[limit - _CENSUS_LOOKBEHIND :]
+                offset += limit - _CENSUS_LOOKBEHIND
                 first = False
     except OSError:
         return None
@@ -286,6 +365,7 @@ def step_root_census(src_path: str | pathlib.Path) -> RootCensus | None:
         operands=operands,
         exact=exact,
         implied_knots=implied_knots,
+        odd_strings=odd_strings,
     )
 
 
