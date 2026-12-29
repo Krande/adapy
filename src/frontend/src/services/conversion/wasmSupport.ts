@@ -112,11 +112,12 @@ export function detectWasmFormat(sourceKey: string): WasmFormat | null {
 }
 
 /**
- * THE switch for IFC -> STEP on adacpp's native B-rep writer module. Off: the module (0.62.0 and
- * 0.63.0) counts solids as written that no CAD kernel finds in the file, and loses their colours,
- * so the policy's next engine converts (adapy in Pyodide, then the worker). On again once the
- * module writes readable solids for an exact B-rep, an extrusion and a beam, with their colours;
- * routing, the pipeline and the serializer picker all read it. STEP -> IFC is not affected.
+ * THE switch for IFC -> STEP on adacpp's native B-rep writer module. Off: up to 0.62.0 the module
+ * counts solids as written that no CAD kernel finds in the file, and from 0.63.1 on it still copies
+ * a beam's section in IFC's form, which STEP has not, so the policy's next engine converts (adapy in
+ * Pyodide, then the worker). On again once the module writes readable solids for an exact B-rep, an
+ * extrusion and a beam, with their colours; routing, the pipeline and the serializer picker all read
+ * it. STEP -> IFC is not affected.
  * The server refuses the module's STEP files by their header (step_result_check.py): a repaired
  * module has to be told apart there too before this is on.
  */

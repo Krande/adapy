@@ -20,7 +20,9 @@ from ada.config import logger as ada_logger
 from ada.fem.formats import conversion_report
 from ada.geom.booleans import BooleanResult
 
-from .test_implied_knots_route import _file, _quarter_cylinder, _write
+from .test_implied_knots_route import KINDS, _file, _quarter_cylinder
+from .test_implied_knots_route import _volume as _volume_in
+from .test_implied_knots_route import _write
 
 pytestmark = [
     pytest.mark.adacpp,
@@ -133,6 +135,31 @@ def test_explicit_knots_still_take_the_native_route(tmp_path, capfd, target):
     out.unlink()
     record = engine_record.parse(capfd.readouterr().err)
     assert record["engine"].startswith("adacpp:native") and not record.get("fallbacks")
+
+
+@pytest.mark.parametrize("spline", ["curve", "surface"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_step_to_step_keeps_the_volume(tmp_path, kind, spline):
+    """adacpp makes valid solids of them that are 12 to 15 % too small, and counts them as written."""
+    out = step_stream._via_step_stream_to_step(_write(tmp_path, _quarter_cylinder(kind, spline=spline)), _silent)
+    try:
+        assert _volume_in(out) == pytest.approx(math.pi / 2.0, rel=1e-6)
+    finally:
+        out.unlink()
+
+
+@pytest.mark.parametrize("spline", ["curve", "surface"])
+def test_the_native_step_writer_is_not_started_on_them(tmp_path, monkeypatch, spline):
+    import adacpp
+
+    from ada.cadit.step import native_step_to_step as route
+
+    started = []
+    monkeypatch.setattr(route, "native_step_to_step_fault", lambda: None)
+    monkeypatch.setattr(adacpp.cad, "stream_step_to_step", lambda *a, **k: started.append(a))
+    with pytest.raises(NativeStepKnotsUnsupported, match=f"UNIFORM_{spline.upper()}"):
+        route.native_step_to_step(_write(tmp_path, _quarter_cylinder("UNIFORM", spline=spline)), tmp_path / "out.stp")
+    assert not started and not (tmp_path / "out.stp").exists()
 
 
 def test_strict_tessellation_fails_and_says_why(tmp_path):

@@ -333,3 +333,12 @@ def get_beam_body(
     if split is None:
         raise UnableToConvertBoolResToBeamException(f"Unable to convert {product} to beam")
     return split
+
+
+def written_by_adapy(product) -> bool:
+    """Whether the owner history of ``product`` states adapy as the application that wrote it."""
+    from ada.cadit.ifc.plan.model import APPLICATION
+
+    owner = product.OwnerHistory
+    application = owner and owner.OwningApplication
+    return bool(application) and application.ApplicationFullName == APPLICATION["full_name"]
