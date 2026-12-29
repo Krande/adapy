@@ -7,7 +7,9 @@ length unit is preserved. Scope: analytic-B-rep IFC (precise-geometry interop + 
 STEP->IFC output). Extrusions and revolves it copies in IFC's form, which is refused here.
 
 Used only when the installed build passes a check of its own output (``_native_audit.native_ifc_to_step_fault``):
-builds up to 0.63.0 at least count solids as written that no CAD kernel reads back. Callers fall back when it raises.
+builds before 0.63.1 count solids as written that no CAD kernel reads back. A file with curved sweeps is also
+refused when the build does not keep the exact shape of one of their kinds (``_native_audit.ifc_sweeps_not_kept``):
+0.63.1 writes a hollow round profile as a row of flat faces, and says nothing. Callers fall back when it raises.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import pathlib
 
 from ada.cadit.step._native_audit import (
     ifc_entity_in_step,
+    ifc_sweeps_not_kept,
     native_ifc_to_step_fault,
     require_complete_native_output,
 )
@@ -75,6 +78,11 @@ def native_ifc_to_step(
         raise RuntimeError(f"native IFC->STEP wrote no solid for {ifc_path}")
     if not content.colours and states_colours(ifc_path):
         raise RuntimeError(f"native IFC->STEP lost the colours of {ifc_path}")
+    if changed := ifc_sweeps_not_kept(ifc_path):
+        raise RuntimeError(
+            "the installed adacpp does not keep the shape of every swept solid (flat faces for round ones, or corners "
+            "left sharp): " + "; ".join(f"{kind}: {fault}" for kind, fault in changed.items())
+        )
     logger.info(
         "adacpp-native IFC->STEP: solids %s/%s -> %s", stats.get("solids_out"), stats.get("solids_in"), out_path
     )

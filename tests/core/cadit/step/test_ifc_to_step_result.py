@@ -280,6 +280,14 @@ def _no_solids(text):
     return text.replace("MANIFOLD_SOLID_BREP", "GEOMETRIC_ITEM")
 
 
+@pytest.fixture
+def b_rep_writer(monkeypatch):
+    """The route through the B-rep writer, whichever adacpp is installed."""
+    from ada.cadit.step import native_ifc_to_step
+
+    monkeypatch.setattr(native_ifc_to_step, "native_ifc_to_step_fault", lambda: "not asked for here")
+
+
 def _to_stp_that(monkeypatch, edit, **stats):
     from ada.api.spatial.part import Part
 
@@ -295,7 +303,7 @@ def _to_stp_that(monkeypatch, edit, **stats):
     monkeypatch.setattr(Part, "to_stp", to_stp)
 
 
-def test_a_file_that_lost_every_solid_is_an_error_on_the_server_and_in_the_browser(tmp_path, monkeypatch):
+def test_a_file_that_lost_every_solid_is_an_error_on_the_server_and_in_the_browser(tmp_path, monkeypatch, b_rep_writer):
     from ada.cadit import wasm_convert
     from ada.comms.rest.converter import convert
 
@@ -308,7 +316,7 @@ def test_a_file_that_lost_every_solid_is_an_error_on_the_server_and_in_the_brows
         wasm_convert.run("ifc", "ifc", "step", str(source))
 
 
-def test_the_command_line_leaves_no_file_that_lost_every_solid(tmp_path, monkeypatch):
+def test_the_command_line_leaves_no_file_that_lost_every_solid(tmp_path, monkeypatch, b_rep_writer):
     main = pytest.importorskip("ada_cli.main").main
 
     source = _ifc(tmp_path, "swept")
@@ -321,7 +329,7 @@ def test_the_command_line_leaves_no_file_that_lost_every_solid(tmp_path, monkeyp
     assert not (tmp_path / "out.stp").exists()
 
 
-def test_losses_reach_the_user_of_the_server_and_of_the_browser(tmp_path, monkeypatch, capsys):
+def test_losses_reach_the_user_of_the_server_and_of_the_browser(tmp_path, monkeypatch, capsys, b_rep_writer):
     from ada.cadit import wasm_convert
     from ada.comms.rest.converter import convert
 
@@ -347,7 +355,7 @@ def test_losses_reach_the_user_of_the_server_and_of_the_browser(tmp_path, monkey
     assert "colour(s) of the IFC file that no shape in the STEP file has" in text
 
 
-def test_a_product_the_reader_cannot_read_is_told(tmp_path, monkeypatch, capsys):
+def test_a_product_the_reader_cannot_read_is_told(tmp_path, monkeypatch, capsys, b_rep_writer):
     from ada.cadit.ifc.read import read_ifc
     from ada.comms.rest.converter import convert
 

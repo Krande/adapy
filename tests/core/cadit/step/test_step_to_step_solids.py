@@ -227,6 +227,33 @@ def _loses_a_solid(source, target, **_):
     return {"solids_in": 1, "solids_out": 1}
 
 
+def _changes(pattern, new, fault):
+    """A writer whose copy has ``new`` for ``pattern``, and what is to be said of it."""
+
+    def write(source, target, **_):
+        text, n = re.subn(pattern, new, open(source).read())
+        assert n, "the check's own file has nothing of the kind"
+        with open(target, "w") as fh:
+            fh.write(text)
+        return {"solids_in": 1, "solids_out": 1}
+
+    return write, fault
+
+
+#: What a copy can lose with every solid still in it, valid and counted as written.
+_LOSSES = {
+    "a colour": _changes(
+        r"(MANIFOLD_SOLID_BREP\('ball',.*\n(?:.*\n)*?)#\d+=STYLED_ITEM\(.*\n", r"\1", "without their colour"
+    ),
+    "a name": _changes(r"PRODUCT\('ball','ball'", "PRODUCT('solid_4','solid_4'", "without their name"),
+    "all names": _changes(r"PRODUCT\('\w+','\w+'", "PRODUCT('','", "without their name"),
+    "a level": _changes(r"#\d+=NEXT_ASSEMBLY_USAGE_OCCURRENCE\('\d+','(hollow)'.*\n", "", "assembly of 1 solid"),
+    "a cavity": _changes(
+        r"BREP_WITH_VOIDS\('hollow',(#\d+),.*\);", r"MANIFOLD_SOLID_BREP('hollow',\1);", "another volume"
+    ),
+}
+
+
 def _says_it_wrote_a_definition(source, target, **_):
     return {**_copies(source, target), "not_brep": {"REVOLVED_AREA_SOLID": 1}}
 
@@ -247,12 +274,29 @@ def test_the_build_is_asked_not_its_version(installed_adacpp, entry_points, good
     assert (_native_audit.native_step_to_step_fault() is None) is good
 
 
+@pytest.mark.parametrize("lost", _LOSSES)
+def test_a_build_that_loses_more_than_solids_is_not_taken(tmp_path, installed_adacpp, lost):
+    """No stand-in for a reader: the CAD kernel finds every solid in each of these files."""
+    from ada.comms.rest.converters import step_stream
+
+    writer, fault = _LOSSES[lost]
+    installed_adacpp(stream_step_to_step=writer)
+    assert re.search(fault, _native_audit.native_step_to_step_fault())
+
+    want = _source(tmp_path / "in.stp", "box", "hollow_ring")
+    out = step_stream._via_step_stream_to_step(tmp_path / "in.stp", lambda *a, **k: None)
+    try:
+        assert _volumes(out) == pytest.approx(want, rel=1e-6)
+    finally:
+        out.unlink()
+
+
 def test_a_direct_call_of_an_unfit_native_writer_says_why(tmp_path, installed_adacpp):
     from ada.cadit.step.native_step_to_step import native_step_to_step
 
     _source(tmp_path / "in.stp", "box")
     installed_adacpp(stream_step_to_step=_loses_a_solid)
-    with pytest.raises(RuntimeError, match="3 of 4 solids read back"):
+    with pytest.raises(RuntimeError, match="4 of 5 solids read back"):
         native_step_to_step(tmp_path / "in.stp", tmp_path / "out.stp")
     assert not (tmp_path / "out.stp").exists()
 

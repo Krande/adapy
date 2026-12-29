@@ -197,3 +197,17 @@ def test_a_plate_lost_in_xml_is_a_mismatch(tmp_path):
     _edit(files["xml"], _remove_a_plate)
     res = _check(files)
     assert not res.consistent and res.counts == {"xml": 4, "ifc": 5}
+
+
+@pytest.mark.adacpp
+@pytest.mark.parametrize("coded, name", [("mass\n 1", "mass 1"), (r"mass\N\1", "mass\n1"), ("mass 1", "mass 1")])
+def test_a_point_mass_is_known_however_the_file_spells_its_name(tmp_path, coded, name):
+    from ada.cadit.visual_parity import _count_step_product_instances
+
+    pytest.importorskip("adacpp")
+    path = _write(_model(_beam(0), masses=["THE_MASS"]), tmp_path / "all", "step")["step"]
+    text = path.read_text()
+    assert "'THE_MASS'" in text
+    path.write_bytes(text.replace("THE_MASS", coded).encode())
+    assert _count_step_product_instances(path, frozenset([name])) == 1
+    assert _count_step_product_instances(path) == 2

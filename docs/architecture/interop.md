@@ -95,6 +95,18 @@ outside its scope, or a reference it cannot resolve): `auto` hands the whole fil
 `stream` and `kernel_free` raise `StepStreamUnsupported`, and only `tolerant` skips the solid and
 reads the rest.
 
+### IFC to STEP
+
+The converter (`comms/rest/converters/step_stream._via_ifc_to_step`) takes adacpp's own writer when it
+keeps the whole file as it is, and otherwise the B-rep writer (`Assembly.to_stp`). Round faces stay
+exact: a tube has cylinders in the STEP file, not a row of flat faces. For each kind of curved sweep in
+a file (`cadit/step/_ifc_sweeps`: a hollow round profile, an outline with arcs and voids, a disk along
+a path, ...) the installed adacpp is given a small solid of that kind, once a process, and its volume is
+compared with the exact one (`_native_audit.native_ifc_sweep_fault`). A file with a kind that fails goes
+to the B-rep writer, and the engine record of the conversion names the kind. A file without curved
+sweeps is only searched for them by its text. The native IFC *reader* (`from_ifc(reader="native")`) does
+state such faces as flat ones; the default reader does not.
+
 ### IFC round trip
 
 ```mermaid
