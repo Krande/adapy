@@ -337,3 +337,34 @@ test("loadModel.ts / nativeModel.ts: the native-viewport path checks the ticket 
   assert.ok(fetchAt >= 0 && checkAt > fetchAt, "checked again after the fetch, not only on entry");
   assert.ok(checkAt > 0 && checkAt < swapAt, "checked BEFORE the swap: a late fetch must not reach the hand-over at all");
 });
+
+test("a load with a longer window that a newer one no longer waits for does not replace the newer model when it comes", async () => {
+  reset();
+  const filesCap = capabilities.files as unknown as { requestDownloadUrl: (...a: unknown[]) => Promise<unknown> };
+  const orig = filesCap.requestDownloadUrl;
+  const { warn } = console;
+  console.warn = () => {};
+  let answer: ((link: unknown) => void) | undefined;
+  filesCap.requestDownloadUrl = () => new Promise((resolve) => void (answer = resolve));
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    let over = false;
+    const slow = loadModel({ sourceName: "slow.glb", bytes: { from: "storage", scope: "sc", glbKey: "k" }, placement: "replace", windowMs: 600_000 })
+      .catch(() => undefined)
+      .finally(() => (over = true));
+    const newer = loadModel({ sourceName: "newer.glb", bytes: { from: "url", url: "blob:test-newer" }, placement: "replace", autoFitOverride: false });
+    await new Promise((r) => setImmediate(r));
+    mock.timers.tick(30_000);
+    await newer;
+    assert.equal(over, false, "its own window is still open");
+    answer!({ url: "blob:test-slow" });
+    mock.timers.tick(570_000);
+    await slow;
+    assert.deepEqual([...useModelState.getState().loadedSourceNames], ["newer.glb"]);
+  } finally {
+    mock.timers.reset();
+    filesCap.requestDownloadUrl = orig;
+    console.warn = warn;
+    reset();
+  }
+});

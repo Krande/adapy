@@ -281,6 +281,7 @@ export function createThreeViewport(h: ThreeViewportHandles): ViewportApi {
         saveScreenshot: (fileName) => void import("@/utils/takeScreenshot").then((m) => m.takeScreenshot(fileName)),
         // An export's frames, rendered with a copy of the camera at the export's size (./threeFrameCapture.ts).
         beginFrameCapture: beginThreeFrameCapture,
+        measurer: () => import("./threeMeasurer").then((m) => m.createThreeMeasurer(h)),
         modelBounds: () => {
             const box = useModelState.getState().boundingBox;
             return box && !box.isEmpty() ? [box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z] : null;

@@ -8,6 +8,11 @@ export function linearChannel(c: number): number {
     return c < 0.04045 ? c * 0.0773993808 : Math.pow(c * 0.9478672986 + 0.0521327014, 2.4);
 }
 
+/** One channel of linear light (0..1) as sRGB. */
+export function srgbChannel(c: number): number {
+    return c < 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+}
+
 // A CSS colour is parsed once: painting 20,000 elements names a handful of colours.
 const parsed = new Map<string, readonly [number, number, number]>();
 const MAX_PARSED = 4096;

@@ -92,6 +92,8 @@ export interface LoadModelSource {
      * blob route.
      */
     published?: boolean;
+    /** How long a "replace" may take before it is given up on, in ms (default LOAD_WINDOW_MS). */
+    windowMs?: number;
     /** Aborted, a stored blob's load ends before its next read starts, with the signal's reason. */
     signal?: AbortSignal;
 }
@@ -335,6 +337,8 @@ interface ReplaceTicket {
 }
 
 let replaceGen = 0;
+/** The ticket of the last replace/replaceSource load: what the next one waits for. */
+let lastTicket: ReplaceTicket | null = null;
 
 class ReplaceTimedOut extends Error {
     constructor(ms: number) {
@@ -343,16 +347,16 @@ class ReplaceTimedOut extends Error {
     }
 }
 
-/** Race `load` against its own LOAD_WINDOW_MS. On a timeout, mark `ticket` abandoned and reject
+/** Race `load` against its own window (LOAD_WINDOW_MS, or the source's `windowMs`). On a timeout, mark `ticket` abandoned and reject
  *  with ReplaceTimedOut instead of waiting for `load` -- the window (duringSceneReplace, the
  *  caller) then ends on success, failure, OR timeout, whichever comes first. `load` is not
  *  cancelled: it keeps running, and the `ticket.abandoned` checks in loadFrom/loadStoredBlob/
  *  loadAndRegister are what make its eventual, late settlement a no-op. */
-function withLoadWindow<T>(load: Promise<T>, ticket: ReplaceTicket): Promise<T> {
-    const {promise: capped, timer} = capTimer(LOAD_WINDOW_MS);
+function withLoadWindow<T>(load: Promise<T>, ticket: ReplaceTicket, windowMs: number): Promise<T> {
+    const {promise: capped, timer} = capTimer(windowMs);
     const timedOut = capped.then((): never => {
         ticket.abandoned = true;
-        throw new ReplaceTimedOut(LOAD_WINDOW_MS);
+        throw new ReplaceTimedOut(windowMs);
     });
     return Promise.race([load, timedOut]).finally(() => clearTimeout(timer));
 }
@@ -389,17 +393,21 @@ export async function loadModel(source: LoadModelSource): Promise<THREE.Group | 
     });
     const {promise: capped, timer} = capTimer(QUEUE_WAIT_MS);
     const ticket: ReplaceTicket = {gen: ++replaceGen, abandoned: false};
+    const before = lastTicket;
+    lastTicket = ticket;
     const run: Promise<THREE.Group | undefined> = Promise.race([waited, capped])
         .finally(() => clearTimeout(timer))
         .then(() => {
             if (!settled) {
+                // It may have a longer window than this wait: what it brings then must not replace this load's model.
+                if (before) before.abandoned = true;
                 console.warn(
                     `[loadModel] a queued replace/replaceSource load has not settled after ${QUEUE_WAIT_MS}ms; proceeding anyway`,
                     source.sourceName ?? "(unnamed)",
                 );
             }
         })
-        .then(() => duringSceneReplace(() => withLoadWindow(loadAndRegister(source, ticket), ticket)));
+        .then(() => duringSceneReplace(() => withLoadWindow(loadAndRegister(source, ticket), ticket, source.windowMs ?? LOAD_WINDOW_MS)));
     // What the NEXT load waits on: swallowed here so this load's own timeout (or any other
     // rejection) cannot itself become something a later load has to wait out past QUEUE_WAIT_MS.
     // The ORIGINAL caller still awaits `run` itself, unswallowed, below.
