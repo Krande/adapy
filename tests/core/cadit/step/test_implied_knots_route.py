@@ -228,6 +228,27 @@ def test_the_census_does_not_take_a_string_or_a_knot_type_for_one(tmp_path, stat
     assert _implied(tmp_path, statement) is None
 
 
+@pytest.mark.parametrize("shift", range(100, 260, 13))
+@pytest.mark.parametrize(
+    "text, found",
+    [
+        ("/* it's */ #1=UNIFORM_CURVE('',1);", "UNIFORM_CURVE"),
+        ("#1=X('');#2=(B_SPLINE_CURVE() /* it's */ UNIFORM_CURVE());", "UNIFORM_CURVE"),
+        ("/* ; #1=X('it''s') ' */ #2=(B_SPLINE_CURVE() UNIFORM_CURVE());", "UNIFORM_CURVE"),
+        ("#1=X('/*');#2=UNIFORM_CURVE('',1);#3=X('*/');", "UNIFORM_CURVE"),
+        ("#1=X('');/* #2=UNIFORM_CURVE('',1); */", None),
+        ("#1=X('a; #2= UNIFORM_CURVE()');", None),
+        ("#1=X('a',/* it's */'UNIFORM_CURVE()');", None),
+    ],
+)
+def test_the_census_tells_a_comment_from_a_string(tmp_path, monkeypatch, text, found, shift):
+    monkeypatch.setattr(_solid_source, "_CENSUS_CHUNK", 200)
+    monkeypatch.setattr(_solid_source, "_CENSUS_OVERLAP", 64)
+    path = tmp_path / "in.stp"
+    path.write_text("DATA;" + " " * shift + text)
+    assert _solid_source.step_root_census(path).implied_knots == found
+
+
 def test_the_census_notices_one_wherever_the_chunks_end(tmp_path, monkeypatch):
     """In every position against the end of a chunk, and in a statement that began one or more chunks earlier."""
     monkeypatch.setattr(_solid_source, "_CENSUS_CHUNK", 256)

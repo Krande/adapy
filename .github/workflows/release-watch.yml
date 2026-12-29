@@ -55,7 +55,7 @@ jobs:
         uses: Krande/deputy@v0.13.0
         with:
           command: release-watch
-          args: --target adacpp --summary "$GITHUB_STEP_SUMMARY"
+          args: --target adacpp --summary "${{ github.step_summary }}"
           github-token: ${{ secrets.RELEASE_WATCH_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Start the pull request's checks

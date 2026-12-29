@@ -1759,10 +1759,7 @@ export class NativeScene {
         capsEnabled = true,
     ): void {
         // The cut through closed solids is filled when enabled: one uniform colour (a = 1) or each solid's own (a = 0).
-        const capped = capsEnabled && planes.length > 0;
-        if (capped !== this.capped) this.remakeTargets = true;
-        this.capped = capped;
-        this.renderer.setSectionCaps(capped);
+        this.renderer.setSectionCaps(capsEnabled && planes.length > 0);
         if (capColor) this.renderer.setSectionCapColor(capColor[0], capColor[1], capColor[2], 1);
         else this.renderer.setSectionCapColor(0, 0, 0, 0);
         const used = planes.slice(0, MAX_CLIP_PLANES);
@@ -2984,10 +2981,6 @@ export class NativeScene {
     private lastCameraMove = 0;
     private samples = 4;
     private settleTimer: ReturnType<typeof setTimeout> | null = null;
-    private capped = false;
-    /** Section caps were switched on or off: their depth target has another format, and the renderer makes
-     *  its targets again for it only on an antialiased frame. Every frame before that one is rejected. */
-    private remakeTargets = false;
 
     /** Performance > nativeMsaaWhileMoving: the frame's samples a pixel. A frame whose camera
      *  differs from the last frame's, or follows one within MSAA_SETTLE_MS, is "moving"; once the camera has
@@ -3003,8 +2996,7 @@ export class NativeScene {
             this.lastCameraMove = now;
         }
         const moving = now - this.lastCameraMove < MSAA_SETTLE_MS;
-        const samples = p.nativeMsaaWhileMoving || !moving || this.remakeTargets ? 4 : 1;
-        this.remakeTargets = false;
+        const samples = p.nativeMsaaWhileMoving || !moving ? 4 : 1;
         if (samples !== this.samples) {
             set.call(this.renderer, samples);
             this.samples = samples;

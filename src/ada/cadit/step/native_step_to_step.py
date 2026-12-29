@@ -5,7 +5,8 @@ reader the GLB/IFC paths use resolves each solid's analytic B-rep and re-emits i
 MANIFOLD_SOLID_BREP part (analytic surfaces incl. native CONICAL_SURFACE + rational B-splines;
 instances baked). Round-trip-lossless (re-reading the output recovers the same geometry). The
 per-solid Python ``Ap242StreamWriter`` stays as the fallback when adacpp lacks the verb, or writes
-solids no CAD kernel reads back (``_native_audit.native_step_to_step_fault``).
+solids no CAD kernel reads back or loses a colour, a name, an assembly level or a cavity
+(``_native_audit.native_step_to_step_fault``), and for a file whose B-splines leave their knots to be implied.
 """
 
 from __future__ import annotations
@@ -39,12 +40,17 @@ def native_step_to_step(
 ) -> dict:
     """Re-export ``step_path`` to AP242 STEP at ``out_path`` with the native adacpp writer.
     ``num_threads`` 0 = the cgroup-aware allotment. Returns the losslessness audit dict; raises if
-    adacpp is unavailable, the installed build writes solids that do not read back, no solid converted, or the
-    output is incomplete (dropped faces/solids)."""
+    adacpp is unavailable, the installed build writes solids that do not read back, the file has B-splines whose
+    knots are implied (``NativeStepKnotsUnsupported``), no solid converted, or the output is incomplete (dropped
+    faces/solids; faces the reader passed over because they span no area are reported instead)."""
     import adacpp
+
+    from ada.cadit.step.native_step_to_glb import _refuse_implied_knots
+    from ada.cadit.step.read.native_names import with_plain_strings
 
     if fault := native_step_to_step_fault():
         raise RuntimeError(f"the installed adacpp's own STEP to STEP writer cannot be used: {fault}")
+    _refuse_implied_knots(step_path)
 
     if deflection is None or angular_deg is None:
         from ada.cad.registry import stream_tess_defaults
@@ -61,16 +67,18 @@ def native_step_to_step(
             num_threads = 0
     if on_progress is not None:
         on_progress("adacpp-native-step", 0.1)
-    stats = adacpp.cad.stream_step_to_step(
-        str(step_path), str(out_path), deflection=deflection, angular_deg=angular_deg, num_threads=num_threads
-    )
+    with with_plain_strings(step_path) as source:
+        stats = adacpp.cad.stream_step_to_step(
+            str(source), str(out_path), deflection=deflection, angular_deg=angular_deg, num_threads=num_threads
+        )
     if not stats or stats.get("solids_out", 0) <= 0:
         raise RuntimeError(f"adacpp native stream_step_to_step produced no solids for {step_path}: {stats}")
-    require_complete_native_output(stats, "STEP->STEP", step_path)
     if entity := ifc_entity_in_step(out_path):
         raise RuntimeError(
             f"native STEP->STEP wrote IFC's {entity} for {step_path}: STEP readers find no solid in that"
         )
+    # Last of the checks: it reports the faces left out, which must only be said of output that is kept.
+    require_complete_native_output(stats, "STEP->STEP", step_path, allow_faces_without_area=True)
     logger.info(
         "adacpp-native STEP->STEP: solids %s/%s -> %s", stats.get("solids_out"), stats.get("solids_in"), out_path
     )

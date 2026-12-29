@@ -236,13 +236,10 @@ def _warn_where_rotation_is_lost(ifc_elem, name) -> None:
     """Log a warning when ``ifc_elem``, a revolved beam, has the placement adapy once wrote for one in a rotated part:
     the place of the part in the world without its rotation, relative to nothing. The rotation the body should have
     cannot be told from the file, so the place is left as it is."""
-    from ada.cadit.ifc.plan.model import APPLICATION
+    from .reader_utils import get_parent, written_by_adapy
 
-    from .reader_utils import get_parent
-
-    owner = ifc_elem.OwnerHistory
     placement = ifc_elem.ObjectPlacement
-    if owner is None or owner.OwningApplication.ApplicationFullName != APPLICATION["full_name"]:
+    if not written_by_adapy(ifc_elem):
         return
     if placement is None or placement.PlacementRelTo is not None or _is_rotated(ifc_elem):
         return

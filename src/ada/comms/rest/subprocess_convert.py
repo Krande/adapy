@@ -1167,6 +1167,7 @@ async def run_isolated_convert(
     env_overrides: Optional[dict[str, str]] = None,
     timeout_s: Optional[float] = None,
     cancel_check: Optional[Callable[[], Awaitable[bool]]] = None,
+    work_prefix: str = "adapy-convert-",
 ) -> IsolatedConvertResult:
     """Run ``convert_fn(src_path, source_key, target_format, on_progress, **convert_kwargs)`` in
     a forked child (:func:`run_isolated`) and hand its output back as a file.
@@ -1240,7 +1241,7 @@ async def run_isolated_convert(
         label="conversion",
         child_name="convert",
         crash_hint="(SIGSEGV/SIGABRT typically means a C++ heap fault inside the CAD/FEM stack).",
-        work_prefix="adapy-convert-",
+        work_prefix=work_prefix,
         on_progress=on_progress,
         on_sample=on_sample,
         sample_interval_s=sample_interval_s,

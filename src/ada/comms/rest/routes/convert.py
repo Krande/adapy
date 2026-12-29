@@ -42,6 +42,12 @@ from .deps import (
     scope_from_path,
     worker_advertised_utilities,
 )
+from .report_scope import (
+    keep_job,
+    plain_conversion,
+    refuse_when_full,
+    scope_with_reports,
+)
 
 router = APIRouter()
 
@@ -49,13 +55,15 @@ router = APIRouter()
 @router.post("/scopes/{scope}/convert")
 async def api_scope_convert(
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(scope_with_reports("body", "source_key")),
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     body = await request.json()
     source_key = (body.get("source_key") or "").strip()
     target_format = (body.get("target_format") or "glb").strip().lower()
+    if scope_obj.kind == "report":
+        body = plain_conversion(body, target_format)
     # Optional FEA result selection: present only for SIF picks. We
     # don't 400 if these arrive on a non-SIF source — the
     # derived_key helper just ignores them.
@@ -169,6 +177,8 @@ async def api_scope_convert(
             }
         )
 
+    if scope_obj.kind == "report":
+        await refuse_when_full(ctx, request)
     try:
         # Without a queue this runs here, in a job process of this environment (the
         # worker's pipeline: job_transport / local_runner); with one, a worker picks it up.
@@ -201,6 +211,8 @@ async def api_scope_convert(
         )
         raise HTTPException(status_code=503, detail=f"enqueue failed: {exc}") from exc
 
+    if scope_obj.kind == "report":
+        await keep_job(ctx, request, scope_obj, job.job_id)
     await ctx.audit(
         request,
         user,

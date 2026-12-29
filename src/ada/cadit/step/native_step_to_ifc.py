@@ -48,12 +48,14 @@ def native_step_to_ifc(
     discretize→IfcPolyline fallback for curves with no analytic IFC entity (hyperbola/parabola/...).
     ``num_threads`` 0 = the cgroup-aware streaming allotment. Returns the losslessness audit dict
     (solids_in/out, faces_in/out/dropped, drop_reasons); raises if adacpp is unavailable, no solid
-    converted, or the output is incomplete (dropped faces or fewer solids out than in), and
+    converted, or the output is incomplete (dropped faces or fewer solids out than in; faces the reader
+    passed over because they span no area are reported instead), and
     ``NativeStepKnotsUnsupported`` for a file with B-splines whose knots are implied.
     """
     import adacpp
 
     from ada.cadit.step.native_step_to_glb import _refuse_implied_knots
+    from ada.cadit.step.read.native_names import with_plain_strings
 
     _refuse_implied_knots(step_path)
 
@@ -75,17 +77,18 @@ def native_step_to_ifc(
 
     if on_progress is not None:
         on_progress("adacpp-native-ifc", 0.1)
-    stats = adacpp.cad.stream_step_to_ifc(
-        str(step_path),
-        str(out_path),
-        schema=schema,
-        deflection=deflection,
-        angular_deg=angular_deg,
-        num_threads=num_threads,
-    )
+    with with_plain_strings(step_path) as source:
+        stats = adacpp.cad.stream_step_to_ifc(
+            str(source),
+            str(out_path),
+            schema=schema,
+            deflection=deflection,
+            angular_deg=angular_deg,
+            num_threads=num_threads,
+        )
     if not stats or stats.get("solids_out", 0) <= 0:
         raise RuntimeError(f"adacpp native stream_step_to_ifc produced no solids for {step_path}: {stats}")
-    require_complete_native_output(stats, "STEP->IFC", step_path)
+    require_complete_native_output(stats, "STEP->IFC", step_path, allow_faces_without_area=True)
     logger.info(
         "adacpp-native STEP->IFC (%s): solids %s/%s faces %s/%s -> %s (threads=%s)",
         schema,

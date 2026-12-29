@@ -61,13 +61,14 @@
 # 0.58.3 draws feature edges at their faces' depth and caps double-sided solids (adacpp#111);
 # 0.58.4 brings overlay faces in front of the faces they lie on (adacpp#112); 0.58.5 resolves
 # CONVERSION_BASED_UNIT length units in the native STEP reader (adacpp#113), so an inch STEP file
-# converted in the browser comes out in metres.
+# converted in the browser comes out in metres. 0.63.1 decodes names in STEP files and cuts the
+# cavities of solids out instead of adding them (adacpp#134, #150).
 #
 # KEEP IN STEP WITH `ada-cpp` in pixi.toml, so the module running in the browser
 # and the package in the conda envs are the same adacpp release. They drifted
 # once already (this said 0.25.3 while pixi.toml had moved to 0.29), which is
 # survivable only until the browser needs a verb the older base lacks.
-ARG ADACPP_BASE_IMAGE=ghcr.io/krande/adacpp-wasm-base:0.62.0
+ARG ADACPP_BASE_IMAGE=ghcr.io/krande/adacpp-wasm-base:0.63.1
 FROM ${ADACPP_BASE_IMAGE} AS adacpp-wheel
 
 # Stage 0b: build the pure-python adapy wheel for pyodide. The browser
@@ -90,7 +91,7 @@ RUN python scripts/packaging/build_pyodide_adapy_wheel.py /out
 # here from adacpp source at a pinned commit (about a minute: no OCCT, no pyodide). The viewer loads
 # /wasm/adacpp_render.js only when the renderer is selected and falls back to three.js without it.
 FROM emscripten/emsdk:6.0.11 AS adacpp-render
-ARG ADACPP_RENDER_REF=c77fd8f9f3d068e2ad687645e8787b8442c0d735
+ARG ADACPP_RENDER_REF=ae49f6f82989185f0f2c8213cf124db9557eabed
 ARG ADACPP_GIT_URL=https://github.com/Krande/adacpp.git
 RUN git init -q /src && cd /src && \
     git remote add origin "$ADACPP_GIT_URL" && \

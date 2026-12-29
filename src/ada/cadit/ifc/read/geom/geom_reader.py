@@ -36,6 +36,7 @@ from .surfaces import (
     half_space_solid,
     open_shell,
     polygonal_face_set,
+    profiles_of_adapy_sections,
     shell_based_surface_model,
     triangulated_face_set,
 )
@@ -45,11 +46,12 @@ GEOM = Union[geo_so.SOLID_GEOM_TYPES | geo_cu.CURVE_GEOM_TYPES | geo_su.SURFACE_
 
 def get_product_definitions(prod_def: ifcopenshell.entity_instance) -> list[GEOM]:
     geometries = []
-    for representation in prod_def.Representation.Representations:
-        if representation.RepresentationIdentifier != "Body":
-            continue
-        for item in representation.Items:
-            geometries.append(import_geometry_from_ifc_geom(item))
+    with profiles_of_adapy_sections(prod_def):
+        for representation in prod_def.Representation.Representations:
+            if representation.RepresentationIdentifier != "Body":
+                continue
+            for item in representation.Items:
+                geometries.append(import_geometry_from_ifc_geom(item))
 
     return geometries
 
