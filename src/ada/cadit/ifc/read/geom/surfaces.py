@@ -1,10 +1,16 @@
+import math
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 import ifcopenshell
 import numpy as np
 
+from ada.config import logger
 from ada.core.utils import flatten
 from ada.geom import curves as geo_cu
 from ada.geom import surfaces as geo_su
 from ada.geom.direction import Direction
+from ada.geom.placement import Axis2Placement3D
 from ada.geom.points import Point
 
 from .curves import edge_loop, get_curve
@@ -28,63 +34,123 @@ def half_space_solid(ifc_entity: ifcopenshell.entity_instance) -> geo_su.HalfSpa
 
 
 def get_surface(ifc_entity: ifcopenshell.entity_instance) -> geo_su.SURFACE_GEOM_TYPES:
+    """An IfcProfileDef as adapy's own, in the coordinate system of the solid swept from it."""
     if ifc_entity.is_a("IfcArbitraryProfileDefWithVoids") or ifc_entity.is_a("IfcArbitraryClosedProfileDef"):
         return arbitrary_closed_profile_def(ifc_entity)
+    elif ifc_entity.is_a("IfcDerivedProfileDef"):
+        return derived_profile_def(ifc_entity)
+    elif ifc_entity.is_a("IfcParameterizedProfileDef"):
+        return _placed_profile(ifc_entity, _parameterized_profile_def(ifc_entity))
+    else:
+        raise NotImplementedError(f"Geometry type {ifc_entity.is_a()} not implemented")
+
+
+def _parameterized_profile_def(ifc_entity: ifcopenshell.entity_instance) -> geo_su.SURFACE_GEOM_TYPES:
+    # ``is_a`` is true of a parent class too, so each subtype is asked for before its parent: read as the parent, a
+    # hollow profile loses its void, a rounded one its corners and an asymmetric one its other flange.
+    if ifc_entity.is_a("IfcAsymmetricIShapeProfileDef"):  # a subtype of IfcIShapeProfileDef in IFC2X3
+        return asymmetric_i_shape_profile_def(ifc_entity)
     elif ifc_entity.is_a("IfcIShapeProfileDef"):
         return i_shape_profile_def(ifc_entity)
     elif ifc_entity.is_a("IfcTShapeProfileDef"):
         return t_shape_profile_def(ifc_entity)
+    elif ifc_entity.is_a("IfcCircleHollowProfileDef"):
+        return circle_hollow_profile_def(ifc_entity)
     elif ifc_entity.is_a("IfcCircleProfileDef"):
         return circle_profile_def(ifc_entity)
+    elif ifc_entity.is_a("IfcRectangleHollowProfileDef"):
+        return rectangle_hollow_profile_def(ifc_entity)
     elif ifc_entity.is_a("IfcRoundedRectangleProfileDef"):
-        # MUST precede IfcRectangleProfileDef — RoundedRectangle is a subtype, so the
-        # rectangle branch would swallow it and drop RoundingRadius (sharp corners).
         return rounded_rectangle_profile_def(ifc_entity)
     elif ifc_entity.is_a("IfcRectangleProfileDef"):
         return rectangle_profile_def(ifc_entity)
-    elif ifc_entity.is_a("IfcDerivedProfileDef"):
-        return derived_profile_def(ifc_entity)
     elif ifc_entity.is_a("IfcUShapeProfileDef"):
         return u_shape_profile_def(ifc_entity)
     else:
         raise NotImplementedError(f"Geometry type {ifc_entity.is_a()} not implemented")
 
 
+def _placed_profile(
+    ifc_entity: ifcopenshell.entity_instance, profile: geo_su.SURFACE_GEOM_TYPES
+) -> geo_su.SURFACE_GEOM_TYPES:
+    """``profile`` moved and turned by the entity's Position: adapy's profiles have none of their own."""
+    position = getattr(ifc_entity, "Position", None)
+    if position is None:
+        return profile
+    u = np.asarray(position.RefDirection.DirectionRatios if position.RefDirection else (1.0, 0.0), dtype=float)
+    u = u / np.linalg.norm(u)
+    r = np.array([[u[0], -u[1]], [u[1], u[0]]])
+    t = np.asarray(position.Location.Coordinates, dtype=float)[:2]
+    if np.array_equal(r, np.eye(2)) and not t.any():
+        return profile
+    from ada.api.beams.geom_beams import parametric_profile_to_arbitrary
+
+    return _transformed_profile(parametric_profile_to_arbitrary(profile), r, t)
+
+
+def _transformed_profile(profile: geo_su.ArbitraryProfileDef, r: np.ndarray, t: np.ndarray):
+    profile.outer_curve = _xform_curve_2d(profile.outer_curve, r, t)
+    profile.inner_curves = [_xform_curve_2d(c, r, t) for c in profile.inner_curves]
+    return profile
+
+
 def _operator_2d_matrix(op: ifcopenshell.entity_instance) -> tuple[np.ndarray, np.ndarray]:
     """IfcCartesianTransformationOperator2D -> (R 2x2, t) so a point maps P' = R @ P + t.
 
-    Axis1 is the transformed X direction; Axis2 (if absent) is Axis1 rotated +90 deg. Scale (if
-    absent) is 1. R = [u | v] * scale; t = LocalOrigin. The operator is a rigid/similarity map, so
-    baking it into a profile's line/arc points is exact."""
-    u = np.asarray(op.Axis1.DirectionRatios if op.Axis1 is not None else (1.0, 0.0), dtype=float)
-    u = u / np.linalg.norm(u)
-    if op.Axis2 is not None:
-        v = np.asarray(op.Axis2.DirectionRatios, dtype=float)
-        v = v / np.linalg.norm(v)
+    R = [u * Scale | v * Scale2], t = LocalOrigin. u is Axis1. v is at right angles to u, on the side Axis2 is on, or
+    on the left when it is absent: IFC takes no more than the side from it (IfcBaseAxis), so the operator can mirror
+    but not shear. Scale is 1 when absent, and Scale2 (of the nonUniform subtype) is Scale."""
+
+    def unit(axis):
+        ratios = np.asarray(axis.DirectionRatios, dtype=float)[:2]
+        return ratios / np.linalg.norm(ratios)
+
+    axis1, axis2 = op.Axis1 and unit(op.Axis1), op.Axis2 and unit(op.Axis2)
+    if axis1 is not None:
+        u, v = axis1, np.array([-axis1[1], axis1[0]])
+        if axis2 is not None and float(axis2 @ v) < 0.0:
+            v = -v
+    elif axis2 is not None:
+        u, v = np.array([axis2[1], -axis2[0]]), axis2
     else:
-        v = np.array([-u[1], u[0]])  # +90 deg CCW
+        u, v = np.eye(2)
     scale = float(op.Scale) if op.Scale is not None else 1.0
-    r = np.column_stack([u, v]) * scale
-    t = np.asarray(op.LocalOrigin.Coordinates if op.LocalOrigin is not None else (0.0, 0.0), dtype=float)
+    scale2 = getattr(op, "Scale2", None)
+    r = np.column_stack([u * scale, v * (scale if scale2 is None else float(scale2))])
+    t = np.asarray(op.LocalOrigin.Coordinates if op.LocalOrigin is not None else (0.0, 0.0), dtype=float)[:2]
     return r, t
 
 
 def _xform_curve_2d(curve: geo_cu.CURVE_GEOM_TYPES, r: np.ndarray, t: np.ndarray) -> geo_cu.CURVE_GEOM_TYPES:
     """Apply a 2D affine transform (R @ P + t) to a planar profile curve by transforming its points.
-    Exact for the Edge/ArcLine segments IfcIndexedPolyCurve profiles use (a similarity map keeps a
-    3-point arc a 3-point arc)."""
+    Exact for straight edges, and for circles and arcs under one scale (a similarity map keeps a
+    3-point arc a 3-point arc). Under two scales an arc becomes part of an ellipse, which adapy's
+    extrusions do not have: NotImplementedError, and the caller falls back to its geometry kernel."""
 
     def xf(p):
         return (r @ np.asarray(p, dtype=float)[:2] + t).tolist()
+
+    def one_scale():
+        a, b = np.linalg.norm(r, axis=0)
+        if abs(a - b) > 1e-9 * max(a, b):
+            raise NotImplementedError("IfcDerivedProfileDef: an arc under two scales is part of an ellipse")
+        return float(a)
 
     if isinstance(curve, geo_cu.IndexedPolyCurve):
         segs = []
         for s in curve.segments:
             if isinstance(s, geo_cu.ArcLine):
+                one_scale()
                 segs.append(geo_cu.ArcLine(xf(s.start), xf(s.midpoint), xf(s.end)))
             else:
                 segs.append(geo_cu.Edge(xf(s.start), xf(s.end)))
         return geo_cu.IndexedPolyCurve(segs, curve.self_intersect)
+    if isinstance(curve, geo_cu.PolyLine):
+        return geo_cu.PolyLine([Point(*xf(p)) for p in curve.points])
+    if isinstance(curve, geo_cu.Circle):
+        # A whole circle: where it starts, and which way it runs, make no difference to the area in it.
+        centre = Point(*xf(curve.position.location), 0.0)
+        return geo_cu.Circle(Axis2Placement3D(centre), curve.radius * one_scale())
     raise NotImplementedError(f"IfcDerivedProfileDef transform of {type(curve).__name__} not supported")
 
 
@@ -92,25 +158,40 @@ def derived_profile_def(ifc_entity: ifcopenshell.entity_instance) -> geo_su.Arbi
     """IfcDerivedProfileDef: a parent profile transformed by an IfcCartesianTransformationOperator2D.
     Read the parent natively and bake the 2D operator into its curve points, keeping the result a
     native ArbitraryProfileDef (no OCC)."""
-    parent = get_surface(ifc_entity.ParentProfile)
-    if not isinstance(parent, geo_su.ArbitraryProfileDef):
-        raise NotImplementedError(f"IfcDerivedProfileDef parent {ifc_entity.ParentProfile.is_a()} not supported")
-    r, t = _operator_2d_matrix(ifc_entity.Operator)
-    parent.outer_curve = _xform_curve_2d(parent.outer_curve, r, t)
-    parent.inner_curves = [_xform_curve_2d(c, r, t) for c in parent.inner_curves]
-    return parent
+    from ada.api.beams.geom_beams import parametric_profile_to_arbitrary
+
+    parent = parametric_profile_to_arbitrary(get_surface(ifc_entity.ParentProfile))
+    if ifc_entity.is_a("IfcMirroredProfileDef"):  # its Operator is derived, and so not in the file: x becomes -x
+        return _transformed_profile(parent, np.diag([-1.0, 1.0]), np.zeros(2))
+    return _transformed_profile(parent, *_operator_2d_matrix(ifc_entity.Operator))
+
+
+#: Set while a product that adapy wrote is read, see :func:`profiles_of_adapy_sections`.
+_ADAPY_SECTIONS: ContextVar[bool] = ContextVar("adapy_sections", default=False)
+
+
+@contextmanager
+def profiles_of_adapy_sections(product: ifcopenshell.entity_instance):
+    """Read the profiles of ``product`` with the origin of adapy's sections where adapy wrote it. That is another one
+    for a channel only: its section has it on the back of the web, and the writers state no Position for that. A
+    beam gets its place by its section; this is for one written as a column, a member or a cable tray, say."""
+    from ada.cadit.ifc.read.reader_utils import written_by_adapy
+
+    token = _ADAPY_SECTIONS.set(written_by_adapy(product))
+    try:
+        yield
+    finally:
+        _ADAPY_SECTIONS.reset(token)
 
 
 def u_shape_profile_def(ifc_entity: ifcopenshell.entity_instance) -> geo_su.ArbitraryProfileDef:
-    """IfcUShapeProfileDef -> ArbitraryProfileDef, materialised through adapy's own
-    CHANNEL section profile generator (the same one the writer uses in
-    non-parametric mode), so the polygon and its orientation convention match what
-    the beam looked like before the parametric write."""
-    from ada.api.beams.geom_beams import section_to_arbitrary_profile_def_with_voids
-    from ada.cadit.ifc.read.read_beam_section import import_section_from_ifc
-
-    sec = import_section_from_ifc(ifc_entity)
-    return section_to_arbitrary_profile_def_with_voids(sec)
+    """IfcUShapeProfileDef -> ArbitraryProfileDef, about the middle of its bounding box as IFC has it; of a product
+    adapy wrote, about the back of its web (:func:`profiles_of_adapy_sections`)."""
+    h, w, tw, tf = (getattr(ifc_entity, k) for k in ("Depth", "FlangeWidth", "WebThickness", "FlangeThickness"))
+    fillet, edge = ifc_entity.FilletRadius or 0.0, ifc_entity.EdgeRadius or 0.0
+    x0 = 0.0 if _ADAPY_SECTIONS.get() and ifc_entity.Position is None else -w / 2
+    lower = [(x0, -h / 2), (x0 + w, -h / 2), (x0 + w, tf - h / 2, edge), (x0 + tw, tf - h / 2, fillet)]
+    return _outline(ifc_entity, lower + [(x, -y, *rest) for x, y, *rest in reversed(lower)])
 
 
 def arbitrary_closed_profile_def(ifc_entity: ifcopenshell.entity_instance) -> geo_su.ArbitraryProfileDef:
@@ -128,20 +209,87 @@ def arbitrary_closed_profile_def(ifc_entity: ifcopenshell.entity_instance) -> ge
     )
 
 
-def i_shape_profile_def(ifc_entity: ifcopenshell.entity_instance) -> geo_su.IShapeProfileDef:
+def _outline(ifc_entity: ifcopenshell.entity_instance, corners: list[tuple]) -> geo_su.ArbitraryProfileDef:
+    """A profile by its corners, ``(x, y)`` or ``(x, y, radius)``, each radius an exact arc."""
+    from ada.api.curves import CurvePoly2d
+
+    for name in ("FlangeSlope", "WebSlope", "BottomFlangeSlope", "TopFlangeSlope"):
+        if getattr(ifc_entity, name, None):
+            logger.warning(f"{ifc_entity.is_a()} #{ifc_entity.id()}: {name} is not read, the flange or web is straight")
+    if not _radii_fit(corners):
+        logger.warning(f"{ifc_entity.is_a()} #{ifc_entity.id()}: its radii do not fit its edges, the corners are sharp")
+        corners = [c[:2] for c in corners]
+    return geo_su.ArbitraryProfileDef(
+        profile_type=geo_su.ProfileType.from_str(ifc_entity.ProfileType),
+        outer_curve=CurvePoly2d([c if len(c) == 3 and c[2] else c[:2] for c in corners]).curve_geom(),
+        profile_name=ifc_entity.ProfileName,
+    )
+
+
+def _radii_fit(corners: list[tuple]) -> bool:
+    """Whether each edge between two corners, all of them right angles, has room for the radii at its ends."""
+    radii = [c[2] if len(c) == 3 else 0.0 for c in corners]
+    return min(radii) >= 0.0 and all(
+        radii[i - 1] + radii[i] <= math.dist(corners[i - 1][:2], corners[i][:2]) * (1.0 + 1e-9)
+        for i in range(len(corners))
+    )
+
+
+def _i_corners(h, tw, top: tuple, bottom: tuple) -> list[tuple]:
+    """``top`` and ``bottom``: a flange's width, thickness, fillet radius and edge radius."""
+    (wt, tt, ft, et), (wb, tb, fb, eb) = top, bottom
+    right = [(wb / 2, -h / 2), (wb / 2, tb - h / 2, eb), (tw / 2, tb - h / 2, fb)]
+    right += [(tw / 2, h / 2 - tt, ft), (wt / 2, h / 2 - tt, et), (wt / 2, h / 2)]
+    return right + [(-x, *rest) for x, *rest in reversed(right)]
+
+
+def asymmetric_i_shape_profile_def(ifc_entity: ifcopenshell.entity_instance) -> geo_su.ArbitraryProfileDef:
+    info = ifc_entity.get_info(recursive=False)
+
+    def flange(which: str, old: str) -> tuple:
+        """In IFC2X3 the bottom flange has the names of the symmetric profile, and the top one may be without a
+        thickness: it is then that of the bottom one."""
+        thickness = info.get(f"{which}FlangeThickness") or info.get("FlangeThickness") or info["BottomFlangeThickness"]
+        fillet = info.get(f"{which}FlangeFilletRadius", info.get(old))
+        return (
+            info.get(f"{which}FlangeWidth") or info["OverallWidth"],
+            thickness,
+            fillet or 0.0,
+            info.get(f"{which}FlangeEdgeRadius") or 0.0,
+        )
+
+    top, bottom = flange("Top", ""), flange("Bottom", "FilletRadius")
+    return _outline(ifc_entity, _i_corners(info["OverallDepth"], info["WebThickness"], top, bottom))
+
+
+def i_shape_profile_def(
+    ifc_entity: ifcopenshell.entity_instance,
+) -> geo_su.IShapeProfileDef | geo_su.ArbitraryProfileDef:
+    fillet, edge = ifc_entity.FilletRadius, getattr(ifc_entity, "FlangeEdgeRadius", None)  # no edge in IFC2X3
+    if fillet or edge:
+        flange = (ifc_entity.OverallWidth, ifc_entity.FlangeThickness, fillet or 0.0, edge or 0.0)
+        return _outline(ifc_entity, _i_corners(ifc_entity.OverallDepth, ifc_entity.WebThickness, flange, flange))
     return geo_su.IShapeProfileDef(
         profile_type=geo_su.ProfileType.from_str(ifc_entity.ProfileType),
         overall_width=ifc_entity.OverallWidth,
         overall_depth=ifc_entity.OverallDepth,
         web_thickness=ifc_entity.WebThickness,
         flange_thickness=ifc_entity.FlangeThickness,
-        fillet_radius=ifc_entity.FilletRadius,
-        flange_edge_radius=ifc_entity.FlangeEdgeRadius,
-        flange_slope=ifc_entity.FlangeSlope,
+        fillet_radius=fillet,
+        flange_edge_radius=edge,
+        flange_slope=getattr(ifc_entity, "FlangeSlope", None),
     )
 
 
-def t_shape_profile_def(ifc_entity: ifcopenshell.entity_instance) -> geo_su.TShapeProfileDef:
+def t_shape_profile_def(
+    ifc_entity: ifcopenshell.entity_instance,
+) -> geo_su.TShapeProfileDef | geo_su.ArbitraryProfileDef:
+    fillet, edge, foot = (getattr(ifc_entity, k) or 0.0 for k in ("FilletRadius", "FlangeEdgeRadius", "WebEdgeRadius"))
+    if fillet or edge or foot:
+        h, w = ifc_entity.Depth, ifc_entity.FlangeWidth
+        tw, under = ifc_entity.WebThickness, h / 2 - ifc_entity.FlangeThickness
+        right = [(tw / 2, -h / 2, foot), (tw / 2, under, fillet), (w / 2, under, edge), (w / 2, h / 2)]
+        return _outline(ifc_entity, right + [(-x, *rest) for x, *rest in reversed(right)])
     return geo_su.TShapeProfileDef(
         profile_type=geo_su.ProfileType.from_str(ifc_entity.ProfileType),
         depth=ifc_entity.Depth,
@@ -191,22 +339,14 @@ def rectangle_profile_def(ifc_entity: ifcopenshell.entity_instance) -> geo_su.Re
     )
 
 
-def rounded_rectangle_profile_def(ifc_entity: ifcopenshell.entity_instance) -> geo_su.SURFACE_GEOM_TYPES:
-    """IfcRoundedRectangleProfileDef -> a rectangle (centred on the profile origin) with quarter-circle
-    fillets of RoundingRadius at all four corners, materialised as an ArbitraryProfileDef whose outer
-    curve is an IndexedPolyCurve of 4 Edges + 4 ArcLines. Falls back to a plain rectangle when the
-    radius is ~0 (nothing to round). The dropped rounding was what made the bath-csg void read with
-    sharp interior corners."""
-    x_dim = float(ifc_entity.XDim)
-    y_dim = float(ifc_entity.YDim)
-    hx, hy = x_dim / 2.0, y_dim / 2.0
-    r = float(ifc_entity.RoundingRadius or 0.0)
+def _rectangle_outline(x_dim: float, y_dim: float, r: float | None) -> geo_cu.IndexedPolyCurve:
+    """A rectangle about the origin, with a quarter circle of radius ``r`` in each corner where one is given."""
+    hx, hy = float(x_dim) / 2.0, float(y_dim) / 2.0
     # A valid fillet can't exceed the half-extents; clamp defensively.
-    r = min(r, hx, hy)
+    r = min(float(r or 0.0), hx, hy)
     if r <= 1e-9:
-        return rectangle_profile_def(ifc_entity)
-
-    import math
+        corners = [[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]]
+        return geo_cu.IndexedPolyCurve([geo_cu.Edge(a, b) for a, b in zip(corners, corners[1:] + corners[:1])])
 
     def arc(cx, cy, start, end, ang_mid_deg):
         # midpoint = the on-arc point at 45 deg into the corner (arc spans 90 deg)
@@ -223,9 +363,50 @@ def rounded_rectangle_profile_def(ifc_entity: ifcopenshell.entity_instance) -> g
         geo_cu.Edge([-hx, hy - r], [-hx, -hy + r]),  # left
         arc(-hx + r, -hy + r, (-hx, -hy + r), (-hx + r, -hy), 225),  # bottom-left
     ]
+    # A radius of half a side takes that side up whole.
+    whole = [s for s in segs if isinstance(s, geo_cu.ArcLine) or math.dist(s.start, s.end) > 1e-9]
+    return geo_cu.IndexedPolyCurve(whole)
+
+
+def rounded_rectangle_profile_def(ifc_entity: ifcopenshell.entity_instance) -> geo_su.SURFACE_GEOM_TYPES:
+    """IfcRoundedRectangleProfileDef -> a rectangle (centred on the profile origin) with quarter-circle
+    fillets of RoundingRadius at all four corners, materialised as an ArbitraryProfileDef whose outer
+    curve is an IndexedPolyCurve of 4 Edges + 4 ArcLines. Falls back to a plain rectangle when the
+    radius is ~0 (nothing to round). The dropped rounding was what made the bath-csg void read with
+    sharp interior corners."""
+    if float(ifc_entity.RoundingRadius or 0.0) <= 1e-9:
+        return rectangle_profile_def(ifc_entity)
     return geo_su.ArbitraryProfileDef(
         profile_type=geo_su.ProfileType.from_str(ifc_entity.ProfileType),
-        outer_curve=geo_cu.IndexedPolyCurve(segs),
+        outer_curve=_rectangle_outline(ifc_entity.XDim, ifc_entity.YDim, ifc_entity.RoundingRadius),
+        profile_name=ifc_entity.ProfileName,
+    )
+
+
+def rectangle_hollow_profile_def(ifc_entity: ifcopenshell.entity_instance) -> geo_su.ArbitraryProfileDef:
+    """IfcRectangleHollowProfileDef -> the outer rectangle and the void a wall inside it, each with the radius the
+    file gives it, and sharp where it gives none."""
+    x_dim, y_dim, wall = float(ifc_entity.XDim), float(ifc_entity.YDim), float(ifc_entity.WallThickness)
+    inner = x_dim - 2.0 * wall, y_dim - 2.0 * wall
+    return geo_su.ArbitraryProfileDef(
+        profile_type=geo_su.ProfileType.from_str(ifc_entity.ProfileType),
+        outer_curve=_rectangle_outline(x_dim, y_dim, ifc_entity.OuterFilletRadius),
+        inner_curves=[_rectangle_outline(*inner, ifc_entity.InnerFilletRadius)] if min(inner) > 0.0 else [],
+        profile_name=ifc_entity.ProfileName,
+    )
+
+
+def circle_hollow_profile_def(ifc_entity: ifcopenshell.entity_instance) -> geo_su.ArbitraryProfileDef:
+    """IfcCircleHollowProfileDef -> two circles; one where the wall fills the whole profile, up to the noise of a
+    float: a circle of no radius cannot be built."""
+    radius = float(ifc_entity.Radius)
+    inner = radius - float(ifc_entity.WallThickness)
+    radii = [radius, inner] if inner > 1e-6 * radius else [radius]
+    outer, *voids = (geo_cu.Circle(Axis2Placement3D(), r) for r in radii)
+    return geo_su.ArbitraryProfileDef(
+        profile_type=geo_su.ProfileType.from_str(ifc_entity.ProfileType),
+        outer_curve=outer,
+        inner_curves=voids,
         profile_name=ifc_entity.ProfileName,
     )
 

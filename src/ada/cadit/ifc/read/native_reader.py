@@ -49,7 +49,8 @@ def _native_ifc_products(
     scale = float(getattr(stream, "unit_scale", 1.0) or 1.0) if as_read else 1.0
     s = np.diag([scale, scale, scale, 1.0]) if abs(scale - 1.0) > 1e-12 else None
     for nbytes, meta in stream:
-        name, color, mats, paths = decode_step_root_meta(meta)
+        # str: this reader gives names as text, and decoding one again changes what looks like a directive
+        name, color, mats, paths = decode_step_root_meta(meta, str)
         if not as_read:
             yield nbytes, name, (meta.guid or ""), color, mats, paths
             continue

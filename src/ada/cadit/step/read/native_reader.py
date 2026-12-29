@@ -16,9 +16,9 @@ from __future__ import annotations
 
 import pathlib
 from dataclasses import dataclass
-from typing import Iterator
+from typing import Callable, Iterator
 
-from ada.cad.step_members import step_text
+from ada.cadit.step.read.native_names import native_text, with_plain_strings
 from ada.geom import Geometry
 
 
@@ -49,6 +49,13 @@ def native_adacpp_step_available() -> bool:
         return False
 
 
+def native_roots(step_path: str | pathlib.Path) -> Iterator[tuple]:
+    """``(ngeom_blob, StepRootMeta)`` of each solid of a file, as adacpp's reader gives them."""
+    import adacpp
+
+    return iter(adacpp.cad.StepNgeomStream(str(step_path)))
+
+
 def native_stream_read_step_blobs(step_path: str | pathlib.Path) -> Iterator[tuple]:
     """Yield ``(ngeom_blob, gid, color, world_matrices, instance_paths)`` per solid WITHOUT
     hydrating the geometry — the foundation of the lazy ``ShapeStore`` import path.
@@ -57,11 +64,10 @@ def native_stream_read_step_blobs(step_path: str | pathlib.Path) -> Iterator[tup
     buffer view once the zero-copy binding lands) so the consumer can retain it with
     no further copies. Hydration, when a consumer eventually wants the ``ada.geom``
     tree, is ``deserialize_geometries(blob)``."""
-    import adacpp
-
-    for nbytes, meta in adacpp.cad.StepNgeomStream(str(step_path)):
-        gid, color, mats, paths = decode_step_root_meta(meta)
-        yield nbytes, gid, color, mats, paths
+    with with_plain_strings(step_path) as source:
+        for nbytes, meta in native_roots(source):
+            gid, color, mats, paths = decode_step_root_meta(meta)
+            yield nbytes, gid, color, mats, paths
 
 
 def native_stream_read_step(
@@ -106,21 +112,21 @@ def native_stream_read_step(
         report_native_losses(step_path, stats)
 
 
-def decode_step_root_meta(meta):
+def decode_step_root_meta(meta, name_text: Callable[[str], str] = native_text):
     """Decode a ``StepRootMeta`` (one streamed solid) into ``(id, color, world
     matrices, instance_paths)`` — shared by :func:`native_stream_read_step` (full
     hydrate) and the bounded streaming STEP→IFC/STEP emit (which streams faces and
-    needs only the metadata, not a hydrated Geometry)."""
+    needs only the metadata, not a hydrated Geometry). ``name_text`` gives the text of a
+    name the reader gave (the IFC reader gives the text itself)."""
     import numpy as np
 
     from ada.visit.colors import Color
 
-    # The C++ reader gives a name as the file codes it, but for its quotes, which are single already.
-    ip = [[(rep_id, step_text(name.replace("'", "''"))) for rep_id, name in path] for path in meta.instance_paths]
+    ip = [[(rep_id, name_text(name)) for rep_id, name in path] for path in meta.instance_paths]
     # The solid is named after its owning product (the deepest assembly-path level), matching the
     # Python reader's _solid_name; fall back to the solid's own id when it has no named product.
     product = ip[0][-1][1] if (ip and ip[0]) else None
-    gid = product or step_text(str(meta.id).replace("'", "''"))
+    gid = product or name_text(str(meta.id))
     color = Color(meta.color[0], meta.color[1], meta.color[2]) if meta.has_color else None
     # column-major (glTF) 16-float -> 4x4 (order='F'); a lone identity collapses to no transform,
     # matching the Python reader so single-instance/flat solids stay byte-identical downstream.

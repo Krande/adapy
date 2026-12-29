@@ -702,18 +702,18 @@ def _count_step_product_instances(path: str | Path, point_masses: frozenset[str]
         return None
     import adacpp
 
-    from ada.cad.step_members import step_text
+    from ada.cadit.step.read.native_names import native_text, with_plain_strings
 
     groups: dict[tuple, int] = {}
-    for nbytes, meta in adacpp.cad.StepNgeomStream(str(path)):
-        ip = meta.instance_paths
-        # the deepest path level is the solid's own (rep_id, product_name)
-        key = tuple(ip[0][-1]) if (ip and ip[0]) else ("root", meta.id)
-        # the native reader gives a name as the file codes it, but for its quotes
-        if point_masses and step_text(str(key[1]).replace("'", "''")) in point_masses and _is_sphere(nbytes):
-            continue
-        n = len(meta.transforms) or 1
-        groups[key] = max(groups.get(key, 0), n)
+    with with_plain_strings(path) as source:
+        for nbytes, meta in adacpp.cad.StepNgeomStream(str(source)):
+            ip = meta.instance_paths
+            # the deepest path level is the solid's own (rep_id, product_name)
+            key = tuple(ip[0][-1]) if (ip and ip[0]) else ("root", meta.id)
+            if point_masses and native_text(str(key[1])) in point_masses and _is_sphere(nbytes):
+                continue
+            n = len(meta.transforms) or 1
+            groups[key] = max(groups.get(key, 0), n)
     # The native StepNgeomStream is solid-only but GROUPS a multi-face solid (OCC's to_stp splits a
     # sectioned/swept or sewn multi-shell solid into many SHELL_BASED_SURFACE_MODEL roots) back into
     # its one owning product. A whole-model reload would UNGROUP that explosion and massively
