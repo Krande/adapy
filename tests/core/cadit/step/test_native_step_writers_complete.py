@@ -347,3 +347,30 @@ def test_a_step_file_with_a_face_without_area_keeps_the_native_ifc(monkeypatch, 
     (message,) = _left_out(warnings)
     assert "1 face(s)" in message
     assert [(f.keyword, f.count) for f in report.of_kind("omitted")] == [("STEP face", 1)]
+
+
+def test_a_step_file_with_a_face_without_area_keeps_the_native_step(monkeypatch, tmp_path, capsys, warnings):
+    adacpp = pytest.importorskip("adacpp")
+    from ada.cadit.step.write import stream_step_to_step as python_writer
+    from ada.comms.rest.converters import engine_record, step_stream
+
+    # adacpp counts the faces its reader passed over only when it is asked for more than one thread
+    monkeypatch.setenv("ADA_STEP_STREAM_WORKERS", "2")
+    source = _box_with_a_face_without_area(tmp_path / "box.stp")
+
+    def _not_wanted(*args, **kwargs):
+        raise AssertionError("the file was written again by the Python writer")
+
+    monkeypatch.setattr(python_writer, "stream_step_to_step", _not_wanted)
+    native = step_stream._via_step_stream_to_step(source, lambda *a: None)
+    try:
+        text, shapes = native.read_text(), adacpp.cad.read_step_shapes(native.read_bytes(), "M")
+    finally:
+        native.unlink()
+    assert (text.count("MANIFOLD_SOLID_BREP("), text.count("ADVANCED_FACE(")) == (1, 6)
+    assert [adacpp.cad.volume(s.shape) for s in shapes] == [pytest.approx(6.0)]
+
+    record = engine_record.parse(capsys.readouterr().err)
+    assert (record["engine"], record["fallbacks"]) == ("adacpp:native STEP writer", [])
+    (message,) = warnings
+    assert message.startswith("native STEP->STEP left out 1 face(s)")

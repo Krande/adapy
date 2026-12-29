@@ -55,6 +55,16 @@ FEATURES = (
 #: feature -> (reason, files it applies to, or None for every file). A listed gap is an xfail.
 #: Keep the reasons specific; they are the gap list.
 KNOWN_GAPS: dict[str, tuple[str, set[str] | None]] = {
+    "products": (
+        "adacpp (from 0.63.0 on) leaves out a product it cannot read whole and says which: a profile with a trimmed "
+        "ellipse, a polygonal face with holes. Before, it gave the rest of the body as if that were all of it, and "
+        "the boxes compared here were the same",
+        {
+            "bs_samples/curve-parameters-in-degrees.ifc",
+            "bs_samples/curve-parameters-in-radians.ifc",
+            "bs_samples/polygonal-face-tessellation.ifc",
+        },
+    ),
     "attributes": ("the native reader carries no Description / ObjectType / Tag", None),
     "psets": ("the native reader carries property sets for members it rebuilds only", None),
     "materials": (
@@ -88,6 +98,12 @@ KNOWN_GAPS: dict[str, tuple[str, set[str] | None]] = {
             "sectioned-solid-horizontal.ifc",
         },
     ),
+}
+
+#: The other way round: files whose bodies ifcopenshell has wrong, and the size each has by its own definition.
+ORACLE_WRONG = {
+    # The weights of its B-spline surfaces make round walls of them; ifcopenshell leaves the weights out (26 m wide).
+    "with_arc_boundary.ifc": (6.566, 23.105, 23.106),
 }
 
 
@@ -251,9 +267,47 @@ def _diff(path: pathlib.Path, feature: str) -> list[str]:
     return out
 
 
+@pytest.mark.parametrize("name", ORACLE_WRONG)
+def test_size_where_ifcopenshell_has_it_wrong(name):
+    if not (ROOT / name).is_file():
+        pytest.skip("the file is not in the package")
+    ((lo, hi),) = [p["bbox"] for p in _native(ROOT / name)["products"].values()]
+    assert hi - lo == pytest.approx(ORACLE_WRONG[name], rel=5e-3)
+
+
+@pytest.mark.parametrize("backend", [pytest.param("adacpp", marks=pytest.mark.adacpp)], indirect=True)
+@pytest.mark.parametrize("file", ["curve-parameters-in-degrees.ifc", "polygonal-face-tessellation.ifc"])
+def test_a_product_the_native_reader_leaves_out_is_told_and_no_body_is_partial(file, pinned_backend):
+    """The volumes, which a box does not tell apart: what the native reader gives is whole, the rest is reported."""
+    from ada.fem.formats import conversion_report
+
+    path = ROOT / "bs_samples" / file
+    if not path.is_file():
+        pytest.skip("the file is not in the package")
+
+    def volumes(reader):
+        with conversion_report.collect() as report:
+            objects = list(ada.from_ifc(path, reader=reader).get_all_physical_objects())
+        meshes = {o.name: pinned_backend.tessellate_stream([(o.name, o.solid_geom())]) for o in objects}
+        return {name: _mesh_volume(m) for name, m in meshes.items()}, report.findings
+
+    (native, told), (whole, _) = volumes("native"), volumes("ifcopenshell")
+    assert set(native) < set(whole)
+    assert native == pytest.approx({name: whole[name] for name in native}, rel=1e-2)
+    assert any("product(s) not read" in str(finding) for finding in told)
+
+
+def _mesh_volume(mesh) -> float:
+    points = np.asarray(mesh.positions, dtype=float).reshape(-1, 3)
+    a, b, c = (points[np.asarray(mesh.indices).reshape(-1, 3)[:, i]] for i in range(3))
+    return abs(float(np.einsum("ij,ij->i", a, np.cross(b, c)).sum()) / 6.0)
+
+
 @pytest.mark.parametrize("feature", FEATURES)
 @pytest.mark.parametrize("path", CORPUS, ids=[_rel(p) for p in CORPUS])
 def test_native_matches_ifcopenshell(path, feature):
+    if feature == "geometry" and _rel(path) in ORACLE_WRONG:
+        pytest.skip("ifcopenshell has the body wrong: test_size_where_ifcopenshell_has_it_wrong")
     try:
         problems = _diff(path, feature)
     except Exception as exc:  # noqa: BLE001 - a reader failure on a file is a gap of every feature
