@@ -334,6 +334,8 @@ async def job_access(job: Job, storage, cfg: WorkerGrantsConfig) -> JobAccess:
         run_record_key,
     )
 
+    if job.scope_kind in ("report", "report_incoming"):
+        raise GrantRefused(KIND_NOT_GRANTED, "the shared copies of a report are not granted to remote workers")
     capability = job_capability(job)  # refuses every kind but a simulation run
     provider_id, run_id = _simulation_ids(job)
     scope = scope_of_job(job)

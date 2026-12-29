@@ -101,6 +101,9 @@ class _FakeForge:
         self.issues[n] = ref
         return ref
 
+    async def find_issue_by_title(self, title, *, since=None):
+        return next((i for i in self.issues.values() if i.title == title), None)
+
     async def repo_is_private(self):
         if self.private is None:
             raise RuntimeError("no answer")
@@ -171,6 +174,12 @@ def fdb(monkeypatch):
     async def _empty(*_a, **_k):
         return []
 
+    async def _no_shares(*_a, **_k):
+        return {}
+
+    async def _not_waiting(*_a, **_k):
+        return False, 0
+
     async def _cfg(pool):
         return state["cfg"]
 
@@ -188,6 +197,10 @@ def fdb(monkeypatch):
         "upsert_user": _noop,
         "list_user_projects": _empty,
         "list_corpora": _empty,
+        "report_has_shared_copy": _noop,
+        "report_share_summaries": _no_shares,
+        "report_post_state": _not_waiting,
+        "finish_report_post": _noop,
     }.items():
         monkeypatch.setattr(db_module, name, fn)
     monkeypatch.setattr(admin_audit_perf, "load_issue_target_config", _cfg)
@@ -291,12 +304,12 @@ def test_config_is_off_without_the_switch_or_the_integration(tmp_path, fdb):
         assert "o/r" not in json.dumps(on) and TOKEN not in json.dumps(on)  # no repository, no token for users
 
         fdb["settings"][fb.ENABLED_SETTING] = "false"
-        assert client.get("/api/feedback/config").json() == {"enabled": False}
+        assert client.get("/api/feedback/config").json()["enabled"] is False
         assert client.post("/api/feedback", json=_feedback()).status_code == 404
 
         fdb["settings"][fb.ENABLED_SETTING] = "true"
         fdb["cfg"] = None  # no issue target (or its token env var unset)
-        assert client.get("/api/feedback/config").json() == {"enabled": False}
+        assert client.get("/api/feedback/config").json()["enabled"] is False
         assert client.post("/api/feedback", json=_feedback()).status_code == 404
         assert fdb["rows"] == {}
         app.dependency_overrides.clear()

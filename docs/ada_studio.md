@@ -346,6 +346,15 @@ perspective or orthographic setting as the free view. A time history in the Simu
   and a link to that entry. Set the instance's public URL in **Admin > Issues** (or
   `ADA_VIEWER_PUBLIC_URL`) for the link; attachments are stored in the `issue-reports` corpus
   (`ADA_VIEWER_ISSUE_REPORT_CORPUS_SLUG`).
+- **Sharing a model with a report:** a user who sends feedback can share copies of the models it
+  names with the server's administrators, for that one report. It is off until an administrator
+  switches it on (`feedback.share.enabled`, by `PUT /api/admin/feedback/share-settings`), which
+  also sets how large the files of one report may be together (`feedback.share.max_bytes`, 2 GiB)
+  and all copies with what was converted from them (`feedback.share.total_bytes`, 50 GiB). Only
+  the reporter and the administrators can read a copy, and every opening is recorded. A copy is
+  deleted when the reporter or an administrator ends the sharing, 30 days after the report's issue
+  was closed, and at the latest 180 days after the report. It needs a database. The issue tracker
+  gets only the words "A model is shared with the developers".
 
 [Viewer platform](architecture/platform.md) and [Frontend](architecture/frontend.md) describe
 how it is built.

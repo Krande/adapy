@@ -14,21 +14,30 @@ What reaches the forge:
 * the user's own notes (and for a bug what they expected and their steps) -- ONLY when the target
   repository is private (``GET /repos/{repo}`` says so). The panel warns the user before sending.
   On a public repository, or when the forge cannot say, the notes stay on the instance;
+* that a model is shared with the developers, in these words and no others, while a copy is shared at the
+  moment the issue is posted (the issue is not changed when the sharing ends);
 * a deep link to the report in this instance's admin panel (studio sign-in required);
 * labels: ``user-report``, ``source:feedback`` and ``feedback:<category>``.
 
 Never: the reporter's identity (the row records their user id, server-side), an image, a trace, a
-recording, a console line, how the view looked, or -- of a model the report refers to -- its path,
-file name, scope, size, version or a link to it. The reporter may type a name themselves: in the title
-and in their own words each referred path, its file name (also without the extension) and its scope
-is replaced by ``[model]`` on the way to the tracker (:func:`ada.comms.rest.report_model.hide_models`).
-A name of a file the report does not refer to is not recognised.
+recording, a console line, how the view looked, or -- of a model the report refers to or shares -- its
+path, file name, scope, size, version, checksum, id, anything from inside it or a link to it.
+
+The reporter may type a name themselves: in the title and in their own words each referred path, its
+file name (also without the extension) and its scope is replaced by ``[model]`` on the way to the
+tracker (:func:`ada.comms.rest.report_model.hide_models`), and so is the beginning of one at the
+end of a text that its length limit cut. A name of a file the report does not refer to is not recognised. The same
+words are taken out of what is kept and logged when posting fails.
 
 What is kept, behind studio auth (the reporter and the admins):
 
 * the reporter's words as they wrote them (admins only, like the two that follow);
-* which models were open -- references, never their bytes -- each stamped with the version the server
+* which models were open -- references, not their bytes -- each stamped with the version the server
   found in storage, apart from what the browser claimed (:mod:`ada.comms.rest.report_model`);
+* copies of the models the reporter chose to share in this one report, and only while an admin has
+  switched sharing on: no setting, default or earlier choice shares a file. The reporter and the admins read
+  them, every opening is recorded, and either ends it at any time; they are deleted then, 30 days after
+  the issue was closed, or 180 days after the report (:mod:`ada.comms.rest.report_share`);
 * how the view looked: the camera, the section planes and the display settings;
 * images (PNG, JPEG or WebP, sniffed by their magic bytes -- never SVG), e.g. a marked-up capture of
   the 3D view;
@@ -66,6 +75,8 @@ CATEGORIES: dict[str, str] = {
 }
 
 FEEDBACK_SOURCE_LABEL = "source:feedback"
+#: All the tracker is told of a shared model.
+SHARED_WORDS = "A model is shared with the developers"
 CATEGORY_LABEL_PREFIX = "feedback:"
 
 NOTES_MIN = 10
@@ -285,7 +296,7 @@ def issue_labels(category: str) -> list[str]:
 
 def issue_title(category: str, report_id: str, summary: str, model: dict | None = None) -> str:
     """The tracker's title; ``model`` is the stored report's, whose names are taken out of ``summary``."""
-    short = ir.redact(rm.hide_models(summary, rm.private_words(model))).replace("\n", " ").strip()
+    short = ir.redact(rm.hide_models(summary, rm.private_words(model), limit=ir.SUMMARY_MAX)).replace("\n", " ").strip()
     if len(short) > 80:
         short = short[:77].rstrip() + "..."
     return f"{CATEGORIES.get(category, 'Feedback')}: {short} [{report_id[:8]}]"
@@ -308,13 +319,15 @@ def issue_body(
     attachments: dict,
     text: dict | None,
     model: dict | None = None,
+    shared: bool = False,
 ) -> str:
     """The forge issue's body. ``text`` (``{notes, expected, steps}``) is the reporter's own words,
     given only when they may go to this tracker (a private repository); None keeps them home.
     ``model`` is the stored report's: only how many it refers to is said, and its names are taken out
-    of ``text``."""
+    of ``text``. ``shared``: a copy of one is shared at this moment."""
     counts = [
         f"- Models referred to: {rm.model_count(model)}",
+        *([f"- {SHARED_WORDS}"] if shared else []),
         f"- Images: {int(attachments.get('images', 0))}",
         (
             f"- Recorded trace: {int(attachments.get('trace_events', 0))} event(s)"
@@ -336,7 +349,7 @@ def issue_body(
         written = []
         private = rm.private_words(model)
         for key, heading in (("notes", "Notes"), ("expected", "Expected"), ("steps", "Steps")):
-            value = rm.hide_models(text.get(key), private).strip()
+            value = rm.hide_models(text.get(key), private, limit=ir.TEXT_MAX).strip()
             if value:
                 written += ["", f"### {heading} (written by the reporter)", *_quoted(value)]
         if written:

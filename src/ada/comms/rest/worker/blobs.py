@@ -17,7 +17,7 @@ from ..converters.keys import SIDECAR_SIBLINGS
 from ..derived_cache import MadeFrom, is_usable, store_result
 from ..queue import Job, JobQueue
 from ..scope import Scope
-from ..storage import Storage
+from ..storage import SHARE_MARKER, ShareEnded, Storage
 from . import state
 
 
@@ -319,6 +319,32 @@ async def _link_local_source(storage: Storage, scope: Scope, key: str, dest: pat
     return None
 
 
+async def _fetch_shared_copy(storage: Storage, scope: Scope, job: Job, src_path: pathlib.Path) -> SourceFetch:
+    """The source of a job on a report's shared copy: only ever in this job's own folder, not in the cache
+    that outlives it, not linked, and not through a URL that would go on working. Raises
+    :class:`ShareEnded` when the sharing has ended before the download or during it."""
+    t0 = time.monotonic()
+    if not await storage.exists(scope, SHARE_MARKER):
+        raise ShareEnded("the report's files are no longer shared")
+    try:
+        await storage.stream_to_path(scope, job.source_key, src_path)
+    except FileNotFoundError:
+        if await storage.exists(scope, SHARE_MARKER):
+            raise
+        raise ShareEnded("the report's files are no longer shared") from None
+    if not await storage.exists(scope, SHARE_MARKER):
+        raise ShareEnded("the report's files are no longer shared")
+    return SourceFetch(
+        progressive=None,
+        src_suffix=src_path.suffix or "",
+        sif_reduced=False,
+        sin_source_uri=None,
+        source_fetch_mode="direct",
+        fetch_ms=round((time.monotonic() - t0) * 1000),
+        fetch_bytes=src_path.stat().st_size,
+    )
+
+
 async def fetch_source(storage: Storage, scope: Scope, job: Job, src_path: pathlib.Path) -> SourceFetch:
     """Stream the job's source (+ known sibling sidecars) to ``src_path``.
 
@@ -327,6 +353,8 @@ async def fetch_source(storage: Storage, scope: Scope, job: Job, src_path: pathl
     """
     src_suffix = src_path.suffix or ""
     job_id = job.job_id
+    if scope.kind == "report":
+        return await _fetch_shared_copy(storage, scope, job, src_path)
     # A SIF deck with a cached byte-offset index range-fetches only the target
     # step (reduced, still-valid SIF) instead of the whole ~1 GB file. Falls
     # back to the full stream when there's no index / it's gzip-stored / fetch
