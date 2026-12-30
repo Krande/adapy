@@ -7,11 +7,13 @@ import {mb} from "@/utils/feedback/feedbackModel";
 import {ACTION_CLASS, ALERT_CLASS, NOTE_CLASS} from "./feedbackStyles";
 import {Tip} from "./Tip";
 
-// "Show us" in the Feedback form: capture the view, add images, record the steps (a bug only), and
+// "Show us" in the Feedback form: capture the view or the whole window, add images, record the steps (a bug only), and
 // what is attached so far. Pure markup; the panel does the work.
 
 export interface FeedbackAttachmentsProps {
     bug: boolean;
+    /** Docs / UX: about the interface, so a picture of the whole window comes first. */
+    docs: boolean;
     limits: FeedbackLimits;
     images: readonly DraftImage[];
     /** The recording in one line; null without one. */
@@ -26,6 +28,8 @@ export interface FeedbackAttachmentsProps {
     dropping: boolean;
     onAddFiles: (files: File[]) => void;
     onCapture: () => void;
+    /** Absent where the browser cannot share a window. */
+    onCaptureWindow?: () => void;
     onRemoveImage: (i: number) => void;
     onRecord: () => void;
     onDropRecording: () => void;
@@ -36,6 +40,15 @@ export const FeedbackAttachments: React.FC<FeedbackAttachmentsProps> = (p) => {
     const fileRef = useRef<HTMLInputElement>(null);
     const upTo = `Up to ${p.limits.images} images, ${mb(p.limits.image_bytes)} each.`;
     const recorded = p.traceLine !== null || p.hasVideo;
+    const captureWindow = p.onCaptureWindow && (
+        <Tip key="window" text={`Takes a picture of the whole window: menus, panels and the 3D view. Your browser asks first; pick this tab. ${upTo}`}>
+            {(tip) => (
+                <button type="button" className={ACTION_CLASS} onClick={p.onCaptureWindow} disabled={p.recording} aria-describedby={tip} data-feedback-capture-window="">
+                    Capture window
+                </button>
+            )}
+        </Tip>
+    );
     return (
         <fieldset
             className={`min-w-0 space-y-2 rounded-sm border p-2 text-xs text-gray-300 ${p.dropping ? "border-blue-400 ring-2 ring-blue-400" : "border-gray-700"}`}
@@ -45,6 +58,7 @@ export const FeedbackAttachments: React.FC<FeedbackAttachmentsProps> = (p) => {
                 Show us <Optional />
             </legend>
             <div className="flex flex-wrap items-center gap-2">
+                {p.docs && captureWindow}
                 <Tip text={`Takes a picture of the 3D view, for you to draw on. ${upTo}`}>
                     {(tip) => (
                         <button type="button" className={ACTION_CLASS} onClick={p.onCapture} aria-describedby={tip} data-feedback-capture="">
@@ -52,6 +66,7 @@ export const FeedbackAttachments: React.FC<FeedbackAttachmentsProps> = (p) => {
                         </button>
                     )}
                 </Tip>
+                {!p.docs && captureWindow}
                 <Tip text={`PNG, JPEG or WebP. ${upTo}`}>
                     {(tip) => (
                         <button type="button" className={ACTION_CLASS} onClick={() => fileRef.current?.click()} aria-describedby={tip} data-feedback-add-image="">
@@ -92,6 +107,9 @@ export const FeedbackAttachments: React.FC<FeedbackAttachmentsProps> = (p) => {
                 )}
                 <span className="text-gray-400">or paste or drop an image</span>
             </div>
+            {p.docs && !p.onCaptureWindow && (
+                <p className={NOTE_CLASS}>This browser cannot take a picture of the menus and panels. Take a screenshot with your device and add it here.</p>
+            )}
             {p.bug && (
                 <Tip text={`Used when you press Record: you pick what is filmed. Up to ${mb(p.limits.video_bytes)}, kept on this server.`}>
                     {(tip) => (

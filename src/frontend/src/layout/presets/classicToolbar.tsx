@@ -17,6 +17,7 @@ import type {PanelState} from "../panelStates";
 import {PLUGIN_TOOLBAR_ORDER} from "../pluginPanels";
 import {listToolbarPanels} from "../registry";
 import {toggle} from "../reveal";
+import {UiPicker, UiPickerIcon} from "../UiPicker";
 import {PANEL_TOGGLE_ATTR, ZONE_ATTR} from "../zoneKeys";
 import {CLASSIC_TOOLBAR, toolbarNames, toolbarPresence} from "./classicRules";
 import {MinimisedTray} from "./classicUndock";
@@ -70,7 +71,7 @@ export function ClassicToolbar() {
   const shown = (id: PanelId) => isToolbarButtonShown(hidden, id);
   const panels = listToolbarPanels().filter((p) => p.owner === CORE_PANEL_OWNER && shown(p.id));
   const states = usePanelStates(panels, env);
-  // Pinned, outside the scrolling row: the Options button (the way to Settings) at the start, and
+  // Pinned, outside the scrolling row: the Options button (the way to Settings) and the interface picker at the start, and
   // the connection status menu (its dropdown would be clipped by a scroll box) and the minimised
   // tray at the end. Everything else scrolls sideways when the bar is wider than the screen.
   const pinStart = (p: RegisteredPanel) => p.id === CORE_PANEL_IDS.options;
@@ -93,6 +94,15 @@ export function ClassicToolbar() {
       {...(customisable ? {[ZONE_ATTR]: "toolbar"} : {})}
     >
       {start.map(button)}
+      {/* Which interface this is, and the others: named in the bar, so it is found without knowing of it. */}
+      <UiPicker testId="classic-ui-picker" className={(open) => navBtnClass(open)}>
+        {(label) => (
+          <>
+            <UiPickerIcon />
+            <span className="ml-2 hidden md:inline">{label}</span>
+          </>
+        )}
+      </UiPicker>
       {/* The row scrolls (swipe / trackpad) rather than wrapping or running off-screen, with no scrollbar. */}
       <div className="flex flex-row items-center gap-2 min-w-0 shrink! overflow-x-auto overflow-y-hidden overscroll-x-contain scrollbar-none [&>*]:shrink-0" data-toolbar-scroll="">
         {before.map(button)}
