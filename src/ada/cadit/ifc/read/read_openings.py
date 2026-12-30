@@ -106,6 +106,16 @@ def _profile_outline(profile) -> list[tuple[float, ...]] | _Circle | ArbitraryPr
     return _outline_of(curve.segments, area)
 
 
+def circle_read_for(profile) -> _Circle | None:
+    """The circle an opening of this profile is read with (profile frame, file units), or None: it is read with another
+    outline, or not at all."""
+    try:
+        outline = _profile_outline(profile)
+    except Exception:  # noqa: BLE001 - whatever it is, attach_openings leaves the opening out and reports it
+        return None
+    return outline if isinstance(outline, _Circle) else None
+
+
 def _outline_of(
     segments: list, area: ArbitraryProfileDef | None
 ) -> list[tuple[float, ...]] | _Circle | ArbitraryProfileDef:
