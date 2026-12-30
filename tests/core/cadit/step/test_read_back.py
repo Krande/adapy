@@ -77,7 +77,11 @@ def _files(folder, source, result, change=None):
 # -- right files --------------------------------------------------------------------------------------- #
 def _members():
     plate = ada.Plate("plate", [(0, 0), (2, 0), (2, 1), (0, 1)], 0.01, origin=(0, 6, 0))
-    plate.add_boolean(ada.PrimCyl("hole", (1, 6.5, -1), (1, 6.5, 1), 0.2))
+    # Its corners are given, enough to be read as a circle: how many a cylinder is written with depends on what was
+    # tessellated before in the process.
+    plate.add_boolean(
+        ada.PrimExtrude("hole", _ring(24, 0.2), 2.0, normal=(0, 0, 1), origin=(1, 6.5, -1), xdir=(1, 0, 0))
+    )
     notched = _box("notched", 8.0)
     notched.add_boolean(ada.PrimBox("notch", (8.2, 0.2, 2.5), (8.8, 0.8, 4)))
     pipe = ada.Pipe("pipe", [(0, 10, 0), (2, 10, 0), (2, 12, 0)], "PIPE100x10")
@@ -92,7 +96,6 @@ def test_a_right_file_passes_from_every_writer(tmp_path, writer):
     ifc, step = tmp_path / "source.ifc", tmp_path / "result.step"
     _model(*_members()).to_ifc(ifc)
     try:
-        # Of what the IFC file says: the number of sides it draws a round hole with is a setting of the process.
         ada.from_ifc(ifc).to_stp(step, writer=writer)
     except NativeExportUnsupported as why:
         pytest.skip(f"the native writer of this ada-cpp is not usable: {why}")
@@ -559,7 +562,8 @@ def test_openings_do_not_count_towards_the_limit(tmp_path, monkeypatch):
     def plates():
         made = [ada.Plate(f"plate{y}", [(0, 0), (2, 0), (2, 1), (0, 1)], 0.01, origin=(0, y, 0)) for y in (0, 5)]
         for plate, y in zip(made, (0, 5)):
-            plate.add_boolean(ada.PrimCyl("hole", (1, y + 0.5, -1), (1, y + 0.5, 1), 0.2))
+            # Flat: the corners a round hole is written with depend on what was tessellated before in the process.
+            plate.add_boolean(ada.PrimBox("hole", (0.8, y + 0.3, -1), (1.2, y + 0.7, 1)))
         return made
 
     files = _files(tmp_path, plates(), plates())
