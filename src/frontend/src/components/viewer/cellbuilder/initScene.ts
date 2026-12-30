@@ -59,6 +59,8 @@ import {endPlaceEntry} from "./numericEntry";
 import {endEquipEntry, endOpenEntry} from "./insertTools";
 import {clearsStaleToolHint, onKeyDown} from "./keyboard";
 import {openedModelFramer} from "./frameOpened";
+import {cellsWorldBox} from "@/utils/scene/frameCells";
+import {registerSectionContent} from "@/viewport/api/sectionBounds";
 import {shownInScene} from "./cellBoxSelect";
 import {setBuilderVisibilityHost} from "@/state/cellbuilder/builderVisibility";
 import {disposeInfoLabel, syncInfoLabel} from "./infoLabel";
@@ -112,6 +114,20 @@ export function initCellBuilderScene(host: BuilderViewHost): () => void {
         anyHidden: () => {
             const st = useCellBuilderStore.getState();
             return st.hiddenCellIds.length > 0 || st.hiddenRefIds.length > 0;
+        },
+    });
+    // The section planes cut the cells too, with no compiled model loaded as well.
+    const uncut = registerSectionContent({
+        bounds: () => {
+            const box = useCellBuilderStore.getState().cellsVisible ? cellsWorldBox("all") : null;
+            return box ? [box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z] : null;
+        },
+        // Whether there are any: a cell being dragged asks nothing.
+        onChange: (listener) => {
+            const drawn = (s: {cellsVisible: boolean; cells: object}) => s.cellsVisible && Object.keys(s.cells).length > 0;
+            return useCellBuilderStore.subscribe((s, prev) => {
+                if ((s.cells !== prev.cells || s.cellsVisible !== prev.cellsVisible) && drawn(s) !== drawn(prev)) listener();
+            });
         },
     });
     const busy = () =>
@@ -417,6 +433,7 @@ export function initCellBuilderScene(host: BuilderViewHost): () => void {
         el.removeEventListener("pointercancel", hPointerCancel, true);
         el.removeEventListener("contextmenu", hContextMenu, true);
         unprobe();
+        uncut();
         window.removeEventListener("keydown", hKeyDown, true);
         unbindHost();
         ctx.host.setCameraEnabled(true);

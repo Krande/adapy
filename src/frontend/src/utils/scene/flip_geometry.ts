@@ -14,6 +14,7 @@ import {requestRender} from "@/state/perfStore";
 import {useModelState, loadedSourceGroups} from "@/state/modelState";
 import {overlay_file_in_scene} from "@/utils/scene/handlers/overlay_file_in_scene";
 import {useTreeViewStore} from "@/state/treeViewStore";
+import {refreshThreeModelBox} from "@/utils/scene/threeModelBox";
 import {TreeNodeData} from "@/components/tree_view/CustomNode";
 
 interface FlipState {
@@ -89,6 +90,7 @@ export function unflip(): void {
     const group = useModelState.getState().unregisterLoadedSource(key);
     if (group) {
         group.parent?.remove(group);
+        refreshThreeModelBox();
         group.traverse((o) => {
             const m = o as THREE.Mesh;
             if (m.geometry) m.geometry.dispose?.();

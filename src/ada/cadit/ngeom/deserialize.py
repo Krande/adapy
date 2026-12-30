@@ -471,31 +471,49 @@ def connected_face_set_is_closed(cfs) -> bool:
     reads as open."""
     from collections import Counter
 
-    edge_use: Counter = Counter()
-    for f in getattr(cfs, "cfs_faces", []) or []:
-        for b in getattr(f, "bounds", []) or []:
-            loop = getattr(b, "bound", None)
-            edge_list = getattr(loop, "edge_list", None)
-            if edge_list is not None:
-                for oe in edge_list:
-                    e = oe.edge_element
-                    a, z = tuple(map(float, e.start)), tuple(map(float, e.end))
-                    ts, te = getattr(oe, "t_start", None), getattr(oe, "t_end", None)
-                    trange = None if ts is None else (min(ts, te), max(ts, te))
-                    key = ((a, z) if a <= z else (z, a), _edge_curve_sig(e.edge_geometry), trange)
-                    edge_use[key] += 1
-                continue
-            polygon = getattr(loop, "polygon", None)
-            if polygon is not None:
-                pts = [tuple(map(float, p)) for p in polygon]
-                for i, a in enumerate(pts):
-                    z = pts[(i + 1) % len(pts)]
-                    if a == z:
-                        continue
-                    edge_use[((a, z) if a <= z else (z, a), None, None)] += 1
+    edge_use = Counter(key for f in getattr(cfs, "cfs_faces", []) or [] for key in _edge_keys(f))
     if not edge_use:
         return False
     return all(n == 2 for n in edge_use.values())
+
+
+def closed_shells(cfs) -> list[su.ClosedShell]:
+    """The closed shells whose faces follow each other in a decoded ``ConnectedFaceSet``: a shell ends where each edge so
+    far has been used by two faces. Two shells may touch. Raises ValueError when the faces do not end in a closed one.
+    """
+    shells, faces, free = [], [], set()
+    for face in cfs.cfs_faces:
+        faces.append(face)
+        for key in _edge_keys(face):
+            free ^= {key}
+        if not free:
+            shells.append(su.ClosedShell(cfs_faces=faces))
+            faces = []
+    if faces or not shells:
+        raise ValueError("a face set that is not closed")
+    return shells
+
+
+def _edge_keys(face):
+    """What tells the edges of ``face`` from others, by value (see :func:`connected_face_set_is_closed`)"""
+    for b in getattr(face, "bounds", []) or []:
+        loop = getattr(b, "bound", None)
+        edge_list = getattr(loop, "edge_list", None)
+        if edge_list is not None:
+            for oe in edge_list:
+                e = oe.edge_element
+                a, z = tuple(map(float, e.start)), tuple(map(float, e.end))
+                ts, te = getattr(oe, "t_start", None), getattr(oe, "t_end", None)
+                trange = None if ts is None else (min(ts, te), max(ts, te))
+                yield ((a, z) if a <= z else (z, a), _edge_curve_sig(e.edge_geometry), trange)
+            continue
+        polygon = getattr(loop, "polygon", None)
+        if polygon is not None:
+            pts = [tuple(map(float, p)) for p in polygon]
+            for i, a in enumerate(pts):
+                z = pts[(i + 1) % len(pts)]
+                if a != z:
+                    yield ((a, z) if a <= z else (z, a), None, None)
 
 
 def _edge_curve_sig(geom):

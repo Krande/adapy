@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Iterable, Literal
 
 from ada.api.bounding_box import BoundingBox
@@ -279,9 +280,11 @@ class Shape(BackendGeom):
 
         import ada.geom.solids as geo_so
         import ada.geom.surfaces as geo_su
+        from ada.geom.booleans import with_operations
 
+        geom = with_operations(self.geom)
         if isinstance(
-            self.geom.geometry,
+            geom.geometry,
             (
                 geo_su.AdvancedFace,
                 geo_su.ClosedShell,
@@ -306,15 +309,16 @@ class Shape(BackendGeom):
         ):
 
             # Only (re)derive bool_operations from the API-level Shape.booleans when there
-            # are any. IFC-imported shapes carry no API booleans but may already have
-            # geometry-level bool_operations on ``self.geom`` (e.g. IfcBooleanClippingResult
-            # cut by a half-space); overwriting with an empty list would drop those cuts.
+            # are any, and after those the geometry has of its own (e.g. IfcBooleanClippingResult
+            # cut by a half-space). On a copy: the geometry itself keeps its own cuts only, or
+            # they would be added again on the next call.
             if self.booleans:
-                self.geom.bool_operations = [x.operation(self) for x in self.booleans]
+                operations = [*geom.bool_operations, *(x.operation(self) for x in self.booleans)]
+                return replace(geom, bool_operations=operations)
 
             # In the local system of the shape, like every other object. Consumers that need world coordinates
             # apply the absolute placement of the shape (see BackendGeom.world_matrix).
-            return self.geom
+            return geom
         else:
             raise NotImplementedError(f"solid_geom() not implemented for {self.geom=}")
 
