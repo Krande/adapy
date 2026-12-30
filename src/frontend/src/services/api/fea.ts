@@ -487,6 +487,10 @@ export interface FeaManifest {
    *  (``fea.sin_index.bin``): a one-case bake opens the source from it instead of
    *  scanning the whole file. */
   source_index?: { url: string; format: string; version: number; bytes?: number };
+  /** The AFST sidecar: mass, applied loads and reactions of the static cases (read it
+   *  through ``feaStatics.ts``). ``covered: false``: the result has none, ``reason``
+   *  says why. Absent on a bake from before the file existed. */
+  statics?: { url: string; bytes: number; version: number; covered: boolean; reason?: string };
   /** The step values a bake of chosen steps holds; absent for a bake of every
    *  step. Empty: the model only, with no result field. */
   baked_steps?: number[];

@@ -223,6 +223,18 @@ class RmedStreamReader:
 
         return try_load_fem_concepts(self._path)
 
+    def order_numbers(self, field_name: str) -> list[int]:
+        """Code_Aster's order number (``NDT``) of each step of a field, in the order its steps are read."""
+        group = self._f["CHA"][field_name]
+        return [int(group[key].attrs["NDT"]) for key in sorted(group.keys())]
+
+    def try_statics(self, geom: MeshGeometry):
+        """Masses, loads and reactions of the static cases (:func:`.statics.read_statics`): the reactions from the
+        result, the rest from the sidecar adapy writes beside the deck."""
+        from ada.fem.formats.code_aster.read.statics import read_statics
+
+        return read_statics(self, self._path, geom)
+
     def try_solid_beams(self, *, method: str = "procedural", format: str = "mesh"):
         # Code Aster's .med output has no section / orientation info
         # of its own — that lives in the .comm deck. adapy's MED

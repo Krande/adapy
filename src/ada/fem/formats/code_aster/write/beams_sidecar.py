@@ -84,6 +84,11 @@ element's normal (Sesam's sign, as a SIN's BEUSLO gives it;
 ``..write_steps.case_shell_pressures``). The ``.rmed`` reader gives it
 as ``ResultCases.pressures``, as the SIN reader gives BEUSLO's.
 
+v8 adds an optional top-level ``statics`` object: the masses, the loads
+of each linear static case and the held nodes, as the deck gives them to
+Code_Aster (:mod:`.statics_sidecar`). The bake adds up what acts on the
+model from it and the ``.rmed``'s reactions.
+
 Schema is additive across versions: v1/v2 readers see new keys as
 unknown and ignore them; v3 readers fall back gracefully when v1/v2
 files don't carry the new arrays. So the bump is backward-
@@ -104,7 +109,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from ada.api.spatial import Assembly
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 def _section_to_dict(section) -> dict | None:
@@ -175,7 +180,7 @@ def _iter_shell_fem_sections(assembly: "Assembly"):
             yield fem_sec
 
 
-def build_beams_payload(assembly: "Assembly", shell_pressures: dict | None = None) -> dict:
+def build_beams_payload(assembly: "Assembly", shell_pressures: dict | None = None, statics: dict | None = None) -> dict:
     """Walk ``assembly`` and return the JSON-ready beams sidecar dict.
 
     Beams whose section is None / GENBEAM, or whose ``local_z`` is
@@ -184,6 +189,7 @@ def build_beams_payload(assembly: "Assembly", shell_pressures: dict | None = Non
     just confuse coverage telemetry on the read side.
 
     ``shell_pressures``: v7, the cases' shell pressures (``..write_steps.case_shell_pressures``).
+    ``statics``: v8, :func:`.statics_sidecar.statics_payload`.
     """
     units_attr = getattr(assembly, "units", "m")
     units = units_attr.value if hasattr(units_attr, "value") else str(units_attr)
@@ -270,6 +276,8 @@ def build_beams_payload(assembly: "Assembly", shell_pressures: dict | None = Non
             str(result): {str(k): {str(e): float(p) for e, p in table.items()} for k, table in cases.items()}
             for result, cases in shell_pressures.items()
         }
+    if statics:
+        payload["statics"] = statics
     return payload
 
 
@@ -413,13 +421,15 @@ def _build_plates_lineage(assembly: "Assembly") -> list[dict]:
     return out
 
 
-def dump_beams_sidecar(assembly: "Assembly", path: pathlib.Path, shell_pressures: dict | None = None) -> int:
+def dump_beams_sidecar(
+    assembly: "Assembly", path: pathlib.Path, shell_pressures: dict | None = None, statics: dict | None = None
+) -> int:
     """Write the per-beam metadata sidecar next to the analysis deck.
 
     Returns the number of beams emitted, mostly for tests / callers
     that want to log coverage at write time.
     """
-    payload = build_beams_payload(assembly, shell_pressures=shell_pressures)
+    payload = build_beams_payload(assembly, shell_pressures=shell_pressures, statics=statics)
     pathlib.Path(path).write_text(json.dumps(payload, indent=2, sort_keys=True))
     return len(payload["beams"])
 

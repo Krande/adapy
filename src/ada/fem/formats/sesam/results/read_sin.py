@@ -13,6 +13,7 @@ debugging / interop, but isn't on the read path.
 
 from __future__ import annotations
 
+import functools
 import math
 import pathlib
 from dataclasses import dataclass
@@ -1091,8 +1092,22 @@ def read_sin_file(
     # backend, and the source's display name (basename) names the result.
     if field_cache:
         directory = None if field_cache is True else field_cache
-        return _read_through_cache(sin_file, step, complex_phase, super_element, directory)
-    return _read_streamed(sin_file, step, complex_phase, super_element)
+        result = _read_through_cache(sin_file, step, complex_phase, super_element, directory)
+    else:
+        result = _read_streamed(sin_file, step, complex_phase, super_element)
+    result.statics_source = functools.partial(_statics_of_file, sin_file, super_element)
+    return result
+
+
+def _statics_of_file(sin_file, super_element, geom):
+    """:meth:`SinFieldStream.statics` of a file that was read and closed: opened again for it."""
+    from ada.fem.formats.sesam.results.sin_field_stream import SinFieldStream
+
+    opened = SinFieldStream.open(sin_file, super_element=super_element)
+    try:
+        return opened.statics(geom)
+    finally:
+        opened.close()
 
 
 def in_field_order(fields: list) -> list:
@@ -1140,6 +1155,8 @@ def read_sin_file_deferred(
 
     opened = SinFieldStream.open(sin_file, super_element=super_element, complex_phase=complex_phase)
     result = opened.header
+    # A bake asks before it reads the fields, while the file is open.
+    result.statics_source = opened.statics
 
     def load() -> None:
         try:
@@ -1153,6 +1170,7 @@ def read_sin_file_deferred(
                 fields = _consume_fields(opened, None, None)
         finally:
             opened.close()
+            result.statics_source = functools.partial(_statics_of_file, sin_file, super_element)
         result.results = in_field_order(fields)
 
     return result, load, opened.close
@@ -1823,6 +1841,10 @@ class SinStreamReader:
         each are in its own frame, so an assembly contributes nothing here rather than loads drawn
         in the wrong place."""
         return getattr(self._stream.header, "sesam_fem_concepts", None)
+
+    def try_statics(self, geom):
+        """Mass, loads and reactions of every static case of the deck, whatever cases were chosen to be baked."""
+        return self._stream.statics(geom)
 
     def try_groups(self):
         """The deck's named sets (an assembly's, merged) and the sets the reader made
