@@ -41,7 +41,10 @@ sys.path.insert(0, str(_TOOLS))
 
 from localise_feedstock_recipe import (  # noqa: E402
     RecipeRewriteError,
+    adacpp_pin,
     localise,
+    main,
+    pin_adacpp,
     project_version,
     run_tests_in_parallel,
 )
@@ -195,3 +198,94 @@ def test_the_packaged_tests_run_in_parallel_without_coverage():
 )
 def test_a_recipe_that_needs_no_change_or_is_not_recognised_runs_as_it_is(text):
     assert run_tests_in_parallel(text, 4) == text
+
+
+PIN = ">=2.1.0,<2.2"
+PIXI = f"""[feature.xkernel.dependencies]
+ada-cpp = ">=1.4.0,<1.5"
+
+[feature.runtime.dependencies]
+ada-cpp = "{PIN}"  # release-watch: adacpp
+
+[feature.kernel.dependencies]
+ada-cpp = "{PIN}"  # release-watch: adacpp
+"""
+REQUIREMENTS = """    requirements:
+      run:
+        - numpy
+        # The CAD kernel: ada-cpp rather than another one.
+        - ada-cpp
+        - ada-cpp-something >=1
+        - python-gmsh
+"""
+
+
+def _run_main(tmp_path, recipe: str) -> str:
+    """The recipe that main() writes for `recipe`, with the pins of PIXI."""
+    (tmp_path / "recipe.yaml").write_text(recipe, encoding="utf-8")
+    (tmp_path / "pixi.toml").write_text(PIXI, encoding="utf-8")
+    assert (
+        main([str(tmp_path / "recipe.yaml"), "--checkout", "/work/adapy", "--pixi", str(tmp_path / "pixi.toml")]) == 0
+    )
+    return (tmp_path / "recipe.yaml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("own", ["", ">=2.0.1,<2.1", "2.0.*"])
+def test_adacpp_gets_the_pinned_range_and_a_warning_gives_the_line(tmp_path, capsys, own):
+    recipe = RECIPE + REQUIREMENTS.replace("- ada-cpp\n", f"- ada-cpp {own}".rstrip() + "\n")
+
+    out = _run_main(tmp_path, recipe)
+
+    # The comment and the package with a longer name stay; only the requirement's own line changes.
+    assert out.endswith(REQUIREMENTS.replace("- ada-cpp\n", f"- ada-cpp {PIN}\n"))
+    printed = capsys.readouterr().out.splitlines()
+    assert f"recipe now requires ada-cpp {PIN}, the pin in {tmp_path / 'pixi.toml'}" in printed
+    (warning,) = [line for line in printed if line.startswith("::warning")]
+    assert f"`{f'- ada-cpp {own}'.rstrip()}`" in warning
+    assert warning.endswith(f": - ada-cpp {PIN}")
+
+
+def test_a_recipe_with_the_pinned_range_gets_no_warning(tmp_path, capsys):
+    requirements = REQUIREMENTS.replace("- ada-cpp\n", f"- ada-cpp {PIN}\n")
+    assert _run_main(tmp_path, RECIPE + requirements).endswith(requirements)
+    printed = capsys.readouterr().out
+    assert f"requires ada-cpp {PIN}" in printed
+    assert "::warning" not in printed
+
+
+def test_a_comment_behind_the_adacpp_requirement_stays():
+    assert pin_adacpp("  - ada-cpp >=1  # why\n", PIN) == (f"  - ada-cpp {PIN}  # why\n", ">=1")
+
+
+@pytest.mark.parametrize("line, found", [("", 0), ("        - ada-cpp\n        - ada-cpp >=1\n", 2)])
+def test_a_recipe_without_one_adacpp_requirement_is_refused(line, found):
+    with pytest.raises(RecipeRewriteError, match=f"found {found}"):
+        pin_adacpp(REQUIREMENTS.replace("        - ada-cpp\n", line), PIN)
+
+
+def test_the_pin_is_read_beside_the_one_of_the_cross_kernel_environment(tmp_path):
+    p = tmp_path / "pixi.toml"
+    p.write_text(PIXI, encoding="utf-8")
+    assert adacpp_pin(p) == PIN
+
+
+def test_pins_that_disagree_are_an_error(tmp_path):
+    p = tmp_path / "pixi.toml"
+    p.write_text(PIXI.replace(PIN, ">=2.0.1,<2.1", 1), encoding="utf-8")
+    with pytest.raises(RecipeRewriteError, match="disagree: >=2.0.1,<2.1, >=2.1.0,<2.2"):
+        adacpp_pin(p)
+
+
+def test_a_pixi_toml_without_a_marked_pin_is_an_error(tmp_path):
+    p = tmp_path / "pixi.toml"
+    p.write_text('ada-cpp = ">=1.4.0,<1.5"\n', encoding="utf-8")
+    with pytest.raises(RecipeRewriteError, match="no `ada-cpp` pin"):
+        adacpp_pin(p)
+
+
+def test_both_pins_of_the_real_pixi_toml_are_found_and_agree():
+    from localise_feedstock_recipe import _ADACPP_PIN
+
+    pixi = _TOOLS.parents[1] / "pixi.toml"
+    assert len(_ADACPP_PIN.findall(pixi.read_text(encoding="utf-8"))) == 2
+    assert adacpp_pin(pixi).startswith(">=")

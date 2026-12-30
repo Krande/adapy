@@ -97,6 +97,9 @@ export interface SetSelectionOptions {
  *  it (a level of the hierarchy). Good for one pass over many objects; get a new one after a change. */
 export type ObjectVisibilityReader = (model: string, id: string, node?: string | null) => "shown" | "hidden" | null;
 
+/** A box in the world: min x, y, z, max x, y, z. */
+export type ModelBounds = [number, number, number, number, number, number];
+
 export interface ViewportApi {
     readonly kind: ViewportKind;
     /** Why this viewport cannot do `feature`, in words for the user; null when it can. */
@@ -163,8 +166,14 @@ export interface ViewportApi {
      *  is on screen. */
     sourceOrigin(sourceName: string): Point3 | null;
 
-    /** The loaded model's box (min xyz, max xyz), or null with nothing loaded. */
-    modelBounds(): [number, number, number, number, number, number] | null;
+    /** The box (min xyz, max xyz) of the models on screen, null with none: CAD models, and a FEA model or
+     *  result with all it is drawn as (faces, element edges, beams as lines or as sections). The
+     *  undeformed shape: it does not follow the step or the deformation scale. The same object until it
+     *  changes. */
+    modelBounds(): ModelBounds | null;
+    /** Called when `modelBounds` has changed: a model came, went or was replaced. Not called for a
+     *  frame, a step, a field or a deformation scale. Returns the unsubscribe function. */
+    onModelBoundsChange(listener: () => void): () => void;
     /** Drawing an FEA result: meshes whose colours and displacement are replaced step by step
      *  (./resultLayer.ts). */
     readonly results: ViewportResults;
@@ -335,6 +344,21 @@ export function subscribeSelection(listener: () => void): () => void {
     const offViewport = onActiveViewportChange(() => {
         off?.();
         off = active?.onSelectionChange(listener) ?? null;
+        listener();
+    });
+    return () => {
+        off?.();
+        offViewport();
+    };
+}
+
+/** Called whenever the box of the models on screen may have changed: the viewport's did, or another
+ *  viewport took its place. What a panel subscribes to (see `useModelBounds`). */
+export function subscribeModelBounds(listener: () => void): () => void {
+    let off = active?.onModelBoundsChange(listener) ?? null;
+    const offViewport = onActiveViewportChange(() => {
+        off?.();
+        off = active?.onModelBoundsChange(listener) ?? null;
         listener();
     });
     return () => {

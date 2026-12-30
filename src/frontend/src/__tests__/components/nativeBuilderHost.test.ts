@@ -23,6 +23,7 @@ const {initCellBuilderScene} = await import("@/components/viewer/cellbuilder/ini
 const {followViewportCamera, nativeViewHost} = await import("@/components/viewer/cellbuilder/nativeViewHost");
 const {patchRaycaster, updateProjection} = await import("@/utils/scene/orthographicProjection");
 const {runBeforeDraw} = await import("@/viewport/api/beforeDraw");
+const {sectionBounds, subscribeSectionBounds} = await import("@/viewport/api/sectionBounds");
 const {notifyModelLoaded} = await import("@/viewport/api/viewportApi");
 type ViewportApi = import("@/viewport/api/viewportApi").ViewportApi;
 
@@ -192,6 +193,19 @@ test("on the three.js-free viewport the builder draws its cells, takes its drags
     assert.equal(host.kind, "native");
     const teardown = initCellBuilderScene(host);
     try {
+        // The cells can be cut with no model loaded: a section plane goes through their middle.
+        assert.deepEqual(sectionBounds(), [-1, -1, 0, 1, 1, 2]);
+        let told = 0;
+        const off = subscribeSectionBounds(() => void told++);
+        const {cells} = useCellBuilderStore.getState();
+        useCellBuilderStore.setState({cells: {...cells}} as never);
+        assert.equal(told, 0, "a cell that changes is no other content");
+        useCellBuilderStore.setState({cells: {}} as never);
+        assert.equal(sectionBounds(), null);
+        useCellBuilderStore.setState({cells} as never);
+        assert.equal(told, 2, "the cells went and came");
+        off();
+
         // The cell's six faces and its edges, through the viewport's overlays.
         assert.ok(vp.meshes.size >= 6, `cell faces drawn (${vp.meshes.size})`);
         assert.ok(vp.lines.size >= 1, "its edges and the builder's grid");

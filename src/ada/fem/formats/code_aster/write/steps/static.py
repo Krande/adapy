@@ -11,6 +11,23 @@ if TYPE_CHECKING:
     from ada.api.spatial import Part
 
 
+def solved_nonlinearly(step: StepImplicitStatic, part: Part, applied=()) -> bool:
+    """Whether :func:`step_static_str` solves ``step`` with ``STAT_NON_LINE``: with cables always, else a step without
+    load cases that is geometrically nonlinear, has a load with an amplitude, or a plastic material."""
+    from .static_nonlin import plastic_groups
+
+    if any(fs.is_cable for fs in part.fem.sections.lines):
+        return True
+    if len(step.load_cases) > 0:
+        return False
+    loads = [*applied, *step.loads]
+    return (
+        step.nl_geom is True
+        or any(getattr(ld, "amplitude", None) is not None for ld in loads)
+        or bool(plastic_groups(part))
+    )
+
+
 def step_static_str(step: StepImplicitStatic, part: Part, result: str = "result", applied=()) -> str:
     from ada.fem.formats import conversion_report
 

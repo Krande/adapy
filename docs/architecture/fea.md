@@ -340,11 +340,12 @@ flowchart TB
     REG -- ".radanim" --> R6["make_radanim_stream_reader<br/>OpenCourant time history (transient)"]
     REG -- ".inp .fem .med" --> R4["_make_fem_reader<br/>from_fem → concatenate_fem_meshes<br/>(mesh only, plus property fields)"]
     REG -- "register_stream_reader()" --> R5["plugins (e.g. .odb)"]
-    R1 & R2 & R3 & R4 & R5 & R6 --> P["FEAStreamReader protocol<br/>read_mesh_geometry · field_specs · iter_field_steps<br/>element_field_specs · iter_element_field_steps<br/>try_solid_beams · try_history_records"]
+    R1 & R2 & R3 & R4 & R5 & R6 --> P["FEAStreamReader protocol<br/>read_mesh_geometry · field_specs · iter_field_steps<br/>element_field_specs · iter_element_field_steps<br/>try_solid_beams · try_history_records · try_statics"]
     P --> B["bake.bake_artefacts()"]
     B --> M["fea.mesh.glb<br/>+ edges · line_edges · elements"]
     B --> F["fea.FIELD.bin (nodal, AFBL)<br/>fea.FIELD.ETYPE.elements.bin (AFEL)<br/>step-major float32"]
     B --> BS["fea.beam_solids.compact.bin (AFBS)<br/>or beam-solid GLB + warp + elements"]
+    B --> ST["fea.statics.bin (AFST)<br/>masses · loads · reactions"]
     B --> MF["fea.manifest.json (written last)<br/>fields · ranges · steps · groups"]
 
     click REG href "https://github.com/Krande/adapy/blob/main/src/ada/fem/results/artefacts/readers.py" "Suffix → stream-reader registry"
@@ -357,6 +358,7 @@ flowchart TB
     click M href "https://github.com/Krande/adapy/blob/main/src/ada/fem/results/artefacts/mesh.py" "Mesh GLB and sidecar writers"
     click F href "https://github.com/Krande/adapy/blob/main/src/ada/fem/results/artefacts/fields.py" "FieldBlobWriter / ElementFieldBlobWriter"
     click BS href "https://github.com/Krande/adapy/blob/main/src/ada/fem/results/artefacts/beam_compact.py" "Compact beam-solid instances"
+    click ST href "https://github.com/Krande/adapy/blob/main/src/ada/fem/results/artefacts/statics.py" "Loads, reactions and masses per static case"
     click MF href "https://github.com/Krande/adapy/blob/main/src/ada/fem/results/artefacts/manifest.py" "build_manifest / write_manifest"
 ```
 
@@ -374,6 +376,72 @@ flowchart TB
 - On the platform, the `fea_artefacts` job runs `bake_fea_artefacts_from_source` and writes to
   `_derived/<source>.fea/`. The REST routes in `routes/fea.py` serve the artefacts and the
   manifest (see [Viewer platform](platform.md)).
+
+### Loads, reactions and masses (`fea.statics.bin`)
+
+What acts on the model in each static case, so that the force through any plane can be added up without the
+source file: the force the other side puts on a side is minus the sum of mass times acceleration, applied loads
+and reactions on it. `artefacts/statics.py` writes, checks and reads the file;
+`src/frontend/src/services/feaStatics.ts` reads it in the browser, and only when a caller asks for it.
+
+The manifest entry `statics` is `{url, bytes, version, covered}`, with `reason` when `covered` is false. Three
+states are kept apart:
+
+| Manifest | Meaning |
+|---|---|
+| no `statics` | baked before the file existed, or without the mesh artefacts: nothing is known |
+| `covered: false` + `reason` | the source is not covered (another format, an eigenvalue analysis, time steps ...) |
+| `covered: true` | the file has the cases; each says itself what is missing in it |
+
+`FEA_BAKE_VERSION` was not raised for it: the file is an addition, and older bakes stay valid.
+
+**Layout**, little-endian: a 16-byte header (`AFST`, uint32 version, uint32 JSON length, zero), a JSON header padded
+with blanks to 4 bytes, then the arrays. The JSON names an array by `{offset, type, shape}`: bytes from the end of
+the JSON, `u32` or `f32`.
+
+| JSON key | Contents |
+|---|---|
+| `units` | `{length, force, length_to_si, force_to_si}`, or `null`: not known |
+| `element_mass` | analysis mass per element, in the order of `fea.mesh.elements.bin`; NaN: not known; taken as spread evenly over the element |
+| `lines` | element row and both end points; the first `n_axes` are the line elements themselves, offsets included; the rest are the stretches line loads act on, so a load on a part of an element has the ends of that part |
+| `faces` | element row and corner nodes (a triangle repeats its last) of the faces that carry loads |
+| `point_masses` | node, mass in x, y and z |
+| `cases` | per basic case: `n` and `name` as in the manifest's steps (where every step has the same value, `step` says which one is meant: `{fields, value, k}`, the `k`-th step of that value in the fields whose names start with `fields`), `acceleration`, `nodal_loads`, `line_loads` (force per length at both ends), `pressures` (positive along the right-hand normal of the face's nodes; `uniform` one value, `varying` one per corner), `tractions` (force per area by components), `reactions` (on the structure; `null`: none in the result), `left_out`, `check` |
+| `combinations` | `terms` as `[basic case, factor]`, never cut off, and `check`; `stored_reactions`: the sum of the reactions the source has for the combination itself |
+| `refused` | cases that are not static or can't be added up, with the reason |
+| `left_out` | what is not in the file for any case: `kind`, `count`, `why`; `mass_only`: matters only with an acceleration |
+
+**The check.** For every case and combination `check_model` adds up inertia, loads and reactions over the whole
+model, as force and as moment about the middle of the bounding box. A static model's sum is zero; what is there
+instead is `left_over`. `complete` is true only if the result has reactions, nothing that matters to the case was left
+out, the source's own sums (where it has them) agree, and at most 0.1 % is left over: of the sizes of all
+single forces added up, and of all single moments, because totals may cancel. A combination is worked out from its
+basic cases, and compared with the reactions the source has for the combination itself. `reasons` lists what fails.
+
+**Coverage**, by the reader's `try_statics`:
+
+- **Sesam** `.SIN` and `.SIF` (`sesam/results/statics.py`): gravity and acceleration (`BGRAV`), nodal loads
+  (`BNLOAD`), line loads (`BELOAD1`), pressures and surface loads (`BEUSLO`, `BELLO2`), point and element masses,
+  reactions (`RVNODREA`), combinations with their nested ones resolved. Load records of any other kind,
+  springs to ground, held nodes without a reaction, masses with an offset, eccentricities of shells and
+  eccentricities that are not in the file are listed under `left_out`.
+  A `BELOAD1` record with `OPT` 0 can repeat the self-weight that `BGRAV` already stands for, which Sestra counts
+  once. Each such record is compared with its own beam: it is taken for the repeat, and is no load, only if it is on
+  the whole beam and its force per length is the beam's mass per length times the case's acceleration, by component
+  and at both ends, within 1e-4 of its size. One such record for a beam and case is the repeat; a second one, any
+  other `OPT` 0 record that isn't all zeros, and any on a beam of unknown mass, stays under `left_out`.
+  Superelement assemblies are not covered.
+- **Code_Aster** `.rmed` (`code_aster/read/statics.py`): reactions from the result's `REAC_NODA`; masses and loads from
+  the `statics` block of the `<name>.adapy_fem.json` that adapy writes beside the deck
+  (`code_aster/write/statics_sidecar.py`). A load case is solved on its own, a combination too, so each is a basic
+  case. The forces of rigid links, couplings and ties are kept apart from the supports'. Springs to ground, rotation
+  loads and an acceleration of a part of the model are listed under `left_out`. Without the block the cases have
+  their reactions only, and `left_out` names the masses, the loads and the held nodes. Nonlinear steps, time steps,
+  modes and buckling are not covered.
+- Everything else writes `covered: false` with the reason.
+
+The mass is what the analysis used (density, section area or thickness, added mass of the mesh), not that of the
+design model.
 
 ## Verification report
 

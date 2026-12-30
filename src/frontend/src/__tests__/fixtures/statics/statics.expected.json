@@ -1,0 +1,329 @@
+{
+  "elementMass": [
+    2.0,
+    null,
+    1.5
+  ],
+  "lineElements": [
+    2,
+    0
+  ],
+  "lineEnds": [
+    0.0,
+    1.0,
+    0.5,
+    1.0,
+    1.0,
+    0.5,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0
+  ],
+  "nAxes": 1,
+  "faceElements": [
+    0,
+    1
+  ],
+  "faceNodes": [
+    0,
+    1,
+    2,
+    3,
+    1,
+    4,
+    2,
+    2
+  ],
+  "massNodes": [
+    4
+  ],
+  "massValues": [
+    2.0,
+    2.0,
+    2.0
+  ],
+  "units": {
+    "length": "m",
+    "force": "N",
+    "length_to_si": 1.0,
+    "force_to_si": 1.0
+  },
+  "left_out": [
+    {
+      "kind": "mass of an element",
+      "count": 1,
+      "why": "no density read for its material",
+      "mass_only": true
+    }
+  ],
+  "refused": [
+    {
+      "n": 3,
+      "name": "wave",
+      "reason": "a harmonic case: its values have a phase"
+    }
+  ],
+  "combinations": [
+    {
+      "n": 10,
+      "name": "both",
+      "terms": [
+        [
+          1,
+          1.25
+        ],
+        [
+          2,
+          -0.5
+        ]
+      ],
+      "check": {
+        "about": [
+          1.0,
+          0.5,
+          0.0
+        ],
+        "inertia": [
+          0.0,
+          3.4375,
+          -68.75,
+          2.65625,
+          3.125,
+          0.15625
+        ],
+        "loads": [
+          6.5625,
+          0.3125,
+          -7.1875,
+          -2.65625,
+          -4.21875,
+          7.96875
+        ],
+        "reactions": null,
+        "left_over": [
+          6.5625,
+          3.75,
+          -75.9375,
+          0.0,
+          -1.09375,
+          8.125
+        ],
+        "force_scale": 68.8358839,
+        "moment_scale": 54.0962313,
+        "complete": false,
+        "reasons": [
+          "case 1 is incomplete",
+          "case 2 is incomplete"
+        ]
+      },
+      "stored_reactions": [
+        0.0,
+        0.0,
+        77.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "about": [
+        1.0,
+        0.5,
+        0.0
+      ],
+      "inertia": [
+        0.0,
+        2.75,
+        -55.0,
+        2.125,
+        2.5,
+        0.125
+      ],
+      "loads": [
+        5.25,
+        0.25,
+        -5.75,
+        -2.125,
+        -3.375,
+        6.375
+      ],
+      "reactions": [
+        -5.25,
+        -2.25,
+        61.75,
+        -30.875,
+        -21.75,
+        -1.375
+      ],
+      "left_over": [
+        0.0,
+        0.75,
+        1.0,
+        -30.875,
+        -22.625,
+        5.125
+      ],
+      "force_scale": 62.5496394,
+      "moment_scale": 69.0524535,
+      "complete": false,
+      "reasons": [
+        "left out: 1 x mass of an element: no density read for its material",
+        "1 elements of unknown mass",
+        "force left over: 1.25, with 62.55 in all forces",
+        "moment left over: 38.62, with 69.05 in all moments"
+      ]
+    },
+    {
+      "about": [
+        1.0,
+        0.5,
+        0.0
+      ],
+      "inertia": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "loads": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "reactions": null,
+      "left_over": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "force_scale": 0.0,
+      "moment_scale": 0.0,
+      "complete": false,
+      "reasons": [
+        "no reactions in the result",
+        "left out: 3 x BXLOAD: a load record that is not read"
+      ]
+    }
+  ],
+  "full": {
+    "acceleration": [
+      0.0,
+      0.5,
+      -10.0
+    ],
+    "loadNodes": [
+      2
+    ],
+    "loadValues": [
+      4,
+      0,
+      0,
+      0,
+      0,
+      8
+    ],
+    "lineRows": [
+      0,
+      1
+    ],
+    "lineValues": [
+      0,
+      0,
+      -2,
+      0,
+      0,
+      -6,
+      1,
+      0,
+      0,
+      1,
+      0,
+      0
+    ],
+    "uniformFaces": [
+      0
+    ],
+    "uniformValues": [
+      -3
+    ],
+    "varyingFaces": [
+      1
+    ],
+    "varyingValues": [
+      1,
+      2,
+      3,
+      3
+    ],
+    "tractionFaces": [
+      0
+    ],
+    "tractionValues": [
+      0.25,
+      0.25,
+      0.25,
+      0.25,
+      0.25,
+      0.25,
+      0.25,
+      0.25,
+      0.25,
+      0.25,
+      0.25,
+      0.25
+    ],
+    "reactionNodes": [
+      0,
+      4
+    ],
+    "reactionValues": [
+      -5.25,
+      -2.25,
+      20.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      41.75,
+      0.0,
+      0.0,
+      -1.0
+    ],
+    "solver": {
+      "reactions": [
+        -5.25,
+        -2.25,
+        61.75,
+        0.0,
+        -83.5,
+        -1.0
+      ]
+    }
+  },
+  "partStep": {
+    "fields": "result__",
+    "value": 999.5,
+    "k": 1
+  },
+  "partLeftOut": [
+    {
+      "kind": "BXLOAD",
+      "count": 3,
+      "why": "a load record that is not read"
+    }
+  ]
+}
