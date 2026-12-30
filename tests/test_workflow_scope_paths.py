@@ -60,7 +60,16 @@ def test_the_decision_is_made_in_the_job_and_a_missing_answer_runs_it(name):
     # A job skipped as a whole counts as passed; the steps are what may be left out.
     assert JOBS[name].get("if") in (None, "${{ !cancelled() }}")
     assert scope["id"] == "scope" and "if" not in scope and "continue-on-error" not in scope
-    assert work and all(step.get("if") == "steps.scope.outputs.run != 'false'" for step in work)
+    runs = "steps.scope.outputs.run != 'false'"
+    if name == "conda-package":
+        *work, setup, tests, build = work
+        # One of the two ways runs, and the build when the answer is missing.
+        assert setup["if"] == tests["if"] == f"{runs} && steps.scope.outputs.tests != ''"
+        assert build["if"] == f"{runs} && steps.scope.outputs.tests == ''"
+        # File names of a pull request reach the script through the environment, never through a shell line.
+        assert tests["env"] == {"FEEDSTOCK_TESTS": "${{ steps.scope.outputs.tests }}"}
+        assert tests["run"] == build["run"] and "${{" not in tests["run"]
+    assert work and all(step.get("if") == runs for step in work)
 
 
 # --- the lists ------------------------------------------------------------------------------------
@@ -319,6 +328,116 @@ def test_a_shallow_checkout_gets_the_history_it_needs(repo, tmp_path):
         shutil.copytree(shallow, copy)
         _git(copy, "remote", "set-url", "origin", (tmp_path / "gone").as_uri())
         assert _decide(copy, job, base=newer) == "run=true"
+
+
+PACKAGED = "tests/core/test_a.py"
+
+
+def _package_answer(repo: pathlib.Path) -> list[str]:
+    """What conda-package is told about everything since the first commit."""
+    output = repo.parent / "output"
+    output.unlink(missing_ok=True)
+    base = _git(repo, "rev-parse", "start")
+    env = {**os.environ, "BASE_SHA": base, "GITHUB_OUTPUT": str(output)}
+    subprocess.run([sys.executable, str(SCRIPT), "conda-package"], cwd=repo, env=env, check=True, capture_output=True)
+    return output.read_text().splitlines()
+
+
+@pytest.fixture
+def package_repo(repo):
+    _put(repo, PACKAGED, "def test_a(): pass\n")
+    _put(repo, "tests/core/test_gone.py", "def test_gone(): pass\n" * 9)
+    _put(repo, "tests/core/test_shared.py", "SIZE = 1\n")
+    _put(repo, "tests/core/test_user.py", "from .test_shared import (\n    SIZE,\n)\n")
+    _put(repo, "tests/core/test_other.py", "# as test_a.py does\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "start")
+    _git(repo, "tag", "start")
+    return repo
+
+
+def _commit(repo: pathlib.Path):
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "change")
+
+
+def test_changed_and_new_tests_alone_run_without_building_the_package(package_repo):
+    _put(package_repo, PACKAGED, "def test_a(): assert True\n")
+    _put(package_repo, "tests/test_new.py", "def test_new(): pass\n")
+    _commit(package_repo)
+    assert _package_answer(package_repo) == ["run=true", f"tests={PACKAGED} tests/test_new.py"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tests/conftest.py",
+        "tests/core/conftest.py",
+        "tests/core/__init__.py",
+        "tests/core/helpers.py",
+        "tests/core/a_test.py",
+        "tests/core/data/test_model.json",
+        "tests/core/test_shared.py",  # another test imports it
+        "tests/core/test_a file.py",
+        "tests/core/test_a$(id).py",
+        "tests/core/test_a\ntests=x.py",
+        "files/model.ifc",
+        "pyproject.toml",
+        "scripts/packaging/feedstock_build.sh",
+        ".github/workflows/pr-tests.yml",
+        ".github/scripts/pr_scope.py",
+        "src/ada/comms/rest/migrations/new.sql",
+        "src/ada/resources/data.json",
+        FRONTEND,
+    ],
+)
+def test_another_file_that_matters_beside_a_test_builds_the_package(package_repo, path):
+    if os.name == "nt" and "\n" in path:
+        pytest.skip("no such file name on Windows")
+    _put(package_repo, PACKAGED, "def test_a(): assert True\n")
+    _put(package_repo, path, "x = 2\n")
+    _commit(package_repo)
+    assert _package_answer(package_repo) == ["run=true"]
+
+
+@pytest.mark.parametrize("path", [PYTHON, "src/ada/new.py", "docs/new.md", "tests/fem/test_solver.py"])
+def test_what_the_package_job_ignores_does_not_build_it_beside_a_test_either(package_repo, path):
+    _put(package_repo, path, "x = 2\n")
+    _commit(package_repo)
+    assert _package_answer(package_repo) == ["run=false"]  # alone, it runs nothing
+    _put(package_repo, PACKAGED, "def test_a(): assert True\n")
+    _commit(package_repo)
+    assert _package_answer(package_repo) == ["run=true", f"tests={PACKAGED}"]
+
+
+def test_a_deleted_or_renamed_test_builds_the_package(package_repo):
+    _git(package_repo, "mv", "tests/core/test_gone.py", "tests/core/test_moved.py")
+    _commit(package_repo)
+    assert _package_answer(package_repo) == ["run=true"]
+    _git(package_repo, "rm", "-q", "tests/core/test_moved.py")
+    _commit(package_repo)
+    assert _package_answer(package_repo) == ["run=true"]
+
+
+def test_a_test_that_became_a_link_builds_the_package(package_repo):
+    blob = subprocess.run(
+        ["git", "hash-object", "-w", "--stdin"], cwd=package_repo, input=b"x.py", check=True, capture_output=True
+    ).stdout.decode()
+    _git(package_repo, "update-index", "--add", "--cacheinfo", f"120000,{blob.strip()},tests/core/test_link.py")
+    _git(package_repo, "commit", "-qm", "link")
+    assert _package_answer(package_repo) == ["run=true"]
+
+
+def test_very_many_tests_or_an_unreadable_one_build_the_package(package_repo):
+    _put(package_repo, "tests/core/test_broken.py", "import test_a (\n")
+    _git(package_repo, "add", "-A")
+    _git(package_repo, "commit", "-qm", "broken")
+    _git(package_repo, "tag", "-f", "start")
+    _put(package_repo, PACKAGED, "def test_a(): assert True\n")
+    _commit(package_repo)
+    assert _package_answer(package_repo) == ["run=true"]
+    many = [pr_scope.Change("A", "100644", f"tests/test_n{i}.py") for i in range(pr_scope.MANY_TESTS + 1)]
+    assert pr_scope.package_tests_alone(many, package_repo) == []
 
 
 def test_an_unknown_job_fails(repo):

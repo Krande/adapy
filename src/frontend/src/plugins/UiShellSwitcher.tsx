@@ -1,33 +1,25 @@
-// Runtime UI-shell switcher. Renders NOTHING while only one shell is
-// registered. Core registers two itself (the classic UI and the Desktop one,
-// `@/layout/desktop`), so a stock build offers both.
+// Runtime UI switcher, as a select: every registered shell, with core's own UI once per
+// layout (Classic, Minimal; `@/layout/uiChoices`). Renders NOTHING while there is one choice.
 //
 // Switching persists the choice. Between core's own UI and composed shells it
 // happens in place (the model, the selection and the camera stay); a shell with a
-// root of its own is switched by a reload (`setActiveUiShell`).
+// root of its own, and the other layout of core's own UI, are switched by a reload.
 //
-// LIVES IN THE OPTIONS PANEL, not the menu bar. Which UI you are running is a
-// preference set once and rarely revisited — the same kind of thing as the
-// theme sitting two sections above it — and a permanent control in the top row
-// spends the scarcest space in the app on a decision nobody makes twice a day.
+// The Options panel's form. The classic top bar and the Minimal tool rail have a button with
+// the same list (`@/layout/UiPicker`): an interface nobody finds is an interface nobody uses.
 
 import React from "react";
 
-import {
-  activeUiShellId,
-  activeUiShellVersion,
-  canSwitchInPlace,
-  listUiShells,
-  setActiveUiShell,
-  subscribeActiveUiShell,
-} from "./uiShells";
+import { activeUiChoiceKey, listUiChoices, pickUiChoice, uiChoiceReloads, type UiChoice } from "@/layout/uiChoices";
 
-/** What switching from `active` does, for the switcher's help text. */
-function switchNote(active: string, shells: readonly { id: string }[]): string {
-  const others = shells.filter((s) => s.id !== active);
-  return others.every((s) => canSwitchInPlace(active, s.id))
+import { activeUiShellVersion, subscribeActiveUiShell } from "./uiShells";
+
+/** What switching from the interface on screen does, for the switcher's help text. */
+function switchNote(choices: readonly UiChoice[]): string {
+  const reloading = choices.filter(uiChoiceReloads);
+  return reloading.length === 0
     ? "Switching keeps the model, the selection and the view."
-    : "Switching to a shell with a root of its own reloads the viewer.";
+    : `Switching to ${reloading.map((c) => c.label).join(" or ")} reloads the page.`;
 }
 
 interface Props {
@@ -62,8 +54,8 @@ interface Props {
 export const UiShellSwitcher: React.FC<Props> = ({ navBtnClass, className, compact, confirm, reason = "options" }) => {
   // An in-place switch changes the active shell without a reload.
   React.useSyncExternalStore(subscribeActiveUiShell, activeUiShellVersion, activeUiShellVersion);
-  const shells = listUiShells();
-  const active = activeUiShellId();
+  const shells = listUiChoices();
+  const active = activeUiChoiceKey();
   // A pick staged by `confirm` mode, not yet switched to; null once it matches `active` again
   // (switched, or the active shell changed from elsewhere while one was staged).
   const [staged, setStaged] = React.useState<string | null>(null);
@@ -73,7 +65,7 @@ export const UiShellSwitcher: React.FC<Props> = ({ navBtnClass, className, compa
   if (shells.length < 2) return null;
 
   const wrapper = className ?? navBtnClass?.(false) ?? "";
-  const current = shells.find((s) => s.id === active);
+  const current = shells.find((s) => s.key === active);
   const pending = confirm && staged !== null && staged !== active ? staged : null;
 
   const control = (
@@ -99,13 +91,13 @@ export const UiShellSwitcher: React.FC<Props> = ({ navBtnClass, className, compa
           setStaged(next === active ? null : next);
           return;
         }
-        if (next !== active) setActiveUiShell(next, { reason });
+        pickUiChoice(next, reason);
       }}
     >
       {shells.map((s) => (
         <option
-          key={s.id}
-          value={s.id}
+          key={s.key}
+          value={s.key}
           title={s.description}
           // Options are drawn by the platform, which honours only a
           // background/colour pair set on the option itself. Setting both
@@ -125,11 +117,11 @@ export const UiShellSwitcher: React.FC<Props> = ({ navBtnClass, className, compa
       data-testid="ui-shell-switcher-confirm"
       className="rounded-sm border border-[var(--ada-panel-border)] px-2 py-1 text-xs text-[var(--ada-panel-text)]"
       onClick={() => {
-        setActiveUiShell(pending, { reason });
+        pickUiChoice(pending, reason);
         setStaged(null);
       }}
     >
-      Switch to {shells.find((s) => s.id === pending)?.label ?? pending}
+      Switch to {shells.find((s) => s.key === pending)?.label ?? pending}
     </button>
   );
 
@@ -141,7 +133,7 @@ export const UiShellSwitcher: React.FC<Props> = ({ navBtnClass, className, compa
       <div
         className={(wrapper + " flex items-center gap-2").trim()}
         title={
-          (current?.description ? current.description + "\n\n" : "") + switchNote(active, shells)
+          (current?.description ? current.description + "\n\n" : "") + switchNote(shells)
         }
       >
         {control}
@@ -164,7 +156,7 @@ export const UiShellSwitcher: React.FC<Props> = ({ navBtnClass, className, compa
           </span>
         )}
         <span className="text-[10px] text-[var(--ada-panel-text)] opacity-60">
-          {switchNote(active, shells)}
+          {switchNote(shells)}
         </span>
       </label>
     </div>

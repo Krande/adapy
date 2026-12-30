@@ -57,6 +57,9 @@ export function setThreeObjectFade(fade: ObjectFade | null): void {
   if (had || faded.length) requestRender();
 }
 
+/** Whether anything is faded now. */
+export const threeObjectsFaded = (): boolean => faded.length > 0;
+
 /** The models were taken off the screen: nothing faded is left to put back. */
 export function forgetThreeObjectFade(): void {
   faded = [];

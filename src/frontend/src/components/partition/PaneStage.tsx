@@ -26,7 +26,7 @@ function TraceLegend() {
   );
 }
 
-import { usePerfStore } from "@/state/perfStore";
+import { useViewBackend } from "@/state/perfStore";
 import { usePartitionStore } from "@/state/partition/partitionStore";
 import { useFaceOpsStore } from "@/state/partition/faceOpsStore";
 import type { TopoRef } from "@/topo/ref";
@@ -58,7 +58,7 @@ export function studioViewArea(doc: Document = document): HTMLElement | null {
 }
 
 export default function PaneStage({ editable }: { editable: boolean }) {
-  const backend = usePerfStore((s) => s.renderBackend);
+  const backend = useViewBackend();
   const colourBy = usePartitionStore((s) => s.colourBy);
   const [host, setHost] = useState<HTMLElement | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; face?: TopoRef | null; cell?: number | null } | null>(null);

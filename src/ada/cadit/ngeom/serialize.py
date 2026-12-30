@@ -1181,12 +1181,13 @@ class _Encoder:
         b = self._dispatch(br.second_operand)
         return self._add(_BOOLEAN_RESULT, self.i32(op) + self.i32(a) + self.i32(b))
 
-    def half_space_box(self, hs, ref_min, ref_max) -> int:
+    def half_space_box(self, hs, ref_min, ref_max, reach=()) -> int:
         """HalfSpaceSolid -> a finite box (EXTRUDED_AREA_SOLID) on the material side
         of the plane, sized to cover the reference bbox — the same lowering adacpp's
         native STEP/IFC readers apply (``mk_halfspace``), so the neutral buffer needs
         no half-space entity and the boolean evaluates identically everywhere.
-        ``agreement_flag=True`` keeps the material BELOW the plane (-normal side)."""
+        ``agreement_flag=True`` keeps the material BELOW the plane (-normal side).
+        ``reach``: corners the box has to reach as well, where the bbox is not all there is to cut."""
         import math
 
         pos = hs.base_surface.position
@@ -1200,6 +1201,9 @@ class _Encoder:
         # project the bbox centre onto the cutting plane -> box origin ON the plane
         d = sum(zc * (cc - oc) for zc, cc, oc in zip(z, c, o))
         cp = tuple(cc - zc * d for cc, zc in zip(c, z))
+        farthest = max((math.dist(cp, corner) for corner in reach), default=0.0)
+        if farthest > s:
+            s = farthest * 1.5
         # frame: local Z = material side; X from the plane frame, orthonormalised
         t = x_ref if abs(sum(a * b for a, b in zip(hd, x_ref))) < 0.9 else _perp_of(z, x_ref)
         dt = sum(a * b for a, b in zip(hd, t))
@@ -1218,25 +1222,28 @@ class _Encoder:
     def _fold_bool_ops(self, base_idx: int, base_geom, bool_ops) -> int:
         """Chain a base solid's ``Geometry.bool_operations`` into nested
         BOOLEAN_RESULT records (base as first operand, applied in order) so cuts
-        reach the neutral kernel instead of being dropped with the wrapper."""
+        reach the neutral kernel instead of being dropped with the wrapper.
+        An operand with operations of its own is a chain itself, made first."""
         idx = base_idx
         bbox = None
+        joined = [base_geom]  # what a half-space cuts: the base, and what is united with it before
         for op in bool_ops:
-            og = op.second_operand
-            while hasattr(og, "geometry") and hasattr(og, "bool_operations"):
-                og = og.geometry  # unwrap core.Geometry
-            import ada.geom.surfaces as _su
+            og, own = _unwrapped(op.second_operand)
 
-            if isinstance(og, _su.HalfSpaceSolid):
+            if isinstance(og, su.HalfSpaceSolid):
+                if own:
+                    raise _Unsupported("HalfSpaceSolid operand with operations of its own")
                 if bbox is None:
                     bbox = _loose_bbox(base_geom)
                 if bbox is None:
                     raise _Unsupported("HalfSpaceSolid operand without a boundable base solid")
-                op_idx = self.half_space_box(og, bbox[0], bbox[1])
+                op_idx = self.half_space_box(og, bbox[0], bbox[1], _corners_beyond(bbox, joined))
             else:
-                op_idx = self._dispatch(og)
+                op_idx = self.root(op.second_operand)
             op_name = getattr(op.operator, "value", op.operator)
             opi = {"DIFFERENCE": 0, "UNION": 1, "INTERSECTION": 2}.get(str(op_name).upper(), 0)
+            if opi == 1:
+                joined.append(op.second_operand)
             idx = self._add(_BOOLEAN_RESULT, self.i32(opi) + self.i32(idx) + self.i32(op_idx))
         return idx
 
@@ -1303,10 +1310,7 @@ class _Encoder:
         ``bool_operations`` are folded into a BOOLEAN_RESULT chain (previously every
         caller stripped the wrapper, silently dropping IFC clipping cuts and API
         booleans from the stream-tessellation/export paths)."""
-        ops = []
-        while hasattr(geom, "geometry") and hasattr(geom, "bool_operations"):
-            ops.extend(geom.bool_operations or [])
-            geom = geom.geometry
+        geom, ops = _unwrapped(geom)
         idx = self._dispatch(geom)
         if ops:
             idx = self._fold_bool_ops(idx, geom, ops)
@@ -1430,6 +1434,46 @@ def _perp_of(z, seed) -> tuple:
     v = tuple(s - zc * d for s, zc in zip(seed, z))
     n = math.sqrt(sum(c * c for c in v)) or 1.0
     return tuple(c / n for c in v)
+
+
+def _unwrapped(geom) -> tuple[object, list]:
+    """The bare geometry in a ``core.Geometry``, or in one in another, and the operations on it in the order they
+    apply: those of the innermost first."""
+    operations = []
+    while hasattr(geom, "geometry") and hasattr(geom, "bool_operations"):
+        operations = [*(geom.bool_operations or []), *operations]
+        geom = geom.geometry
+    return geom, operations
+
+
+def _corners_beyond(bbox, solids) -> list[tuple]:
+    """The corners of the box round all ``solids``, or none where that is ``bbox``."""
+    boxes = [_whole_bbox(g) for g in solids]
+    if None in boxes:
+        raise _Unsupported("HalfSpaceSolid operand on a union with a solid that has no bounds")
+    low = tuple(min(b[0][i] for b in boxes) for i in range(3))
+    high = tuple(max(b[1][i] for b in boxes) for i in range(3))
+    return (
+        []
+        if (low, high) == bbox
+        else [(x, y, z) for x in (low[0], high[0]) for y in (low[1], high[1]) for z in (low[2], high[2])]
+    )
+
+
+def _whole_bbox(geom) -> tuple[tuple, tuple] | None:
+    """:func:`_loose_bbox` of a solid with all that its own operations unite with it"""
+    import ada.geom.booleans as _bo
+
+    geom, operations = _unwrapped(geom)
+    parts = [op.second_operand for op in operations if op.operator == _bo.BoolOpEnum.UNION]
+    if isinstance(geom, _bo.BooleanResult):
+        parts += [geom.first_operand, *([geom.second_operand] if geom.operator == _bo.BoolOpEnum.UNION else [])]
+        boxes = [_whole_bbox(p) for p in parts]
+    else:
+        boxes = [_loose_bbox(geom), *(_whole_bbox(p) for p in parts)]
+    if None in boxes:
+        return None
+    return tuple(min(b[0][i] for b in boxes) for i in range(3)), tuple(max(b[1][i] for b in boxes) for i in range(3))
 
 
 def _loose_bbox(geom) -> tuple[tuple, tuple] | None:
