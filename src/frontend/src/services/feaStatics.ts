@@ -1,14 +1,14 @@
 // AFST (Adapy Fea STatics) sidecar: what acts on the model in each static case.
 //
 // The force one side of a plane gets from the other is minus the sum of everything outside
-// that acts on it: mass times the acceleration field, the applied loads and the supports'
-// reactions. The file holds those three; ada.fem.results.artefacts.statics writes it and
+// that acts on it: mass times the acceleration field, the applied loads, the supports'
+// reactions and the forces of springs to ground. The file holds those four; ada.fem.results.artefacts.statics writes it and
 // describes it, and both sides test against one fixture
 // (`scripts/codegen/gen_statics_fixture.py`).
 //
 //   bytes  content
 //   0..3   magic = "AFST"
-//   4..7   uint32 little-endian, version (=1)
+//   4..7   uint32 little-endian, version (=2; 1 is the same without the springs' forces)
 //   8..11  uint32 little-endian, length of the JSON header
 //   12..15 4-byte zero pad
 //   16..   the JSON header, padded to 4 bytes, then the arrays it names
@@ -23,7 +23,7 @@ import type {FeaFetcher} from "./fea/feaFetcher";
 
 const MAGIC = 0x54534641; // "AFST" little-endian
 const HEADER_BYTES = 16;
-const VERSION = 1;
+const VERSIONS = [1, 2];
 
 export type Vec3 = [number, number, number];
 /** Force and moment: `[fx, fy, fz, mx, my, mz]`. */
@@ -45,6 +45,8 @@ export interface FeaStaticsCheck {
     inertia: Vec6;
     loads: Vec6;
     reactions: Vec6 | null;
+    /** The forces of springs to ground. */
+    springs: Vec6;
     left_over: Vec6;
     /** The sizes of all single forces, and of all single moments, added up: what `left_over` is measured against. */
     force_scale: number;
@@ -76,10 +78,14 @@ export interface FeaStaticsCase {
     tractions: {faces: Uint32Array; values: Float32Array};
     /** The supports' force and moment on the structure; null when the result has none. */
     reactions: {nodes: Uint32Array; values: Float32Array} | null;
+    /** The force and moment on the structure of each spring to ground: it holds the model as a support does, and is not
+     *  in `reactions`. Empty: the model has none, or `left_out` lists them. */
+    springs: {nodes: Uint32Array; values: Float32Array};
     left_out: FeaStaticsLeftOut[];
     /** The solver's own sums, moments about the origin, where the source has them. */
     solver: {loads?: Vec6; reactions?: Vec6} | null;
-    check: FeaStaticsCheck;
+    /** null: the sum was not made, which says nothing about the case. */
+    check: FeaStaticsCheck | null;
 }
 
 export interface FeaStaticsCombination {
@@ -89,7 +95,8 @@ export interface FeaStaticsCombination {
     terms: [number, number][];
     /** The sum of the reactions the source has for the combination itself, moments about the origin. */
     stored_reactions?: Vec6;
-    check: FeaStaticsCheck;
+    /** null: the sum was not made. */
+    check: FeaStaticsCheck | null;
 }
 
 export interface FeaStaticsData {
@@ -128,7 +135,9 @@ export function parseFeaStatics(buf: ArrayBuffer): FeaStatics {
     const magic = dv.getUint32(0, true);
     if (magic !== MAGIC) throw new Error(`statics: bad magic 0x${magic.toString(16)}`);
     const version = dv.getUint32(4, true);
-    if (version !== VERSION) throw new Error(`statics: version ${version}, expected ${VERSION}`);
+    if (!VERSIONS.includes(version)) {
+        throw new Error(`statics: version ${version}, expected ${VERSIONS.join(" or ")}`);
+    }
     const start = HEADER_BYTES + dv.getUint32(8, true);
     if (buf.byteLength < start) throw new Error("statics: header cut short");
     const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, HEADER_BYTES, start - HEADER_BYTES)));
@@ -144,6 +153,10 @@ export function parseFeaStatics(buf: ArrayBuffer): FeaStatics {
     const f32 = (ref?: ArrayRef) => (ref ? new Float32Array(buf, ...span(ref, "f32")) : new Float32Array(0));
     const onNodes = (t?: {nodes: ArrayRef; values: ArrayRef}) => ({nodes: u32(t?.nodes), values: f32(t?.values)});
     const onFaces = (t?: {faces: ArrayRef; values: ArrayRef}) => ({faces: u32(t?.faces), values: f32(t?.values)});
+
+    // A version 1 file has no spring force to add up.
+    const checked = (check: FeaStaticsCheck | null): FeaStaticsCheck | null =>
+        check && {...check, springs: check.springs ?? [0, 0, 0, 0, 0, 0]};
 
     return {
         covered: true,
@@ -164,11 +177,12 @@ export function parseFeaStatics(buf: ArrayBuffer): FeaStatics {
             pressures: {uniform: onFaces(c.pressures?.uniform), varying: onFaces(c.pressures?.varying)},
             tractions: onFaces(c.tractions),
             reactions: c.reactions ? onNodes(c.reactions) : null,
+            springs: onNodes(c.springs),
             left_out: c.left_out,
             solver: c.solver ?? null,
-            check: c.check,
+            check: checked(c.check),
         })),
-        combinations: header.combinations,
+        combinations: header.combinations.map((c: FeaStaticsCombination) => ({...c, check: checked(c.check)})),
         refused: header.refused,
     };
 }
