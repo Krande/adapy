@@ -8,6 +8,7 @@ import {NativeResultLayer} from "./nativeResultLayer";
 import {glbNamesAnimations} from "@/utils/glb/glbBufferView";
 import {makeGlbPosable, type PosableGlb} from "@/utils/glb/glbPosable";
 import type {ModelNodePoser} from "@/viewport/api/modelPose";
+import {leaveWorkBehind} from "@/viewport/api/workLeftBehind";
 import type {ApplyEffectsOptions, EffectData, EffectsClock, EffectsDescription, ViewportEffects} from "@/viewport/api/viewportEffects";
 import {placeInstance, planNodePlacement} from "./nodePlacement";
 import {notifyModelAnimationChange, type ModelAnimation, type ViewportCameraPose} from "@/viewport/api/viewportApi";
@@ -19,7 +20,7 @@ import {acquireSharedRenderer, startOnSharedCanvas, useWebGpuAdapter} from "@/vi
 import type {FrameRecorder} from "./frameRecorder";
 import {rolledUpAxis} from "@/utils/camera/roll";
 import {nativeViewPose} from "./viewPose";
-import {linearColor} from "@/utils/scene/sceneColor";
+import {linearColor, srgbChannel, srgbHexText} from "@/utils/scene/sceneColor";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useGroundGridStore} from "@/state/groundGridStore";
 import {EDGE_HIDDEN_FACE_PX, usePerfStore} from "@/state/perfStore";
@@ -2463,6 +2464,40 @@ export class NativeScene {
         return changed;
     }
 
+    /** What is shown that loading the models again would lose (ViewMeasurer.lostBySwitch). */
+    lostByReload(): string | null {
+        if ([...this.models.values()].some((m) => m.shift)) return "a model was moved, and would be back in its old place there";
+        if (this.transparentView) return "the model is shown transparent, and wouldn't be there";
+        return this.marks.size || this.fade ? "objects are highlighted or faded, and wouldn't be there" : null;
+    }
+
+    /** Each object the user gave a colour, by the source of its model: what another viewport can draw. */
+    coloredObjects(): {source: string; id: string; color: string}[] {
+        const out: {source: string; id: string; color: string}[] = [];
+        for (const {colors, colored, sourceName, table} of this.models.values()) {
+            if (!colored) continue;
+            colors!.forEach((packed, i) => {
+                if (!packed) return;
+                const channel = (shift: number) => srgbChannel(((packed >>> shift) & 0xff) / 255);
+                out.push({source: sourceName, id: table.ids[i], color: srgbHexText([channel(0), channel(8), channel(16)])});
+            });
+        }
+        return out;
+    }
+
+    /** Give objects the colours `coloredObjects` told of, here or in another viewport. */
+    colorObjects(objects: readonly {source: string; id: string; color: string}[]): void {
+        const keys = new Map([...this.models.values()].map((m) => [m.sourceName, m.key]));
+        const byColor = new Map<string, {model: string; id: string}[]>();
+        for (const {source, id, color} of objects) {
+            const model = keys.get(source);
+            if (model === undefined) continue;
+            if (!byColor.has(color)) byColor.set(color, []);
+            byColor.get(color)!.push({model, id});
+        }
+        for (const [color, refs] of byColor) this.setObjectColors(refs, hexLinear(color));
+    }
+
     /** The colours the user gave objects as they are now, for the undo history. The same object
      *  until a colour changes. */
     captureObjectColors(): ObjectColorState {
@@ -2942,6 +2977,32 @@ export class NativeScene {
         }
     }
 
+    /** What a measurement of the frames works on (./nativeMeasurer.ts): the renderer and its canvas, the
+     *  instances that draw edges, faces and the ground grid, and the samples a pixel last asked for. */
+    drawingParts(): {renderer: WebRendererApi; module: AdacppModule; canvas: HTMLCanvasElement; edges: number[]; faces: number[]; grid: number[]; samples: number} {
+        const edges: number[] = [], faces: number[] = [];
+        for (const [instance, {outline}] of this.segments) (outline ? edges : faces).push(instance);
+        return {renderer: this.renderer, module: this.module, canvas: this.canvas, edges, faces, grid: [...this.gridHandles], samples: this.samples};
+    }
+
+    /** For a measurement, after `renderer.render()`: the outline of the selection as a frame has it, or none on
+     *  screen. Returns what it drew. */
+    drawMeasuredOutline(shown: boolean): {draws: number; triangles: number} {
+        if (shown && this.drawOutline()) return this.outline!.cost;
+        if (!shown) this.outline?.hide();
+        return {draws: 0, triangles: 0};
+    }
+
+    /** Triangles of the loaded models, hidden ones included. */
+    get modelTriangles(): number {
+        let n = 0;
+        for (const {table} of this.models.values()) {
+            // An object's count is of what it draws itself: a level of the hierarchy has none.
+            for (let i = 0; i < table.count; i++) if (table.segmentOffsets[i + 1] > table.segmentOffsets[i]) n += table.triangles[i];
+        }
+        return n;
+    }
+
     /** Resolves when the GPU finished what was submitted so far; null without a queue. */
     submittedWorkDone(): Promise<void> | null {
         return this.device.queue?.onSubmittedWorkDone() ?? null;
@@ -3340,6 +3401,9 @@ export class NativeScene {
         if (this.matrixRoom) this.module._free(this.matrixRoom);
         if (this.scratchRoom.ptr) this.module._free(this.scratchRoom.ptr);
         if (this.pixelRoom.ptr) this.module._free(this.pixelRoom.ptr);
+        // The device is shared and goes on: so do the frames submitted to it.
+        const drawn = this.submittedWorkDone();
+        if (drawn) leaveWorkBehind(drawn);
         try {
             this.renderer.delete();
             if (this.ownsDevice) this.device.destroy();

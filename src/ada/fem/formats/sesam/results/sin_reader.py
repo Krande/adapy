@@ -2517,9 +2517,13 @@ class SinFile:
         file_end = src.size()
         ptrs = np.asarray(block.pointer_table, dtype=np.int64)
         whole = True
-        index = _case_index(self, block) if where_first_word is not None and where_second_word is None else None
+        index = _case_index(self, block) if where_first_word is not None else None
         case_nfields = None
-        if index is not None:
+        if index is not None and where_second_word is not None:
+            # The case's own records only: a few nodes of one case must not cost a pass over every case.
+            ptrs, whole = index.case(int(where_first_word)), False
+            ptrs = _prefilter_pointers(src, ptrs, file_end, None, where_second_word)
+        elif index is not None:
             cached = _cached_case(block, index, int(where_first_word))
             if cached is not None:
                 block._case_cache = None  # read: not held on to

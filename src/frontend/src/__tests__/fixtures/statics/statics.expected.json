@@ -103,12 +103,20 @@
           7.96875
         ],
         "reactions": null,
+        "springs": [
+          0.0,
+          0.0,
+          3.125,
+          2.1875,
+          3.125,
+          0.0
+        ],
         "left_over": [
           6.5625,
           3.75,
-          -75.9375,
-          0.0,
-          -1.09375,
+          -72.8125,
+          2.1875,
+          2.03125,
           8.125
         ],
         "force_scale": 68.8358839,
@@ -160,12 +168,20 @@
         -21.75,
         -1.375
       ],
+      "springs": [
+        0.0,
+        0.0,
+        2.5,
+        1.75,
+        2.5,
+        0.0
+      ],
       "left_over": [
         0.0,
         0.75,
-        1.0,
-        -30.875,
-        -22.625,
+        3.5,
+        -29.125,
+        -20.125,
         5.125
       ],
       "force_scale": 62.5496394,
@@ -174,8 +190,9 @@
       "reasons": [
         "left out: 1 x mass of an element: no density read for its material",
         "1 elements of unknown mass",
-        "force left over: 1.25, with 62.55 in all forces",
-        "moment left over: 38.62, with 69.05 in all moments"
+        "the reactions do not add up to the solver's own sum",
+        "force left over: 3.579, with 62.55 in all forces",
+        "moment left over: 35.77, with 69.05 in all moments"
       ]
     },
     {
@@ -201,6 +218,14 @@
         0.0
       ],
       "reactions": null,
+      "springs": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
       "left_over": [
         0.0,
         0.0,
@@ -302,6 +327,17 @@
       0.0,
       0.0,
       -1.0
+    ],
+    "springNodes": [
+      3
+    ],
+    "springValues": [
+      0.0,
+      0.0,
+      2.5,
+      0.5,
+      0.0,
+      0.0
     ],
     "solver": {
       "reactions": [

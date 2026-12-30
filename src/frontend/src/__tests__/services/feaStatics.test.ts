@@ -25,7 +25,33 @@ function parsed(): FeaStaticsData {
     return statics;
 }
 
-const entry = {url: "fea.statics.bin", bytes: 1, version: 1, covered: true};
+/** A file of `version` with one case and one combination, both with `check`, and nothing in its arrays. */
+function minimalFile(version: number, check: unknown): ArrayBuffer {
+    const table = (type: string, ...shape: number[]) => ({offset: 0, type, shape});
+    const header = {
+        covered: true,
+        units: null,
+        element_mass: table("f32", 0),
+        lines: {n_axes: 0, elements: table("u32", 0), ends: table("f32", 0, 6)},
+        faces: {elements: table("u32", 0), nodes: table("u32", 0, 4)},
+        point_masses: {nodes: table("u32", 0), values: table("f32", 0, 3)},
+        left_out: [],
+        cases: [{n: 1, name: "", acceleration: null, reactions: null, left_out: [], check}],
+        combinations: [{n: 2, name: "", terms: [[1, 2]], check}],
+        refused: [],
+    };
+    const json = JSON.stringify(header);
+    const text = new TextEncoder().encode(json.padEnd(Math.ceil(json.length / 4) * 4));
+    const bytes = new Uint8Array(16 + text.length);
+    const view = new DataView(bytes.buffer);
+    view.setUint32(0, 0x54534641, true);
+    view.setUint32(4, version, true);
+    view.setUint32(8, text.length, true);
+    bytes.set(text, 16);
+    return bytes.buffer;
+}
+
+const entry = {url: "fea.statics.bin", bytes: 1, version: 2, covered: true};
 
 describe("parseFeaStatics", () => {
     it("reads what the model carries once", () => {
@@ -61,6 +87,8 @@ describe("parseFeaStatics", () => {
         assert.ok(c.reactions);
         assert.deepEqual(flat(c.reactions.nodes), want.reactionNodes);
         assert.deepEqual(flat(c.reactions.values), want.reactionValues);
+        assert.deepEqual(flat(c.springs.nodes), want.springNodes);
+        assert.deepEqual(flat(c.springs.values), want.springValues);
         assert.deepEqual(c.solver, want.solver);
         assert.deepEqual(c.check, expected.checks[0]);
     });
@@ -72,18 +100,37 @@ describe("parseFeaStatics", () => {
         assert.equal(parsed().cases[0].step, null);
         assert.equal(c.acceleration, null);
         assert.equal(c.nodalLoads.nodes.length, 0);
+        assert.equal(c.springs.nodes.length, 0);
         assert.deepEqual(c.left_out, expected.partLeftOut);
         assert.deepEqual(c.check, expected.checks[1]);
-        assert.equal(c.check.complete, false);
+        assert.equal(c.check?.complete, false);
     });
+
+    it("reads a version 1 file as one without spring forces", () => {
+        const check = {about: [0, 0, 0], inertia: [0, 0, 0, 0, 0, 0], complete: true, reasons: []};
+        const s = parseFeaStatics(minimalFile(1, check));
+        assert.ok(s.covered);
+        assert.equal(s.cases[0].springs.nodes.length, 0);
+        assert.deepEqual(s.cases[0].check?.springs, [0, 0, 0, 0, 0, 0]);
+        assert.deepEqual(s.combinations[0].check?.springs, [0, 0, 0, 0, 0, 0]);
+    });
+
+    for (const version of [1, 2]) {
+        it(`keeps a check that was not made as null, in version ${version}`, () => {
+            const s = parseFeaStatics(minimalFile(version, null));
+            assert.ok(s.covered);
+            assert.equal(s.cases[0].check, null);
+            assert.equal(s.combinations[0].check, null);
+        });
+    }
 
     it("refuses another file, another version and a file cut short", () => {
         const other = fixture();
         new DataView(other).setUint32(0, 0x12345678, true);
         assert.throws(() => parseFeaStatics(other), /bad magic/);
         const newer = fixture();
-        new DataView(newer).setUint32(4, 2, true);
-        assert.throws(() => parseFeaStatics(newer), /version 2, expected 1/);
+        new DataView(newer).setUint32(4, 3, true);
+        assert.throws(() => parseFeaStatics(newer), /version 3, expected 1 or 2/);
         const whole = fixture();
         assert.throws(() => parseFeaStatics(whole.slice(0, whole.byteLength - 4)), /cut short/);
         assert.throws(() => parseFeaStatics(whole.slice(0, 40)), /cut short/);

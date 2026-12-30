@@ -114,7 +114,8 @@ export function measureClick(viewport: ViewportApi, x: number, y: number): boole
     void (async () => {
         const snapped = await snapAt(viewport, x, y, useMeasureStore.getState().snap);
         if (!snapped || !useMeasureStore.getState().tool) return;
-        addMeasurePoint(measurePoint(snapped));
+        const modelKey = lastRef?.model;
+        addMeasurePoint({...measurePoint(snapped), ...(modelKey ? {modelKey} : {})});
         setMeasureHover(snapped);
     })();
     return true;

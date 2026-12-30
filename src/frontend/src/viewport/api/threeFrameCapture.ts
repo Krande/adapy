@@ -51,7 +51,8 @@ export const beginThreeFrameCapture: BeginFrameCapture = (size) => {
         width: w,
         height: h,
         capture: async (ctx, pose) => {
-            if (ended) return false;
+            // Without its renderer the view is gone from the page, and there is nothing more to draw with.
+            if (ended || runtime.renderer.current !== renderer) return false;
             // The view camera as it is now (an animation may have moved it), at the export's aspect.
             const cam = cameraForAspect(runtime.camera.current ?? camera, w / h);
             if (pose) {
