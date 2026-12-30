@@ -46,6 +46,9 @@ export interface ResultMeshData {
     sizePx?: number;
     /** How opaque the layer is, 0..1; fully opaque when absent. */
     opacity?: number;
+    /** The vertices (xyz each) the model's box is measured over, when the mesh draws only some of what it
+     *  stands for (faces made again without the nodes only beams use); `positions` when absent. */
+    extent?: Float32Array;
     /** The objects the mesh is made of, when they can be picked, selected and hidden. */
     objects?: ResultMeshObjects;
     /** Drawn as an annotation over the model instead of as part of it: unlit, never picked, and
