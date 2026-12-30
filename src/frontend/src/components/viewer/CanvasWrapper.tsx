@@ -4,6 +4,7 @@ import ColorLegend from "./ColorLegend";
 import ThreeCanvas from "./ThreeCanvas";
 import SectionPlanesController from "./SectionPlanesController";
 import FemConceptsController from "./FemConceptsController";
+import {NativeViewportPart} from "@/layout/firstPictureParts";
 import MassOverlayController from "@/layout/MassOverlayController";
 import CellBuilderController from "./CellBuilderController";
 import TypeIconController from "./TypeIconController";
@@ -27,8 +28,6 @@ import {installAnnouncedGroups} from "@/utils/groups/extensionGroups";
 import {bindViewerHistoryReset} from "@/utils/scene/viewerHistoryBindings";
 import {bindViewerShortcutsUnscoped} from "./sceneHelpers/viewerShortcuts";
 
-// Its own chunk, which imports no three.js.
-const NativeViewport = React.lazy(() => import("@/viewport/native/NativeViewport"));
 // The panels listen for what a viewport without a three.js scene announces (its model, its clicks).
 installViewportPanelBridge();
 // The groups of a model such a viewport loads go to the Scene panel's picker.
@@ -126,7 +125,7 @@ const CanvasWrapper: React.FC<CanvasWrapperProps> = ({legend = true}) => {
           </div>
         )}
         <React.Suspense fallback={null}>
-          <NativeViewport />
+          <NativeViewportPart />
         </React.Suspense>
         {/* The playback clock's transport: nothing while no track is registered. */}
         <PlaybackTransport />

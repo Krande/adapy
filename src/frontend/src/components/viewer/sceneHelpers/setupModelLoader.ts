@@ -165,8 +165,10 @@ export async function setupModelLoaderAsync(
     // grid (`generated_grid`). Kept verbatim (model_stats/procedural_doc included, read
     // above) so a plugin can read a key by name without decoding the glTF itself; see
     // `getAssetExtras` on `@/viewer-core/scene`. Nothing to key it by without a source name.
+    let assetExtras: Record<string, unknown> | null = null;
     if (sourceName) {
-        modelStore.setAssetExtras(sourceName, (gltf as any).parser.json.asset?.extras ?? null);
+        assetExtras = (gltf as any).parser.json.asset?.extras ?? null;
+        modelStore.setAssetExtras(sourceName, assetExtras);
     }
 
     // access the raw JSON
@@ -186,7 +188,8 @@ export async function setupModelLoaderAsync(
         gltf_scene.userData.__adaExt = ada_ext_data;
         gltf_scene.userData.__adaGltf = gltf;
     }
-    getViewerRuntime().animationController.current = new AnimationController(main_scene);
+    const animationController = new AnimationController(main_scene);
+    getViewerRuntime().animationController.current = animationController;
     // Handle animations - clear previous state first
     if (animations.length > 0) {
         // Set the hasAnimation flag to true in the store
@@ -228,16 +231,15 @@ export async function setupModelLoaderAsync(
     >;
 
     // delegate all the caching to our helper (sourceName -> the tree root label)
-    await cacheAndBuildTree(model_hash, rawUD, sourceName, displayName);
+    if (!isAbandoned?.()) await cacheAndBuildTree(model_hash, rawUD, sourceName, displayName);
 
     if (isAbandoned?.()) {
-        // Only what was told of it so far: the tree row, the extras, the animations.
+        // Only what was told of it so far: the tree row, the extras, the animations. The extras and the
+        // animations may be those of the load that took its place by now, under the same name even.
         removeModelRoot((n) => n.model_key === model_hash);
-        if (sourceName && !modelStore.loadedSourceNames.has(sourceName)) modelStore.setAssetExtras(sourceName, null);
-        if (animations.length > 0) {
-            animationStore.setHasAnimation(false);
-            getViewerRuntime().animationController.current?.clear();
-        }
+        if (sourceName && useModelState.getState().assetExtrasByName[sourceName] === assetExtras) modelStore.setAssetExtras(sourceName, null);
+        if (getViewerRuntime().animationController.current === animationController) animationStore.setHasAnimation(false);
+        animationController.clear();
         disposeObject3D(gltf_scene);
         return modelGroup;
     }

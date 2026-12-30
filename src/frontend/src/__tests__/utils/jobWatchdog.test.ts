@@ -475,47 +475,54 @@ describe("Pyodide worker install progress", () => {
     `sha256-${Buffer.from(await crypto.subtle.digest("SHA-256", bytes)).toString("base64")}`;
   function server(files: Record<string, Uint8Array>, delayMs = 5) {
     const hits: Record<string, number> = {};
-    let inFlight = 0;
-    let maxInFlight = 0;
     const fetch = async (input: unknown) => {
       const url = String(input);
       hits[url] = (hits[url] ?? 0) + 1;
-      inFlight++;
-      maxInFlight = Math.max(maxInFlight, inFlight);
       await sleep(delayMs);
-      inFlight--;
       const body = files[url];
       return body ? new Response(body) : new Response("missing", { status: 404, statusText: "Not Found" });
     };
-    return { fetch, hits, peak: () => maxInFlight };
+    return { fetch, hits };
   }
   const bytesOf = (n: number, fill: number) => new Uint8Array(n).fill(fill);
 
-  it("prefetches each file once, at most five at a time, and the install reuses the held bytes", async () => {
+  // Five at a time is the prefetch's own limit. A file the install asks for before its turn is started at
+  // once, past that limit: the install would otherwise wait behind files it doesn't need yet.
+  it("prefetches five at a time; the install gets the files held or under way, and starts the queued ones at once", async () => {
     const files: Record<string, Uint8Array> = {};
     for (let i = 0; i < 8; i++) files[`http://localhost/wheels/p${i}-1.0-py3-none-any.whl`] = bytesOf(1000 + i, i);
-    const srv = server(files);
+    const urls = Object.keys(files);
+    const started: string[] = [];
+    const answer = new Map<string, () => void>();
     let w!: ReturnType<typeof load>;
     w = load(
       async () => {
         // What Pyodide does: fetch every file of the load, with the lock's integrity.
-        await Promise.all(
-          Object.entries(files).map(async ([url, body]) => {
-            const r = await w.self.fetch!(new URL(url), { integrity: await sha256Integrity(body) });
-            assert.deepEqual(new Uint8Array(await r.arrayBuffer()), body);
-          }),
-        );
+        const integrities = await Promise.all(urls.map((url) => sha256Integrity(files[url])));
+        const asked = urls.map((url, i) => w.self.fetch!(new URL(url), { integrity: integrities[i] }));
+        assert.deepEqual(started, urls, "the queued files are started as soon as they are asked for");
+        for (const url of urls.slice(1)) answer.get(url)!();
+        for (const [i, r] of (await Promise.all(asked)).entries()) assert.deepEqual(new Uint8Array(await r.arrayBuffer()), files[urls[i]]);
       },
-      { fetch: srv.fetch },
+      {
+        fetch: (input) => {
+          const url = String(input);
+          started.push(url);
+          return new Promise((r) => answer.set(url, () => r(new Response(files[url] as BodyInit))));
+        },
+      },
     );
     w.watchPackageDownloads();
-    const list = Object.keys(files).map((url) => ({ url, file: url.split("/").pop()! }));
+    const list = urls.map((url) => ({ url, file: url.split("/").pop()! }));
     w.prefetchFiles(list);
     w.prefetchFiles(list); // asked twice (a prewarm and a job's stack): still once
-    await sleep(2); // part-way: some held, some queued
+    assert.deepEqual(started, urls.slice(0, 5));
+    // One is in: the next begins, and only that one.
+    answer.get(urls[0])!();
+    while (started.length < 6) await new Promise((r) => setImmediate(r));
+    assert.deepEqual(started, urls.slice(0, 6));
     await w.loadPackages(["p0", "p1"]);
-    for (const url of Object.keys(files)) assert.equal(srv.hits[url], 1, url);
-    assert.ok(srv.peak() <= 5, `peak ${srv.peak()} concurrent downloads`);
+    assert.deepEqual(started, urls, "each file is downloaded once");
     const lines = w.posted.filter((m) => m.type === "log" && m.message!.startsWith("Downloaded")).length;
     assert.equal(lines, 8, "each download posted once");
     // The install's own downloads were all in: its phase is named for its install.

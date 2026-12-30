@@ -14,6 +14,7 @@ await import("../fixtures/panelRealm");
 
 const SA = await import("@/utils/scene/sceneAnnotations");
 const { useModelState } = await import("@/state/modelState");
+const { consumeDirty } = await import("@/state/perfStore");
 const { setActiveViewport } = await import("@/viewport/api/viewportApi");
 const { projectToView } = await import("@/viewport/api/billboards");
 import type { Billboard, BillboardLayer, BillboardCamera } from "@/viewport/api/billboards";
@@ -354,10 +355,80 @@ test("mountSceneAnnotations' own cleanup removes the container and the ticker, a
     { id: "g", lines: () => [{ id: "l1", from: [0, 0, 0], to: [1, 0, 0] }] },
     "test",
   );
+  assert.ok(scene.getObjectByName(TICKER_NAME));
   unmount();
   assert.equal(scene.getObjectByName(ROOT_NAME), undefined);
   assert.equal(scene.getObjectByName(TICKER_NAME), undefined);
   off(); // already unmounted: a no-op (registered.get === entry still true, but root is null)
+});
+
+const tickers = (scene: THREE.Scene) => scene.children.filter((c) => c.name === TICKER_NAME).length;
+
+test("the ticker is in the scene from the first registration to the last removal, and each asks for a frame", () => {
+  reset();
+  const { scene, unmount } = mount();
+  const lines = () => [{ id: "l1", from: [0, 0, 0] as const, to: [1, 0, 0] as const }];
+  try {
+    assert.equal(tickers(scene), 0, "nothing registered: nothing to ask, nothing to draw");
+    consumeDirty();
+    const offA = SA.registerSceneAnnotations({ id: "t1", lines }, "test");
+    assert.equal(tickers(scene), 1);
+    assert.equal(consumeDirty(), true, "the first one is drawn without the view moving");
+    const offReplaced = SA.registerSceneAnnotations({ id: "t2", lines }, "test");
+    const offB = SA.registerSceneAnnotations({ id: "t2", lines }, "test");
+    assert.equal(tickers(scene), 1, "one, however many are registered");
+    offA();
+    offReplaced();
+    assert.equal(tickers(scene), 1, "the one that replaced t2 is still registered");
+    consumeDirty();
+    offB();
+    assert.equal(tickers(scene), 0);
+    assert.equal(consumeDirty(), true, "the last one goes without the view moving");
+  } finally {
+    unmount();
+  }
+});
+
+test("a registered spec that is hidden is asked every frame, and appears when its when() turns true", () => {
+  reset();
+  let shown = false;
+  let asked = 0;
+  const off = SA.registerSceneAnnotations(
+    {
+      id: "hidden",
+      lines: () => [{ id: "l1", from: [0, 0, 0], to: [1, 0, 0] }],
+      when: () => {
+        asked++;
+        return shown;
+      },
+    },
+    "test",
+  );
+  try {
+    // Before the view is there, and again in the next one (a renderer switch).
+    for (let view = 0; view < 2; view++) {
+      shown = false;
+      const { scene, unmount } = mount();
+      try {
+        const group = () => scene.getObjectByName("__scene_annotation__hidden") as THREE.Group;
+        assert.equal(tickers(scene), 1, "nothing is visible, but something is registered");
+        const before = asked;
+        tick(scene);
+        tick(scene);
+        assert.equal(asked, before + 2);
+        assert.equal(group().visible, false);
+        shown = true;
+        tick(scene);
+        assert.equal(group().visible, true);
+        assert.equal(group().children.length, 1);
+      } finally {
+        unmount();
+      }
+      assert.equal(tickers(scene), 0);
+    }
+  } finally {
+    off();
+  }
 });
 
 // A label goes through the viewport's own billboard layer: constant screen size (its `height`

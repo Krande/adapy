@@ -3,7 +3,6 @@ import React, {useEffect, useRef} from "react";
 import * as THREE from "three";
 import {useModelState} from "@/state/modelState";
 import {useOptionsStore} from "@/state/optionsStore";
-import {runtime} from "@/runtime/config";
 import {OrientationGizmo} from "./sceneHelpers/OrientationGizmo";
 import {setupCameraControlsHandlers} from "./sceneHelpers/setupCameraControlsHandlers";
 import {setupCamera} from "./sceneHelpers/setupCamera";
@@ -208,13 +207,8 @@ const ThreeCanvas: React.FC = () => {
         statsRef.current = {statsArray, callsPanel, trisPanel};
 
         // === Model Cache Loader ===
-        if (modelUrl) {
-            replace_model({url: modelUrl})
-            // delete the B64GLTF from the window object (if it exists)
-            if (runtime.b64Gltf()) {
-                runtime.clearB64Gltf();
-            }
-        }
+        // A result shown as one GLB (setModelUrl) is loaded again when the canvas is mounted again.
+        if (modelUrl) replace_model({url: modelUrl});
         // === Controls events for on-demand render + adaptive DPR ===
         // OrbitControls emits 'change'/'start'/'end'; CameraControls
         // uses 'update'/'controlstart'/'controlend'. Both extend the

@@ -81,6 +81,11 @@ htmlContent = htmlContent.replace(LINK_TAG_REGEX, () => inlinedStyle);
 htmlContent = htmlContent.replace(SCRIPT_TAG_REGEX, () => inlinedRenderer + inlinedScript);
 
 fs.writeFileSync(htmlFilePath, htmlContent);
+// The build has checked its own files; this is the page as it ships, with what was put into it above.
+const checked = import('./ascii-scripts.mjs').then(({asciiError, nonAsciiScripts}) => {
+    const bad = nonAsciiScripts([['index.html', htmlContent]]);
+    if (bad.length) throw new Error(asciiError(bad));
+});
 console.log(`JavaScript (${jsFileName}) and CSS (${cssFileName}) embedded successfully.`);
 
 // The zip entry carries the build id's time (the commit's, version-plugin.ts), so the same page gives the same zip.
@@ -88,7 +93,7 @@ const buildId = htmlContent.match(/window\.UNIQUE_VERSION_ID = (\d+);/);
 const date = buildId ? new Date(Number(buildId[1])) : new Date();
 
 // archiver 8 is ESM-only; a dynamic import() works from this CommonJS script on any Node >= 18.
-import('archiver').then(({ZipArchive}) => {
+checked.then(() => import('archiver')).then(({ZipArchive}) => {
     const output = fs.createWriteStream(path.join(outputDir, 'index.zip'));
     const archive = new ZipArchive({zlib: {level: 9}});
 

@@ -298,7 +298,8 @@ const QUEUE_WAIT_MS = 30_000;
 
 // The window of a replace/replaceSource load, from when it begins: without one a load that never settles would keep
 // `sceneReplacing()` true (state/sceneReplace.ts) and the loads behind it waiting for the rest of the session. A
-// ticket with a window of its own (a renderer switch loading the models again) has that instead.
+// ticket with a window of its own (a renderer switch loading the models again) has that instead. Bytes the viewer
+// has already get none: nothing is fetched that could hang, only work that takes as long as the model is large.
 const LOAD_WINDOW_MS = 30_000;
 
 /** Resolves when the loads before this "replace" have settled, or have been given up for it. */
@@ -340,10 +341,11 @@ export async function loadModel(source: LoadModelSource, ticket = new LoadTicket
     // still in flight must finish -- registration included -- before this one's own
     // `treatAsReplace` snapshot is taken, whatever its own result.
     const turn = placement === "replace" ? takePlace(replaceQueue, [...unsettled], source.sourceName) : replaceQueue;
+    const windowMs = source.bytes.from === "bytes" ? undefined : LOAD_WINDOW_MS;
     unsettled.add(ticket);
     const run = ticket
         .orGivenUp(turn)
-        .then(() => duringSceneReplace(() => ticket.run(() => loadAndRegister(source, ticket), LOAD_WINDOW_MS)))
+        .then(() => duringSceneReplace(() => ticket.run(() => loadAndRegister(source, ticket), windowMs)))
         .finally(() => unsettled.delete(ticket));
     // One given up while it waits is no reason for the next to begin earlier. The ORIGINAL caller
     // still awaits `run` itself, unswallowed, below.

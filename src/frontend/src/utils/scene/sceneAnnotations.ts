@@ -124,6 +124,19 @@ const labelsById = new Map<string, LabelRequest[]>();
  *  still records the registration, drawn once a viewport mounts). */
 let root: THREE.Group | null = null;
 
+/** The mounted scene and its ticker, the point whose drawing re-checks every `when()` (see
+ *  `mountSceneAnnotations`); null while no viewport is mounted. */
+let ticking: {scene: THREE.Scene; ticker: THREE.Points} | null = null;
+
+/** Have the ticker in the scene while anything is REGISTERED, shown or not: a hidden spec is asked
+ *  every frame, so that it appears by itself. With nothing registered there is nothing to ask, and
+ *  the point would be a draw call a frame for nothing. */
+function syncTicker(): void {
+    if (!ticking) return;
+    if (registered.size) ticking.scene.add(ticking.ticker);
+    else ticking.scene.remove(ticking.ticker);
+}
+
 const DEFAULT_COLOR = 0x9ca3af;
 const DASH_SIZE = 0.15;
 const GAP_SIZE = 0.08;
@@ -496,6 +509,7 @@ export function currentViewAxis(): {axis: ViewAxis; cameraPosition: readonly [nu
 export function registerSceneAnnotations(spec: SceneAnnotationSpec, owner: string): () => void {
     const entry: Registration = {spec, owner};
     registered.set(spec.id, entry);
+    syncTicker();
     redraw(spec.id);
     let active = true;
     return () => {
@@ -503,6 +517,7 @@ export function registerSceneAnnotations(spec: SceneAnnotationSpec, owner: strin
         active = false;
         if (registered.get(spec.id) !== entry) return;
         registered.delete(spec.id);
+        syncTicker();
         redraw(spec.id);
     };
 }
@@ -537,7 +552,8 @@ export function mountSceneAnnotations(scene: THREE.Scene): () => void {
 
     // A degenerate, always-visible point: `onBeforeRender` is this module's one hook into the
     // render loop (plain `THREE.Object3D`/`Group` never gets it -- only a drawn leaf does), used
-    // to re-check every registered spec's `when()` each actual frame (`checkWhenFlips`). Labels
+    // to re-check every registered spec's `when()` each actual frame (`checkWhenFlips`). In the
+    // scene only while something is registered (`syncTicker`). Labels
     // no longer ride this loop at all -- `onViewportCameraChange` is event-driven instead.
     const ticker = new THREE.Points(
         new THREE.BufferGeometry().setFromPoints([new THREE.Vector3()]),
@@ -547,7 +563,9 @@ export function mountSceneAnnotations(scene: THREE.Scene): () => void {
     ticker.frustumCulled = false;
     ticker.raycast = () => {};
     ticker.onBeforeRender = () => checkWhenFlips();
-    scene.add(ticker);
+    const own = {scene, ticker};
+    ticking = own;
+    syncTicker();
 
     lastViewAxis = null;
     lastCameraPosition = [0, 0, 0];
@@ -574,6 +592,7 @@ export function mountSceneAnnotations(scene: THREE.Scene): () => void {
         ticker.geometry.dispose();
         (ticker.material as THREE.Material).dispose();
         scene.remove(ticker);
+        if (ticking === own) ticking = null;
         if (root) scene.remove(root);
         root = null;
         lastViewAxis = null;

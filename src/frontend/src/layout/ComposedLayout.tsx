@@ -10,17 +10,19 @@ import React, {Suspense, useEffect, useLayoutEffect, useRef} from "react";
 
 import {getPluginModes} from "@/plugins/registry";
 import type {RegisteredUiShell, UiShellSpec} from "@/plugins/uiShells";
+import {partOf} from "@/utils/latePart";
 import {setFeaDeformationShown} from "@/utils/scene/fea/deformationGate";
 import {notifyActiveModeSceneColor} from "@/utils/scene/fea/modeSceneColor";
 
 import {useShellLook} from "./shellTheme";
-import {commandsOwnedBy, registerCommand, unregisterCommand, type RegisteredCommand} from "./commands";
-import {CORE_PANEL_OWNER} from "./corePanelIds";
-import {registerShortcut, shortcutsOwnedBy, unregisterShortcut, type RegisteredShortcut} from "./shortcuts";
-import {registerViewportOverlay, unregisterViewportOverlay, viewportOverlaysOwnedBy, type ViewportOverlaySpec} from "./viewportOverlays";
+import {registerCommand, unregisterCommand} from "./commands";
+import {registerShortcut, unregisterShortcut} from "./shortcuts";
+import {registerViewportOverlay, unregisterViewportOverlay} from "./viewportOverlays";
+import {bootBaseline, registrationsOf, shellBaseline, shellOwner, type ShellRegistrations} from "./shellRegistrations";
 import {registerCoreCommands} from "./coreCommands";
 import {ShortcutsDialogHost} from "@/components/options/ShortcutsModal";
 import {CoreDialogsHost} from "./CoreDialogsHost";
+import {ModeSceneScopePart, StatusBarPart} from "./firstPictureParts";
 import LayoutRoot from "./LayoutRoot";
 import {MarkingMenuHost} from "./MarkingMenu";
 import {ToolRail, ToolRailCustomiseHost} from "./ToolRail";
@@ -56,9 +58,6 @@ function replacePanelInGrid(node: GridNode, from: string, to: string): GridNode 
   }
   return {...node, children: node.children.map((c) => replacePanelInGrid(c, from, to))};
 }
-
-/** Which loaded models the active mode draws: lazy, as it reads the scene's stores. */
-const ModeSceneScope = React.lazy(() => import("./ModeSceneScope").then((m) => ({default: m.ModeSceneScope})));
 
 /** The core dialogs a command of the palette (or the top bar's Feedback button) opens in every layout, menus or not. */
 export const PALETTE_DIALOGS = ["object-colour", "feedback", "report-issue"] as const;
@@ -155,33 +154,7 @@ export function shellModes(spec: UiShellSpec): ShellMode[] {
 export {initialShellMode} from "./shellModes";
 
 /** What a plugin shell had registered under its plugin's id when it was taken down, put back when it is installed again. */
-interface ShellRegistrations {
-  commands: RegisteredCommand[];
-  shortcuts: RegisteredShortcut[];
-  overlays: (ViewportOverlaySpec & {owner: string})[];
-}
 const parked = new Map<string, ShellRegistrations>();
-
-/** The plugin a shell's own registrations are kept under; null for core's shells. */
-function shellOwner(spec: UiShellSpec | null): string | null {
-  const owner = (spec as Partial<RegisteredUiShell> | null)?.pluginId;
-  return owner && owner !== CORE_PANEL_OWNER ? owner : null;
-}
-
-/** What `spec`'s plugin has registered now: a shell's baseline, read without changing anything. */
-export function shellBaseline(spec: UiShellSpec | null): ShellRegistrations | null {
-  const owner = shellOwner(spec);
-  return owner ? registrationsOf(owner) : null;
-}
-
-export function registrationsOf(owner: string): ShellRegistrations {
-  return {
-    commands: commandsOwnedBy(owner),
-    // A command's own key is the command's: it comes back with it.
-    shortcuts: shortcutsOwnedBy(owner).filter((s) => !s.id.startsWith("cmd:")),
-    overlays: viewportOverlaysOwnedBy(owner),
-  };
-}
 
 /**
  * Install shell `spec` (null: core's own UI) before the frame renders, which
@@ -193,7 +166,8 @@ export function registrationsOf(owner: string): ShellRegistrations {
  * is installed again. What every install sets (modes, arrangements, the top bar,
  * overrides) the next install sets again. `baseline`: what the shell's plugin
  * had registered before the shell came up, when taken earlier than the install
- * (an in-place switch takes it while rendering, before the shell's chrome loads).
+ * (an in-place switch takes it while rendering, before the shell's chrome loads,
+ * and the entry before it loads the chrome of the shell the page opens in).
  */
 export function installShell(spec: UiShellSpec | null, baseline?: ShellRegistrations | null): () => void {
   if (!spec) {
@@ -292,7 +266,7 @@ export function installShell(spec: UiShellSpec | null, baseline?: ShellRegistrat
  */
 function useInstalledShell(spec: UiShellSpec | null): void {
   const installed = useRef<{spec: UiShellSpec | null; undo: () => void} | null>(null);
-  if (!installed.current) installed.current = {spec, undo: installShell(spec)};
+  if (!installed.current) installed.current = {spec, undo: installShell(spec, bootBaseline(spec))};
   // The incoming shell's baseline, read while rendering (it changes nothing),
   // before its chrome's chunks run and register anything.
   const baseline = useRef<{spec: UiShellSpec | null; regs: ShellRegistrations | null} | null>(null);
@@ -367,9 +341,6 @@ function useModeEffects(shellId: string | null): void {
   }, [shellId]);
 }
 
-/** The status bar loads when a shell composes one (`UiShellChrome.statusItems`). */
-const StatusBar = React.lazy(() => import("./StatusBar"));
-
 /** A composed chrome slot (Header / Footer / Rail / StatusBar) that throws degrades to an
  * empty slot instead of taking the whole shell down with it (the `UiShellHost` boundary one level
  * up would otherwise fall back to Classic for a crash in one strip). Only wraps a NON-core shell's
@@ -413,7 +384,8 @@ export default function ComposedLayout({spec, children}: {spec: UiShellSpec | nu
   useInstalledShell(spec);
   useShellLook(spec ?? undefined);
   useModeEffects(spec?.id ?? null);
-  const lazyOf = (load?: () => Promise<{default: React.ComponentType}>) => (load ? React.lazy(load) : null);
+  // The chrome of the shell the page opened in is loaded by now (`@/firstPicture`), a switch's is not.
+  const lazyOf = (load?: () => Promise<{default: React.ComponentType}>) => (load ? partOf(load) : null);
   const Header = React.useMemo(() => lazyOf(spec?.chrome?.header), [spec]);
   const Footer = React.useMemo(() => lazyOf(spec?.chrome?.footer), [spec]);
   // Without a footer of its own, the shell's `statusItems` are core's status bar.
@@ -460,19 +432,19 @@ export default function ComposedLayout({spec, children}: {spec: UiShellSpec | nu
         (spec ? (
           <ChromeSlotBoundary key={slotKey(spec.id, "StatusBar")} slot="StatusBar">
             <Suspense fallback={null}>
-              <StatusBar items={statusItems} />
+              <StatusBarPart items={statusItems} />
             </Suspense>
           </ChromeSlotBoundary>
         ) : (
           <Suspense fallback={null}>
-            <StatusBar items={statusItems} />
+            <StatusBarPart items={statusItems} />
           </Suspense>
         ))}
       {/* The marking menu over the 3D view, where the served UI has it on (nothing otherwise). */}
       <MarkingMenuHost />
       {/* Which loaded models the active mode draws, where its UI declared it (`behaviour.scene`); nothing otherwise. */}
       <Suspense fallback={null}>
-        <ModeSceneScope />
+        <ModeSceneScopePart />
       </Suspense>
 
       {/* Core's rail's customise dialog (Window -> Customise tool rail…, the rail's own button). */}
