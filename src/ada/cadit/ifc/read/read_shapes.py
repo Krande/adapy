@@ -20,7 +20,17 @@ if TYPE_CHECKING:
     from ada.cadit.ifc.store import IfcStore
 
 
-def import_ifc_shape(product: ifcopenshell.entity_instance, name, ifc_store: IfcStore, force_geom: bool = False):
+def import_ifc_shape(
+    product: ifcopenshell.entity_instance,
+    name,
+    ifc_store: IfcStore,
+    force_geom: bool = False,
+    join_solids: bool = False,
+):
+    """The generic ``Shape`` of a product, with its own body, placement and colour.
+
+    ``force_geom`` reads the body also where ``ifc.import_shape_geom`` is off. ``join_solids`` makes one body of several
+    parametric solids, as their union, instead of leaving them to the IFC kernel, which not every environment has."""
     logger.info(f'importing Shape "{name}"')
 
     color = get_product_color(product, ifc_store.f)
@@ -29,7 +39,7 @@ def import_ifc_shape(product: ifcopenshell.entity_instance, name, ifc_store: Ifc
     occ_body = None
     blob_rec = None
     if Config().ifc_import_shape_geom or force_geom:
-        geom, occ_body, blob_rec = _read_shape_geometry(product, color, ifc_store)
+        geom, occ_body, blob_rec = _read_shape_geometry(product, color, ifc_store, join_solids)
     if getattr(product, "HasOpenings", None) and (occ_body is not None or blob_rec is not None):
         # The IFC kernel and the native stream cut the openings out of the body, and the stream leaves out a product
         # with one it cannot read. What the Python reader makes (``geom``) is the body without them.
@@ -110,7 +120,9 @@ def import_ifc_shape(product: ifcopenshell.entity_instance, name, ifc_store: Ifc
     return shape
 
 
-def _read_shape_geometry(product: ifcopenshell.entity_instance, color, ifc_store: IfcStore = None):
+def _read_shape_geometry(
+    product: ifcopenshell.entity_instance, color, ifc_store: IfcStore = None, join_solids: bool = False
+):
     """Resolve a product's body geometry, preferring adapy's native (parametric) reader.
 
     Returns ``(geom, occ_body, blob_rec)``: a native :class:`~ada.geom.Geometry` when
@@ -151,6 +163,8 @@ def _read_shape_geometry(product: ifcopenshell.entity_instance, color, ifc_store
         from ada.cadit.ifc.read.geom.geom_reader import mapped_instance_group
 
         folded = mapped_instance_group(product)
+        if folded is None and join_solids:
+            folded = _union(geometries, product)
         if folded is not None:
             geometries = [folded]
         else:
@@ -187,6 +201,24 @@ def _read_shape_geometry(product: ifcopenshell.entity_instance, color, ifc_store
     if occ_body is None:
         logger.warning(f"No geometry could be produced for product {product}")
     return None, occ_body, None
+
+
+def _union(geometries: list, product) -> Geometry | None:
+    """Several parametric solids as one body, each kept as it is stated: the first, and the others united with it. None
+    where one of them is anything else, or is carried by a transform of its own."""
+    from typing import get_args
+
+    from ada.geom.booleans import BooleanOperation, BoolOpEnum
+    from ada.geom.solids import SOLID_GEOM_TYPES, AdvancedBrep, FacetedBrep
+
+    solids = [g if isinstance(g, Geometry) else Geometry(product.GlobalId, g) for g in geometries]
+    parametric = tuple(t for t in get_args(SOLID_GEOM_TYPES) if t not in (AdvancedBrep, FacetedBrep))
+    if any(not isinstance(s.geometry, parametric) or s.transforms for s in solids):
+        return None
+    logger.info(f'the {len(solids)} solids of "{product.Name or product.GlobalId}" are read as one body, their union')
+    first, *others = solids
+    first.bool_operations = [*first.bool_operations, *(BooleanOperation(s, BoolOpEnum.UNION) for s in others)]
+    return first
 
 
 def _native_geom_blob(product: ifcopenshell.entity_instance, ifc_store: IfcStore):
