@@ -791,47 +791,26 @@ class LocalJobTransport(_BaseTransport):
         return _submitted_from_local(job)
 
     def _submit_asset_build(self, req: JobRequest) -> SubmittedJob:
-        """The build kind's local engine. Its identity travels in
-        ``conversion_options`` (core composed it), not in ``options``, which stay the
-        provider's opaque dict."""
-        from ada.assets.builders import BuildRequest
+        """An asset build, by the worker's own handler on a thread of this server
+        (``formats/asset_build.py`` says why not in a job process). A capability no builder here
+        serves is refused before a job starts: 501 (this process cannot), not 503 (this deployment
+        cannot), and the message names the capability to install or route to."""
+        from ada.assets.builders import require_asset_builder
 
         opts = req.conversion_options or {}
+        for name in ("provider", "collection", "subject", "revision", "fingerprint", "hierarchy_source"):
+            if name not in opts:
+                raise HTTPException(status_code=500, detail=f"asset build is missing {name!r} in conversion_options")
         try:
-            request = BuildRequest(
-                provider=opts["provider"],
-                collection=opts["collection"],
-                subject=opts["subject"],
-                revision=opts["revision"],
-                node=opts.get("node"),
-                fingerprint=opts["fingerprint"],
-                hierarchy_source=opts["hierarchy_source"],
-            )
-        except KeyError as exc:
-            raise HTTPException(status_code=500, detail=f"asset build is missing {exc} in conversion_options") from exc
-        try:
-            job = local_jobs.start_asset_build(
-                request=request,
-                capability=opts.get("capability") or "",
-                options=opts.get("options") or {},
-                # As the worker's handler: core's prefix, else the derived key's folder.
-                derived_prefix=opts.get("derived_prefix") or (req.derived_key or "").rsplit("/", 1)[0],
-                derived_key=req.derived_key or "",
-                storage=self._storage,
-                scope=req.scope,
-                exclude_nodes=opts.get("exclude_nodes") or (),
-                provider_version=opts.get("provider_version"),
-                parts=opts.get("parts") or (),
-            )
+            require_asset_builder(opts.get("capability") or "")
         except LookupError as exc:
-            # No builder HERE for that capability: 501 (this process cannot), not 503 (this
-            # deployment cannot) — the message names the capability to install or route to.
             raise HTTPException(status_code=501, detail=str(exc)) from exc
-        return _submitted_from_local(job)
+        return self._start_worker_kind(req)
 
     def _start_worker_kind(self, req: JobRequest, *, light: bool = False) -> SubmittedJob:
-        """A clash or selection-export job, run by the worker's own handler for its kind in a child
-        process of this server (``local_jobs.start_worker_job``) -- the handler a worker runs, so the
+        """A clash, selection-export or asset-build job, run by the worker's own handler for its kind in
+        a child process of this server, or on a thread of it when the kind says so
+        (``local_jobs.start_worker_job``) -- the handler a worker runs, so the
         document is the same, and a native fault in a reader or writer ends the job, not the
         server. The route already composed the request the way it does for a queue."""
         try:

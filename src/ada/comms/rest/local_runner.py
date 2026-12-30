@@ -58,7 +58,10 @@ class PipeQueue:
     #: process has none of) reports it instead.
     applies_results = True
 
-    def __init__(self, job: Any, out: IO[str]) -> None:
+    def __init__(self, job: Any, out: IO[str], cancel_event: threading.Event | None = None) -> None:
+        #: Set when the job is cancelled, for a job on a thread of the server
+        #: (``local_jobs._run_on_thread``). None in a job process, which a cancel ends.
+        self.cancel_event = cancel_event
         self._job = job
         self._out = out
         self._lock = threading.Lock()
@@ -82,8 +85,8 @@ class PipeQueue:
         self.send(**fields)
 
     def is_job_cancelled(self, job_id: str) -> bool:
-        """Never: the server stops this process itself on a cancel, so there is nothing to poll."""
-        return False
+        """Never in a job process: the server stops it itself on a cancel."""
+        return self.cancel_event is not None and self.cancel_event.is_set()
 
     def __getattr__(self, name: str) -> Any:
         raise RuntimeError(
@@ -147,12 +150,12 @@ def _send_boot(proto: IO[str]) -> None:
         pass  # the server is gone; the EOF watchdog ends this process
 
 
-async def _run(payload: dict, proto: IO[str]) -> None:
+async def _run(payload: dict, proto: IO[str], cancel_event: threading.Event | None = None) -> None:
     from ada.comms.rest.queue import Job
     from ada.comms.rest.storage import Storage
 
     job = Job(**payload["job"])
-    queue = PipeQueue(job, proto)
+    queue = PipeQueue(job, proto, cancel_event)
     try:
         # The worker's half of ada: absent from a slim API image, which never starts this.
         from ada.comms.rest import formats  # noqa: F401 -- registers every handler

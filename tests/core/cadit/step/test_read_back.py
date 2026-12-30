@@ -472,17 +472,16 @@ def test_coloured_parts_of_a_placed_product_are_no_copies_but_noted(tmp_path):
 
 @pytest.mark.parametrize("label", ["", "same"])
 @pytest.mark.parametrize("placed", [False, True])
-def test_a_coloured_face_does_not_stand_for_a_solid(tmp_path, monkeypatch, label, placed):
+def test_a_coloured_face_does_not_stand_for_a_solid(tmp_path, monkeypatch, pinned_backend, label, placed):
     """Whether the reader gives the face the name of its solid or none."""
-    from ada.cad import StepShapeData, active_backend
+    from ada.cad import StepShapeData
 
-    backend = active_backend()
-    read = backend.read_step_shapes
+    read = pinned_backend.read_step_shapes
 
     def named(data, unit):
         return [StepShapeData(d.shape, d.name or label) for d in read(data, unit)]
 
-    monkeypatch.setattr(type(backend), "read_step_shapes", lambda self, data, unit: named(data, unit))
+    monkeypatch.setattr(type(pinned_backend), "read_step_shapes", lambda self, data, unit: named(data, unit))
     step = _by_hand(tmp_path / "a.step", ("same", (0,)), coloured=("same",), placed=placed)
     solids, others, _ = read_back.solids_of_step(step)
     assert len(solids) == (2 if placed else 1) and others == {}

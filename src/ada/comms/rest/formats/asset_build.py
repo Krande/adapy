@@ -83,7 +83,7 @@ async def _run_asset_build(
         builder = asset_builder(capability)
         if opts.get("parts"):
             # Several nodes as one model: this builder once per node, then the merge.
-            builder = PartsBuilder(builder, opts["parts"])
+            builder = PartsBuilder(builder, opts["parts"], rebuild=job.force_rebuild)
     except AssetBuilderError as exc:
         # Routing put this job on a pool that cannot serve it. That is a deployment fact, not a
         # provider bug, and the message says which capability went unserved.
@@ -105,7 +105,9 @@ async def _run_asset_build(
 
     # Cooperative cancellation, as the plugin path does it: the builder runs in a thread, so it
     # cannot be reaped by killing a child; a builder that ignores the event simply runs on.
-    cancel_event = threading.Event()
+    # A server that runs this in its own process hands over the event its cancel sets, which the
+    # builder then sees at once; a worker polls.
+    cancel_event = getattr(queue, "cancel_event", None) or threading.Event()
 
     async def _cancel_poller() -> None:
         while True:
@@ -115,6 +117,19 @@ async def _run_asset_build(
                 return
 
     poller = asyncio.create_task(_cancel_poller())
+
+    async def _ended_cancelled() -> bool:
+        """End the job as cancelled if it was, with nothing stored. Asked again here: a builder may
+        end between two polls, and one that stops early may return as if it had finished."""
+        if not cancel_event.is_set() and not await is_cancelled(queue, db_pool, job_id):
+            return False
+        logger.info("worker: asset_build %s cancelled by user mid-run", job_id)
+        try:
+            await queue.update(job_id, status="cancelled", stage="cancelled", progress=1.0, error=None)
+        except Exception:  # noqa: BLE001 - the cancel is on record already; the audit row below still ends
+            logger.debug("worker: could not mark job %s cancelled", job_id, exc_info=True)
+        await _audit_done(db_pool, job_id, "cancelled", "cancelled by user", started_at)
+        return True
 
     # The descendants core decided this build must skip (apply-changes.md section 4). Handed over
     # only when there are some and only to a builder that declares the parameter, so a provider
@@ -138,18 +153,14 @@ async def _run_asset_build(
         await queue.update(job_id, stage="build", progress=0.10)
         result, honoured = await loop.run_in_executor(None, _invoke)
     except NothingToBuild as exc:
+        if await _ended_cancelled():
+            return
         # An answer, not a failure: stored where the GLB would have gone, so a repeat reads it
         # instead of building again, and recorded as skipped -- never as an error a bot files.
         await _store_empty(job, request, opts, storage, scope, queue, db_pool, started_at, str(exc))
         return
     except Exception as exc:
-        if cancel_event.is_set():
-            logger.info("worker: asset_build %s cancelled by user mid-run", job_id)
-            try:
-                await queue.update(job_id, status="cancelled", stage="cancelled", progress=1.0, error=None)
-            except Exception:
-                pass
-            await _audit_done(db_pool, job_id, "cancelled", "cancelled by user", started_at)
+        if await _ended_cancelled():
             return
         logger.exception("worker: asset_build failed for job %s", job_id)
         await queue.update(job_id, status=JOB_STATUS_ERROR, stage="build", error=str(exc))
@@ -158,6 +169,8 @@ async def _run_asset_build(
     finally:
         if poller is not None:
             poller.cancel()
+    if await _ended_cancelled():
+        return
 
     try:
         summary = finish_build_summary(
@@ -238,7 +251,17 @@ async def _store_empty(
 
 
 class AssetBuildHandler(SyntheticFormatHandler):
+    """On a server without a queue this runs on a thread of the server and not in a job process.
+
+    A job process has only the builders of ``ADA_WORKER_PRELOAD`` and the ``ada.plugins`` entry
+    points: one registered while the server runs is not there, nor is what a provider keeps in
+    memory. A cancel ends a job process, so its builder could not stop by itself (``cancel_event``).
+    And a build is often short, beside which a process takes long to start. The price: a native
+    fault in a builder ends the server.
+    """
+
     kind = ASSET_BUILD_KIND
+    runs_in_server_process = True
 
     async def run(self, job: Job, ctx: JobContext) -> None:
         await _run_asset_build(

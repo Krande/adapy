@@ -1324,6 +1324,8 @@ async def submit_node_build(
             # the summary against travels beside them, composed here.
             conversion_options=plan.conversion_options(),
             target_capability=plan.capability,
+            # Without it a worker takes the stored summary for the answer and builds nothing.
+            force_rebuild=force,
         ),
         before_dispatch=lambda submitted: ctx.audit(
             request,
@@ -1359,9 +1361,10 @@ async def submit_group_build(
     """Several nodes of one published subject as ONE model (``ada.assets.parts``).
 
     Every node is planned as a build of its own, so the claim, the exclusions and the overrides are
-    the ones it would have alone, and the job reuses whichever of them are built already. The answer
-    is :func:`submit_node_build`'s with ``nodes`` (sorted, each once) and, as ``node``, the token the
-    set is stored under. The same set answers from the store the next time, whatever its order."""
+    the ones it would have alone, and the job reuses whichever of them are built already; with
+    ``force`` it builds them all again. The answer is :func:`submit_node_build`'s with ``nodes``
+    (sorted, each once) and, as ``node``, the token the set is stored under. The same set answers
+    from the store the next time, whatever its order."""
     if not isinstance(nodes, list) or not all(isinstance(n, str) and n for n in nodes):
         raise HTTPException(status_code=400, detail="'nodes' must be a list of node ids")
     wanted = sorted(set(nodes))
@@ -1442,6 +1445,8 @@ async def submit_group_build(
                 "parts": [p.conversion_options() for p in plans],
             },
             target_capability=first.capability,
+            # Without it a worker takes the stored summary for the answer and builds nothing.
+            force_rebuild=force,
         ),
         before_dispatch=lambda submitted: ctx.audit(
             request,
