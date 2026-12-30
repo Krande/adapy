@@ -864,6 +864,29 @@ def test_a_parity_check_does_not_measure_the_products_of_the_old_file(world, mon
     assert measured == [{"glb"}, set()]
 
 
+def test_a_parity_check_of_an_ifc_source_gets_its_step_file(world, monkeypatch):
+    from ada.comms.rest.formats import parity
+
+    source, given = "models/part.ifc", []
+
+    async def isolated(*a, convert_kwargs, **kw):
+        given.append({k: path and pathlib.Path(path).read_bytes() for k, path in convert_kwargs["produced"].items()})
+        return IsolatedConvertResult(None, "not measured", None, 1, None, [], {})
+
+    monkeypatch.setattr(parity, "run_isolated_convert", isolated)
+
+    async def check():
+        job = await world.jobs.queue.enqueue(source, "parity", derived_key=f"_derived/{source}.parity", publish=False)
+        await world.jobs.run(job.job_id)
+
+    world.put(source, b"file one")
+    asyncio.run(check())
+    assert world.convert(source, "step")["status"] == "done"
+    asyncio.run(check())
+    # The stand-in converter says "glb" of every target.
+    assert given == [{"step": None}, {"step": b"glb of file one"}]
+
+
 def test_a_conversion_that_fails_on_a_file_replaced_under_it_is_tried_on_the_new_one(world):
     def replaced():
         world.put(STEP, b"file two")

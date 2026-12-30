@@ -115,7 +115,7 @@ state such faces as flat ones; the default reader does not.
 |---|---|---|
 | `"occ"` (default) | The active CAD backend, adacpp or pythonocc, builds each object, and one document holds them all. | AP214, or AP242 with `schema="AP242"` |
 | `"stream"` | `cadit/step/write/ap242_stream` writes the B-rep text from the parametric geometry, one object at a time, so memory stays bounded. | AP242, or AP214 with `schema="AP214"` |
-| `"native"` | adacpp writes from NGEOM. All or nothing: it raises `NativeExportUnsupported` when an object cannot be written. | AP242 |
+| `"native"` | adacpp writes from NGEOM. All or nothing: it raises `NativeExportUnsupported` when an object cannot be written, or would be written as something else: an extrusion or a revolve in IFC's form, an open surface as a closed solid. | AP242 |
 
 `"occ"` and `"stream"` write swept, revolved and cut solids as solids with exact faces:
 

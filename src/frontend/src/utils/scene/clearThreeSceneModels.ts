@@ -5,6 +5,7 @@
 import {requestRender} from "@/state/perfStore";
 import {getViewerRuntime} from "@/state/viewerRuntime";
 import {disposeObject3D} from "@/utils/scene/dispose_object";
+import {refreshThreeModelBox} from "@/utils/scene/threeModelBox";
 import {forgetThreeObjectFade} from "@/utils/scene/threeObjectFade";
 
 /** What `userData` key marks an object added to the three.js scene outside the model groups that a
@@ -29,6 +30,8 @@ export function clearThreeSceneModels(): void {
         disposeObject3D(object);
         threeScene!.remove(object);
     }
+    // Nothing is left to measure by: no plane is offered through a model that is gone.
+    refreshThreeModelBox();
     // What was faded went with its meshes (utils/scene/threeObjectFade.ts).
     forgetThreeObjectFade();
     // The on-demand render loop will not fire until the camera moves otherwise, leaving the

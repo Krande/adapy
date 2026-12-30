@@ -13,6 +13,8 @@
 import * as THREE from "three";
 
 import type {ResultMeshData, ResultMeshLayer} from "@/viewport/api/resultLayer";
+import {clipWithModel} from "@/utils/scene/section_clipping";
+import {addThreeModelBox, refreshThreeModelBox} from "@/utils/scene/threeModelBox";
 import {elementLocalMap} from "./elementLocalGeometry";
 import {ensureVertexNormals, resetBasePositions, writeColorAttribute, writeMorphTarget} from "./gpuRefresh";
 import {setSourceMorph} from "./sourceMorph";
@@ -197,10 +199,15 @@ export function createThreeResultMesh(data: ResultMeshData, parent: THREE.Object
         object.matrixAutoUpdate = false;
         object.matrix.fromArray(data.matrix);
     }
+    if (data.overlay?.clipped !== false) clipWithModel(object);
     parent.add(object);
+    // A result beside the model is part of what is shown; an annotation or a result point is not.
+    const measured = !data.overlay && data.topology !== "points";
+    if (measured) addThreeModelBox(object);
     const layer = new ThreeResultLayer(object, new Float32Array(data.positions));
     layer.onRemove = () => {
         object.removeFromParent();
+        if (measured) refreshThreeModelBox();
         geometry.dispose();
         eachMaterial(object, (mat) => mat.dispose());
     };

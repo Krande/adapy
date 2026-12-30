@@ -231,6 +231,12 @@ class FEAResultStreamAdapter:
     def try_fem_concepts(self) -> dict | None:
         return self._fem_concepts
 
+    def try_statics(self, geom):
+        """The result's mass, loads and reactions, from what its reader left to read them with (``statics_source``, a
+        function of the mesh); ``None`` for a result with none."""
+        source = getattr(self._result, "statics_source", None)
+        return None if source is None else source(geom)
+
     def try_groups(self) -> list[dict] | None:
         return self._groups
 

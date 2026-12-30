@@ -14,6 +14,7 @@ from ada.cadit.ifc.read.geom.placement import (
 from ada.cadit.ifc.read.read_color import get_product_color
 from ada.config import Config, logger
 from ada.geom import Geometry
+from ada.geom.scaling import scale_item
 
 if TYPE_CHECKING:
     from ada.cadit.ifc.store import IfcStore
@@ -29,6 +30,10 @@ def import_ifc_shape(product: ifcopenshell.entity_instance, name, ifc_store: Ifc
     blob_rec = None
     if Config().ifc_import_shape_geom or force_geom:
         geom, occ_body, blob_rec = _read_shape_geometry(product, color, ifc_store)
+    if getattr(product, "HasOpenings", None) and (occ_body is not None or blob_rec is not None):
+        # The IFC kernel and the native stream cut the openings out of the body, and the stream leaves out a product
+        # with one it cannot read. What the Python reader makes (``geom``) is the body without them.
+        ifc_store.cut_bodies.add(product.id())
 
     extra_opts = {}
     # Only apply the IFC local placement when we keep the native (parametric) geometry, which is
@@ -85,7 +90,11 @@ def import_ifc_shape(product: ifcopenshell.entity_instance, name, ifc_store: Ifc
                 mat = np.array(meta.transforms[0], dtype=float).reshape(4, 4, order="F")
                 mat[:3, 3] *= unit_scale
                 common["placement"] = placement_from_ifc_4x4(mat)
-            idx = store.add_blob(blob, gid=product.GlobalId, color=color, scale=unit_scale)
+            cut = _cut_body(blob) if product.id() in ifc_store.cut_bodies else None
+            if cut is None:
+                idx = store.add_blob(blob, gid=product.GlobalId, color=color, scale=unit_scale)
+            else:
+                idx = store.add_geometry(Geometry(product.GlobalId, scale_item(cut, unit_scale), color))
         return ShapeProxy(name, store, idx, **common)
 
     shape = Shape(name, geom=geom, **common)
@@ -127,27 +136,7 @@ def _read_shape_geometry(product: ifcopenshell.entity_instance, color, ifc_store
         if blob_rec is not None:
             return None, None, blob_rec
 
-    try:
-        geometries = get_product_definitions(product)
-    except NotImplementedError as e:
-        logger.debug(f"native IFC geom reader unsupported for {product.is_a()}; using kernel fallback ({e})")
-        geometries = []
-
-    if len(geometries) > 1:
-        # A product with several Body items (e.g. multiple IfcMappedItem instances) needs ALL of
-        # them — one Shape carries one geometry, so taking geometries[0] would silently drop the
-        # rest. When they're all instances of one shared mapping source, fold them into a single
-        # mesh-instanced Geometry (renders natively); otherwise keep the kernel fallback (the OCC
-        # kernel builds every item into one compound).
-        from ada.cadit.ifc.read.geom.geom_reader import mapped_instance_group
-
-        folded = mapped_instance_group(product)
-        if folded is not None:
-            geometries = [folded]
-        else:
-            logger.debug(f"product {product.is_a()} has {len(geometries)} Body geometries; kernel fallback")
-            geometries = []
-
+    geometries = python_geometries(product)
     if geometries:
         geometry = geometries[0]
         # A boolean result (e.g. IfcBooleanClippingResult) already comes back as a Geometry
@@ -180,6 +169,32 @@ def _read_shape_geometry(product: ifcopenshell.entity_instance, color, ifc_store
     return None, occ_body, None
 
 
+def python_geometries(product: ifcopenshell.entity_instance) -> list:
+    """The body of a product as the Python reader makes it, without its openings, or nothing where it makes none that
+    stands for all of the body: the native stream or the IFC kernel then makes it, and cuts the openings out itself."""
+    try:
+        geometries = get_product_definitions(product)
+    except NotImplementedError as e:
+        logger.debug(f"native IFC geom reader unsupported for {product.is_a()}; using kernel fallback ({e})")
+        geometries = []
+
+    if len(geometries) > 1:
+        # A product with several Body items (e.g. multiple IfcMappedItem instances) needs ALL of
+        # them — one Shape carries one geometry, so taking geometries[0] would silently drop the
+        # rest. When they're all instances of one shared mapping source, fold them into a single
+        # mesh-instanced Geometry (renders natively); otherwise keep the kernel fallback (the OCC
+        # kernel builds every item into one compound).
+        from ada.cadit.ifc.read.geom.geom_reader import mapped_instance_group
+
+        folded = mapped_instance_group(product)
+        if folded is not None:
+            geometries = [folded]
+        else:
+            logger.debug(f"product {product.is_a()} has {len(geometries)} Body geometries; kernel fallback")
+            geometries = []
+    return geometries
+
+
 def _native_geom_blob(product: ifcopenshell.entity_instance, ifc_store: IfcStore):
     """``(ngeom_buffer, meta)`` for a product from adacpp's ``IfcNgeomStream``, or
     ``None``, in the length unit of the file on disk (``IfcStore.source_unit_scale``).
@@ -208,6 +223,39 @@ def _native_geom_blob(product: ifcopenshell.entity_instance, ifc_store: IfcStore
             cache = {}
         ifc_store._native_geom_blobs = cache
     return cache.get(product.GlobalId)
+
+
+def _cut_body(blob):
+    """The body of an NGEOM buffer as a ``BooleanResult`` of solids, or None where it is none, or a face set in it is
+    not closed: the buffer is then kept as it is.
+
+    The buffer has the faces of all B-rep items of a product in one face set. A cut takes a solid."""
+    from ada.cadit.ngeom.deserialize import (
+        NgeomDecodeError,
+        closed_shells,
+        deserialize_geometries,
+    )
+    from ada.geom.booleans import BooleanResult, BoolOpEnum
+    from ada.geom.solids import AdvancedBrep, FacetedBrep
+    from ada.geom.surfaces import ClosedShell, ConnectedFaceSet, Face
+
+    def solid(g):
+        if isinstance(g, BooleanResult):
+            return BooleanResult(solid(g.first_operand), solid(g.second_operand), g.operator)
+        if not isinstance(g, (ClosedShell, ConnectedFaceSet)):
+            return g
+        whole = None
+        for shell in closed_shells(g):
+            item = (FacetedBrep if all(type(f) is Face for f in shell.cfs_faces) else AdvancedBrep)(shell)
+            whole = item if whole is None else BooleanResult(whole, item, BoolOpEnum.UNION)
+        return whole
+
+    try:
+        ((_, root),) = deserialize_geometries(bytes(blob))
+        return solid(root) if isinstance(root, BooleanResult) else None
+    except (NgeomDecodeError, ValueError) as exc:
+        logger.debug(f"a body with openings is kept as it was read: {exc}")
+        return None
 
 
 def _has_body_representation(product: ifcopenshell.entity_instance) -> bool:
