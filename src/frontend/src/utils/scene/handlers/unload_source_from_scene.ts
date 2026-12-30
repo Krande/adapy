@@ -9,6 +9,7 @@ import {useTreeViewStore} from "@/state/treeViewStore";
 import {getViewerRuntime} from "@/state/viewerRuntime";
 import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 import {requestRender} from "@/state/perfStore";
+import {refreshThreeModelBox} from "@/utils/scene/threeModelBox";
 import {disposeObject3D} from "@/utils/scene/dispose_object";
 import {activeViewport} from "@/viewport/api/viewportApi";
 
@@ -77,6 +78,7 @@ export function unload_source_from_scene(sourceName: string): void {
     disposeObject3D(group);
     group.clear();
     getViewerRuntime().scene.current?.remove(group);
+    refreshThreeModelBox();
     // On-demand render loop won't tick until the next OrbitControls
     // 'change' event — without this kick the just-removed group
     // keeps rendering on the canvas until the user rotates.

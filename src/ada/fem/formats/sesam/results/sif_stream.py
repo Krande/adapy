@@ -318,6 +318,17 @@ class SifStreamReader:
     def try_fem_concepts(self):
         return None
 
+    def try_statics(self, geom):
+        """What acts on the model in each static case (:func:`~.statics.read_statics`), from the deck's own records
+        in the file: one more pass over its text, less the result tables."""
+        from ada.fem.formats.sesam.results.sif_records import SifRecords
+        from ada.fem.formats.sesam.results.statics import read_statics
+
+        self._ensure_static()
+        if self._mesh is None:
+            self._mesh = Sif2Mesh(self._static).get_sif_mesh()
+        return read_statics(SifRecords(self.path, self.index), self._static, self._mesh, geom)
+
     def try_groups(self):
         """The deck's named sets, for the manifest's ``groups`` block.
 

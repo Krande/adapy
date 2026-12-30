@@ -22,7 +22,8 @@ export async function load(url, context, next) {
 await import("../fixtures/panelRealm");
 
 const { Scene } = await import("three");
-const { BUILT_IN_MODEL, load_base64_model } = await import("@/utils/scene/handlers/update_scene_from_message");
+const { BUILT_IN_MODEL } = await import("@/utils/scene/builtInModel");
+const { load_base64_model } = await import("@/utils/scene/handlers/update_scene_from_message");
 const { clearModelJournal, loadedModelJournal } = await import("@/components/viewer/sceneHelpers/loadedModelJournal");
 const { answerForModel, attachNativeViewport, useNativeViewport } = await import("@/viewport/native/nativeModel");
 const { loadModel } = await import("@/components/viewer/sceneHelpers/loadModel");

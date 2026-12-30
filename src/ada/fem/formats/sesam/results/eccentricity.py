@@ -25,7 +25,9 @@ import numpy as np
 
 from ada.fem.formats.sesam.read import cards
 
-__all__ = ["element_eccentricities", "geccen_vectors"]
+__all__ = ["eccentricity_numbers", "element_eccentricities", "geccen_vectors"]
+
+_GEONO, _FIXNO, _ECCNO, _TRANSNO = cards.GELREF1.get_indices_from_names(["geono", "fixno", "eccno", "transno"])
 
 
 def geccen_vectors(records) -> dict[int, np.ndarray]:
@@ -38,6 +40,18 @@ def geccen_vectors(records) -> dict[int, np.ndarray]:
             continue
         out[int(row[0])] = np.array([float(row[1]), float(row[2]), float(row[3])], dtype=float)
     return out
+
+
+def eccentricity_numbers(row, nnod: int) -> list[int] | None:
+    """The ``GECCEN`` number (0: none) of each of the ``nnod`` nodes of an element, from its ``GELREF1`` record;
+    ``None`` when the record ends before its list does."""
+    eccno = int(row[_ECCNO])
+    if eccno >= 0:
+        return [eccno] * nnod
+    # -1: the per-node list is in the tail, after any geono and fixno lists that the same convention put there first.
+    cursor = _TRANSNO + 1 + nnod * ((int(row[_GEONO]) == -1) + (int(row[_FIXNO]) == -1))
+    entries = row[cursor : cursor + nnod]
+    return [int(v) for v in entries] if len(entries) == nnod else None
 
 
 def element_eccentricities(
@@ -62,41 +76,18 @@ def element_eccentricities(
     if not vectors or not gelref_rows:
         return {}
 
-    elno_i, geono_i, fixno_i, eccno_i, transno_i = cards.GELREF1.get_indices_from_names(
-        ["elno", "geono", "fixno", "eccno", "transno"]
-    )
-    tail_start = transno_i + 1
-
     out: dict[int, list[np.ndarray | None]] = {}
     for row in gelref_rows:
-        elno = int(row[elno_i])
+        elno = int(row[0])
         nnod = node_counts.get(elno)
-        if not nnod:
+        if not nnod or int(row[_ECCNO]) == 0:
             continue
-        eccno = int(row[eccno_i])
-        if eccno == 0:
-            continue
-
-        if eccno > 0:
-            vec = vectors.get(eccno)
-            if vec is None:
-                continue
-            out[elno] = [vec] * nnod
-            continue
-
-        # eccno == -1: the per-node list is in the tail, after any geono and
-        # fixno lists that the same convention put there first.
-        cursor = tail_start
-        if int(row[geono_i]) == -1:
-            cursor += nnod
-        if int(row[fixno_i]) == -1:
-            cursor += nnod
-        entries = row[cursor : cursor + nnod]
-        if len(entries) < nnod:
+        numbers = eccentricity_numbers(row, nnod)
+        if numbers is None:
             # A truncated record is a decode error, not an element without an
             # offset -- skip it rather than silently placing the beam on its axis.
             continue
-        per_node = [vectors.get(int(v)) if int(v) != 0 else None for v in entries]
+        per_node = [vectors.get(n) if n != 0 else None for n in numbers]
         if any(v is not None for v in per_node):
             out[elno] = per_node
 

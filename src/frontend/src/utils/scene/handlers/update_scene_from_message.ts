@@ -7,6 +7,7 @@ import {SetupModelPrepareHook, setupModelLoaderAsync, type SetupModelLoaderOptio
 import {loadModel} from "@/components/viewer/sceneHelpers/loadModel";
 import {getViewerRuntime} from "@/state/viewerRuntime";
 import {base64ToBytes} from "../base64ToBytes";
+import {BUILT_IN_MODEL} from "../builtInModel";
 import {alertDialog, errorText} from "@/plugins/dialogs";
 import {markLocalSource} from "@/utils/groups/localSources";
 import {whenViewportUp} from "@/viewport/api/viewportApi";
@@ -15,9 +16,6 @@ import {duringSceneReplace} from "@/state/sceneReplace";
 import {pinSceneFrame, sceneOffset} from "@/state/sceneFrameStore";
 import {clearScene} from "./clear_scene";
 
-
-/** What the model built into the page is loaded as: it has no file name. */
-export const BUILT_IN_MODEL = "Built-in model";
 
 /** Load the model built into the page (`window.B64GLTF`) into the viewport on screen, once there is one:
  *  this module may arrive before or after it. A failure is told in a dialog, not thrown. */

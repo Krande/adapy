@@ -1,0 +1,187 @@
+// AFST (Adapy Fea STatics) sidecar: what acts on the model in each static case.
+//
+// The force one side of a plane gets from the other is minus the sum of everything outside
+// that acts on it: mass times the acceleration field, the applied loads and the supports'
+// reactions. The file holds those three; ada.fem.results.artefacts.statics writes it and
+// describes it, and both sides test against one fixture
+// (`scripts/codegen/gen_statics_fixture.py`).
+//
+//   bytes  content
+//   0..3   magic = "AFST"
+//   4..7   uint32 little-endian, version (=1)
+//   8..11  uint32 little-endian, length of the JSON header
+//   12..15 4-byte zero pad
+//   16..   the JSON header, padded to 4 bytes, then the arrays it names
+//
+// Three answers that are not the same, and that must not look alike:
+//   * `loadFeaStatics` gives null: baked before the file existed, bake again for it;
+//   * `covered: false`: the result has no such data, `reason` says why;
+//   * a case's `reactions: null`, or an entry of `left_out`: this part is missing. Never a zero.
+
+import type {FeaManifest} from "./api/fea";
+import type {FeaFetcher} from "./fea/feaFetcher";
+
+const MAGIC = 0x54534641; // "AFST" little-endian
+const HEADER_BYTES = 16;
+const VERSION = 1;
+
+export type Vec3 = [number, number, number];
+/** Force and moment: `[fx, fy, fz, mx, my, mz]`. */
+export type Vec6 = [number, number, number, number, number, number];
+
+/** `count` things of one `kind` that the file does not hold. */
+export interface FeaStaticsLeftOut {
+    kind: string;
+    count: number;
+    why: string;
+    /** It matters only to a case with an acceleration. */
+    mass_only?: boolean;
+}
+
+/** The sum over the whole model, moments about `about`. It must be zero. */
+export interface FeaStaticsCheck {
+    about: Vec3;
+    /** Mass times acceleration. */
+    inertia: Vec6;
+    loads: Vec6;
+    reactions: Vec6 | null;
+    left_over: Vec6;
+    /** The sizes of all single forces, and of all single moments, added up: what `left_over` is measured against. */
+    force_scale: number;
+    moment_scale: number;
+    /** Reactions there, nothing left out, at most 0.1 % left over. */
+    complete: boolean;
+    /** Why not. */
+    reasons: string[];
+}
+
+export interface FeaStaticsCase {
+    n: number;
+    name: string;
+    /** Where the case's results are. null: at the manifest steps of value `n`. Else at the `k`-th step (from 0) of
+     *  value `value`, in the fields whose names start with `fields`. */
+    step: {fields: string; value: number; k: number} | null;
+    acceleration: Vec3 | null;
+    /** Rows of the mesh's points, and 6 values each. A node may be there more than once. */
+    nodalLoads: {nodes: Uint32Array; values: Float32Array};
+    /** Rows of `lines`, and 6 values each: force per length at the first and the second end, linear between. */
+    lineLoads: {lines: Uint32Array; values: Float32Array};
+    /** Rows of `faces`. `uniform` has one value each, `varying` four (a triangle uses three). A positive one pushes
+     *  along the right-hand normal of the face's nodes. */
+    pressures: {
+        uniform: {faces: Uint32Array; values: Float32Array};
+        varying: {faces: Uint32Array; values: Float32Array};
+    };
+    /** Rows of `faces`, and 4 x 3 values each: force per area at each corner. */
+    tractions: {faces: Uint32Array; values: Float32Array};
+    /** The supports' force and moment on the structure; null when the result has none. */
+    reactions: {nodes: Uint32Array; values: Float32Array} | null;
+    left_out: FeaStaticsLeftOut[];
+    /** The solver's own sums, moments about the origin, where the source has them. */
+    solver: {loads?: Vec6; reactions?: Vec6} | null;
+    check: FeaStaticsCheck;
+}
+
+export interface FeaStaticsCombination {
+    n: number;
+    name: string;
+    /** `[basic case, factor]`. */
+    terms: [number, number][];
+    /** The sum of the reactions the source has for the combination itself, moments about the origin. */
+    stored_reactions?: Vec6;
+    check: FeaStaticsCheck;
+}
+
+export interface FeaStaticsData {
+    covered: true;
+    /** null: not known. */
+    units: {length: string; force: string; length_to_si: number; force_to_si: number} | null;
+    /** Spread evenly over each element, in the order of `fea.mesh.elements.bin`. NaN: not known. */
+    elementMass: Float32Array;
+    /** Per line its element's row and its end points (6 values). The first `nAxes` are the line elements themselves,
+     *  offsets included; the others carry line loads only. */
+    lines: {nAxes: number; elements: Uint32Array; ends: Float32Array};
+    /** Per loaded face its element's row and four nodes (a triangle repeats its last). */
+    faces: {elements: Uint32Array; nodes: Uint32Array};
+    /** Rows of the mesh's points, and the mass in x, y and z. */
+    pointMasses: {nodes: Uint32Array; values: Float32Array};
+    left_out: FeaStaticsLeftOut[];
+    cases: FeaStaticsCase[];
+    combinations: FeaStaticsCombination[];
+    /** Cases of the result that cannot be added up, and why. */
+    refused: {n: number; name: string; reason: string}[];
+}
+
+export type FeaStatics = FeaStaticsData | {covered: false; reason: string};
+
+interface ArrayRef {
+    offset: number;
+    type: "u32" | "f32";
+    shape: number[];
+}
+
+/** The file's content; the arrays are views on `buf`. Throws on a file that is not one, of another version, or cut
+ *  short. */
+export function parseFeaStatics(buf: ArrayBuffer): FeaStatics {
+    if (buf.byteLength < HEADER_BYTES) throw new Error(`statics: too small (${buf.byteLength} bytes)`);
+    const dv = new DataView(buf);
+    const magic = dv.getUint32(0, true);
+    if (magic !== MAGIC) throw new Error(`statics: bad magic 0x${magic.toString(16)}`);
+    const version = dv.getUint32(4, true);
+    if (version !== VERSION) throw new Error(`statics: version ${version}, expected ${VERSION}`);
+    const start = HEADER_BYTES + dv.getUint32(8, true);
+    if (buf.byteLength < start) throw new Error("statics: header cut short");
+    const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, HEADER_BYTES, start - HEADER_BYTES)));
+    if (!header.covered) return {covered: false, reason: String(header.reason)};
+
+    const span = (ref: ArrayRef, type: ArrayRef["type"]): [number, number] => {
+        const count = ref.shape.reduce((a, b) => a * b, 1);
+        if (ref.type !== type) throw new Error(`statics: an array of ${ref.type}, expected ${type}`);
+        if (buf.byteLength < start + ref.offset + 4 * count) throw new Error("statics: payload cut short");
+        return [start + ref.offset, count];
+    };
+    const u32 = (ref?: ArrayRef) => (ref ? new Uint32Array(buf, ...span(ref, "u32")) : new Uint32Array(0));
+    const f32 = (ref?: ArrayRef) => (ref ? new Float32Array(buf, ...span(ref, "f32")) : new Float32Array(0));
+    const onNodes = (t?: {nodes: ArrayRef; values: ArrayRef}) => ({nodes: u32(t?.nodes), values: f32(t?.values)});
+    const onFaces = (t?: {faces: ArrayRef; values: ArrayRef}) => ({faces: u32(t?.faces), values: f32(t?.values)});
+
+    return {
+        covered: true,
+        units: header.units,
+        elementMass: f32(header.element_mass),
+        lines: {nAxes: header.lines.n_axes, elements: u32(header.lines.elements), ends: f32(header.lines.ends)},
+        faces: {elements: u32(header.faces.elements), nodes: u32(header.faces.nodes)},
+        pointMasses: onNodes(header.point_masses),
+        left_out: header.left_out,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        cases: header.cases.map((c: any): FeaStaticsCase => ({
+            n: c.n,
+            name: c.name,
+            step: c.step ?? null,
+            acceleration: c.acceleration,
+            nodalLoads: onNodes(c.nodal_loads),
+            lineLoads: {lines: u32(c.line_loads?.lines), values: f32(c.line_loads?.values)},
+            pressures: {uniform: onFaces(c.pressures?.uniform), varying: onFaces(c.pressures?.varying)},
+            tractions: onFaces(c.tractions),
+            reactions: c.reactions ? onNodes(c.reactions) : null,
+            left_out: c.left_out,
+            solver: c.solver ?? null,
+            check: c.check,
+        })),
+        combinations: header.combinations,
+        refused: header.refused,
+    };
+}
+
+/** The statics of the result `manifest` describes, fetched now: call it when something asks for them, not when the
+ *  result opens. null: the result was baked before the file existed. Rejects when the file cannot be fetched or read. */
+export async function loadFeaStatics(
+    fetcher: FeaFetcher,
+    manifest: Pick<FeaManifest, "statics">,
+): Promise<FeaStatics | null> {
+    const entry = manifest.statics;
+    if (!entry) return null;
+    // The manifest says so already: nothing to fetch.
+    if (!entry.covered) return {covered: false, reason: entry.reason ?? "not covered"};
+    return parseFeaStatics(await fetcher(entry.url));
+}
