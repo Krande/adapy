@@ -22,6 +22,15 @@ from ada.cadit.step.read_back import (
     read_back_ifc_to_step,
 )
 
+from ..ifc.read.test_read_openings import (
+    OUTLINES,
+    PLACES,
+    STOREYS,
+    THROUGH,
+    _drawn_circle,
+    _Model,
+    _two_boxes,
+)
 from .step_by_hand import StepByHand
 
 pytestmark = pytest.mark.adacpp
@@ -389,9 +398,10 @@ def test_the_end_of_the_process_is_said_with_its_stage(tmp_path, monkeypatch, ca
 
 
 # -- what the reader lists beside the products ------------------------------------------------------------ #
-def _by_hand(path, *products, coloured=(), placed=False):
+def _by_hand(path, *products, coloured=(), placed=False, at=None):
     """A STEP file of ``(name, places of its unit cubes)``, the cubes of the products in ``coloured`` with a colour
-    each, and one face as well."""
+    each, and one face as well. ``placed``: each product twice in an assembly; ``at``: once, those named, at that place.
+    """
     step = StepByHand()
     context = step.context()
     top = step.part("top", [], context, "SHAPE_REPRESENTATION") if placed else None
@@ -407,6 +417,8 @@ def _by_hand(path, *products, coloured=(), placed=False):
         if placed:
             step.place(top, part)
             step.place(top, part, at=(0, 5, 0))
+        elif at and name in at:  # in an assembly after it: the reader lists the products in this order
+            step.place(step.part("top", [], context, "SHAPE_REPRESENTATION"), part, at=at[name])
     if styles:
         step.add(f"MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({','.join(styles)}),{context})")
     return step.write(path)
@@ -438,6 +450,13 @@ def test_a_nameless_copy_is_noted(tmp_path):
     step = _by_hand(tmp_path / "a.step", ("n", (0, 3)), ("", (0,)))
     result = _against_cubes(tmp_path, step, *_cubes("n", 0, 3))
     assert "the STEP file states 3 solids, 2 were read" in result.notes, str(result)
+
+
+def test_a_nameless_product_placed_elsewhere_is_no_coloured_part(tmp_path):
+    step = _by_hand(tmp_path / "a.step", ("n", (0, 3)), ("", (0,)), coloured=("n",), at={"": (0, 20, 0)})
+    result = _against_cubes(tmp_path, step, *_cubes("n", 0, 3))
+    assert (result.verdict, result.reasons) == (FAILED, ["'': not in the source (1 m3)"]), str(result)
+    assert result.notes == []  # the coloured parts are told by their identity
 
 
 def test_coloured_parts_of_a_placed_product_are_no_copies_but_noted(tmp_path):
@@ -534,3 +553,73 @@ def test_the_items_of_a_body_count_towards_the_limit(tmp_path, monkeypatch):
     f.write(ifc)
     monkeypatch.setattr(read_back, "MAX_SOLIDS", 1)
     assert check(ifc, step).reasons == ["2 solids; files of more than 1 are not read"]
+
+
+def test_openings_do_not_count_towards_the_limit(tmp_path, monkeypatch):
+    def plates():
+        made = [ada.Plate(f"plate{y}", [(0, 0), (2, 0), (2, 1), (0, 1)], 0.01, origin=(0, y, 0)) for y in (0, 5)]
+        for plate, y in zip(made, (0, 5)):
+            plate.add_boolean(ada.PrimCyl("hole", (1, y + 0.5, -1), (1, y + 0.5, 1), 0.2))
+        return made
+
+    files = _files(tmp_path, plates(), plates())
+    assert files[0].read_text().upper().count("IFCOPENINGELEMENT(") == 2
+    monkeypatch.setattr(read_back, "MAX_SOLIDS", 3)
+    result = check(*files)
+    assert (result.verdict, result.compared, result.total) == (PASSED, 2, 2), str(result)
+
+
+# -- openings ---------------------------------------------------------------------------------------------- #
+#: name -> the profile of an opening
+OPENINGS = {
+    "a polygon of 16 points": lambda m: _drawn_circle(m, 16),
+    "a polygon of 12 points": lambda m: _drawn_circle(m, 12),
+    "a half turn": lambda m: m.indexed([(-0.25, 0), (0.25, 0), (0, 0.25)], (1, 2), (-2, 3, 1)),
+    "a rounded rectangle": lambda m: m.profile("IfcRoundedRectangleProfileDef", XDim=0.6, YDim=0.4, RoundingRadius=0.1),
+    **{name: OUTLINES[name][0] for name in ("circle of two arcs", "circle as a composite curve")},
+    "slot as a composite curve": OUTLINES["slot as a composite curve"][0],
+}
+
+
+def _converted(folder, profile, host=None, opened=True):
+    """A moved and turned slab, on a moved and turned storey, with an opening, and the STEP file a worker makes of it;
+    without ``opened`` it is made of the slab without the opening."""
+    from ada.comms.rest.converters.step_stream import _via_ifc_to_step
+
+    def write(name, cut):
+        model = _Model(STOREYS["moved and turned"])
+        slab = (host or _Model.slab)(model, PLACES["turned"])
+        if cut:
+            model.opening(slab, model.extruded(profile(model), *THROUGH, at=(1.2, 1.2)))
+        return model.write(folder / name)
+
+    ifc, step = write("source.ifc", True), folder / "result.step"
+    made = _via_ifc_to_step(ifc if opened else write("closed.ifc", False), lambda *a, **k: None)
+    step.write_bytes(made.read_bytes())
+    made.unlink()
+    return ifc, step
+
+
+@pytest.mark.parametrize("name", OPENINGS)
+def test_an_opening_that_is_cut_passes_and_one_that_is_lost_fails(tmp_path, name):
+    result = check(*_converted(tmp_path, OPENINGS[name]))
+    assert (result.verdict, result.compared, result.total) == (PASSED, 1, 1), str(result)
+
+    lost = check(*_converted(tmp_path, OPENINGS[name], opened=False))
+    assert lost.verdict == FAILED and "volume off by +" in lost.reasons[0], str(lost)
+
+
+def test_an_opening_the_reader_leaves_out_fails(tmp_path):
+    def ellipse(model):
+        return model.profile("IfcEllipseProfileDef", SemiAxis1=0.3, SemiAxis2=0.2)
+
+    result = check(*_converted(tmp_path, ellipse))
+    assert result.verdict == FAILED and "volume off by +" in result.reasons[0], str(result)
+
+
+def test_a_polygon_is_no_circle_where_the_body_is_read_with_its_openings_cut_out(tmp_path):
+    def boxes(model, place):
+        return _two_boxes(model, place, gap=1)
+
+    result = check(*_converted(tmp_path, OPENINGS["a polygon of 16 points"], boxes))
+    assert (result.verdict, result.compared) == (PASSED, 2), str(result)

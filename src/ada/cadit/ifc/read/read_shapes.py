@@ -136,27 +136,7 @@ def _read_shape_geometry(product: ifcopenshell.entity_instance, color, ifc_store
         if blob_rec is not None:
             return None, None, blob_rec
 
-    try:
-        geometries = get_product_definitions(product)
-    except NotImplementedError as e:
-        logger.debug(f"native IFC geom reader unsupported for {product.is_a()}; using kernel fallback ({e})")
-        geometries = []
-
-    if len(geometries) > 1:
-        # A product with several Body items (e.g. multiple IfcMappedItem instances) needs ALL of
-        # them — one Shape carries one geometry, so taking geometries[0] would silently drop the
-        # rest. When they're all instances of one shared mapping source, fold them into a single
-        # mesh-instanced Geometry (renders natively); otherwise keep the kernel fallback (the OCC
-        # kernel builds every item into one compound).
-        from ada.cadit.ifc.read.geom.geom_reader import mapped_instance_group
-
-        folded = mapped_instance_group(product)
-        if folded is not None:
-            geometries = [folded]
-        else:
-            logger.debug(f"product {product.is_a()} has {len(geometries)} Body geometries; kernel fallback")
-            geometries = []
-
+    geometries = python_geometries(product)
     if geometries:
         geometry = geometries[0]
         # A boolean result (e.g. IfcBooleanClippingResult) already comes back as a Geometry
@@ -187,6 +167,32 @@ def _read_shape_geometry(product: ifcopenshell.entity_instance, color, ifc_store
     if occ_body is None:
         logger.warning(f"No geometry could be produced for product {product}")
     return None, occ_body, None
+
+
+def python_geometries(product: ifcopenshell.entity_instance) -> list:
+    """The body of a product as the Python reader makes it, without its openings, or nothing where it makes none that
+    stands for all of the body: the native stream or the IFC kernel then makes it, and cuts the openings out itself."""
+    try:
+        geometries = get_product_definitions(product)
+    except NotImplementedError as e:
+        logger.debug(f"native IFC geom reader unsupported for {product.is_a()}; using kernel fallback ({e})")
+        geometries = []
+
+    if len(geometries) > 1:
+        # A product with several Body items (e.g. multiple IfcMappedItem instances) needs ALL of
+        # them — one Shape carries one geometry, so taking geometries[0] would silently drop the
+        # rest. When they're all instances of one shared mapping source, fold them into a single
+        # mesh-instanced Geometry (renders natively); otherwise keep the kernel fallback (the OCC
+        # kernel builds every item into one compound).
+        from ada.cadit.ifc.read.geom.geom_reader import mapped_instance_group
+
+        folded = mapped_instance_group(product)
+        if folded is not None:
+            geometries = [folded]
+        else:
+            logger.debug(f"product {product.is_a()} has {len(geometries)} Body geometries; kernel fallback")
+            geometries = []
+    return geometries
 
 
 def _native_geom_blob(product: ifcopenshell.entity_instance, ifc_store: IfcStore):

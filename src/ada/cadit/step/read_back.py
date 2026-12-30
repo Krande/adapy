@@ -128,17 +128,29 @@ def solids_of_step(path: str | os.PathLike) -> tuple[list[Solid], dict[str, list
 
 
 def _as_the_reader_cuts(ifc_file) -> None:
-    """Make circles of the openings drawn as polygons that the IFC reader takes for circles, by its own rule."""
-    from ada.cadit.ifc.read.read_openings import _circle, _profile_points
+    """Make circles of the openings that the IFC reader takes for circles, such as those drawn as polygons. It does not
+    where it has the element's body made with the openings cut out, as they are drawn."""
+    from ada.cadit.ifc.read.read_openings import circle_read_for
+    from ada.cadit.ifc.read.read_shapes import python_geometries
 
-    for opening in ifc_file.by_type("IfcOpeningElement"):
+    for rel in ifc_file.by_type("IfcRelVoidsElement"):
+        opening, element = rel.RelatedOpeningElement, rel.RelatingBuildingElement
+        circles = []
         for rep in opening.Representation.Representations if opening.Representation else ():
             for item in rep.Items:
-                points = _profile_points(item.SweptArea) if item.is_a("IfcExtrudedAreaSolid") else None
-                if points and (circle := _circle(points)):
-                    centre = ifc_file.create_entity("IfcCartesianPoint", circle[0])
-                    at = ifc_file.create_entity("IfcAxis2Placement2D", centre)
-                    item.SweptArea = ifc_file.create_entity("IfcCircleProfileDef", "AREA", None, at, circle[1])
+                if item.is_a() != "IfcExtrudedAreaSolid" or item.SweptArea.is_a("IfcCircleProfileDef"):
+                    continue
+                if circle := circle_read_for(item.SweptArea):
+                    circles.append((item, circle))
+        try:
+            if not circles or not python_geometries(element):
+                continue
+        except Exception:  # noqa: BLE001 - the element is not read either, and found to be missing
+            continue
+        for item, circle in circles:
+            centre = ifc_file.create_entity("IfcCartesianPoint", circle.centre)
+            at = ifc_file.create_entity("IfcAxis2Placement2D", centre)
+            item.SweptArea = ifc_file.create_entity("IfcCircleProfileDef", "AREA", None, at, circle.radius)
 
 
 def _in_3d(representation) -> bool:
@@ -155,6 +167,12 @@ def _bodies(product) -> list:
     reps = product.Representation.Representations if product.Representation else ()
     bodies = [r for r in reps if r.RepresentationIdentifier == "Body" and r.Items]
     return [r for r in bodies if _in_3d(r)] or bodies
+
+
+def _products(ifc_file) -> list:
+    """The products whose bodies are compared, and count towards the limit: all with a shape but the openings."""
+    products = ifc_file.by_type("IfcProduct")
+    return [p for p in products if p.Representation and not p.is_a("IfcFeatureElementSubtraction")]
 
 
 def solids_of_ifc(ifc_file) -> tuple[list[Solid], Counter]:
@@ -179,9 +197,7 @@ def solids_of_ifc(ifc_file) -> tuple[list[Solid], Counter]:
     _as_the_reader_cuts(ifc_file)
     solids: list[Solid] = []
     skipped: Counter = Counter()
-    for product in ifc_file.by_type("IfcProduct"):
-        if product.is_a("IfcFeatureElementSubtraction") or not product.Representation:
-            continue
+    for product in _products(ifc_file):
         if not (bodies := _bodies(product)):
             skipped["no body, only other representations"] += 1
             continue
@@ -404,7 +420,7 @@ def check(ifc_path: str | os.PathLike, step_path: str | os.PathLike, on_stage=la
     try:
         size = os.path.getsize(ifc_path)
         ifc_file = open_ifc_file(ifc_path) if size <= MAX_BYTES else None
-        items = sum(len(r.Items) for p in ifc_file.by_type("IfcProduct") for r in _bodies(p)) if ifc_file else 0
+        items = sum(len(r.Items) for p in _products(ifc_file) for r in _bodies(p)) if ifc_file else 0
         if why := _too_large(size, items):
             return ReadBack(NOT_CHECKED, reasons=[why])
         expected, skipped = solids_of_ifc(ifc_file)
