@@ -25,7 +25,7 @@ const { Scene } = await import("three");
 const { BUILT_IN_MODEL } = await import("@/utils/scene/builtInModel");
 const { load_base64_model } = await import("@/utils/scene/handlers/update_scene_from_message");
 const { clearModelJournal, loadedModelJournal } = await import("@/components/viewer/sceneHelpers/loadedModelJournal");
-const { answerForModel, attachNativeViewport, useNativeViewport } = await import("@/viewport/native/nativeModel");
+const { answerForModel, attachNativeViewport, modelGivenUp, useNativeViewport } = await import("@/viewport/native/nativeModel");
 const { loadModel } = await import("@/components/viewer/sceneHelpers/loadModel");
 const { setDialogHost } = await import("@/plugins/dialogs");
 const { setActiveViewport } = await import("@/viewport/api/viewportApi");
@@ -201,6 +201,33 @@ test("a model that takes minutes to build is not given up on, and the next load 
     answerForModel(handed[1]);
     await next;
     assert.deepEqual([...useModelState.getState().loadedSourceNames], [BUILT_IN_MODEL, "next.glb"]);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a model replaced by the user while it is being built: only the new one is there, and nothing is told", async () => {
+  const handed: NativeModel[] = [];
+  nativeUp((model) => void handed.push(model));
+  const steps = async () => {
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  };
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const loading = toldWhileLoading(Buffer.from(GLB).toString("base64"));
+    await steps();
+    const next = loadModel({ sourceName: "next.glb", bytes: { from: "url", url: URL.createObjectURL(new Blob([GLB as BlobPart])) }, placement: "replace" });
+    await steps();
+    mock.timers.tick(30_000);
+    assert.deepEqual(await loading, [], "no failure is told");
+    assert.ok(modelGivenUp(handed[0]), "the viewport is not to show it any more");
+    answerForModel(handed[0]);
+    await steps();
+    answerForModel(handed[1]);
+    await next;
+    assert.deepEqual(handed.map((m) => m.sourceName), [BUILT_IN_MODEL, "next.glb"]);
+    assert.deepEqual([...useModelState.getState().loadedSourceNames], ["next.glb"]);
+    assert.deepEqual(loadedModelJournal().entries.map((e) => e.sourceName), ["next.glb"]);
   } finally {
     mock.timers.reset();
   }

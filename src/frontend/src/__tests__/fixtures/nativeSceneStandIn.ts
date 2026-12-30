@@ -88,6 +88,7 @@ export function nativeSceneStandIn(firstBox: number[], options: {objectsPerModel
         addInstance: () => ++instance,
         cameraPose: () => ({eye: [-5, 5, 5], target: [0, 0, 0], up: [0, 0, 1], fov: 60, orthographic: false, orthoHeight: 0, azimuth: 0, elevation: 0, roll: 0, distance: 1}),
         cameraUpdate: () => false,
+        instanceMatrix: () => Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
         cameraMatrices: () => ({view: IDENTITY, proj: IDENTITY}),
     };
     if (options.preparedLoads === false) delete own.loadPreparedGlb;

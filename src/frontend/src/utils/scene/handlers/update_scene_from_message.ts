@@ -5,6 +5,7 @@ import {add_mesh_to_scene} from "./append_to_scene_from_message";
 import {gunzipToBlob} from '@/utils/gunzipToBlob';
 import {SetupModelPrepareHook, setupModelLoaderAsync, type SetupModelLoaderOptions} from "@/components/viewer/sceneHelpers/setupModelLoader";
 import {loadModel} from "@/components/viewer/sceneHelpers/loadModel";
+import {NotWanted} from "@/components/viewer/sceneHelpers/loadTicket";
 import {getViewerRuntime} from "@/state/viewerRuntime";
 import {base64ToBytes} from "../base64ToBytes";
 import {BUILT_IN_MODEL} from "../builtInModel";
@@ -32,6 +33,7 @@ export async function load_base64_model(): Promise<void> {
         await whenViewportUp();
         await loadModel({sourceName: BUILT_IN_MODEL, bytes: {from: "bytes", bytes}});
     } catch (err) {
+        if (err instanceof NotWanted) return; // closed or replaced meanwhile: nothing failed
         console.error("loading the model built into the page failed:", err);
         await alertDialog({title: "Could not show the model built into this page", body: errorText(err), tone: "danger"});
     }
@@ -56,6 +58,7 @@ export interface ReplaceModelOptions {
     metrics?: import("@/utils/scene/loadMetrics").LoadMetricsRecorder | null;
     /** Override the post-load auto-fit (undefined = scene config; false = never). */
     autoFitOverride?: boolean;
+    isAbandoned?: SetupModelLoaderOptions["isAbandoned"];
 }
 
 /** Tear the scene down and load `options.url` as its one model; the scene's emptying meanwhile is
@@ -74,6 +77,7 @@ async function replaceModelNow(options: ReplaceModelOptions) {
         requestHeaders,
         metrics,
         autoFitOverride,
+        isAbandoned,
     } = options;
     // clearScene releases the scene frame with what it clears (clear_scene.ts). A `translate: true`
     // caller (a compile/recompile result, an FEA result, reusing the offset on screen) pins it across
@@ -100,6 +104,7 @@ async function replaceModelNow(options: ReplaceModelOptions) {
             requestHeaders,
             metrics,
             autoFitOverride,
+            isAbandoned,
         });
     } finally {
         release?.();

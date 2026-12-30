@@ -18,6 +18,7 @@ import type {ViewportObjectColors} from "./objectColors";
 import type {ViewportObjectFade} from "./objectFade";
 import type {ViewportTransparentView} from "./transparentView";
 import type {ModelNodePoser} from "./modelPose";
+import type {ViewMeasurer} from "./viewMeasurer";
 import type {ApplyEffectsOptions, EffectsDescription, ViewportEffects} from "./viewportEffects";
 
 export type ViewportKind = "three" | "native";
@@ -194,6 +195,10 @@ export interface ViewportApi {
     /** Capture a run of frames at an export's size, for an animation export (./frameCapture.ts).
      *  Optional: a viewport without it exports nothing. */
     beginFrameCapture?: BeginFrameCapture;
+
+    /** For measuring what this viewport's frames cost (./viewMeasurer.ts), from the view as it is now. Its code is
+     *  loaded by the call. Optional: a viewport without it can't be measured. */
+    measurer?(): Promise<ViewMeasurer>;
 
     // The camera.
     /** Where the camera is and what it looks at, for input that moves it directly (a 3D mouse).

@@ -15,6 +15,7 @@ import pytest
 
 import ada
 from ada.cad import active_backend
+from ada.cadit.ifc.read.read_openings import circle_read_for
 from ada.config import logger
 from ada.fem.formats import conversion_report
 
@@ -545,6 +546,30 @@ def test_an_opening_has_the_outline_of_the_file(tmp_path, name, mm):
 
 
 TURN = 2 * math.pi
+
+
+def _drawn_circle(model, sides=24):
+    turns = [2 * math.pi * i / sides for i in range(sides + 1)]
+    return model.outline(model.f.createIfcPolyline([model.point(math.cos(a) / 4, math.sin(a) / 4) for a in turns]))
+
+
+@pytest.mark.parametrize("name", [*OUTLINES, "drawn circle", "coarse polygon", "ellipse"])
+def test_the_circle_a_profile_is_read_for_is_the_one_that_is_cut(tmp_path, name):
+    others = {
+        "drawn circle": _drawn_circle,
+        "coarse polygon": lambda m: _drawn_circle(m, 12),
+        "ellipse": lambda m: m.profile("IfcEllipseProfileDef", SemiAxis1=0.3, SemiAxis2=0.2),
+    }
+    model = _Model()
+    profile = others[name](model) if name in others else OUTLINES[name][0](model)
+    circle = circle_read_for(profile)
+    obj, _ = _cut_by(tmp_path, model, profile)
+
+    cut = [b.primitive for b in obj.booleans if isinstance(b.primitive, ada.PrimCyl)]
+    assert (circle is not None) == bool(cut) == ("circle" in name)
+    if circle is not None:
+        assert circle.radius == pytest.approx(cut[0].r)
+        np.testing.assert_allclose(np.array(cut[0].p1)[:2], np.add(circle.centre, 1.5), atol=1e-9)
 
 
 @pytest.mark.parametrize("sense", [True, False], ids=["with the angle", "against it"])

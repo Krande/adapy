@@ -355,6 +355,12 @@ export function selectionOutlineOf(renderer: THREE.WebGLRenderer): SelectionOutl
     return pass;
 }
 
+/** `renderer` is going away: let go of its outline pass, which holds meshes of the model. */
+export function dropSelectionOutline(renderer: THREE.WebGLRenderer): void {
+    passes.get(renderer)?.dispose();
+    passes.delete(renderer);
+}
+
 /** Draw the selection outline over what `renderer` just drew (see `SelectionOutlinePass.draw`). */
 export function drawSelectionOutline(
     renderer: THREE.WebGLRenderer,

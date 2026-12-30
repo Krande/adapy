@@ -37,6 +37,9 @@ function materialsOf(mesh: CustomBatchedMesh): Coloured[] {
   );
 }
 
+/** Whether welds are drawn in a colour of their own or left out now. */
+export const weldTintShown = (): boolean => painted.size > 0 || hidden.size > 0;
+
 export function clearWeldTint(): void {
   generation++;
   for (const [mesh, colours] of painted) {

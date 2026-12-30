@@ -6,7 +6,7 @@ import {Group, Matrix4, Object3D, Scene} from "three";
 
 import {makeGlbPosable, REST_ANIMATION} from "@/utils/glb/glbPosable";
 import {fromGltfNode, identity4, invert4, multiply4} from "@/viewport/api/mat4";
-import {createModelPose, refreshModelPoses, type ModelNodePoser} from "@/viewport/api/modelPose";
+import {createModelPose, posesLostBySwitch, refreshModelPoses, type ModelNodePoser} from "@/viewport/api/modelPose";
 import {posedNodesUnder} from "@/viewport/api/threeModelPose";
 import {setActiveViewport, type ViewportApi} from "@/viewport/api/viewportApi";
 import {placeInstance, planNodePlacement} from "@/viewport/native/nodePlacement";
@@ -139,6 +139,22 @@ test("a posable GLB: one without a binary chunk gets one; what is not a GLB is r
 });
 
 // ----- the three.js-free viewport's arithmetic --------------------------------------------------
+
+test("a switch of viewport loses a pose nobody holds any more, and one of a model that was not loaded posable", () => {
+    let alive = true;
+    const poser: ModelNodePoser = {found: [true], alive: () => alive, place: () => {}};
+    const off = setActiveViewport({modelNodes: () => poser} as unknown as ViewportApi);
+    const held = createModelPose("a.glb", ["n"]);
+    assert.equal(posesLostBySwitch(() => false), false, "nothing was placed yet");
+    held.place(new Float32Array(pose([1, 0, 0])));
+    assert.equal(posesLostBySwitch(() => false), true);
+    assert.equal(posesLostBySwitch((source) => source === "a.glb"), false, "it is placed again there");
+    held.remove();
+    assert.equal(posesLostBySwitch(() => true), true, "it stays as it was last placed");
+    alive = false;
+    assert.equal(posesLostBySwitch(() => true), false, "with its model it goes");
+    off();
+});
 
 test("native: a node is the instances below it, each kept where it is on the node", () => {
     const made = makeGlbPosable(glb(RIG, new Uint8Array(6)))!;
