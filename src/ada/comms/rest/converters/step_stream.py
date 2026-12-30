@@ -295,12 +295,14 @@ def _via_step_stream_to_ifc(
             logger.warning("native STEP->IFC failed (%s); falling back to per-solid Python", exc)
             engine_record.fell_back("adacpp:native IFC writer", "python IFC writer", exc)
 
-    from ada.cadit.step.write._solid_source import file_census
+    from ada.cadit.step.write._solid_source import file_census, mapped_need_python
     from ada.cadit.step.write.stream_step_to_ifc import stream_step_to_ifc
 
     stats = stream_step_to_ifc(src_path, out_path, on_progress=on_progress)
     logger.info("stream STEP->IFC (python): %s", stats)
-    if mapped_items := getattr(file_census(src_path), "mapped_items", 0):  # said by the reader, and not in its counts
+    census = file_census(src_path)
+    # Said by the native reader, and not in its counts. The pure-Python one places them.
+    if (mapped_items := getattr(census, "mapped_items", 0)) and not mapped_need_python(census):
         stats = {
             "skipped": stats["skipped"] + mapped_items,
             "total": stats["total"] + mapped_items,

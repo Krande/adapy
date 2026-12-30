@@ -17,13 +17,21 @@ from __future__ import annotations
 import pathlib
 
 from ada.cadit.step._native_audit import (
+    bodies_out,
     ifc_entity_in_step,
     ifc_sweeps_not_kept,
     native_ifc_to_step_fault,
     report_what_is_missing,
     require_complete_native_output,
+    surfaces_as_solids,
 )
-from ada.cadit.step.ifc_to_step_check import states_colours, step_content
+from ada.cadit.step._not_kept import report_surfaces_as_solids
+from ada.cadit.step.ifc_to_step_check import (
+    has_mapped_items,
+    states_colours,
+    step_content,
+    surface_models,
+)
 from ada.config import logger
 
 
@@ -46,7 +54,8 @@ def native_ifc_to_step(
     """Convert ``ifc_path`` to AP242 STEP at ``out_path`` with the native adacpp reader+writer.
     Returns the losslessness audit dict; raises if adacpp is unavailable, the installed build writes solids that do
     not read back or lose their colour, or the output is not complete or has an open surface as a closed solid.
-    What else is missing, as a second colour of a product, is reported."""
+    What else is missing, as a second colour of a product, is reported, and so are surface models whose faces close,
+    of which a build makes solids: the B-rep writer would give their faces one by one."""
     import adacpp
 
     if fault := native_ifc_to_step_fault():
@@ -61,7 +70,7 @@ def native_ifc_to_step(
     if on_progress is not None:
         on_progress("adacpp-native-ifc2step", 0.1)
     stats = adacpp.cad.stream_ifc_to_step(str(ifc_path), str(out_path), deflection=deflection, angular_deg=angular_deg)
-    if not stats or stats.get("solids_out", 0) <= 0:
+    if not stats or bodies_out(stats) <= 0:
         raise RuntimeError(f"adacpp native stream_ifc_to_step produced no solids for {ifc_path}: {stats}")
     # NO GEOMETRY LEFT BEHIND: products the reader could not resolve (products_skipped), dropped faces, and
     # solids it read but did not write (solids_out < solids_in, which an adacpp without a sweep writer reports
@@ -74,11 +83,18 @@ def native_ifc_to_step(
         )
     # The B-rep writer keeps an open surface open, so one that became a solid is a reason to fall back. What a file
     # lacks is only said of one that is kept, after the last check.
-    require_complete_native_output(stats, "IFC->STEP", ifc_path, refuse_open_shells=True, report=False)
+    require_complete_native_output(
+        stats,
+        "IFC->STEP",
+        ifc_path,
+        refuse_open_shells=True,
+        placed_often=lambda: has_mapped_items(ifc_path),
+        report=False,
+    )
     if entity := ifc_entity_in_step(out_path):
         raise RuntimeError(f"native IFC->STEP wrote IFC's {entity} for {ifc_path}: STEP readers find no solid in that")
     content = step_content(out_path)
-    if not content.solids:
+    if not content.solids and not (stats.get("surfaces_out") and content.shells):
         raise RuntimeError(f"native IFC->STEP wrote no solid for {ifc_path}")
     if not content.colours and states_colours(ifc_path):
         raise RuntimeError(f"native IFC->STEP lost the colours of {ifc_path}")
@@ -88,6 +104,8 @@ def native_ifc_to_step(
             "left sharp): " + "; ".join(f"{kind}: {fault}" for kind, fault in changed.items())
         )
     report_what_is_missing(stats, "IFC->STEP", ifc_path)
+    if changed := surfaces_as_solids(stats, surface_models(ifc_path)):
+        report_surfaces_as_solids("native step writer", "IFC->STEP", ifc_path, "surface model", changed)
     logger.info(
         "adacpp-native IFC->STEP: solids %s/%s -> %s", stats.get("solids_out"), stats.get("solids_in"), out_path
     )

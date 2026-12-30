@@ -103,6 +103,34 @@ def states_colours(ifc_path: str | pathlib.Path) -> bool:
     return False
 
 
+_MAPPED_ITEM = re.compile(rb"=\s*IFCMAPPEDITEM\s*\(", re.I)
+_SURFACE_MODEL = re.compile(rb"=\s*IFC(?:SHELL|FACE)BASEDSURFACEMODEL\s*\(", re.I)
+
+
+def surface_models(ifc_path: str | pathlib.Path) -> int:
+    """How many surface models an IFC file states, by its text alone."""
+    n, tail = 0, b""
+    with open_ifc_text(ifc_path) as fh:
+        while chunk := fh.read(_CHUNK):
+            window = tail + chunk
+            found = [m.end() for m in _SURFACE_MODEL.finditer(window)]
+            n += len(found)
+            tail = window[max(found[-1] if found else 0, len(window) - 64) :]
+    return n
+
+
+def has_mapped_items(ifc_path: str | pathlib.Path) -> bool:
+    """Whether an IFC file has an IfcMappedItem, by which a shape may have several places."""
+    tail = b""
+    with open_ifc_text(ifc_path) as fh:
+        while chunk := fh.read(_CHUNK):
+            window = tail + chunk
+            if _MAPPED_ITEM.search(window):
+                return True
+            tail = window[-64:]
+    return False
+
+
 def same_colour(a, b, tol: float = 0.01) -> bool:
     """Whether two colours are one, stated as they are or one of them as linear light: STEP writers do either."""
     return any(
@@ -344,6 +372,7 @@ def findings_as_lines(report) -> list[str]:
 
 
 __all__ = [
+    "has_mapped_items",
     "NoSolidsWritten",
     "StepContent",
     "check_ifc_to_step",
@@ -352,4 +381,5 @@ __all__ = [
     "same_colour",
     "states_colours",
     "step_content",
+    "surface_models",
 ]

@@ -653,22 +653,30 @@ def test_converting_a_file_with_curves_beside_a_solid(tmp_path, convert, warning
 
 
 def test_converting_an_open_shell(tmp_path, convert, warnings):
-    engine, fallbacks, _, findings = convert(box_file(tmp_path / "a.stp", open_=True))
-    assert (engine, fallbacks, findings) == (NATIVE, [], {("approximated", "shell:open"): 1})
-    assert len(warnings) == 1 and "1 shell:open" in warnings[0]
+    """A build that counts the surfaces it writes keeps it one itself."""
+    engine, fallbacks, text, findings = convert(box_file(tmp_path / "a.stp", open_=True))
+    if engine == NATIVE:
+        assert fallbacks == []
+    else:
+        assert engine == PYTHON and "1 of 1 surface models" in fallbacks[0]
+    assert not findings and "MANIFOLD_SOLID_BREP(" not in text and "OPEN_SHELL(" in text
 
 
 @pytest.mark.parametrize("target", ["step", "ifc"])
 def test_converting_a_file_that_places_its_solid_twice(tmp_path, convert, warnings, target):
-    """No route has the second one, and the result says so."""
+    """The Python STEP writer has both. No IFC route has the second one, and the result says so."""
     text = box_file(tmp_path / "a.stp").read_text()
     shape = re.search(r"#(\d+)=ADVANCED_BREP_SHAPE_REPRESENTATION\('[^']*',\(#(\d+),", text)
     mapped = (
         f"#9200=REPRESENTATION_MAP(#{shape[2]},#{shape[1]});\n#9201=MAPPED_ITEM('',#9200,#9004);\n"
         "#9202=SHAPE_REPRESENTATION('',(#9004,#9201),#9);\n"
     )
-    engine, fallbacks, _, findings = convert(box_file(tmp_path / "a.stp", mapped), target)
-    assert engine == (NATIVE if target == "step" else NATIVE_IFC) and fallbacks == []
+    engine, fallbacks, text, findings = convert(box_file(tmp_path / "a.stp", mapped), target)
+    if target == "step":
+        assert engine == PYTHON and len(fallbacks) == 1 and "1 MAPPED_ITEM" in fallbacks[0]
+        assert findings == {} and text.count("MANIFOLD_SOLID_BREP(") == 1
+        return
+    assert engine == NATIVE_IFC and fallbacks == []
     assert findings == {("omitted", "MAPPED_ITEM"): 1}
     assert len(warnings) == 1 and "1 MAPPED_ITEM" in warnings[0]
 
