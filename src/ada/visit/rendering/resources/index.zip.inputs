@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # `pixi run wbuild` rebuilds the bundle and rewrites this. Only main's release workflow commits the two.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 e1608933597a6f44d176e9dd33d1bd5cc45cabdc0fee0324a8875aa440857720
-bundle-sha256 39d84ff76d09ca382d8037a8ebc96e2e754eda641f0be2dbb18764228f504b35
+inputs-sha256 dbe89eac7d9d2358ccf01c1e6ac7444cb93f974d28054777ec4e5ceb0e2de871
+bundle-sha256 7f2befe3dbb4438796760cf58ab027ffa2cbc5a9eb0e5b0b320a03f45feb3dca
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.63.1
 pin:ADACPP_RENDER_REF ae49f6f82989185f0f2c8213cf124db9557eabed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -1407,7 +1407,7 @@ src/frontend/src/utils/gizmo/screenSize.ts d0d396201548272757e33ec4ecccc994ec72b
 src/frontend/src/utils/gizmo/transformKeys.ts e26adefbfac349c8fa3c0fd1a7fbb3ed315a213a
 src/frontend/src/utils/glb/glbBufferView.ts 4cb076820d59939f49520b2bdf4c01f34a856349
 src/frontend/src/utils/glb/glbMesh.ts 9f8c45381a432ec7d770d0969dc42118d0415bcd
-src/frontend/src/utils/glb/glbObjectTriangles.ts 008149b509b41829c06909bc21ffc2e852fedd45
+src/frontend/src/utils/glb/glbObjectTriangles.ts a1a0e01cf1cb9e2145bd7f9c9ca29a281727781d
 src/frontend/src/utils/glb/glbPosable.ts d556356e5d41434a10dec92253a84eda2a6e6389
 src/frontend/src/utils/glb/glbUncoloured.ts ed4f9c6caa3ff75669eaaa4f6c9533717851e331
 src/frontend/src/utils/groups/applyGroupSelection.ts dc43aa034bc809e59b42231227eb7154a1467491
@@ -1841,7 +1841,7 @@ src/frontend/src/viewport/api/objectColors.ts 79564394fa60ca47435dd45b1316197237
 src/frontend/src/viewport/api/objectFade.ts 1ad67a373dcaf350706dea31d2ebf0c068b07dc0
 src/frontend/src/viewport/api/overlayLayer.ts e5ebde12f1c8e950799c1538add3143b3b907de3
 src/frontend/src/viewport/api/overlayManager.ts 511693df0a70b87239cf197f2c9f3974b2f69197
-src/frontend/src/viewport/api/resultLayer.ts 6c24055c81bac359e8179118de33b5c5aa4e051c
+src/frontend/src/viewport/api/resultLayer.ts f6bd4ca0257beff5afb82b5969494e5ab39e6d4e
 src/frontend/src/viewport/api/sceneClicks.ts 47e0030ba134b1f7009c3df5e48def2de9453a22
 src/frontend/src/viewport/api/sceneContextClick.ts d69371e87c48a00eedf6a69cfe72015610b68efb
 src/frontend/src/viewport/api/sceneFrame.ts 4bc13fb9cfbdb9549a61830cc7b5c15fd8043ee6
@@ -1877,15 +1877,16 @@ src/frontend/src/viewport/native/frameRecorder.ts 53b9262d8dd1482790cfcb689e5425
 src/frontend/src/viewport/native/frameStats.ts a84bd3c217f713999dd5fd193658228c9412c88e
 src/frontend/src/viewport/native/glbPrepare.ts 23b222e3aebd5220e9d8d08595f5bbeb46d28094
 src/frontend/src/viewport/native/glbPrepare.worker.ts 5d7efe0a370aa344314c7d51eb74fcdd0f42edc5
+src/frontend/src/viewport/native/movingOutline.ts aa00b2a20d060848aeb0e181fe1f206d27c5fe9a
 src/frontend/src/viewport/native/nativeBillboards.ts 989915176318570ab4c0b9dd67a03c9e0a815fd1
 src/frontend/src/viewport/native/nativeBoxSelection.ts a1ae736a54aaeb3b976c6d12ae77445ea1a03169
 src/frontend/src/viewport/native/nativeImages.ts 56dd94125cf9034aa41504da4cdcc8430cea6a5e
 src/frontend/src/viewport/native/nativeMeasurer.ts c0aabc2a424e3e8650483c97587ea5a0c06e5d0b
 src/frontend/src/viewport/native/nativeModel.ts ea3ec87eab3ab0519d736230916b9b985e703c33
 src/frontend/src/viewport/native/nativeOverlays.ts eaf1a7315421c79f70fab0f4f7743c06222b4e14
-src/frontend/src/viewport/native/nativeResultLayer.ts 6441477f74b4c002399713c47af48add745e4112
-src/frontend/src/viewport/native/nativeScene.ts d9fb6d0d8d8650b78395d93ca76d9e7024788a2e
-src/frontend/src/viewport/native/nativeSelectionOutline.ts f5993a239af9b8ef41ac043137aafa63f194d7fa
+src/frontend/src/viewport/native/nativeResultLayer.ts 4b4b2cccd745bd000c903ae1388b083f8526ed7d
+src/frontend/src/viewport/native/nativeScene.ts 053d0fd003d96accb0977e003c42484cd6fbaa73
+src/frontend/src/viewport/native/nativeSelectionOutline.ts 07ff8c6cad425fe6eb1e13a6e238df94a21096cd
 src/frontend/src/viewport/native/nativeViewportApi.ts 49a94215d8101c2dadb7bb848c97fa457d9a8bbb
 src/frontend/src/viewport/native/nativeViewportHistory.ts 84f53000bb879c6929042bf82461a94e432323a5
 src/frontend/src/viewport/native/nodePlacement.ts c41034464a0fd19af49620b4317e8274b730210c
