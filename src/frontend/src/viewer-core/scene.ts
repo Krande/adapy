@@ -188,6 +188,21 @@ export { hideSelectedRanges, hideUnselectedRanges, unhideAllRanges } from "@/uti
 export { selectInOtherModel } from "@/utils/scene/crossModelSelect";
 
 // ---------------------------------------------------------------------------
+// The structures on screen one by one (1.53.0; feature-detect with `typeof listLoadedStructures ===
+// "function"` on an older core): their object ids, which `ctx.presentation` takes for a paint per
+// structure, and, on the native viewport, their triangles, for a shell that writes the shown model to a
+// file format of its own; and the camera's pose.
+// ---------------------------------------------------------------------------
+export {
+  currentCameraPose,
+  listLoadedStructures,
+  structureGeometry,
+  subscribeLoadedStructures,
+} from "@/utils/scene/loadedStructures";
+export type { LoadedStructure, ModelGeometry, PartGeometry } from "@/utils/scene/loadedStructures";
+export type { ViewportCameraPose } from "@/viewport/api/viewportApi";
+
+// ---------------------------------------------------------------------------
 // Reusable scene chrome. OPTIONAL: a shell is expected to build its own layout,
 // but these two are tightly coupled to the scene (the outliner drives selection;
 // the legend reads the active colour field), so re-implementing them is a

@@ -351,6 +351,24 @@ export interface WebRendererApi {
     addEmitter?(): number;
     setEmitter?(emitter: number, desc: Record<string, unknown>): void;
     removeEmitter?(emitter: number): void;
+    // The presentation mode (adacpp docs/render_effects.md): a sea, a sun with shadows, painted steel. What
+    // the setters are given is only kept until the mode is on, and kept over `clear()`, apart from the
+    // segments' own. Absent from a module older than it: check before calling.
+    /** Makes (or frees) the mode's GPU objects: for a change of view, not for every frame. Off gives the
+     *  background and environment back. */
+    setPresentationMode?(on: boolean): void;
+    presentationMode?(): boolean;
+    /** The sea (effects.h OceanDesc). While it is drawn its own sky is the background, and the environment
+     *  too unless the host has ever set one. `animating()` is true. */
+    setOcean?(settings: Record<string, unknown>): void;
+    /** The sun, its shadows and the steel's look (effects.h AppearanceDesc). */
+    setAppearance?(settings: Record<string, unknown>): void;
+    /** The table of paints (effects.h SteelMaterial), at most 64, in place of the one before. */
+    setSteelMaterials?(materials: readonly object[]): void;
+    /** `count` segment indices (u32, heap pointer) are drawn in paint `material` (< 0: their own look). */
+    setSegmentMaterial?(instance: number, segments: number, count: number, material: number): void;
+    /** `count` segment indices (u32, heap pointer) have this roughness (< 0: their instance's). */
+    setSegmentFinish?(instance: number, segments: number, count: number, roughness: number): void;
     delete(): void;
 }
 

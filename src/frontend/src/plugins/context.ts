@@ -58,6 +58,7 @@ import { makePluginSimulations } from "./pluginSimulations";
 import { makePluginModes } from "./pluginModes";
 import { makePluginAppearance } from "./pluginAppearance";
 import { makePluginEffects } from "./pluginEffects";
+import { makePluginPresentation } from "./pluginPresentation";
 import { makePluginTimeline } from "./pluginTimeline";
 import { makePluginAccess } from "./pluginAccess";
 import { getPlugin } from "./registry";
@@ -340,6 +341,7 @@ export function makePluginContext(
     modes: makePluginModes((msg) => log("info", msg)),
     appearance: makePluginAppearance((msg) => log("warn", msg)),
     effects: makePluginEffects(pluginId, (msg) => log("warn", msg)),
+    presentation: makePluginPresentation(pluginId),
     timeline: makePluginTimeline(pluginId),
     access: makePluginAccess(
       () => getPlugin(pluginId)?.accessGate ?? null,
