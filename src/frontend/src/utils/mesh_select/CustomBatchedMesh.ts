@@ -489,6 +489,16 @@ export class CustomBatchedMesh extends THREE.Mesh {
         this.updateSelectionGroups(Array.from(this.selectedRanges));
     }
 
+    private _rangeColored = false;
+
+    /** What a tool shows on this mesh for a while, gone when its model is loaded again: colours it gave the ranges
+     *  (not the user's own, `setUserColors`), the Transparent view, marked ranges. Null when there is nothing. */
+    public get temporaryLook(): "colours" | "transparent" | "marks" | null {
+        if (this._rangeColored) return "colours";
+        if (this.transparentRangeIds) return "transparent";
+        return this._marks?.size ? "marks" : null;
+    }
+
     /** Colour specific draw-ranges (by rangeId) via per-vertex colours.
      *
      *  Used by viewer utilities (e.g. diff) to recolour elements in place. Ranges
@@ -504,6 +514,7 @@ export class CustomBatchedMesh extends THREE.Mesh {
         const index = this.geometry.index;
         const pos = this.geometry.getAttribute('position');
         if (!index || !pos) return;
+        this._rangeColored = true;
         let attr = this.geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
         if (!attr) {
             const arr = new Float32Array(pos.count * 3);
@@ -715,6 +726,7 @@ export class CustomBatchedMesh extends THREE.Mesh {
 
     /** Disable vertex colors and restore original material behavior for non-vertex-colored mode */
     public disableVertexColorsAndResetMaterial(): void {
+        this._rangeColored = false;
         // A feature's own colouring (by property, by system) goes; the colours the user gave
         // objects stay, drawn again over the mesh's own.
         if (this._ownColor && this._userColorCount > 0) {
@@ -845,6 +857,7 @@ export class CustomBatchedMesh extends THREE.Mesh {
             this._faceOverlay = new THREE.Mesh(overlayGeom, [visMat, invMat]);
             this._faceOverlay.matrixAutoUpdate = true;
             this._faceOverlay.layers.mask = this.layers.mask;
+            clipWithModel(this._faceOverlay);
             this.add(this._faceOverlay);
         }
         (this._faceOverlay as any).morphTargetInfluences = (this as any).morphTargetInfluences;
@@ -904,6 +917,8 @@ export class CustomBatchedMesh extends THREE.Mesh {
             this.add(overlay);
         }
         overlay.material = materials;
+        // New materials each time: cut with the elements they mark, planes that exist already included.
+        clipWithModel(overlay);
         (overlay as any).morphTargetInfluences = (this as any).morphTargetInfluences;
         (overlay as any).morphTargetDictionary = (this as any).morphTargetDictionary;
         const geom = overlay.geometry as THREE.BufferGeometry;
@@ -968,6 +983,8 @@ export class CustomBatchedMesh extends THREE.Mesh {
             this._selectionOverlay = new THREE.Mesh(overlayGeom, overlayMat);
             this._selectionOverlay.matrixAutoUpdate = true;
             this._selectionOverlay.layers.mask = this.layers.mask;
+            // Cut with the elements it highlights, planes that exist already included.
+            clipWithModel(this._selectionOverlay);
             this.add(this._selectionOverlay);
         }
 

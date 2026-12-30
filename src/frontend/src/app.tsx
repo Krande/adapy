@@ -10,9 +10,10 @@ import {useUrlParamLoad} from "./hooks/useUrlParamLoad";
 import {useReportLink} from "@/hooks/useReportLink";
 import {useSceneRestore} from "./hooks/useSceneRestore";
 import {useConnectionBuilderBoot} from "./hooks/useConnectionBuilderBoot";
-import {followerParams as simFollowerParams} from "@/utils/simChannel";
 import {CORE_UI_SHELL_ID, activeUiShellId, getUiShell, isComposedShell, type UiShellSpec} from "@/plugins/uiShells";
-import {isPopoutPage, popoutPanelId} from "@/layout/popout";
+import {AuthGatePart, ComposedLayoutPart} from "@/layout/firstPictureParts";
+import {pageKind} from "@/layout/pageKind";
+import {popoutPanelId} from "@/layout/popout";
 import {thisWindowId} from "@/layout/windows";
 import {useComposedShellLook} from "@/layout/shellTheme";
 import {panelBodyAttrs} from "@/components/ui/panelChrome";
@@ -28,7 +29,6 @@ export {CLASSIC_PANEL_COMPONENTS, CLASSIC_PANEL_CONTENTS, loadClassicPanel} from
 // (the index.zip shipped with ada-py) doesn't pull in the conversion /
 // upload / Pyodide / OIDC code. The chunk only loads when
 // COMMS_MODE === "rest".
-const AuthGate = React.lazy(() => import("./components/auth/AuthGate"));
 const AuthCallback = React.lazy(() => import("./components/auth/AuthCallback"));
 const ConvertPage = React.lazy(() => import("./components/convert/ConvertPage"));
 const AdminPanel = React.lazy(() => import("./components/admin/AdminPanel"));
@@ -36,14 +36,15 @@ const AdminPanel = React.lazy(() => import("./components/admin/AdminPanel"));
 // lazy chunk so a normal viewer tab never pulls it in.
 const SimFollowerPage = React.lazy(() => import("./components/simulation/SimFollowerPage"));
 const isRestMode = runtime.isRestMode();
-const isSimFollower = !!simFollowerParams();
+const kind = pageKind();
+const isSimFollower = kind === "sim-follower";
 // A pop-out window of a multi-window dashboard (`?window=<id>`, `?popout=<panelId>`), canvas-less.
-const isPopout = isPopoutPage();
+const isPopout = kind === "popout";
 const popoutId = popoutPanelId();
 const PopoutPage = React.lazy(() => import("./layout/PopoutPage"));
-const isAuthCallback = isRestMode && window.location.pathname === "/auth/callback";
-const isConvertPage = isRestMode && window.location.pathname.startsWith("/convert");
-const isAdminPage = isRestMode && window.location.pathname.startsWith("/admin");
+const isAuthCallback = kind === "auth-callback";
+const isConvertPage = kind === "convert";
+const isAdminPage = kind === "admin";
 
 
 /** The active shell's header for canvas-less pages (`UiShellChrome.pageHeader`), loaded once. */
@@ -101,11 +102,11 @@ export function AppRoot({children}: {children: React.ReactNode}) {
         // /api/me; the page itself auto-picks the user's own scope.
         return (
             <Suspense fallback={null}>
-                <AuthGate>
+                <AuthGatePart>
                     <CanvasLessPage title="Convert">
                         <ConvertPage/>
                     </CanvasLessPage>
-                </AuthGate>
+                </AuthGatePart>
             </Suspense>
         );
     }
@@ -119,11 +120,11 @@ export function AppRoot({children}: {children: React.ReactNode}) {
         // refresh stays on /admin#<tab>.
         return (
             <Suspense fallback={null}>
-                <AuthGate>
+                <AuthGatePart>
                     <CanvasLessPage title="Admin">
                         <AdminPanel/>
                     </CanvasLessPage>
-                </AuthGate>
+                </AuthGatePart>
             </Suspense>
         );
     }
@@ -140,7 +141,7 @@ export function AppRoot({children}: {children: React.ReactNode}) {
             <AdaViewerProvider>
                 {isRestMode ? (
                     <Suspense fallback={null}>
-                        <AuthGate>{page}</AuthGate>
+                        <AuthGatePart>{page}</AuthGatePart>
                     </Suspense>
                 ) : (
                     page
@@ -163,7 +164,7 @@ export function AppRoot({children}: {children: React.ReactNode}) {
             <AdaViewerProvider>
                 {isRestMode ? (
                     <Suspense fallback={null}>
-                        <AuthGate>{page}</AuthGate>
+                        <AuthGatePart>{page}</AuthGatePart>
                     </Suspense>
                 ) : (
                     page
@@ -186,7 +187,7 @@ export function AppRoot({children}: {children: React.ReactNode}) {
             <FileDropLayer/>
             {isRestMode ? (
                 <Suspense fallback={null}>
-                    <AuthGate>{children}</AuthGate>
+                    <AuthGatePart>{children}</AuthGatePart>
                 </Suspense>
             ) : (
                 children
@@ -228,7 +229,7 @@ export function composedShell(spec: UiShellSpec): React.ComponentType {
     const Composed = () => (
         <AppRoot>
             <Suspense fallback={null}>
-                <ComposedLayout spec={spec}/>
+                <ComposedLayoutPart spec={spec}/>
             </Suspense>
         </AppRoot>
     );
@@ -236,14 +237,12 @@ export function composedShell(spec: UiShellSpec): React.ComponentType {
 }
 
 
-const ComposedLayout = React.lazy(() => import("./layout/ComposedLayout"));
-
 /** The layout, dressed as shell `shellId`: a composed shell's spec, or none for core's own UI. */
 function ShellBody({shellId}: {shellId: string}) {
     const spec = getUiShell(shellId);
     return (
         <Suspense fallback={null}>
-            <ComposedLayout spec={spec && isComposedShell(spec) ? spec : null}/>
+            <ComposedLayoutPart spec={spec && isComposedShell(spec) ? spec : null}/>
         </Suspense>
     );
 }

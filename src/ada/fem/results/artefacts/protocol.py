@@ -14,6 +14,7 @@ from .specs import (
     SolidBeamMesh,
     StepValues,
 )
+from .statics import Statics
 
 
 class FEAStreamReader(Protocol):
@@ -73,6 +74,17 @@ class FEAStreamReader(Protocol):
         have no history data return ``None`` and the manifest omits
         the ``history`` section. The bake also tolerates AttributeError
         from readers that pre-date this method.
+        """
+        ...
+
+    def try_statics(self, geom: MeshGeometry) -> Statics | None:
+        """Optional: the mass, the applied loads and the support reactions of a linear static result
+        (:class:`~.statics.Statics`), its element rows in the order of ``geom``'s cells and its nodes the rows of
+        ``geom.points``. The bake calls it once, before it reads any field, and checks and writes what comes back.
+
+        A reader of a format it cannot be read from returns ``None`` or has no such method; one that knows why (an
+        eigenvalue analysis, a missing file) returns ``Statics(not_covered=reason)``. What it cannot read goes into
+        ``left_out``, never into a zero.
         """
         ...
 

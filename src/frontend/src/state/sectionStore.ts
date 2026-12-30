@@ -2,7 +2,7 @@
 import {create} from "zustand";
 
 import type {ViewerActionKind} from "./viewerHistoryStore";
-import {activeViewport} from "@/viewport/api/viewportApi";
+import {sectionBounds} from "@/viewport/api/sectionBounds";
 import {recordViewerAction} from "@/utils/scene/viewerHistory";
 
 // A single section / clipping plane. The three.js plane equation is
@@ -70,8 +70,8 @@ export const useSectionStore = create<SectionState>((set) => ({
     addPlane: (axis) => recorded("plane-add", () =>
         set((s) => {
             const normal = AXIS_NORMAL[axis];
-            // Pass the plane through the model centre by default.
-            const b = activeViewport()?.modelBounds() ?? null;
+            // Through the middle of what is shown (the callers offer a plane only while something is).
+            const b = sectionBounds();
             const c = b ? [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2] : [0, 0, 0];
             const constant = -(normal[0] * c[0] + normal[1] * c[1] + normal[2] * c[2]);
             const id = nextId();

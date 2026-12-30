@@ -472,6 +472,8 @@ test("an element field makes the faces element-local and paints each element in 
     assert.equal(faces.replaceModel, false, "the camera stays where it was");
     assert.deepEqual([...faces.data.indices!], [0, 1, 2, 3, 4, 5]);
     assert.deepEqual([...faces.data.positions], [0, 0, 0, 3, 0, 0, 3, 4, 0, 0, 0, 0, 3, 4, 0, 0, 4, 0]);
+    // They measure by the nodes still, those that no face uses included.
+    assert.deepEqual(faces.data.extent, nodeFaces.data.positions);
     // Element 7 (value 10) is the first triangle, element 8 (value 30) the second: the scale is
     // measured over the two, so they sit at its ends, and the shared nodes 0 and 2 carry both.
     for (const corner of [0, 1, 2]) assert.deepEqual(faces.colors.slice(corner * 3, corner * 3 + 3), colorAt(0));
@@ -1199,4 +1201,43 @@ test("closing the session takes its layers off the viewport", async () => {
 
 test("without a 3D view there is nowhere to draw", async () => {
     await assert.rejects(load(displacement()), /No 3D view/);
+});
+
+test("the box to cut is told when the result comes and goes, not when its field, step or warp changes", async () => {
+    const {nativeSceneStandIn} = await import("../fixtures/nativeSceneStandIn");
+    const {createNativeViewportApi} = await import("@/viewport/native/nativeViewportApi");
+    const {sectionBounds, subscribeSectionBounds} = await import("@/viewport/api/sectionBounds");
+    const {scene} = nativeSceneStandIn([0, 0, 0, 1, 1, 1]);
+    withdraw = setActiveViewport(createNativeViewportApi(scene));
+    let told = 0;
+    const off = subscribeSectionBounds(() => void told++);
+    try {
+        const field = stressWithBeam();
+        const both = manifest([displacement(), field], {...BEAM_MESH, edges_url: "fea.mesh.edges.bin"});
+        await load(displacement(), {manifest: both, sliderFactor: 1});
+        assert.deepEqual(sectionBounds(), [0, 0, 0, 3, 4, 0], "every node of the mesh");
+        assert.equal(told, 1, "the result arrived");
+        const box = sectionBounds();
+
+        const store = () => useFeaAnimationStore.getState();
+        await store().applyStep!(1);
+        store().setScaleFactor(50);
+        store().setFactor(0.5);
+        useFeaAnimationStore.setState({isPlaying: true, period: 2});
+        for (let i = 0, phase = 0; i < 8; i++) phase = stepFeaSweep(store(), phase, 0.25)!.phase;
+        useFeaAnimationStore.setState({isPlaying: false});
+        // An element field makes the faces again with corners of their own, and a layer of coloured lines.
+        await load(field, {manifest: both, reduction: "S"});
+        assert.equal(store().fieldName, "stress");
+        await load(displacement(), {manifest: both});
+        assert.equal(told, 1, "the same model all along");
+        assert.equal(sectionBounds(), box);
+
+        closeLayerSession();
+        scene.clearModels();
+        assert.equal(sectionBounds(), null);
+        assert.equal(told, 2);
+    } finally {
+        off();
+    }
 });

@@ -315,6 +315,7 @@ test("a tool holds the scene's clicks, measures with them and gives them back", 
         assert.ok(m, "a distance was measured");
         closeVec(m.points[0].model, [0, 0, 0], 1e-4);
         closeVec(m.points[1].model, [1, 1, 0], 1e-4);
+        assert.deepEqual(m.points.map((p) => p.modelKey), [ref.model, ref.model], "which model it was made on");
         assert.equal(summarise(m).value, "1.414 m");
         assert.equal(selections(), 0, "the selection was not touched");
         // Switching the tool off gives the clicks back.

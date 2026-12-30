@@ -6,7 +6,7 @@ each node's GLB exactly as a request for that node alone would -- same key, same
 two share their cache -- and merges them into one model, stored under a key of its own.
 
 No provider knows about this: :class:`PartsBuilder` wraps whichever builder serves the claim's
-capability and calls it once per node that is not built yet.
+capability and calls it once per node that is not built yet, or per node when the build is forced.
 
 THE MERGED TREE. A node's GLB carries the levels above it (site, framework, ...) as well as the
 node. Those levels are shared: each appears once, by name and position. From a part's own row down
@@ -362,12 +362,14 @@ class PartsBuilder:
     """The builder of a merged build: ``builder`` once per part, then the merge.
 
     ``parts`` are the parts' own build descriptions (``NodeBuildPlan.conversion_options``). Called
-    like any builder, so the worker's handler and a queue-less server run it unchanged."""
+    like any builder, so the worker's handler and a queue-less server run it unchanged. ``rebuild``
+    builds every part again and stores it, whatever is stored: what a forced build asks for."""
 
     accepts_exclude_nodes = False
 
-    def __init__(self, builder: Any, parts: Sequence[Mapping[str, Any]]):
+    def __init__(self, builder: Any, parts: Sequence[Mapping[str, Any]], *, rebuild: bool = False):
         self._builder = builder
+        self._rebuild = rebuild
         self._parts = [_Part.read(p) for p in parts]
 
     def build(
@@ -428,18 +430,19 @@ class PartsBuilder:
         )
 
     def _part(self, part: _Part, storage: Any, scope: Any, cancel_event: Any) -> tuple[BuildSummary, bytes | None]:
-        """One node's summary and GLB: the stored build when there is one, else built and stored
-        just as a request for the node alone does."""
-        try:
-            stored = parse_build_summary(storage.get_bytes(part.key))
-            if stored.empty:
-                return stored, None
-            if stored.ok:
-                return stored, storage.get_bytes(stored.glb_key)
-        except (FileNotFoundError, KeyError):
-            pass  # not built yet, or its GLB is gone
-        except BuildError as exc:
-            logger.warning("asset build: the stored summary of %s is unreadable, building again: %s", part.key, exc)
+        """One node's summary and GLB: the stored build when there is one (never with ``rebuild``),
+        else built and stored just as a request for the node alone does."""
+        if not self._rebuild:
+            try:
+                stored = parse_build_summary(storage.get_bytes(part.key))
+                if stored.empty:
+                    return stored, None
+                if stored.ok:
+                    return stored, storage.get_bytes(stored.glb_key)
+            except (FileNotFoundError, KeyError):
+                pass  # not built yet, or its GLB is gone
+            except BuildError as exc:
+                logger.warning("asset build: the stored summary of %s is unreadable, building again: %s", part.key, exc)
         try:
             result, honoured = invoke_builder(
                 self._builder,

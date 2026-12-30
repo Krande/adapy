@@ -1,19 +1,12 @@
 import React from "react";
 
-import {useSectionStore, type SectionPlane} from "@/state/sectionStore";
-import {useModelState} from "@/state/modelState";
-import {useSceneFrameStore, type SceneOffset} from "@/state/sceneFrameStore";
+import {useSectionStore} from "@/state/sectionStore";
+import {useSceneFrameStore} from "@/state/sceneFrameStore";
 import {SectionPositionInput} from "@/layout/SectionPositionInput";
 import {sectionAxis, sectionConstant} from "@/utils/scene/sectionOffset";
-import {activeViewport} from "@/viewport/api/viewportApi";
-import {useNativeViewport} from "@/viewport/native/nativeModel";
+import {useSectionBounds} from "@/viewport/api/sectionBounds";
 
 const AXIS_LABELS = ["X", "Y", "Z"] as const;
-
-// The plane's position on its axis and the slider's range, in model coordinates: the same numbers as
-// the section strip's, flipped or not (utils/scene/sectionOffset). The range is the box of the model
-// on screen, whichever viewport draws it, padded so either end clears the model.
-const planeAxis = (p: SectionPlane, offset: SceneOffset | null) => sectionAxis(p, activeViewport()?.modelBounds() ?? null, offset);
 
 const SectionPlanesPanel = () => {
     const {
@@ -22,10 +15,9 @@ const SectionPlanesPanel = () => {
         setGizmoVisible, setCapsVisible, setCapUseGeometryColor, setCapColor, clearAll,
     } = useSectionStore();
     const [menuId, setMenuId] = React.useState<string | null>(null);
-    // Either viewport's model counts; these two subscriptions are what re-renders the panel when one arrives.
-    const threeModel = useModelState((s) => s.boundingBox);
-    const nativeModel = useNativeViewport((s) => s.model);
-    const hasModel = !!threeModel || !!nativeModel;
+    // Asked of the viewport on screen, whatever it shows (viewport/api/sectionBounds).
+    const bounds = useSectionBounds();
+    const hasModel = bounds !== null;
     const offset = useSceneFrameStore((s) => s.offset);
 
     return (
@@ -54,7 +46,10 @@ const SectionPlanesPanel = () => {
             )}
 
             {planes.map((p) => {
-                const at = planeAxis(p, offset);
+                // The plane's position on its axis and the slider's range, in model coordinates: the same
+                // numbers as the section strip's, flipped or not (utils/scene/sectionOffset). The range is
+                // the box of what is on screen, padded so either end clears it.
+                const at = sectionAxis(p, bounds, offset);
                 const {lo, hi, position: pos} = at;
                 const moveTo = (v: number) => setConstant(p.id, sectionConstant(at, v, offset));
                 return (

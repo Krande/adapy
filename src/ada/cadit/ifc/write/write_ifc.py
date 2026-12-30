@@ -14,7 +14,6 @@ from ada.cadit.ifc.plan.mirrored import body_geometry, cutting_half_space, is_mi
 from ada.cadit.ifc.plan.places import body_transforms
 from ada.cadit.ifc.read.reader_utils import get_ifc_body_shape_representation
 from ada.cadit.ifc.utils import add_negative_extrusion, write_elem_property_sets
-from ada.cadit.ifc.write.geom.surfaces import create_plane
 from ada.cadit.ifc.write.write_beams import update_ifc_beam, write_ifc_beam
 from ada.cadit.ifc.write.write_fasteners import write_ifc_fastener
 from ada.cadit.ifc.write.write_instances import write_mapped_instance
@@ -29,6 +28,8 @@ from ada.cadit.ifc.write.write_plates import (
 from ada.cadit.ifc.write.write_sections import export_beam_section_profile_def
 from ada.cadit.ifc.write.write_shapes import (
     body_is_mirrored,
+    boolean_item,
+    half_space_item,
     update_ifc_shape,
     write_ifc_shape,
 )
@@ -520,33 +521,18 @@ class IfcWriter:
                 for pen in obj.booleans:
                     if hasattr(pen, "primitive") and isinstance(pen.primitive, BoolHalfSpace):
                         geometry = cutting_half_space(pen, obj, mirrored)
-                        plane = create_plane(geometry.base_surface, f)
-                        half_space = f.create_entity(
-                            "IfcHalfSpaceSolid",
-                            BaseSurface=plane,
-                            AgreementFlag=geometry.agreement_flag,
-                        )
+                        half_space = half_space_item(geometry, f)
                         if transform is None:
                             shape_rep = get_ifc_body_shape_representation(ifc_obj)
                         else:  # what the mapped items of the product map
                             shape_rep = ifc_obj.Representation.Representations[0].Items[0].MappingSource[1]
-                        body = shape_rep.Items[0]
-                        # A clipping result cuts a swept solid or another clipping result only; any
-                        # other body, such as a B-rep, is cut by the plain boolean result.
-                        clips = any(
-                            body.is_a(name)
-                            for name in ("IfcSweptAreaSolid", "IfcSweptDiskSolid", "IfcBooleanClippingResult")
-                        )
-                        updated_item = f.create_entity(
-                            "IFCBOOLEANCLIPPINGRESULT" if clips else "IFCBOOLEANRESULT",
-                            Operator="DIFFERENCE",
-                            FirstOperand=body,
-                            SecondOperand=half_space,
-                        )
+                        updated_item = boolean_item("DIFFERENCE", shape_rep.Items[0], half_space, f)
                         shape_rep.Items = [updated_item]
                         # The type names what the items are ('Clipping' or 'CSG'), which strict
                         # readers enforce (IfcShapeRepresentationTypes) by dropping the body.
-                        shape_rep.RepresentationType = "Clipping" if clips else "CSG"
+                        shape_rep.RepresentationType = (
+                            "Clipping" if updated_item.is_a("IfcBooleanClippingResult") else "CSG"
+                        )
                     else:
                         ifc_opening = generate_ifc_opening(pen, transform)
                         f.create_entity(

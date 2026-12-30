@@ -13,6 +13,7 @@ import React from "react";
 import { runtime } from "@/runtime/config";
 import ErrorBoundary from "./components/common/ErrorBoundary";
 import { UiShellHost, loadPlugins } from "@/plugins";
+import { loadFirstPicture } from "./firstPicture";
 import { installConsoleCapture } from "@/utils/consoleCapture";
 
 // First: the Console panel shows what the page logs from here on, start-up included.
@@ -64,6 +65,8 @@ const render = () =>
       <UiShellHost />
     </ErrorBoundary>,
   );
+// The first picture's modules, loaded all together and there when the page is drawn.
+const firstPicture = loadFirstPicture();
 // A main window settles its dashboard session first (a duplicated tab must not
 // share its original's); that asks other windows over a channel and waits a
 // moment, only when the tab kept a session from before (a reload or a duplicate).
@@ -77,7 +80,8 @@ if (hasSession) {
   import("@/layout/windows")
     .then((m) => m.ensureDashboardSession())
     .catch(() => undefined)
+    .then(() => firstPicture)
     .then(render);
 } else {
-  render();
+  void firstPicture.then(render);
 }

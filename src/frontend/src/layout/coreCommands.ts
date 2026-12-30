@@ -26,7 +26,7 @@ import {useStore} from "zustand";
 import {runtime} from "@/runtime/config";
 import {useFileLinkStore} from "@/hooks/fileLink";
 import {copyLinkDisabledReason, copyViewLink} from "@/utils/clipboard/copyViewLink";
-import {listUiShells, activeUiShellId, setActiveUiShell} from "@/plugins/uiShells";
+import {activeUiChoiceKey, listUiChoices, pickUiChoice} from "./uiChoices";
 import {promptDialog} from "@/plugins/dialogs";
 import {capabilities} from "@/services/capabilities";
 import {workerPreferred} from "@/services/compute/executionPolicy";
@@ -87,6 +87,7 @@ import {
 } from "./coreCommandIds";
 import {openCoreDialog} from "./coreDialogs";
 import {inputTargetOr} from "@/viewport/api/inputTarget";
+import {sectionBounds, subscribeSectionBounds} from "@/viewport/api/sectionBounds";
 import {activeViewport as onScreenViewport, NO_VIEWPORT} from "@/viewport/api/viewportApi";
 
 const activeViewport = () => inputTargetOr(onScreenViewport());
@@ -131,6 +132,9 @@ export function workingPlane(): SectionPlane | undefined {
 
 /** A section command's tick and reason read the planes: its button redraws when they change. */
 const watchSections = (onChange: () => void) => useSectionStore.subscribe(onChange);
+
+/** A new plane goes through the middle of what is shown: with nothing shown there is none to add. */
+const nothingToCut = () => (sectionBounds() ? null : "No model is loaded");
 
 type FeaState = ReturnType<typeof useFeaAnimationStore.getState>;
 
@@ -970,6 +974,8 @@ export function coreCommandSpecs(): CommandSpec[] {
         id: ID[`section${axis.toUpperCase() as "X" | "Y" | "Z"}`],
         label: `Section plane ${axis.toUpperCase()}`,
         group: "Section",
+        disabledReason: nothingToCut,
+        watch: subscribeSectionBounds,
         run: () => useSectionStore.getState().addPlane(axis),
       }),
     ),
@@ -978,7 +984,11 @@ export function coreCommandSpecs(): CommandSpec[] {
       label: "Section plane on / off",
       group: "Section",
       checked: () => workingPlane()?.enabled === true,
-      watch: watchSections,
+      disabledReason: () => (workingPlane() ? null : nothingToCut()),
+      watch: (onChange) => {
+        const offs = [watchSections(onChange), subscribeSectionBounds(onChange)];
+        return () => offs.forEach((off) => off());
+      },
       // With no plane yet, the first press cuts through the model on Z.
       run: () => {
         const s = useSectionStore.getState();
@@ -1434,18 +1444,15 @@ export function coreCommandSpecs(): CommandSpec[] {
       run: () => useThemeStore.getState().setPreset(id as ThemePresetId),
     });
   }
-  for (const shell of listUiShells()) {
+  for (const ui of listUiChoices()) {
     specs.push({
-      id: uiShellCommandId(shell.id),
-      label: shell.label,
+      id: uiShellCommandId(ui.key),
+      label: ui.label,
       group: "User interface",
-      checked: () => activeUiShellId() === shell.id,
-      // Persisted, then in place (core's own UI, composed shells) or by a reload (`setActiveUiShell`).
-      // "palette": an explicit pick in the command palette, so the switch toast
-      // (unless this is core -> core, a no-op above) says why.
-      run: () => {
-        if (activeUiShellId() !== shell.id) setActiveUiShell(shell.id, { reason: "palette" });
-      },
+      checked: () => activeUiChoiceKey() === ui.key,
+      // Persisted, then in place (composed shells) or by a reload (`pickUiChoice`).
+      // "palette": an explicit pick in the command palette, so the switch toast says why.
+      run: () => pickUiChoice(ui.key, "palette"),
     });
   }
   // Icons, for the tool rail and the marking menu.

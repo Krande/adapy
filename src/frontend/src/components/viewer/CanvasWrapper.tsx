@@ -4,6 +4,7 @@ import ColorLegend from "./ColorLegend";
 import ThreeCanvas from "./ThreeCanvas";
 import SectionPlanesController from "./SectionPlanesController";
 import FemConceptsController from "./FemConceptsController";
+import {NativeViewportPart} from "@/layout/firstPictureParts";
 import MassOverlayController from "@/layout/MassOverlayController";
 import CellBuilderController from "./CellBuilderController";
 import TypeIconController from "./TypeIconController";
@@ -15,7 +16,7 @@ import SceneAnnotationsController from "./SceneAnnotationsController";
 import SpaceMouseConnectChip from "./SpaceMouseConnectChip";
 import RenderRecordingHud from "./RenderRecordingHud";
 import PlaybackTransport from "@/components/playback/PlaybackTransport";
-import {usePerfStore} from "@/state/perfStore";
+import {useViewBackend} from "@/state/perfStore";
 import {useViewerRefs} from "@/state/AdaViewerContext";
 import {isNativeViewportActive, useNativeViewport} from "@/viewport/native/nativeModel";
 import {loadedModelJournal, replayModelJournal} from "./sceneHelpers/loadedModelJournal";
@@ -27,8 +28,6 @@ import {installAnnouncedGroups} from "@/utils/groups/extensionGroups";
 import {bindViewerHistoryReset} from "@/utils/scene/viewerHistoryBindings";
 import {bindViewerShortcutsUnscoped} from "./sceneHelpers/viewerShortcuts";
 
-// Its own chunk, which imports no three.js.
-const NativeViewport = React.lazy(() => import("@/viewport/native/NativeViewport"));
 // The panels listen for what a viewport without a three.js scene announces (its model, its clicks).
 installViewportPanelBridge();
 // The groups of a model such a viewport loads go to the Scene panel's picker.
@@ -54,16 +53,16 @@ function useModelHandOver(native: boolean): void {
     if (!native && useNativeViewport.getState().state === "failed") return;
     // The native viewport's last model must not come back with it on the next switch, ahead of the hand-over.
     if (!native) useNativeViewport.setState({model: null});
-    const {entries} = loadedModelJournal();
-    if (!entries.length) return;
-    const snapshot = [...entries];
+    if (!loadedModelJournal().entries.length) return;
     let cancelled = false;
     let unsubscribe: (() => void) | null = null;
     const ready = () => (native ? useNativeViewport.getState().state === "active" : !!scene.current && !isNativeViewportActive());
     const start = () => {
       unsubscribe?.();
       unsubscribe = null;
-      void replayModelJournal(snapshot, () => !cancelled);
+      // Read now: a model may have been opened or closed while the viewport came up.
+      const {entries} = loadedModelJournal();
+      if (entries.length) void replayModelJournal([...entries], () => !cancelled);
     };
     if (ready()) start();
     else if (native) {
@@ -104,7 +103,7 @@ export interface CanvasWrapperProps {
 
 const CanvasWrapper: React.FC<CanvasWrapperProps> = ({legend = true}) => {
   // The three.js-free viewport instead of everything below, while it is chosen and has not failed.
-  const renderBackend = usePerfStore((s) => s.renderBackend);
+  const renderBackend = useViewBackend();
   const nativeFailed = useNativeViewport((s) => s.state === "failed");
   useNativeFallbackReload(nativeFailed);
   const native = renderBackend === "adacpp-native" && !nativeFailed;
@@ -126,7 +125,7 @@ const CanvasWrapper: React.FC<CanvasWrapperProps> = ({legend = true}) => {
           </div>
         )}
         <React.Suspense fallback={null}>
-          <NativeViewport />
+          <NativeViewportPart />
         </React.Suspense>
         {/* The playback clock's transport: nothing while no track is registered. */}
         <PlaybackTransport />

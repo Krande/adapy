@@ -783,6 +783,78 @@ the arrangement is `buildModelTree` (`utils/cellbuilder/modelTree`) and every ro
 checkbox is the component's INCLUDE in the document (`utils/cellbuilder/include`,
 `setCellsIncluded`, `setGroupIncluded`), so a shell drawing its own list can share both.
 
+**Duplicate and Mirror: what comes along with a space.** Duplicate (Shift+D, or the 3D
+context menu) copies the selection in place, selects the copies and arms the move gizmo.
+When a selected space has equipment, openings or a plugin's rows that are not selected
+themselves, the Duplicate panel opens first ("Also copy"): one checkbox per kind that is
+there, with its count, all ticked. Duplicate or Enter copies the selection and the ticked
+kinds, Cancel or Escape changes nothing. With nothing to ask, the copy is made at once.
+Mirror (M, or "Mirror…" in the context menu) always opens its panel: the plane, and the
+same checkboxes ("Also mirror") when a selected space has something. The copied equipment
+and openings belong to the copied space. Either is one undo step.
+
+A plugin that keeps rows per space in the document adds its own kind to these checkboxes
+with a *rider*, one hook per panel, both on `@/viewer-core`:
+
+| Hook | Plugin API | Unregister | `ctx` |
+|---|---|---|---|
+| `registerBuilderMirrorRiders(rider)` | 1.44.0 | the function it returns, or `releaseBuilderMirrorRiders(id)` | `{spaceNameMap, structure, docExtras, axis, planePosition}` |
+| `registerBuilderDuplicateRiders(rider)` | 1.52.0 | the function it returns, or `releaseBuilderDuplicateRiders(id)` | `{spaceNameMap, structure, docExtras}` |
+
+A rider is `{id, label, count(ctx), apply(ctx)}`:
+
+- `id` is the checkbox's key. Registering an id again replaces the earlier rider; a rider
+  without an id is ignored with a warning. `"equipments"` and `"openings"` are core's own.
+- `label` is the checkbox's text.
+- `count(ctx)` says how many of the plugin's rows would come along. 0 shows no checkbox, and
+  an error counts as 0. It runs while the panel is open, and for Duplicate also to decide
+  whether to open it, so keep it cheap and without side effects.
+- `apply(ctx)` returns the next `docExtras`: the whole object, not a partial one, with the
+  rows for the copied spaces added. Return `ctx.docExtras` itself when there is nothing to
+  do, and never change it in place. It runs only for a ticked rider, after the spaces are
+  copied and in the same undo step. When it throws, a warning is logged and its rows are
+  left out; the copy is still made.
+
+In `ctx`:
+
+- `spaceNameMap` maps each copied space's name to its copy's name.
+- `structure` is the `STRUCTURE_NAME` of the spaces, or `null` for spaces in none. Duplicate
+  calls a rider once for each structure among the selected spaces, as a space's name is unique
+  within its structure only, and shows the sum of the counts. Mirror calls it once, with the
+  structure of the first selected space.
+- `docExtras` holds the document's lists the builder does not read, with what the riders
+  before this one did.
+- `axis` (0, 1 or 2) and `planePosition` (the coordinate along that axis) are the mirror plane.
+
+```ts
+import * as VC from "@/viewer-core";
+
+type Row = { SPACE_NAME: string };
+const rows = (extras: Readonly<Record<string, unknown>>) => (extras.MY_ROWS as Row[] | undefined) ?? [];
+
+// An older core has no such hook.
+if (typeof VC.registerBuilderDuplicateRiders === "function") {
+  VC.registerBuilderDuplicateRiders({
+    id: "my-plugin:rows",
+    label: "My rows",
+    count: ({ docExtras, spaceNameMap }) => rows(docExtras).filter((r) => spaceNameMap.has(r.SPACE_NAME)).length,
+    apply: ({ docExtras, spaceNameMap }) => {
+      const copies = rows(docExtras).flatMap((r) => {
+        const to = spaceNameMap.get(r.SPACE_NAME);
+        return to ? [{ ...r, SPACE_NAME: to }] : [];
+      });
+      return copies.length ? { ...docExtras, MY_ROWS: [...rows(docExtras), ...copies] } : docExtras;
+    },
+  });
+}
+```
+
+Rows with a `STRUCTURE_NAME` of their own must be matched on `structure` too. Rows shown in
+the builder as refs (`registerBuilderRefs`) can also be selected themselves, and Duplicate then
+hands them to their provider's `duplicate(refs, {spaceNameMap})` (the second argument since
+1.52.0; absent when no space is copied). A row its rider has already copied is not handed over
+again, which core reads off the refs: a ref on a space must name it in `BuilderRef.space`.
+
 **Result view commands.** `core:color-legend`, `core:fem-concepts` (the Simulation
 panel's FE model tab), `core:data-dock` (the result data table), `core:beam-sections`
 and `core:warp` are the Simulation panel's own controls as commands, over the same

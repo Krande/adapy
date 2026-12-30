@@ -6,7 +6,9 @@ import {useAnimationStore} from "@/state/animationStore";
 import {getViewerRuntime} from "@/state/viewerRuntime";
 import {zoomToAll} from "./setupCameraControlsHandlers";
 import {bulkLoadActive, noteBulkModel} from "@/utils/scene/loadingView";
+import {disposeObject3D} from "@/utils/scene/dispose_object";
 import {takeIfHeld} from "@/utils/scene/heldHidden";
+import {removeModelRoot} from "@/utils/tree_view/removeModelRoot";
 import {SimulationDataExtensionMetadata} from "@/extensions/design_and_analysis_extension";
 import {requestRender} from "@/state/perfStore";
 import {FilePurpose} from "@/flatbuffers/base/file-purpose";
@@ -17,6 +19,7 @@ import {AnimationController} from "@/utils/scene/animations/AnimationController"
 import {registerNodeAnimation} from "@/utils/scene/animations/nodeAnimation";
 import {updateAllPointsSize} from "@/utils/scene/updatePointSizes";
 import type {LoadMetricsRecorder} from "@/utils/scene/loadMetrics";
+import {addThreeModelBox} from "@/utils/scene/threeModelBox";
 import {DEFAULT_SOURCE_UP_AXIS, uprightSceneBox, type SourceUpAxis} from "@/utils/scene/sourceUpAxis";
 import {applyAdaptiveClipping} from "@/components/viewer/sceneHelpers/adaptiveClipping";
 import {placeInSceneFrame} from "@/state/sceneFrameStore";
@@ -65,6 +68,9 @@ export interface SetupModelLoaderOptions {
      * then rotates it upright BEFORE measuring the bounding box the recentering
      * frame is derived from (see utils/scene/sourceUpAxis). */
     sourceUpAxis?: SourceUpAxis;
+    /** Whether the load was given up meanwhile (sceneHelpers/loadTicket.ts): asked after each long wait, and then
+     *  nothing is added to the scene. */
+    isAbandoned?: () => boolean;
 }
 
 export async function setupModelLoaderAsync(
@@ -80,6 +86,7 @@ export async function setupModelLoaderAsync(
         metrics,
         autoFitOverride,
         sourceUpAxis = DEFAULT_SOURCE_UP_AXIS,
+        isAbandoned,
     } = options;
     const main_scene = getViewerRuntime().scene.current;
     if (main_scene == null) {
@@ -93,6 +100,11 @@ export async function setupModelLoaderAsync(
 
     // 1) load the GLTF
     const gltf = await loadGLTF(modelUrl, undefined, requestHeaders, metrics);
+
+    if (isAbandoned?.()) {
+        disposeObject3D(gltf.scene);
+        return modelGroup;
+    }
 
     const gltf_scene = gltf.scene;
     // A glTF document is allowed to carry no default scene, and a loader that only fails on the
@@ -153,8 +165,10 @@ export async function setupModelLoaderAsync(
     // grid (`generated_grid`). Kept verbatim (model_stats/procedural_doc included, read
     // above) so a plugin can read a key by name without decoding the glTF itself; see
     // `getAssetExtras` on `@/viewer-core/scene`. Nothing to key it by without a source name.
+    let assetExtras: Record<string, unknown> | null = null;
     if (sourceName) {
-        modelStore.setAssetExtras(sourceName, (gltf as any).parser.json.asset?.extras ?? null);
+        assetExtras = (gltf as any).parser.json.asset?.extras ?? null;
+        modelStore.setAssetExtras(sourceName, assetExtras);
     }
 
     // access the raw JSON
@@ -174,7 +188,8 @@ export async function setupModelLoaderAsync(
         gltf_scene.userData.__adaExt = ada_ext_data;
         gltf_scene.userData.__adaGltf = gltf;
     }
-    getViewerRuntime().animationController.current = new AnimationController(main_scene);
+    const animationController = new AnimationController(main_scene);
+    getViewerRuntime().animationController.current = animationController;
     // Handle animations - clear previous state first
     if (animations.length > 0) {
         // Set the hasAnimation flag to true in the store
@@ -216,7 +231,18 @@ export async function setupModelLoaderAsync(
     >;
 
     // delegate all the caching to our helper (sourceName -> the tree root label)
-    await cacheAndBuildTree(model_hash, rawUD, sourceName, displayName);
+    if (!isAbandoned?.()) await cacheAndBuildTree(model_hash, rawUD, sourceName, displayName);
+
+    if (isAbandoned?.()) {
+        // Only what was told of it so far: the tree row, the extras, the animations. The extras and the
+        // animations may be those of the load that took its place by now, under the same name even.
+        removeModelRoot((n) => n.model_key === model_hash);
+        if (sourceName && useModelState.getState().assetExtrasByName[sourceName] === assetExtras) modelStore.setAssetExtras(sourceName, null);
+        if (getViewerRuntime().animationController.current === animationController) animationStore.setHasAnimation(false);
+        animationController.clear();
+        disposeObject3D(gltf_scene);
+        return modelGroup;
+    }
 
     // Union of per-geometry boundingBoxes (set cheaply in prepareLoadedModel via
     // fastComputeBounds) — avoids setFromObject's per-vertex iteration on large
@@ -246,7 +272,6 @@ export async function setupModelLoaderAsync(
     // likewise stores a world box. Sphere radius is translation-invariant, so the
     // adaptive-clipping fit below is unaffected.
     const worldBox = localBox.clone().translate(gltf_scene.position);
-    modelStore.setBoundingBox(worldBox);
 
     // THIS is the object that carries the source -> scene transform: the up-axis rotation applied
     // by uprightSceneBox and the recentring offset applied just above. The object registered as
@@ -290,6 +315,8 @@ export async function setupModelLoaderAsync(
         modelKeyMapRef.current = new Map<string, THREE.Object3D>();
     }
     modelKeyMapRef.current.set(model_hash, modelGroup);
+    // Told once the model is in the scene: section planes that exist cut it before its first frame.
+    addThreeModelBox(modelGroup, worldBox);
 
     if (animations.length > 0) {
         // Set the hasAnimation flag to true in the store
@@ -302,9 +329,8 @@ export async function setupModelLoaderAsync(
     {
         const cam = getViewerRuntime().camera.current;
         const ctl = getViewerRuntime().controls.current;
-        const box = useModelState.getState().boundingBox; // fresh — setBoundingBox ran above
-        if (cam && box && !box.isEmpty()) {
-            const radius = box.getBoundingSphere(new THREE.Sphere()).radius;
+        if (cam && !worldBox.isEmpty()) {
+            const radius = worldBox.getBoundingSphere(new THREE.Sphere()).radius;
             // autoFitOverride === false is a compile/recompile result: the camera must not move, so
             // the range may only widen, never clamp the controls back toward the new model.
             applyAdaptiveClipping(cam as THREE.PerspectiveCamera, ctl, radius, {widenOnly: autoFitOverride === false});

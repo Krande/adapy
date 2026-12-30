@@ -2,7 +2,6 @@ import React from "react";
 
 import {useFemConceptsStore} from "@/state/femConceptsStore";
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
-import {useModelState} from "@/state/modelState";
 import {useStatsStore} from "@/state/statsStore";
 import {useObjectInfoStore} from "@/state/objectInfoStore";
 import {refsOfKind, type FemConceptRef} from "@/utils/fem/femSelection";
@@ -14,6 +13,7 @@ import {
     visibleEquipment,
     visibleLoads,
 } from "@/utils/fem/femTakeoff";
+import {useModelBounds} from "@/viewport/api/useModelBounds";
 import {structuralCog, structuralMass} from "@/utils/stats/modelStats";
 import {setDummyMassesVisible} from "@/utils/scene/fea/dummyMassVisibility";
 import {setBeamSolidsVisible as setBeamSolidsVisibleScene} from "@/utils/scene/handlers/load_fea_streaming";
@@ -62,7 +62,7 @@ const FemConceptsPanel = () => {
         setShowMasses, setShowBcs, setShowEquipment, setEquipmentGroupOn, setShowGeneratedLoads, setTakeoffModel,
         setSelectedScenario, setSelectedConstraint,
     } = useFemConceptsStore();
-    const hasModel = !!useModelState((s) => s.boundingBox);
+    const hasModel = !!useModelBounds();
     const stats = useStatsStore((s) => s.stats);
     const groups = React.useMemo(() => equipmentGroups(equipment), [equipment]);
     const [groupsOpen, setGroupsOpen] = React.useState(false);
