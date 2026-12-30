@@ -46,11 +46,11 @@ export function addImageFiles(files: readonly File[], limits: FeedbackLimits): P
     return done;
 }
 
-/** Add a captured view; why not, or null when it is in the draft. */
-export function addCapture(dataUrl: string, limits: FeedbackLimits): string | null {
+/** Add a captured picture; why not, or null when it is in the draft. */
+export function addCapture(dataUrl: string, limits: FeedbackLimits, name = "view.png"): string | null {
     const s = useFeedbackDraft.getState();
     const bytes = base64Bytes(dataUrl);
     const why = imageProblem({type: "image/png", size: bytes}, s.images.length, limits);
-    if (!why) s.set({images: [...s.images, {dataUrl, name: "view.png", bytes}]});
+    if (!why) s.set({images: [...s.images, {dataUrl, name, bytes}]});
     return why;
 }
