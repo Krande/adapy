@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # `pixi run wbuild` rebuilds the bundle and rewrites this. Only main's release workflow commits the two.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 1fd5d3ea369a69f4dc2119e167ad61591c8b64217cb3931303d615141d874f19
-bundle-sha256 ab50fb0b62d6cf1a20f7d4c222e174571ba92d15706fc79e9cc7c9d098c94f50
+inputs-sha256 49ea892a230d1e1691d1c5152145017fd8c98910d14c950fb731484713a947c0
+bundle-sha256 bc5971fcd993637234097de8b3126d300aac8e4161af1d1e931550c8563abcec
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.63.1
 pin:ADACPP_RENDER_REF ae49f6f82989185f0f2c8213cf124db9557eabed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -924,7 +924,7 @@ src/frontend/src/services/api/conversion.ts 87700a978c5754d6376dfb5862bc44f83a4d
 src/frontend/src/services/api/devConnections.ts a3b6f477f85cd6e8bf8a26b2ced17aa126d880c3
 src/frontend/src/services/api/elementLinks.ts 169e91397557f618ecfd3edbedd9f3b23ad85980
 src/frontend/src/services/api/equipmentTypes.ts fae2a1072c784acdc6e62bfdc946b6373d24f844
-src/frontend/src/services/api/fea.ts f996febb4e5ea01bf44946ab83738e0bcb5dcb23
+src/frontend/src/services/api/fea.ts a0f1aefde05fcfa90eeee982d1e69e509a9ebcab
 src/frontend/src/services/api/feedback.ts d618e67236b49fe5a02ceaeb708c4b09fa2d4dd8
 src/frontend/src/services/api/femPartition.ts 26a71d0b95cc58119a9a96652ab31f7863e440e6
 src/frontend/src/services/api/files.ts 7dbac2f5ae6cfc0bdf1f57a4ee415a69d9c763b9
@@ -1023,6 +1023,7 @@ src/frontend/src/services/feaFieldBlob.ts 88d1d31ec462c2fab71ed2ed18647c1a223b61
 src/frontend/src/services/feaManifestPoll.ts 981e8bb00d88446dabb0a3f98f78305197c94b99
 src/frontend/src/services/feaMeshEdges.ts 5c9226219e7fa49ca8b272291221cf893e77e709
 src/frontend/src/services/feaMeshElements.ts 9448e622c0e3ee7f34fc5d54d8450223d5030c2c
+src/frontend/src/services/feaStatics.ts 8dd6322e003c811063036378739e43ebfa835904
 src/frontend/src/services/fuzzy.ts 1ec9acd7b377eddd7a2e17359f012f8acd778752
 src/frontend/src/services/galleryFolder.ts a95308dbf1f3706980564643e806bd9848442638
 src/frontend/src/services/groupSourceDeps.ts 91822eaa1b3322c49102bb691a8316978427dd0f
