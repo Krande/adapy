@@ -6,7 +6,7 @@ import {afterEach, beforeEach, test} from "node:test";
 import * as THREE from "three";
 
 await import("../fixtures/panelRealm");
-const {loadedModelJournal, recordModelLoad} = await import("@/components/viewer/sceneHelpers/loadedModelJournal");
+const {loadedModelJournal, modelReplayRunning, onModelsChangedOutsideReplay, recordModelLoad, replayModelJournal} = await import("@/components/viewer/sceneHelpers/loadedModelJournal");
 const {capabilities} = await import("@/services/capabilities");
 const {useModelState} = await import("@/state/modelState");
 const {getViewerRuntime} = await import("@/state/viewerRuntime");
@@ -129,3 +129,38 @@ for (const [what, mark] of MARKS) {
         assert.deepEqual([hasNoStoredSource(RESULT), then, names()], [false, false, [RESULT]]);
     });
 }
+
+test("a result under the name of a copy that a switch of the renderer has brought back: no model still to come joins it", async () => {
+    const {fetch} = globalThis;
+    const waiting = new Map<string, () => void>();
+    globalThis.fetch = (async (url: string) => {
+        await new Promise<void>((r) => waiting.set(url, r));
+        return new Response(new Uint8Array([1]));
+    }) as never;
+    const asked = async (url: string) => {
+        for (const end = Date.now() + 10_000; !waiting.has(url); await new Promise((r) => setTimeout(r, 5))) assert.ok(Date.now() < end, `${url} is asked for`);
+    };
+    let outside = 0;
+    const stop = onModelsChangedOutsideReplay(() => outside++);
+    try {
+        for (const [i, sourceName] of [RESULT, "b.glb"].entries()) {
+            recordModelLoad({sourceName, bytes: {from: "url", url: sourceName}, placement: i ? "overlay" : "replace", sharedCopy: !i});
+            load(sourceName);
+        }
+        const replay = replayModelJournal([...loadedModelJournal().entries], () => true);
+        await asked(RESULT);
+        waiting.get(RESULT)!();
+        await asked("b.glb");
+        outside = 0;
+        await load_fea_streaming({sourceName: RESULT, manifest, fieldName: null, stepIndex: 0} as never);
+        assert.equal(modelReplayRunning(), false);
+        assert.ok(outside > 0, "it is the user's doing: a measurement of both views stops");
+        waiting.get("b.glb")!();
+        await replay;
+        await new Promise((r) => setTimeout(r, 20));
+        assert.deepEqual([names(), loadedModelJournal().entries.length], [[RESULT], 0]);
+    } finally {
+        stop();
+        globalThis.fetch = fetch;
+    }
+});

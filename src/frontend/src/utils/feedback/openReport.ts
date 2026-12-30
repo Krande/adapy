@@ -77,7 +77,8 @@ async function openCopy(id: string, copy: SharedFile, m: ReportedModel, taken: r
         await loadSharedCopy(id, copy, name);
         return {name};
     } catch (err) {
-        console.warn("[openReport] the shared copy could not be opened", err);
+        // (not its message, which has the address of a failed download in it)
+        console.warn("[openReport] the shared copy could not be opened:", err instanceof Error ? err.name : "unknown error");
         const problem = await whyCopyFailed(id, copy.name, err);
         return {problem, stopped: copyWasStopped(err, problem)};
     }

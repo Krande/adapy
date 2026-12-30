@@ -24,6 +24,7 @@ import {useModelState} from "@/state/modelState";
 import {getViewerRuntime, waitForViewerScene} from "@/state/viewerRuntime";
 import {noteStoredSource} from "@/utils/groups/localSources";
 import {isNativeViewportActive} from "@/viewport/native/nativeModel";
+import {addThreeModelBox} from "@/utils/scene/threeModelBox";
 import {replace_model} from "@/utils/scene/handlers/update_scene_from_message";
 import {registerManifestStores} from "./manifestStores";
 import {findResultObject, installAfemUserData, snapshotBasePositions} from "./sceneMesh";
@@ -147,7 +148,7 @@ export async function openFeaSession(args: {
     try {
         mesh.updateWorldMatrix(true, false);
         const worldBox = new THREE.Box3().setFromObject(mesh);
-        if (!worldBox.isEmpty()) useModelState.getState().setBoundingBox(worldBox);
+        addThreeModelBox(mesh, worldBox);
     } catch {
         /* best-effort — never break the load over a bbox */
     }

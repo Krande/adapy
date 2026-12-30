@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
-# Build and test THIS checkout with the ada-py feedstock's recipe, exactly as conda-forge does.
+# Build and test THIS checkout with the ada-py feedstock's recipe, in the way conda-forge does.
+#
+# WHAT DIFFERS FROM CONDA-FORGE'S BUILD. localise_feedstock_recipe.py changes the recipe first:
+#   * the source is this checkout, under the version it declares, instead of a release tarball;
+#   * `ada-cpp` is required at the range pixi.toml pins, so that a new ada-cpp release reaches this
+#     build only with the pin, and a raised pin is not tested against an older ada-cpp. A warning
+#     gives the line the feedstock's recipe needs when its own differs;
+#   * the packaged tests run in parallel and without coverage, which only saves time.
 #
 # WHY THE SAME PATH AND NOT JUST THE SAME RECIPE. Running rattler-build on a bare runner with the
 # feedstock's recipe checks what is packaged, but not where the packaged tests run -- and that
@@ -55,7 +62,7 @@ if [ -z "$MOUNT" ]; then
 fi
 
 python3 "$REPO/scripts/packaging/localise_feedstock_recipe.py" "$FEEDSTOCK/recipe/recipe.yaml" \
-    --checkout "$MOUNT/adapy-src" --pyproject "$REPO/pyproject.toml" \
+    --checkout "$MOUNT/adapy-src" --pyproject "$REPO/pyproject.toml" --pixi "$REPO/pixi.toml" \
     --test-workers "${FEEDSTOCK_TEST_WORKERS:-4}"
 sed -n '1,25p' "$FEEDSTOCK/recipe/recipe.yaml"
 

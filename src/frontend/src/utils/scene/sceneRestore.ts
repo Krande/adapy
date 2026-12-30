@@ -27,6 +27,7 @@ import {useCellBuilderStore} from "@/state/cellBuilderStore";
 import {isSequenceModel} from "@/state/animation/sequenceModel";
 import {useModelState} from "@/state/modelState";
 import {requestRender} from "@/state/perfStore";
+import {onSceneRecordReleased, sceneRecordHeld} from "@/state/sceneRecordHold";
 import {useSceneRestoreStore} from "@/state/sceneRestoreStore";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
@@ -80,7 +81,7 @@ const VIEW_SAVE_DELAY_MS = 1500;
 
 /** Write what is hidden and selected now into the current scope's record. */
 function saveView(): void {
-    if (!viewSaving) return;
+    if (!viewSaving || sceneRecordHeld()) return;
     try {
         const scope = currentScope();
         const r = readSceneRecord(scope);
@@ -146,10 +147,10 @@ export function startSceneRecording(): void {
     if (recording) return;
     recording = true;
 
-    useModelState.subscribe((s, prev) => {
-        if (s.loadedSourceNames === prev.loadedSourceNames) return;
+    /** Drop the models of `before` that are in the scene no longer. */
+    const dropRemoved = (before: ReadonlySet<string>) => {
         const byScope = new Map<string, string[]>();
-        for (const name of removedNames(prev.loadedSourceNames, s.loadedSourceNames)) {
+        for (const name of removedNames(before, useModelState.getState().loadedSourceNames)) {
             const scope = recordedScope.get(name);
             if (scope === undefined) continue;
             recordedScope.delete(name);
@@ -158,6 +159,14 @@ export function startSceneRecording(): void {
         for (const [scope, names] of byScope) {
             updateSceneRecord(scope, (r) => ({...r, models: withoutNames(r.models, names)}));
         }
+    };
+    useModelState.subscribe((s, prev) => {
+        if (s.loadedSourceNames !== prev.loadedSourceNames && !sceneRecordHeld()) dropRemoved(prev.loadedSourceNames);
+    });
+    // Models loaded again meanwhile are back; what is not has left the scene.
+    onSceneRecordReleased(() => {
+        dropRemoved(new Set(recordedScope.keys()));
+        scheduleViewSave();
     });
 
     useAssetBrowserStore.subscribe((s, prev) => {
@@ -213,16 +222,22 @@ export function startSceneRecording(): void {
             clearTimeout(viewSaveTimer);
             viewSaveTimer = null;
         }
-        try {
-            const scope = currentScope();
-            const r = readSceneRecord(scope);
-            if (!r.models.length) return;
-            const camera = captureLoadingView();
-            writeSceneRecord(scope, {...r, ...(camera ? {camera} : {}), ...(viewSaving ? {view: captureView()} : {})});
-        } catch {
-            // The camera and the view are a convenience.
-        }
+        recordViewNow();
     });
+}
+
+/** Write the camera, and what is hidden and selected, into the current scope's record as they are now. */
+export function recordViewNow(): void {
+    if (sceneRecordHeld()) return;
+    try {
+        const scope = currentScope();
+        const r = readSceneRecord(scope);
+        if (!r.models.length) return;
+        const camera = captureLoadingView();
+        writeSceneRecord(scope, {...r, ...(camera ? {camera} : {}), ...(viewSaving ? {view: captureView()} : {})});
+    } catch {
+        // The camera and the view are a convenience.
+    }
 }
 
 /** The scope's file keys, or null when the server cannot say (then every recorded file is tried). */

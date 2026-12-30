@@ -500,6 +500,19 @@ Credentials come from `ADAPY_API_TOKEN` with the base URL from
     `--formats` (default `ifc,xml,step`), reload, and compare the visualized
     element counts.
 
+    In an audit run the check of an IFC source also reads the STEP file that the
+    run converted back with the CAD kernel and compares each solid's volume
+    (1e-4) and centre of mass (1 mm) with ifcopenshell's exact shape of the
+    source, openings cut out. Solids that are missing, empty, loose faces,
+    written twice, or off in size or place fail the cell, and so does one that is
+    not in the source when all of the source was compared. So does a file that
+    the kernel cannot read. The result, with how
+    many solids were compared, is the `step_solids` entry that
+    `ada audit parity --run ID` prints. It says `not checked`, never `passed`,
+    when nothing could be compared, and for more than 2,000 solids or 100 MB. It
+    says so too when the check needs more than 120 s, more than the counts leave
+    of the cell's time limit, or more than the cell's memory limit.
+
 ```bash
 ada audit runs --limit 5
 ada audit run 42 --failed

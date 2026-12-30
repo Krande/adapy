@@ -580,6 +580,11 @@ export function mountSceneAnnotations(scene: THREE.Scene): () => void {
     };
 }
 
+/** Whether there are annotations to show now, on a viewport that draws them. */
+export function sceneAnnotationsToShow(): boolean {
+    return [...registered.values()].some(({spec}) => (spec.when ? spec.when() : true) && spec.lines().length > 0);
+}
+
 /** Test-only: every registered id, in registration order. */
 export function registeredSceneAnnotationIds(): string[] {
     return [...registered.keys()];

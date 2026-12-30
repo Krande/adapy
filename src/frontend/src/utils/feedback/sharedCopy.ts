@@ -3,11 +3,13 @@
 // the file's own name and marked as one (`LoadModelSource.sharedCopy`): neither the address, the scene
 // record, the history nor the storage browser learns of it.
 
+import type {LoadModelSource} from "@/components/viewer/sceneHelpers/loadModel";
 import {runtime} from "@/runtime/config";
 import {ApiError} from "@/services/api/client";
 import {feedbackApi, type OpenedCopy, type SharedFile} from "@/services/api/feedback";
 import {viewerApi} from "@/services/viewerApi";
 import {useConversionStore} from "@/state/conversionStore";
+import {modelsReadableAgain} from "@/utils/scene/modelsReadable";
 
 import {endedForAdmin} from "./shareWords";
 
@@ -82,10 +84,11 @@ export async function downloadSharedCopy(id: string, file: SharedFile): Promise<
 }
 
 /** Why a copy did not open, as a sentence: that its sharing is over, when it is. Asks without opening. */
-export async function whyCopyFailed(id: string, name: string, err: unknown, what: "open" | "download" = "open"): Promise<string> {
+export async function whyCopyFailed(id: string, name: string, err: unknown, what: "open" | "download" | "again" = "open"): Promise<string> {
     const share = await feedbackApi.share(id).catch(() => undefined);
     if (share ? !share.shared : err instanceof ApiError && err.status === 410) return endedForAdmin(share ?? null);
     if (err instanceof CopyProblem) return err.message;
+    if (what === "again") return `The shared copy of ${name} could not be read again. Open it from the report once more.`;
     return what === "open" ? `The shared copy of ${name} could not be opened. Download it instead.` : `The shared copy of ${name} could not be downloaded. Try again.`;
 }
 
@@ -93,11 +96,30 @@ export async function whyCopyFailed(id: string, name: string, err: unknown, what
  *  that ended with the sharing was not.) */
 export const copyWasStopped = (err: unknown, why: string): boolean => err instanceof CopyStopped && why === err.message;
 
+const reportOf = (scope: string): string | null => /^report:([^.]+)\./.exec(scope)?.[1] ?? null;
+/** How long the server has to say whether a copy is still shared. */
+const SHARE_ANSWER_MS = 5_000;
+
+/** Why not every one of `copies`, which are on screen, could be loaded once more, or null when they could. The rest of
+ *  a sentence that names none of them, as it goes into a text that is passed on. Opens nothing: the openings there
+ *  are read the copies again. */
+export async function whyCopiesUnreadable(copies: readonly LoadModelSource[]): Promise<string | null> {
+    if (await modelsReadableAgain(copies)) return null;
+    const reports = new Set(copies.map(({bytes}) => (bytes.from === "storage" ? reportOf(bytes.scope) : null)));
+    const over = async (id: string | null) => {
+        const share = id ? await Promise.race([feedbackApi.share(id).catch(() => null), sleep(SHARE_ANSWER_MS)]) : null;
+        return !!share && !share.shared;
+    };
+    return (await Promise.all([...reports].map(over))).includes(true)
+        ? "the sharing of a model with a report has ended"
+        : "a shared copy can't be read again: open it from the report once more";
+}
+
 /** A copy that was on screen could not be read again for another viewport: said, and not tried again. */
 export async function sayCopyLost(scope: string, name: string, err: unknown): Promise<void> {
-    const id = /^report:([^.]+)\./.exec(scope)?.[1];
+    const id = reportOf(scope);
     if (!id) return;
-    const why = await whyCopyFailed(id, name, err);
+    const why = await whyCopyFailed(id, name, err, "again");
     const {showNotice} = await import("@/state/noticeToast");
     showNotice(why, {stay: true});
 }

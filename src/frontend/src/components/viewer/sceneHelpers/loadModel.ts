@@ -15,14 +15,12 @@
 
 import * as THREE from "three";
 
-import {capabilities} from "@/services/capabilities";
-import {localDerivedBytes, noteDerivedShown} from "@/services/conversion/localDerived";
+import {noteDerivedShown} from "@/services/conversion/localDerived";
 import {useModelState} from "@/state/modelState";
 import {pinSceneFrame, sceneOffset} from "@/state/sceneFrameStore";
 import {duringSceneReplace} from "@/state/sceneReplace";
 import {beginLoadMetrics} from "@/utils/scene/loadMetrics";
-import {peekPrefetchedModel} from "@/utils/scene/modelPrefetch";
-import {readStoredBlob} from "@/utils/scene/storedBlob";
+import {readStoredModel} from "@/utils/scene/storedBlob";
 import {disposeObject3D} from "@/utils/scene/dispose_object";
 import {noteSharedCopy} from "@/utils/groups/localSources";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
@@ -31,7 +29,8 @@ import type {SourceUpAxis} from "@/utils/scene/sourceUpAxis";
 import {isNativeViewportActive, showInNativeViewport} from "@/viewport/native/nativeModel";
 import {refreshModelPoses} from "@/viewport/api/modelPose";
 import {setupModelLoaderAsync, type SetupModelPrepareHook} from "./setupModelLoader";
-import {recordModelLoad} from "./loadedModelJournal";
+import {modelClosed, modelReplayRunning, recordModelLoad} from "./loadedModelJournal";
+import {changeFor, LoadTicket, NotWanted} from "./loadTicket";
 
 /** Where a model's bytes come from. */
 export type ModelBytes =
@@ -122,6 +121,7 @@ const importFeaTeardown = () =>
     }));
 
 async function unloadSameSource(sourceName: string | undefined): Promise<void> {
+    if (sourceName) modelClosed(sourceName); // one still to come back is replaced as well
     if (!sourceName || !useModelState.getState().loadedSourceNames.has(sourceName)) return;
     const {unload_source_from_scene} = await import("@/utils/scene/handlers/unload_source_from_scene");
     unload_source_from_scene(sourceName);
@@ -144,7 +144,7 @@ async function loadFrom(
     requestHeaders: Record<string, string> | undefined,
     metrics: ReturnType<typeof beginLoadMetrics>,
     treatAsReplace: boolean,
-    ticket?: ReplaceTicket,
+    ticket?: LoadTicket,
 ): Promise<THREE.Group | undefined> {
     const {sourceName, placement = "replace"} = source;
     if (ticket?.abandoned) return undefined;
@@ -174,17 +174,20 @@ async function loadFrom(
                 import("@/state/sceneReplace"),
                 import("@/utils/scene/handlers/clear_scene"),
             ]);
+            if (ticket?.abandoned) return undefined;
             await duringSceneReplace(async () => {
                 // The viewport swaps the model in place and reads the loaded sources to do it (see
                 // `keepLoadedSources`): they are its to end, not the teardown's.
-                await clearScene({reason: "replace", replacing: true, keepQueuedLoads: true, keepProcedural: true, keepLoadedSources: true});
+                await changeFor(ticket, () => clearScene({reason: "replace", replacing: true, keepQueuedLoads: true, keepProcedural: true, keepLoadedSources: true}));
                 try {
                     await show();
                 } catch (e) {
+                    // Given up: what is on screen now is not this load's to clear.
+                    if (ticket?.abandoned) throw e;
                     // The old model is already off the screen: the loaded sources must not go on
                     // naming it (its checkbox ticked, its eye toggling nothing). The teardown it was
                     // kept from, now.
-                    await clearScene({reason: "replace failed", replacing: true, keepQueuedLoads: true, keepProcedural: true});
+                    await changeFor(ticket, () => clearScene({reason: "replace failed", replacing: true, keepQueuedLoads: true, keepProcedural: true}));
                     throw e;
                 }
             });
@@ -213,6 +216,7 @@ async function loadFrom(
             metrics,
             autoFitOverride: source.autoFitOverride,
             sourceUpAxis: source.sourceUpAxis,
+            isAbandoned: () => ticket?.abandoned === true,
         });
     }
     // "replace", or "replaceSource" with nothing else loaded (treatAsReplace): behaves exactly
@@ -221,7 +225,9 @@ async function loadFrom(
     // replace_model drags in the scene-teardown stack, and the boot path
     // must not pay for it.
     const {replace_model} = await import("@/utils/scene/handlers/update_scene_from_message");
-    return await replace_model({
+    if (ticket?.abandoned) return undefined;
+    // (The scene is cleared before `replace_model` first waits.)
+    return await changeFor(ticket, () => replace_model({
         url,
         prepareHook: source.prepareHook,
         sourceName,
@@ -230,58 +236,44 @@ async function loadFrom(
         requestHeaders,
         metrics,
         autoFitOverride: source.autoFitOverride,
-    });
+        isAbandoned: () => ticket?.abandoned === true,
+    }));
 }
 
 /** Stream a stored blob in, by a link to the object store first, through the server when that does
- *  not work (utils/scene/storedBlob.ts `readStoredBlob`). The LOAD is what is tried again, not only
+ *  not work (utils/scene/storedBlob.ts `readStoredModel`). The LOAD is what is tried again, not only
  *  the download: bytes the store hands over in a state the loader cannot read are read once more
  *  through the server. */
 async function loadStoredBlob(
     source: LoadModelSource & {bytes: {from: "storage"; scope: string; glbKey: string}},
     metrics: ReturnType<typeof beginLoadMetrics>,
     treatAsReplace: boolean,
-    ticket?: ReplaceTicket,
+    ticket?: LoadTicket,
 ): Promise<THREE.Group | undefined> {
     const {scope, glbKey} = source.bytes;
-    // Converted in this browser and not yet stored (its upload runs once this load has shown it):
-    // the bytes are here already, so nothing is fetched (services/conversion/localDerived.ts).
-    const local = localDerivedBytes(scope, glbKey);
-    if (local) {
-        if (ticket?.abandoned) return undefined;
-        const objectUrl = URL.createObjectURL(new Blob([local as BlobPart], {type: "model/gltf-binary"}));
-        metrics?.setTransport("blob");
-        try {
-            return await loadFrom(source, objectUrl, undefined, metrics, treatAsReplace, ticket);
-        } finally {
-            URL.revokeObjectURL(objectUrl);
-            noteDerivedShown(scope, glbKey);
-        }
-    }
-    const stopped = () => {
-        source.signal?.throwIfAborted();
-        return ticket?.abandoned === true;
-    };
-    if (source.published) {
-        // Downloaded ahead of its turn by a bulk load (modelPrefetch.ts), under the blob route's URL:
-        // the bytes are here, and the loader takes them by that name.
-        const blobUrl = capabilities.files.blobUrl(scope, glbKey);
-        if (await peekPrefetchedModel(blobUrl)) {
-            if (stopped()) return undefined;
-            return await loadFrom(source, blobUrl, undefined, metrics, treatAsReplace, ticket);
-        }
-    }
-    return await readStoredBlob(
-        scope,
-        glbKey,
-        async ({transport, url, headers}) => {
-            metrics?.setTransport(transport);
-            metrics?.setUrl(url);
-            return await loadFrom(source, url, headers, metrics, treatAsReplace, ticket);
+    return await readStoredModel(
+        {scope, key: glbKey, published: source.published},
+        async (from) => {
+            if (from.transport === "held") {
+                const objectUrl = URL.createObjectURL(new Blob([from.bytes as BlobPart], {type: "model/gltf-binary"}));
+                metrics?.setTransport("blob");
+                try {
+                    return await loadFrom(source, objectUrl, undefined, metrics, treatAsReplace, ticket);
+                } finally {
+                    URL.revokeObjectURL(objectUrl);
+                    noteDerivedShown(scope, glbKey);
+                }
+            }
+            if (from.transport === "prefetched") return await loadFrom(source, from.url, undefined, metrics, treatAsReplace, ticket);
+            metrics?.setTransport(from.transport);
+            metrics?.setUrl(from.url);
+            return await loadFrom(source, from.url, from.headers, metrics, treatAsReplace, ticket);
         },
         {
-            stopped,
-            refusalIsFinal: source.published,
+            stopped: () => {
+                source.signal?.throwIfAborted();
+                return ticket?.abandoned === true;
+            },
             onFallback: (reason, detail) => {
                 if (source.presignFallbackWarning) console.warn(source.presignFallbackWarning, reason, detail ?? "");
                 metrics?.setFallbackReason(reason);
@@ -299,74 +291,40 @@ async function loadStoredBlob(
 // registered -- fixes that, since by then the registry is no longer empty for it to mistake for a
 // first load.
 let replaceQueue: Promise<unknown> = Promise.resolve();
+/** The replace/replaceSource loads that have not settled, those still waiting for their turn included. */
+const unsettled = new Set<LoadTicket>();
 
-// A predecessor that never settles (an object store this browser cannot reach, a stalled stream --
-// see loadStoredBlob's own comment) must not freeze every later replace for the rest of the
-// session: before this cap, `replaceQueue` chained onto that hung promise forever. Each load waits
-// for its predecessor for at most QUEUE_WAIT_MS, then proceeds anyway (the predecessor's eventual
-// settlement, if it ever comes, is no longer anyone's to wait for). A well-behaved predecessor that
-// settles well inside the cap changes nothing: `Promise.race` still picks it, not the delay.
+// A "replace" waits this long for the loads before it. Then it takes their place: it empties the scene anyway, so
+// all of them are given up (an object store this browser cannot reach must not hold it for as long as a window
+// allows). A "replaceSource" keeps what they load, and waits for as long as their windows are open.
 const QUEUE_WAIT_MS = 30_000;
 
-// The window a single replace/replaceSource load is itself allowed, below: without this, a hung
-// fetch kept `sceneReplacing()` true (state/sceneReplace.ts) for the rest of the session, because
-// QUEUE_WAIT_MS only bounds how long the NEXT load waits for this one, not how long this one may
-// itself run. After that cap tripped, a second load went on alongside the still-running first one,
-// and a LATE settle of the first still ran `setLoadedSourceName`/`registerLoadedSource` -- opening
-// a fresh session and registering a stale group over the newer load's. `withLoadWindow` (below)
-// ends this load's own window on a timeout too, and the `ticket.abandoned` checks threaded through
-// loadFrom/loadStoredBlob/loadAndRegister make that late settlement register nothing.
+// The window of a replace/replaceSource load, from when it begins: without one a load that never settles would keep
+// `sceneReplacing()` true (state/sceneReplace.ts) and the loads behind it waiting for the rest of the session. A
+// ticket with a window of its own (a renderer switch loading the models again) has that instead.
 const LOAD_WINDOW_MS = 30_000;
 
-/** Resolves after `ms`, handing back the timer so a winning race can cancel it -- otherwise every
- *  call leaves a pending timer behind even once its predecessor settles promptly. */
-function capTimer(ms: number): {promise: Promise<void>; timer: ReturnType<typeof setTimeout>} {
-    let timer!: ReturnType<typeof setTimeout>;
-    const promise = new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, ms);
+/** Resolves when the loads before this "replace" have settled, or have been given up for it. */
+async function takePlace(settled: Promise<unknown>, before: readonly LoadTicket[], sourceName: string): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise<"waited">((resolve) => {
+        timer = setTimeout(resolve, QUEUE_WAIT_MS, "waited");
     });
-    return {promise, timer};
-}
-
-/** One replace/replaceSource load's claim on the scene. `abandoned` is set once this load's own
- *  window (LOAD_WINDOW_MS) has timed out: the load may still be running underneath (a fetch has no
- *  cancel here), but it must no longer clear/replace the scene or touch the model-session registry
- *  once it does settle. `gen` identifies the ticket for logging only; nothing branches on it. */
-interface ReplaceTicket {
-    gen: number;
-    abandoned: boolean;
-}
-
-let replaceGen = 0;
-
-class ReplaceTimedOut extends Error {
-    constructor(ms: number) {
-        super(`a replace/replaceSource load did not finish within ${ms}ms; ending its window`);
-        this.name = "ReplaceTimedOut";
-    }
-}
-
-/** Race `load` against its own LOAD_WINDOW_MS. On a timeout, mark `ticket` abandoned and reject
- *  with ReplaceTimedOut instead of waiting for `load` -- the window (duringSceneReplace, the
- *  caller) then ends on success, failure, OR timeout, whichever comes first. `load` is not
- *  cancelled: it keeps running, and the `ticket.abandoned` checks in loadFrom/loadStoredBlob/
- *  loadAndRegister are what make its eventual, late settlement a no-op. */
-function withLoadWindow<T>(load: Promise<T>, ticket: ReplaceTicket): Promise<T> {
-    const {promise: capped, timer} = capTimer(LOAD_WINDOW_MS);
-    const timedOut = capped.then((): never => {
-        ticket.abandoned = true;
-        throw new ReplaceTimedOut(LOAD_WINDOW_MS);
-    });
-    return Promise.race([load, timedOut]).finally(() => clearTimeout(timer));
+    const first = await Promise.race([settled, waited]);
+    clearTimeout(timer);
+    if (first !== "waited") return;
+    console.warn(`[loadModel] a queued replace/replaceSource load has not settled after ${QUEUE_WAIT_MS}ms; replacing it`, sourceName || "(unnamed)");
+    for (const ticket of before) if (unsettled.has(ticket)) ticket.giveUp(new NotWanted("replaced"));
 }
 
 /**
  * Load one model into the scene and register it on the model session.
  *
  * Returns the group it added, or undefined when the loader produced none (a replace with no
- * scene yet, or a load whose own window timed out and was abandoned -- see LOAD_WINDOW_MS). Load
- * metrics are recorded and, on a throw, failed before the error is re-raised to the caller's own
- * handler.
+ * scene yet, or the three.js-free viewport). Rejects when the load failed, and as soon as it is
+ * given up (`ticket`, ./loadTicket.ts): then nothing of it is registered or left in the scene,
+ * whenever it settles. Load metrics are recorded and, on a throw, failed before the error is
+ * re-raised to the caller's own handler.
  *
  * A replace runs, registration included, inside `duringSceneReplace` (state/sceneReplace). The
  * teardown empties the loaded sources and the new one is registered only after the loader returns
@@ -374,46 +332,32 @@ function withLoadWindow<T>(load: Promise<T>, ticket: ReplaceTicket): Promise<T> 
  * the replace ended, and the rule that sends the camera home on an emptied scene
  * (cameraHomeOnEmpty) reset the user's view on every compile that showed its result.
  */
-export async function loadModel(source: LoadModelSource): Promise<THREE.Group | undefined> {
+export async function loadModel(source: LoadModelSource, ticket = new LoadTicket()): Promise<THREE.Group | undefined> {
     const placement = source.placement ?? "replace";
-    if (placement !== "replace" && placement !== "replaceSource") return await loadAndRegister(source);
+    if (placement !== "replace" && placement !== "replaceSource") return await ticket.run(() => loadAndRegister(source, ticket));
     // "replaceSource" runs inside the same window as "replace": on a scene with nothing else
     // loaded it unloads down to empty too (see treatAsReplace below), and cameraHomeOnEmpty must
     // not take that moment for the user clearing the scene.
     //
     // Chained onto the queue (above) rather than run directly: an earlier replace/replaceSource
     // still in flight must finish -- registration included -- before this one's own
-    // `treatAsReplace` snapshot is taken, whatever its own result. Capped (above): a predecessor
-    // that never settles is waited for at most QUEUE_WAIT_MS, then this load proceeds anyway.
-    const prev = replaceQueue.catch(() => {});
-    let settled = false;
-    const waited = prev.then(() => {
-        settled = true;
-    });
-    const {promise: capped, timer} = capTimer(QUEUE_WAIT_MS);
-    const ticket: ReplaceTicket = {gen: ++replaceGen, abandoned: false};
-    const run: Promise<THREE.Group | undefined> = Promise.race([waited, capped])
-        .finally(() => clearTimeout(timer))
-        .then(() => {
-            if (!settled) {
-                console.warn(
-                    `[loadModel] a queued replace/replaceSource load has not settled after ${QUEUE_WAIT_MS}ms; proceeding anyway`,
-                    source.sourceName ?? "(unnamed)",
-                );
-            }
-        })
-        .then(() => duringSceneReplace(() => withLoadWindow(loadAndRegister(source, ticket), ticket)));
-    // What the NEXT load waits on: swallowed here so this load's own timeout (or any other
-    // rejection) cannot itself become something a later load has to wait out past QUEUE_WAIT_MS.
-    // The ORIGINAL caller still awaits `run` itself, unswallowed, below.
-    replaceQueue = run.catch(() => {});
+    // `treatAsReplace` snapshot is taken, whatever its own result.
+    const turn = placement === "replace" ? takePlace(replaceQueue, [...unsettled], source.sourceName) : replaceQueue;
+    unsettled.add(ticket);
+    const run = ticket
+        .orGivenUp(turn)
+        .then(() => duringSceneReplace(() => ticket.run(() => loadAndRegister(source, ticket), LOAD_WINDOW_MS)))
+        .finally(() => unsettled.delete(ticket));
+    // One given up while it waits is no reason for the next to begin earlier. The ORIGINAL caller
+    // still awaits `run` itself, unswallowed, below.
+    replaceQueue = turn.then(() => run).catch(() => undefined);
     return await run;
 }
 
 /** A load that joins the frame on screen holds it until the model is registered: its own teardown (a
  *  replace's clear, a "replaceSource" unloading its earlier result) would otherwise release the frame
  *  it is about to be placed in, and the model would shift under a still camera. */
-async function loadAndRegister(source: LoadModelSource, ticket?: ReplaceTicket): Promise<THREE.Group | undefined> {
+async function loadAndRegister(source: LoadModelSource, ticket?: LoadTicket): Promise<THREE.Group | undefined> {
     const release = joinsFrame(source, treatsAsReplace(source)) && sceneOffset() ? pinSceneFrame(`loading ${source.sourceName || "a model"}`) : null;
     try {
         return await loadAndRegisterInFrame(source, ticket);
@@ -424,13 +368,13 @@ async function loadAndRegister(source: LoadModelSource, ticket?: ReplaceTicket):
 
 /** Snapshotted before any of a load's bytes are fetched: a "replaceSource" load that finds the scene
  *  already empty behaves exactly like "replace" (fresh frame) rather than unloading-then-overlaying
- *  onto nothing. */
+ *  onto nothing. Not while models are on their way back (a renderer switch): it is empty for the moment. */
 function treatsAsReplace(source: LoadModelSource): boolean {
     const placement = source.placement ?? "replace";
-    return placement === "replace" || (placement === "replaceSource" && useModelState.getState().loadedSourceNames.size === 0);
+    return placement === "replace" || (placement === "replaceSource" && useModelState.getState().loadedSourceNames.size === 0 && !modelReplayRunning());
 }
 
-async function loadAndRegisterInFrame(source: LoadModelSource, ticket?: ReplaceTicket): Promise<THREE.Group | undefined> {
+async function loadAndRegisterInFrame(source: LoadModelSource, ticket?: LoadTicket): Promise<THREE.Group | undefined> {
     const {sourceName, bytes} = source;
     const treatAsReplace = treatsAsReplace(source);
     const stored = bytes.from === "storage";
@@ -503,12 +447,14 @@ async function loadAndRegisterInFrame(source: LoadModelSource, ticket?: ReplaceT
     // An unnamed source (a websocket frame that carried no filename) registers
     // nothing: there would be no key to unload or toggle it by.
     const ms = useModelState.getState();
-    if (treatAsReplace && sourceName) ms.setLoadedSourceName(sourceName);
-    if (group && sourceName) ms.registerLoadedSource(sourceName, group);
-    // The three.js-free viewport took the model and built no group: the source is loaded all the same.
-    // (Asked before the load as well: if that viewport failed meanwhile, the three.js one that comes up
-    // loads what is listed.)
-    else if (!group && sourceName && (native || isNativeViewportActive())) ms.registerLoadedSourceName(sourceName);
+    changeFor(ticket, () => {
+        if (treatAsReplace && sourceName) ms.setLoadedSourceName(sourceName);
+        if (group && sourceName) ms.registerLoadedSource(sourceName, group);
+        // The three.js-free viewport took the model and built no group: the source is loaded all the same.
+        // (Asked before the load as well: if that viewport failed meanwhile, the three.js one that comes up
+        // loads what is listed.)
+        else if (!group && sourceName && (native || isNativeViewportActive())) ms.registerLoadedSourceName(sourceName);
+    });
     // Whoever places this model's nodes places them in the model that is here now.
     refreshModelPoses();
     // A model opened directly lands opaque; give it the current Topology view (a no-op in Default).

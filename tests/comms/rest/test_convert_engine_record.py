@@ -47,6 +47,15 @@ def test_a_run_as_predicted_changes_nothing_but_the_engine_field(capsys):
     assert meta == {"tessellator": "adacpp:native", "engine": "adacpp:native"}
 
 
+def test_the_audit_counts_the_bodies_a_kept_native_result_lacks(capsys):
+    stats = {"solids_in": 1, "solids_out": 1, "skipped": 2, "total": 3, "reasons": {"MAPPED_ITEM": 1, "ELLIPSOID": 1}}
+    engine_record.ran("adacpp:native STEP writer", stats)
+    meta: dict = {}
+    _attach_cpp_profiles(meta, capsys.readouterr().err.encode())
+    skipped = {"skipped": 2, "total": 3, "reasons": {"MAPPED_ITEM": 1, "ELLIPSOID": 1}}
+    assert meta == {"engine": "adacpp:native STEP writer", "solids_skipped": skipped}
+
+
 def test_the_step_glb_child_reports_a_native_failure_and_the_skips_it_kept(tmp_path, monkeypatch, capsys):
     """The real dispatch: native raises, the libtess2 stream run skips a solid (non-strict keeps it)."""
     from ada.cad.registry import tess_track_by_name

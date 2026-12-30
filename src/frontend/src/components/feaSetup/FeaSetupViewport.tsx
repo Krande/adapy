@@ -10,7 +10,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { usePartitionStore } from "@/state/partition/partitionStore";
 import { useFeaSetupStore } from "@/state/feaSetup/feaSetupStore";
 import { useSectionStore } from "@/state/sectionStore";
-import { usePerfStore } from "@/state/perfStore";
+import { useViewBackend } from "@/state/perfStore";
 import { keptByClips } from "@/topo/clipTool";
 import type { ClipPlane } from "@/utils/feaSetup/meshPick";
 import type { TopoIndex } from "@/topo/model";
@@ -73,7 +73,7 @@ function buildTopoEdgeSegments(topo: TopoIndex): Float32Array {
 }
 
 export default function FeaSetupViewport() {
-  const backend = usePerfStore((s) => s.renderBackend);
+  const backend = useViewBackend();
   const gpu = viewerDrawsWebGpu(backend);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<NativeScene | null>(null);

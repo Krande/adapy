@@ -63,12 +63,14 @@ def _make_sif_reader(path: pathlib.Path) -> "FEAStreamReader":
     # adapter (e.g. to rule the streamer out when triaging).
     import os
 
+    from ada.fem.formats.sesam.results.sif_stream import SifStreamReader
+
     if os.environ.get("ADA_FEA_SIF_STREAMER", "").strip().lower() in {"0", "false", "no", "off"}:
         from ada.fem.formats.sesam.results.read_sif import read_sif_file
 
-        return FEAResultStreamAdapter(read_sif_file(path))
-
-    from ada.fem.formats.sesam.results.sif_stream import SifStreamReader
+        result = read_sif_file(path)
+        result.statics_source = SifStreamReader(path).try_statics
+        return FEAResultStreamAdapter(result)
 
     return SifStreamReader(path)
 

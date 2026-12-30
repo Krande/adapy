@@ -76,7 +76,8 @@ class RenderProfiler {
 
     private gl: WebGL2RenderingContext | null = null;
     private ext: any = null;
-    private extResolved = false;
+    /** The context `gl` and `ext` were looked up for. */
+    private resolvedFor: unknown;
     private pending: GpuQuery[] = [];
 
     /** Cheap per-frame gate. Re-reads the toggle at most ~once/sec. */
@@ -155,10 +156,14 @@ class RenderProfiler {
     }
 
     private resolveGl(): void {
-        if (this.extResolved) return;
-        this.extResolved = true;
+        const ctx = getViewerRuntime().renderer.current?.getContext();
+        if (ctx === this.resolvedFor) return;
+        // The view may have a new renderer: the old one's queries went with its context.
+        this.resolvedFor = ctx;
+        this.gl = null;
+        this.ext = null;
+        this.pending = [];
         try {
-            const ctx = getViewerRuntime().renderer.current?.getContext();
             if (ctx && typeof (ctx as WebGL2RenderingContext).createQuery === "function") {
                 this.gl = ctx as WebGL2RenderingContext;
                 this.ext = this.gl.getExtension("EXT_disjoint_timer_query_webgl2");

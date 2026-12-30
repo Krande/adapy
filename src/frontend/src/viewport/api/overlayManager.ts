@@ -437,5 +437,11 @@ export function list(): OverlayInfo[] {
     return [...entries].map(infoOf);
 }
 
+/** Whether something is drawn over the scene that a replace removes, or that marks or fades objects of the models on
+ *  screen: a switch of renderer, which loads the models again, does not bring it back. */
+export function lostOnReload(): boolean {
+    return fadeValue !== null || [...entries].some((e) => e.visible && (e.spec.onReplace === "remove" || !!e.marks?.refs.length));
+}
+
 /** The manager as one object: what modules import. */
-export const sceneOverlays = {register, removeOwner, removeWhere, clear, sourcesChanged, followLoadedSources, list};
+export const sceneOverlays = {register, removeOwner, removeWhere, clear, sourcesChanged, followLoadedSources, list, lostOnReload};

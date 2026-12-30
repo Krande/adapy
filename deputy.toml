@@ -62,4 +62,8 @@ pr_body = """
 Merging stays with a maintainer: check CI (the adacpp-backed and STEP/IFC suites) and that the
 viewer bundle was rebuilt for the new base image. The version notes in the comments above the
 pins (pixi.toml, deploy/Dockerfile.viewer) are not touched by the bot; add a line there if the
-release brings something adapy relies on."""
+release brings something adapy relies on.
+
+The recipe in conda-forge/ada-py-feedstock states its own range for `ada-cpp`. It needs the new
+range with the adapy release that carries this pin; the check "Conda package (feedstock recipe)"
+prints the exact line as a warning."""
