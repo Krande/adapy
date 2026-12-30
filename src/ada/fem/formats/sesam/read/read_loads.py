@@ -474,10 +474,11 @@ def _solid_beuslo_record(d: dict, llc: int, element: Elem, side: int, subject: s
 #: loading is the pressure, which is a wrong answer rather than an empty one. Counted and named
 #: until they are read too. BNLOAD is ``write_loads.load_force``'s record and BGRAV
 #: ``load_gravity``'s; a distributed load other than BEUSLO is not written by adapy at all.
+#: The streamed read never keeps them in its text (``stream.UNREAD_CARDS``): counted where skipped.
 _UNREAD_LOAD_RECORDS = {
     "BNLOAD": "a nodal force or moment",
     "BGRAV": "a gravity or acceleration field",
-    # Never kept in the reader's text at all (``stream.UNREAD_CARDS``): counted where it is skipped.
+    "BNACCLO": "an inertia load given per node",
     "BELOAD1": "a distributed or concentrated load on a beam element",
 }
 
