@@ -87,6 +87,7 @@ import {
 } from "./coreCommandIds";
 import {openCoreDialog} from "./coreDialogs";
 import {inputTargetOr} from "@/viewport/api/inputTarget";
+import {sectionBounds, subscribeSectionBounds} from "@/viewport/api/sectionBounds";
 import {activeViewport as onScreenViewport, NO_VIEWPORT} from "@/viewport/api/viewportApi";
 
 const activeViewport = () => inputTargetOr(onScreenViewport());
@@ -131,6 +132,9 @@ export function workingPlane(): SectionPlane | undefined {
 
 /** A section command's tick and reason read the planes: its button redraws when they change. */
 const watchSections = (onChange: () => void) => useSectionStore.subscribe(onChange);
+
+/** A new plane goes through the middle of what is shown: with nothing shown there is none to add. */
+const nothingToCut = () => (sectionBounds() ? null : "No model is loaded");
 
 type FeaState = ReturnType<typeof useFeaAnimationStore.getState>;
 
@@ -970,6 +974,8 @@ export function coreCommandSpecs(): CommandSpec[] {
         id: ID[`section${axis.toUpperCase() as "X" | "Y" | "Z"}`],
         label: `Section plane ${axis.toUpperCase()}`,
         group: "Section",
+        disabledReason: nothingToCut,
+        watch: subscribeSectionBounds,
         run: () => useSectionStore.getState().addPlane(axis),
       }),
     ),
@@ -978,7 +984,11 @@ export function coreCommandSpecs(): CommandSpec[] {
       label: "Section plane on / off",
       group: "Section",
       checked: () => workingPlane()?.enabled === true,
-      watch: watchSections,
+      disabledReason: () => (workingPlane() ? null : nothingToCut()),
+      watch: (onChange) => {
+        const offs = [watchSections(onChange), subscribeSectionBounds(onChange)];
+        return () => offs.forEach((off) => off());
+      },
       // With no plane yet, the first press cuts through the model on Z.
       run: () => {
         const s = useSectionStore.getState();

@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ada import Placement, Wall
+from ada import Wall
 from ada.config import logger
 
 from .exceptions import NoIfcAxesAttachedError
 from .geom.geom_reader import get_product_definitions
-from .geom.placement import axis3d
+from .geom.placement import get_local_placement, placement_from_ifc_4x4
 from .reader_utils import get_axis_polyline_points_from_product, get_ifc_property_sets
 
 if TYPE_CHECKING:
@@ -40,7 +40,8 @@ def import_ifc_wall(ifc_elem, name, ifc_store: IfcStore) -> Wall:
         thickness = 0.1
     offset = props.get("offset", 0.0)
 
-    place = Placement.from_axis3d(axis3d(ifc_elem.ObjectPlacement.RelativePlacement))
+    # The whole chain, with the storey the wall stands in: the parts read from a file have no placement of their own
+    place = placement_from_ifc_4x4(get_local_placement(ifc_elem.ObjectPlacement))
 
     return Wall(
         name,

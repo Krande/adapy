@@ -1,9 +1,24 @@
 // A measurement of both viewports: what a page reloaded in the middle of one finds, and that every way it ends
 // leaves the choice of renderer, the view and the marker as they were.
 import assert from "node:assert/strict";
+import {register} from "node:module";
 import {test} from "node:test";
 
 await import("../fixtures/panelRealm");
+// The loader needs the bundler's workers. In its place one whose models are in at once.
+const LOADER = `import {changeFor} from "./loadTicket";
+import {recordModelLoad} from "./loadedModelJournal";
+import {useModelState} from "@/state/modelState";
+export const loadModel = async (source, ticket) => changeFor(ticket, () => {
+    const {clearLoadedSources, registerLoadedSourceName} = useModelState.getState();
+    if (source.placement === "replace") clearLoadedSources();
+    recordModelLoad(source);
+    registerLoadedSourceName(source.sourceName);
+});`;
+register("data:text/javascript," + encodeURIComponent(`export async function load(url, context, next) {
+  if (/sceneHelpers\\/loadModel\\.ts/.test(url)) return {format: "module", source: ${JSON.stringify(LOADER)}, shortCircuit: true};
+  return next(url, context);
+}`));
 const MARKER = "ada-view-cost-running";
 sessionStorage.setItem(MARKER, "1"); // as a page left it that was reloaded in the middle
 
@@ -131,10 +146,7 @@ test("a WebGPU view lost while it is measured first is named, and the models its
         view.lose();
         off();
         offFallback = setActiveViewport(fallback.api);
-        const {entries} = loadedModelJournal();
-        void replayModelJournal(entries, () => true).catch(() => undefined); // the loader itself needs the bundler's workers
-        models.clearLoadedSources();
-        models.registerLoadedSourceName("a.glb");
+        void replayModelJournal(loadedModelJournal().entries, () => true);
     }, "native");
     const off = setActiveViewport(view.api);
     await startViewCost("native");
@@ -186,7 +198,7 @@ function switchedFrom(first: ViewportApi["kind"]) {
         off();
         off = setActiveViewport({...(away ? to : from).api}); // a view that comes back is another object
         if (away) leaveWorkBehind(new Promise<void>((done) => void (drawn = done)));
-        void replayModelJournal(loadedModelJournal().entries, () => true).catch(() => undefined);
+        void replayModelJournal(loadedModelJournal().entries, () => true);
     });
     return {
         from, to, measured: () => frames, drawn: () => drawn(),

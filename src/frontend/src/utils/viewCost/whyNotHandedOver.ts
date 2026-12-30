@@ -5,6 +5,7 @@ import {useColorByStore} from "@/state/colorByStore";
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
 import {useModelState} from "@/state/modelState";
 import {playbackClock} from "@/state/playbackClock";
+import {modelsReadableAgain} from "@/utils/scene/modelsReadable";
 import {posesLostBySwitch} from "@/viewport/api/modelPose";
 import {sceneOverlays} from "@/viewport/api/overlayManager";
 import type {ViewportApi} from "@/viewport/api/viewportApi";
@@ -39,12 +40,6 @@ export async function whyNotHandedOver(viewport: ViewportApi, measurer: ViewMeas
     const {entries} = loadedModelJournal();
     const listed = new Set(entries.map((e) => e.sourceName));
     if (![...useModelState.getState().loadedSourceNames].every((n) => listed.has(n))) return "not every open model can be handed over to it";
-    for (const {bytes} of entries) {
-        if (bytes.from !== "url") continue;
-        // An address may have been good for one use: a model that can't be read again must not leave the screen.
-        const answer = await fetch(bytes.url, {headers: bytes.headers}).catch(() => null);
-        void answer?.body?.cancel().catch(() => undefined);
-        if (!answer?.ok) return "an open model can't be read again";
-    }
-    return null;
+    // A model that can't be read again must not leave the screen.
+    return (await modelsReadableAgain(entries)) ? null : "an open model can't be read again";
 }

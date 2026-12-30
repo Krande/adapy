@@ -192,6 +192,18 @@ class SinFieldStream:
             f._mesh = self.header.mesh
         return fields
 
+    def statics(self, geom):
+        """What acts on the model in each static case (:func:`~.statics.read_statics`). An assembly of
+        superelements is not covered: the loads of each are in its own frame, and by its own case numbers."""
+        from ada.fem.formats.sesam.results.statics import read_statics
+        from ada.fem.results.artefacts.statics import Statics
+
+        if self._assembled is not None:
+            return Statics(not_covered="an assembly of superelements")
+        cases = self._parts[0].cases
+        cases._activate()
+        return read_statics(cases.sin, cases.reader, cases.mesh, geom)
+
     def close(self) -> None:
         self._parts[0].cases.sin.close()
 

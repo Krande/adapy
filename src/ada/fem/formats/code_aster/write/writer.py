@@ -122,11 +122,15 @@ def to_fem(assembly: Assembly, name, analysis_dir, metadata=None, model_data_onl
         # AND to resolve CAD↔FEA linkage. The .med format has no section
         # / orientation / lineage on its own, so this is the only way to
         # feed the streaming bake without re-parsing the .comm.
-        # With the cases' shell pressures (input data the .rmed does not hold), for a structural check reading them.
+        # With the cases' shell pressures (input data the .rmed does not hold), for a structural check reading them,
+        # and the masses and loads of the static cases, for adding up what acts on the model.
+        from .statics_sidecar import statics_payload
+
         dump_beams_sidecar(
             assembly,
             (analysis_dir / name).with_suffix(".adapy_fem.json"),
             shell_pressures=case_shell_pressures(all_steps(assembly), p),
+            statics=statics_payload(assembly, p, skins, discretes, ecc),
         )
 
         if model_data_only:

@@ -30,6 +30,17 @@ export function createNativeMeasurer(scene: NativeScene): ViewMeasurer {
         return () => were.forEach(([id, matrix]) => setMatrix(id, matrix));
     };
     const undos = new Set<() => void>();
+    let facesShown = true;
+    const facesAway = (instances: readonly number[]) => {
+        const back = away(instances);
+        facesShown = false;
+        return () => {
+            facesShown = true;
+            back();
+        };
+    };
+    /** Drawn beside the renderer, which doesn't count it. */
+    let outline = {draws: 0, triangles: 0};
     const pausedBefore = scene.paused;
     // What the viewport itself last asked the renderer for; it is given that back, as it goes on from there.
     let samplesBefore: number | null = null;
@@ -59,10 +70,12 @@ export function createNativeMeasurer(scene: NativeScene): ViewMeasurer {
             renderer.cameraOrbit(TURN_STEP_PX, 0);
             renderer.cameraUpdate(FRAME_SECONDS);
             renderer.render();
+            outline = scene.drawMeasuredOutline(facesShown);
         },
         counts: () => {
             const s = renderer.stats();
-            return {draws: s.drawCalls, triangles: s.gpuCulled ? s.trianglesTotal : s.trianglesDrawn, culling: s.gpuCulled ? "gpu" : "cpu"};
+            const triangles = s.gpuCulled ? s.trianglesTotal : s.trianglesDrawn;
+            return {draws: s.drawCalls + outline.draws, triangles: triangles + outline.triangles, culling: s.gpuCulled ? "gpu" : "cpu"};
         },
         cardDone: async () => void (await scene.submittedWorkDone()),
         back: () => scene.applyCameraSample(eye),
@@ -71,9 +84,9 @@ export function createNativeMeasurer(scene: NativeScene): ViewMeasurer {
             const {edges, faces, grid} = scene.drawingParts();
             let put: () => void;
             if (variant === "no-edges") put = away(edges);
-            else if (variant === "no-faces") put = away(faces);
+            else if (variant === "no-faces") put = facesAway(faces);
             else if (variant === "no-grid") put = away(grid);
-            else if (variant === "background") put = away([...edges, ...faces, ...grid]);
+            else if (variant === "background") put = facesAway([...edges, ...faces, ...grid]);
             else if (variant === "half-size") {
                 const {width, height} = canvas;
                 const resize = (w: number, h: number) => {

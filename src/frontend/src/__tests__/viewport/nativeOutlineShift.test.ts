@@ -1,5 +1,5 @@
-// The selection outline of a model drawn away from where it was placed (`shiftSource`) on the
-// three.js-free viewport: the real scene and the real outline over a stand-in renderer and GPU device.
+// The selection outline on the three.js-free viewport: of a model drawn away from where it was placed
+// (`shiftSource`), and in the frames of a measurement. The real scene and the real outline over a stand-in renderer and GPU device.
 // What is compared is the vertices the outline draws in a frame with the matrix the renderer has for
 // the model in that same frame.
 import assert from "node:assert/strict";
@@ -26,6 +26,7 @@ globals.document = {
 };
 
 const {NativeScene, objectKey} = await import("@/viewport/native/nativeScene");
+const {createNativeMeasurer} = await import("@/viewport/native/nativeMeasurer");
 type Scene = import("@/viewport/native/nativeScene").NativeScene;
 
 const EYE = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
@@ -68,6 +69,7 @@ function makeScene() {
     const module = {_malloc: () => 1024, _free: () => {}, HEAPU8: new Uint8Array(heap), HEAPU32: new Uint32Array(heap), HEAPF32: new Float32Array(heap)};
     const matrices = new Map<number, Float32Array>();
     let instances = 0;
+    let view = EYE;
     const own = {
         loadGlb: () => {
             const instance = ++instances;
@@ -81,9 +83,11 @@ function makeScene() {
                 },
             };
         },
-        instanceMatrix: (instance: number) => matrices.get(instance)!,
+        instanceMatrix: (instance: number) => matrices.get(instance) ?? Float32Array.from(EYE), // (the grid has no model)
         setInstanceMatrix: (instance: number, p: number) => void matrices.set(instance, module.HEAPF32.slice(p >> 2, (p >> 2) + 16)),
-        cameraMatrices: () => ({view: EYE, proj: EYE}),
+        cameraMatrices: () => ({view, proj: EYE}),
+        cameraOrbit: (dx: number) => void (view = view.map((v, i) => (i === 12 ? v + dx : v))),
+        stats: () => ({drawCalls: 2, gpuCulled: false, trianglesDrawn: 2, trianglesTotal: 2}),
         cameraUpdate: () => false,
         cameraPose: () => ({eye: [-5, 5, 5], target: [0, 0, 0], up: [0, 0, 1], fov: 60, orthographic: false, orthoHeight: 0, azimuth: 0, elevation: 0, roll: 0, distance: 1}),
     };
@@ -119,7 +123,13 @@ function makeScene() {
     };
     /** Where the renderer draws the triangle of the model loaded `n`th (from 1). */
     const model = (n: number) => by(...([12, 13, 14].map((i) => matrices.get(n)![i]) as [number, number, number]));
-    return {scene, frame, model};
+    /** Whether `draw` draws an outline. */
+    const outlined = (draw: () => void): boolean => {
+        drawn = null;
+        draw();
+        return drawn !== null;
+    };
+    return {scene, frame, model, outlined};
 }
 
 const ONE = objectKey("m1", "tri"), TWO = objectKey("m2", "tri");
@@ -171,4 +181,24 @@ test("the edges and vertices read for measuring stay where the model was placed"
     assert.deepEqual([...h.scene.objectVertices(ONE)!], TRIANGLE);
     const xs = [...h.scene.objectFeatureEdges(ONE)!].filter((_, i) => i % 3 === 0);
     assert.deepEqual([Math.min(...xs), Math.max(...xs)], [0, 1]);
+});
+
+test("a measured frame has the outline in it, drawn anew for each step, and counted", () => {
+    const m = createNativeMeasurer(h.scene);
+    m.hold();
+    const step = () => [h.outlined(() => m.frame()), m.counts().draws, m.counts().triangles];
+    assert.deepEqual(step(), [false, 2, 2], "nothing selected");
+    h.scene.setSelection([ONE]);
+    // The two models, then the mask (one triangle selected), the row distances and the ring (one triangle each).
+    assert.deepEqual([step(), step()], [[true, 5, 5], [true, 5, 5]]);
+    for (const [variant, outlined] of [["no-edges", true], ["no-grid", true], ["half-size", true], ["no-faces", false], ["background", false]] as const) {
+        const undo = m.apply(variant);
+        assert.deepEqual(step(), outlined ? [true, 5, 5] : [false, 2, 2], variant);
+        undo();
+    }
+    assert.deepEqual(step(), [true, 5, 5], "and back");
+    m.apply("no-faces");
+    m.frame();
+    m.dispose(); // in the middle of a part
+    assert.deepEqual(h.frame(), TRIANGLE, "the viewport's own next frame has it again");
 });

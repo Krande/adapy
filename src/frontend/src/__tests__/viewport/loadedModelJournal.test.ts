@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 
 import {clearModelJournal, loadedModelJournal, modelReplayRunning, modelReplaysEnded, recordModelLoad, replayModelJournal} from "@/components/viewer/sceneHelpers/loadedModelJournal";
+import {changeFor, LoadTicket} from "@/components/viewer/sceneHelpers/loadTicket";
 import {useModelState} from "@/state/modelState";
 import {holdSceneRecord, onSceneRecordReleased, sceneRecordHeld} from "@/state/sceneRecordHold";
 
@@ -55,8 +56,10 @@ test("a replay still under way keeps the loads it has not made, so another switc
     assert.equal(modelReplayRunning(), true);
     assert.equal(sceneRecordHeld(), true, "a page that ends now restores the scene as it was before the switch");
     // What the first load's teardown does: every source leaves at once.
-    useModelState.getState().registerLoadedSourceName("a.glb");
-    useModelState.getState().clearLoadedSources();
+    changeFor(new LoadTicket(undefined, true), () => {
+        useModelState.getState().registerLoadedSourceName("a.glb");
+        useModelState.getState().clearLoadedSources();
+    });
     assert.deepEqual(names(), ["a.glb", "b.glb"]);
     await replay.catch(() => undefined); // the loader itself needs the bundler's workers
     assert.equal(modelReplaysEnded(), ended + 1);

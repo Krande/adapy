@@ -1,11 +1,12 @@
 // Measuring both viewports on the models that are open: the one on screen, then the other, which is shown for a while
 // (state/perfStore `drawForNow`) and loads the same models (components/viewer/CanvasWrapper), then back. What
 // the switch loses and can be put back is put back, however the measurement ends.
-import {loadedModelJournal, modelReplayRunning, modelReplaysEnded, onModelsChangedOutsideReplay} from "@/components/viewer/sceneHelpers/loadedModelJournal";
+import {loadedModelJournal, modelReplayRunning, modelReplaysEnded, modelsNotReopened, onModelsChangedOutsideReplay} from "@/components/viewer/sceneHelpers/loadedModelJournal";
 import {onMeasurementsForgotten, useMeasureStore, type Measurement} from "@/state/measureStore";
 import {useModelState} from "@/state/modelState";
 import {drawForNow, useViewForNow, viewBackend, type RenderBackend} from "@/state/perfStore";
 import {holdSceneRecord} from "@/state/sceneRecordHold";
+import {useSectionStore, type SectionState} from "@/state/sectionStore";
 import {markViewCostRunning, type ViewCostProgress} from "@/state/viewCostStore";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
 import {modelViews} from "@/utils/scene/modelViews";
@@ -124,6 +125,15 @@ function putMeasurementsBack(gone: readonly Measurement[], names: ReadonlySet<st
 const samePicture = (a: Shown, b: Shown) =>
     a.hidden === b.hidden && JSON.stringify([[...a.views], a.colors]) === JSON.stringify([[...b.views], b.colors]);
 
+/** What the viewports draw of the section planes, which both read from the one store: the planes that are on, their
+ *  fill, and with the gizmo shown which of them has it. */
+function drawnSection({planes, activeId, gizmoVisible, capsVisible, capUseGeometryColor, capColor}: SectionState): string {
+    const on = planes.filter((p) => p.enabled);
+    if (!on.length) return "";
+    const fill = capsVisible && (capUseGeometryColor ? "geometry" : capColor);
+    return JSON.stringify([on.map((p) => [p.normal, p.constant, gizmoVisible && p.id === activeId]), gizmoVisible, fill]);
+}
+
 /** Wait until the viewport of `kind` is up and has loaded the models again: `endedBefore` is how many reloads had
  *  ended when the viewport on screen came up. Null when nothing moves any more for a minute, or `givenUp` says to stop
  *  waiting. With `toTheEnd` a reload under way is waited for however long a model takes: it ends, as the journal gives
@@ -186,7 +196,9 @@ export async function measureBothViews(controller: AbortController, onProgress: 
         onModelsChangedOutsideReplay(onModels),
         onMeasurementsForgotten((forgotten) => void gone.push(...forgotten.map(withSource))),
     ];
+    const section = drawnSection(useSectionStore.getState());
     const offs = [
+        useSectionStore.subscribe((s) => void (drawnSection(s) !== section && stop(CHANGED))),
         useNativeViewport.subscribe((s, p) => void (viewLost ||= s.state === "failed" && p.state !== "failed")),
         useViewForNow.subscribe((s) => void (s.backend === null && stop("Stopped: you chose a renderer."))),
     ];
@@ -255,7 +267,7 @@ export async function measureBothViews(controller: AbortController, onProgress: 
             signal.throwIfAborted();
             if (second === "native" && nativeFailed()) throw new NotMeasured("it could not start");
             if (!viewport) throw new NotMeasured(modelReplayRunning() ? "a model took longer than a minute to load there" : "it was not up within a minute");
-            if (!viewport.measurer || !sameNames(loadedNames(), shown.names)) throw new NotMeasured("not every open model could be loaded there");
+            if (!viewport.measurer || !sameNames(loadedNames(), shown.names) || modelsNotReopened()) throw new NotMeasured("not every open model could be loaded there");
             switching = false;
             await othersDrawn(second);
             measurer = await viewport.measurer();
@@ -291,8 +303,9 @@ export async function measureBothViews(controller: AbortController, onProgress: 
         part(wantedKind(), "Putting your view back");
         try {
             const complete = shown === null || (await putBack(start, () => endedWhenUp, shown, gone, () => modelsChanged));
-            const said = modelsChanged ? (changedBefore ? null : "The open models changed while your view was put back.") : complete ? null : "Not every model could be opened again.";
-            notice = [notice, said].filter(Boolean).join(" ") || null;
+            const changed = modelsChanged && !changedBefore && "The open models changed while your view was put back.";
+            const missing = (modelsChanged ? shown !== null && modelsNotReopened() : !complete) && "Not every model could be opened again.";
+            notice = [notice, changed, missing].filter(Boolean).join(" ") || null;
         } finally {
             offsAtEnd.forEach((off) => off());
             markViewCostRunning(false);
@@ -325,7 +338,7 @@ async function putBack(start: ViewportApi, endedBefore: () => number, shown: Sho
         await showAsBefore(viewport, measurer, shown, changed);
         // Its steps name what the viewport that is gone drew.
         useViewerHistoryStore.getState().reset();
-        return [...shown.names].every((name) => loadedNames().has(name));
+        return !modelsNotReopened() && [...shown.names].every((name) => loadedNames().has(name));
     }
 }
 

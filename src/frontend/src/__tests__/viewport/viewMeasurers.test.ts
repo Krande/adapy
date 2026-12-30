@@ -15,6 +15,8 @@ const {setModelVisible} = await import("@/layout/sceneInfoActions");
 const {setSourceOffset} = await import("@/utils/scene/handlers/model_translate");
 const {setThreeObjectFade} = await import("@/utils/scene/threeObjectFade");
 const {loadedSourceGroups, useModelState} = await import("@/state/modelState");
+const {useSelectedObjectStore} = await import("@/state/useSelectedObjectStore");
+const {selectionOutlineOf} = await import("@/utils/scene/selectionOutline");
 type Handles = Parameters<typeof createThreeMeasurer>[0];
 type NativeScene = Parameters<typeof createNativeMeasurer>[0];
 
@@ -77,6 +79,66 @@ test("three.js: parts, pixel ratio, camera and the renderer's own drawing are as
     runtime.modelKeyMap.current = null as never;
 });
 
+test("three.js: a frame has the selection's outline in it, drawn anew for each step, and counted", () => {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(18), 3));
+    geometry.setIndex([0, 1, 2, 3, 4, 5]);
+    const mesh = new CustomBatchedMesh(geometry, new THREE.MeshBasicMaterial(), new Map([["1", [0, 3]], ["2", [3, 3]]]), "m", true, null);
+    const scene = new THREE.Scene();
+    scene.add(mesh);
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(3, 4, 5);
+    let target: unknown = null, ratio = 2;
+    // Counts as three.js does: each render starts over unless told not to; a draw for each object the camera sees.
+    const info = {autoReset: true, render: {calls: 0, triangles: 0}};
+    const renderer = {
+        domElement: {parentElement: null, addEventListener() {}, removeEventListener() {}}, info, autoClear: true,
+        render: (what: InstanceType<typeof THREE.Object3D>, from: InstanceType<typeof THREE.Camera>) => {
+            if (info.autoReset) Object.assign(info.render, {calls: 0, triangles: 0});
+            what.traverseVisible((o) => {
+                const drawn = o as InstanceType<typeof THREE.Mesh>;
+                if (!drawn.isMesh || !o.layers.test(from.layers)) return;
+                const {groups, index, attributes} = drawn.geometry;
+                info.render.calls++;
+                info.render.triangles += (o !== mesh && groups.length ? groups[0].count : (index ?? attributes.position).count) / 3;
+            });
+        },
+        getRenderTarget: () => target, setRenderTarget: (t: unknown) => void (target = t), getContext: () => ({}),
+        getPixelRatio: () => ratio, setPixelRatio: (r: number) => void (ratio = r),
+        getDrawingBufferSize: (v: InstanceType<typeof THREE.Vector2>) => v.set(100 * ratio, 50 * ratio),
+        getClearColor: (c: InstanceType<typeof THREE.Color>) => c, getClearAlpha: () => 1, setClearColor() {},
+    };
+    const runtime = getViewerRuntime();
+    runtime.renderer.current = renderer as never;
+    const m = createThreeMeasurer({scene, camera, controls: {target: new THREE.Vector3()} as never} as Handles);
+    const outline = selectionOutlineOf(renderer as never);
+    const frame = () => {
+        const before = outline.maskDraws;
+        m.frame();
+        return {draws: m.counts().draws, triangles: m.counts().triangles, masks: outline.maskDraws - before};
+    };
+    assert.deepEqual(frame(), {draws: 1, triangles: 2, masks: 0}, "nothing selected");
+
+    useSelectedObjectStore.getState().addSelectedObject(mesh, "2");
+    // The scene, then the mask (one triangle selected), the row distances and the ring (one triangle each).
+    const withOutline = {draws: 4, triangles: 5, masks: 1};
+    assert.deepEqual([frame(), frame()], [withOutline, withOutline]);
+    for (const [variant, expected] of [
+        ["no-edges", withOutline], ["no-grid", withOutline], ["half-size", withOutline],
+        ["no-faces", {draws: 0, triangles: 0, masks: 0}], ["background", {draws: 0, triangles: 0, masks: 0}],
+    ] as const) {
+        const undo = m.apply(variant);
+        assert.deepEqual(frame(), expected, variant);
+        undo();
+    }
+    assert.deepEqual(frame(), withOutline, "and back");
+    assert.deepEqual([info.autoReset, renderer.autoClear, target], [true, true, null], "the renderer's settings");
+    assert.equal(m.drawn(), 0, "none of them is the loop's");
+    m.dispose();
+    useSelectedObjectStore.getState().clearSelectedObjects();
+    runtime.renderer.current = null;
+});
+
 test("WebGPU: parts, picture size, samples, camera and the pause are as before", () => {
     const heap = new Float32Array(64);
     const matrices = new Map([1, 2, 3].map((id) => [id, Float32Array.from({length: 16}, (_, i) => id + i / 8)]));
@@ -90,7 +152,7 @@ test("WebGPU: parts, picture size, samples, camera and the pause are as before",
     const scene = {
         paused: false, invalidate() {}, elements: {view: {}}, cameraSample: () => eye, applyCameraSample: (e: string) => void (eye = e),
         drawingParts: () => ({renderer, module: {_malloc: () => 16, _free() {}, HEAPF32: heap}, canvas, edges: [1], faces: [2], grid: [3], samples}),
-        frameCounters: {drawn: 0}, modelTriangles: 9,
+        frameCounters: {drawn: 0}, modelTriangles: 9, drawMeasuredOutline: () => ({draws: 0, triangles: 0}),
     };
     const state = () => ({matrices: [...matrices].sort(([a], [b]) => a - b).map(([id, m]) => [id, [...m]]), canvas: {...canvas}, samples, eye, size, paused: scene.paused});
     const before = state();

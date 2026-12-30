@@ -14,6 +14,7 @@ const {usePerfStore, useViewForNow} = await import("@/state/perfStore");
 const {sceneRecordHeld} = await import("@/state/sceneRecordHold");
 const {clearModelJournal, loadedModelJournal, modelReplayRunning, recordModelLoad, replayModelJournal} = await import("@/components/viewer/sceneHelpers/loadedModelJournal");
 const {useModelState} = await import("@/state/modelState");
+const {useSectionStore} = await import("@/state/sectionStore");
 const {useTreeViewStore} = await import("@/state/treeViewStore");
 const {setActiveViewport} = await import("@/viewport/api/viewportApi");
 const {useNativeViewport} = await import("@/viewport/native/nativeModel");
@@ -93,7 +94,7 @@ function page(first: Kind, names: string[], onFrame: (view: Kind, n: number) => 
         useNativeViewport.setState({state: kind === "native" ? "active" : "off"});
         off();
         off = setActiveViewport({
-            kind, measurer: async () => measurer, hiddenCount: () => 0, cameraPose: () => mine.pose, overlays: () => layer, billboards: () => layer, clearModels() {}, unloadSource: () => true,
+            kind, measurer: async () => measurer, hiddenCount: () => 0, cameraPose: () => mine.pose, overlays: () => layer, billboards: () => layer, clearModels() {}, unloadSource: () => true, captureState: () => ({selected: 0}), stateChange: () => null, modelBounds: () => null,
             setCameraPose: (eye: number[], target: number[]) => void (mine.pose = {...mine.pose, eye, target}),
         } as unknown as ViewportApi);
     };
@@ -126,6 +127,7 @@ afterEach(async () => {
     models().clearLoadedSources();
     clearModelJournal();
     useMeasureStore.setState({measurements: []});
+    useSectionStore.setState(useSectionStore.getInitialState());
     useTreeViewStore.setState({treeData: null});
     useNativeViewport.setState({state: "off", model: null});
     usePerfStore.getState().setRenderBackend("three");
@@ -263,6 +265,42 @@ for (const [what, change, left] of [
     });
 }
 
+for (const [what, closed, notice] of [
+    ["the only one", "a.glb", "Stopped: the open models changed."],
+    ["one of two", "b.glb", "Stopped: the open models changed."],
+] as const) {
+    test(`a model closed during its own load into the second view stops it, and stays closed (${what})`, async () => {
+        const {unload_source_from_scene} = await import("@/utils/scene/handlers/unload_source_from_scene");
+        page("three", closed === "a.glb" ? ["a.glb"] : ["a.glb", "b.glb"]);
+        holdNext = `http://x/${closed}`;
+        const run = startViewCost("three");
+        await until(() => held.size);
+        unload_source_from_scene(closed);
+        release(closed);
+        await run;
+        assert.deepEqual(ended(), {result: null, notice});
+        assert.deepEqual([...models().loadedSourceNames], closed === "a.glb" ? [] : ["a.glb"]);
+        over();
+    });
+}
+
+test("a model that never comes back is said, with or without a name", async () => {
+    const {views} = page("native", ["a.glb", "b.glb"], (view, n) => void (view === "three" && n === 1 && Object.assign(globalThis, {fetch: async () => new Response(null, {status: 404})})));
+    recordModelLoad({sourceName: "", bytes: {from: "url", url: "http://x/unnamed"}, placement: "overlay"});
+    const {fetch} = globalThis;
+    const {error} = console;
+    console.error = () => {};
+    try {
+        await startViewCost("native");
+    } finally {
+        globalThis.fetch = fetch;
+        console.error = error;
+    }
+    assert.deepEqual([ended().result?.views.length, ended().notice], [2, "Not every model could be opened again."]);
+    assert.equal(views.length, 3);
+    over();
+});
+
 test("a file opened on the way back is said, and the numbers are kept", async () => {
     const {onScreen} = page("native", ["a.glb", "b.glb"], (view, n) => void (view === "three" && n === 1 && (holdNext = "http://x/b.glb")));
     const run = startViewCost("native");
@@ -292,4 +330,111 @@ test("a colour given while a view is measured stops it: the numbers would be of 
     await startViewCost("three");
     assert.deepEqual(ended(), {result: null, notice: "Stopped: what is shown was changed while measuring."});
     assert.equal(views.length, 1);
+});
+
+for (const first of ["three", "native"] as const) {
+    test(`a stored model that is gone meanwhile stays on screen: only that view is measured (${first} first)`, async () => {
+        const {capabilities} = await import("@/services/capabilities");
+        const files = capabilities.files as unknown as Record<string, unknown>;
+        const {requestDownloadUrl, blobUrl} = files;
+        const {fetch} = globalThis;
+        Object.assign(files, {requestDownloadUrl: async () => Promise.reject(new Error("no links")), blobUrl: () => "http://x/gone"});
+        globalThis.fetch = (async () => new Response(null, {status: 404})) as typeof globalThis.fetch;
+        try {
+            const {views} = page(first, ["a.glb"]);
+            recordModelLoad({sourceName: "a.glb", bytes: {from: "storage", scope: "s", glbKey: "a.glb"}});
+            await startViewCost(first);
+            assert.match(ended().result?.notMeasured ?? "nothing", /was not: an open model can't be read again\.$/);
+            assert.equal(views.length, 1, "nothing was unloaded");
+            assert.deepEqual([...models().loadedSourceNames], ["a.glb"]);
+            over();
+        } finally {
+            Object.assign(files, {requestDownloadUrl, blobUrl});
+            globalThis.fetch = fetch;
+        }
+    });
+}
+
+/** Two section planes, the first on and with the gizmo, the second off. */
+const planes = () => {
+    const plane = {normal: [1, 0, 0] as [number, number, number], constant: -1, enabled: true};
+    useSectionStore.setState({planes: [{...plane, id: "on", label: "X"}, {...plane, id: "off", label: "X-2", enabled: false}], activeId: "on"});
+};
+const section = () => useSectionStore.getState();
+const CHANGED = {result: null, notice: "Stopped: what is shown was changed while measuring."};
+
+for (const [what, change] of [
+    ["added", () => section().addPlane("y")],
+    ["moved", () => section().setConstant("on", -2)],
+    ["turned", () => section().flip("on")],
+    ["switched on", () => section().toggle("off")],
+    ["switched off", () => section().toggle("on")],
+    ["switched off and on again", () => (section().toggle("on"), section().toggle("on"))],
+    ["removed", () => section().removePlane("on")],
+    ["no longer filled", () => section().setCapsVisible(false)],
+    ["filled with a colour of its own", () => section().setCapUseGeometryColor(false)],
+    ["shown without its gizmo", () => section().setGizmoVisible(false)],
+] as [string, () => void][]) {
+    test(`a section plane ${what} while a view is measured stops it`, async () => {
+        const {views} = page("three", ["a.glb"], (_, n) => void (n === 3 && change()));
+        planes();
+        await startViewCost("three");
+        assert.deepEqual(ended(), CHANGED);
+        assert.equal(views.length, 1);
+        over();
+    });
+}
+
+test("another colour of the fill stops it where the fill has that colour", async () => {
+    page("three", ["a.glb"], (_, n) => void (n === 3 && section().setCapColor("#ff0000")));
+    planes();
+    section().setCapUseGeometryColor(false);
+    await startViewCost("three");
+    assert.deepEqual(ended(), CHANGED);
+});
+
+test("a section plane moved while the second view loads or is measured stops it, and stays where it was moved", async () => {
+    for (const when of ["loads", "is measured"]) {
+        const {onScreen} = page("three", ["a.glb"], (view, n) => void (when === "is measured" && view === "native" && n === 3 && section().setConstant("on", -2)));
+        planes();
+        if (when === "loads") holdNext = "http://x/a.glb";
+        const run = startViewCost("three");
+        if (when === "loads") {
+            await until(() => held.size);
+            section().setConstant("on", -2);
+            release("a.glb");
+        }
+        await run;
+        assert.deepEqual(ended(), CHANGED, when);
+        assert.equal(section().planes[0].constant, -2);
+        asTheyWere(onScreen());
+        over();
+        end();
+        models().clearLoadedSources();
+        clearModelJournal();
+    }
+});
+
+test("what changes nothing in the picture, and the same planes set again by the switch, don't stop it", async () => {
+    const {views} = page("three", ["a.glb"], (_, n) => {
+        if (n !== 3) return;
+        section().setConstant("off", -7);
+        section().flip("off");
+        section().removePlane("off");
+        section().setCapColor("#ff0000"); // the fill has the colour of the geometry
+    });
+    planes();
+    const again = useViewForNow.subscribe(() => useSectionStore.setState({planes: section().planes.map((p) => ({...p}))}));
+    await startViewCost("three");
+    again();
+    assert.deepEqual([ended().result?.views.length, ended().result?.notMeasured, ended().notice], [2, null, null]);
+    assert.equal(views.length, 3);
+});
+
+test("with every section plane off, its fill and gizmo change nothing", async () => {
+    page("three", ["a.glb"], (_, n) => void (n === 3 && (section().setCapsVisible(false), section().setGizmoVisible(false), section().setActive("off"))));
+    planes();
+    section().toggle("on");
+    await startViewCost("three");
+    assert.deepEqual([ended().result?.views.length, ended().notice], [2, null]);
 });

@@ -7,6 +7,7 @@ await import("../fixtures/panelRealm");
 const {clearModelJournal, loadedModelJournal, modelReplayRunning, modelReplaysEnded, onModelsChangedOutsideReplay, recordModelLoad, RELOAD_LIMIT_MS, replayModelJournal} =
     await import("@/components/viewer/sceneHelpers/loadedModelJournal");
 await import("@/components/viewer/sceneHelpers/loadModel"); // here, and not within a test's first moments
+const {changeFor, LoadTicket} = await import("@/components/viewer/sceneHelpers/loadTicket");
 const {notifySceneCleared} = await import("@/plugins/sceneCleared");
 const {useModelState} = await import("@/state/modelState");
 const {sceneRecordHeld} = await import("@/state/sceneRecordHold");
@@ -88,8 +89,8 @@ test("a scene cleared by hand during a replay stays empty of what was still to c
     let outside = 0;
     const off = onModelsChangedOutsideReplay(() => outside++);
     const replay = replayModelJournal([...loadedModelJournal().entries], () => true);
-    await flush();
-    notifySceneCleared({reason: null, replacing: true, overlaysRemoved: false});
+    while (!waiting.size) await flush();
+    changeFor(new LoadTicket(undefined, true), () => notifySceneCleared({reason: null, replacing: true, overlaysRemoved: false}));
     assert.equal(outside, 0, "the replay's own clear");
     notifySceneCleared({reason: null, replacing: false, overlaysRemoved: true});
     assert.equal(outside, 1);
@@ -128,11 +129,11 @@ test("a load that never ends is given up on: the replay ends and lets go of the 
 });
 
 test("a replay given up for another switch does not count as ended", async () => {
-    const {arrive, done} = twoModels();
+    const {arrive, waiting, done} = twoModels();
     const ended = modelReplaysEnded();
     let current = true;
     const replay = replayModelJournal([...loadedModelJournal().entries], () => current);
-    await flush();
+    while (!waiting.size) await flush();
     current = false;
     await arrive("a.glb");
     await replay;

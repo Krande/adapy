@@ -5,7 +5,7 @@
 /** A part of the picture a measurement leaves out, or a setting it changes. */
 export type ViewVariant = "no-edges" | "no-faces" | "no-grid" | "background" | "half-size" | "four-samples";
 
-/** What drawing one frame took. */
+/** What drawing one frame took, the outline of the selection included. */
 export interface FrameCounts {
     draws: number;
     triangles: number;
@@ -34,7 +34,8 @@ export interface ViewMeasurer {
     hold(): void;
     /** Let the viewport draw by itself again, at rest as before `hold`. */
     release(): void;
-    /** Turn the camera one step and draw, now. */
+    /** Turn the camera one step and draw what the viewport draws while the camera moves, now: the scene, and the
+     *  outline of the selection unless the faces are left out. */
     frame(): void;
     /** What the last `frame` drew. */
     counts(): FrameCounts;

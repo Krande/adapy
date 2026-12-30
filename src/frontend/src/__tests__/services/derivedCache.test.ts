@@ -228,7 +228,8 @@ describe("opening a file for viewing", () => {
 
   it("the storage load takes a browser-made product from memory and releases its upload", () => {
     const src = read("components/viewer/sceneHelpers/loadModel.ts");
-    assert.match(src, /localDerivedBytes\(scope, glbKey\)/);
+    assert.match(src, /readStoredModel\(/);
+    assert.match(read("utils/scene/storedBlob.ts"), /localDerivedBytes\(scope, key\)/);
     assert.match(src, /noteDerivedShown\(scope, glbKey\)/);
   });
 });

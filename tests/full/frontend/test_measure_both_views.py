@@ -6,6 +6,7 @@ stored, the model, and the picture down to the pixel -- after a whole run, and a
 import asyncio
 import contextlib
 import json
+import re
 
 import pytest
 from PIL import ImageChops
@@ -213,6 +214,59 @@ async def test_a_measurement_cut_short_leaves_the_users_view(local_viewer, tmp_p
         assert await page.evaluate(STORED_SETTINGS) == stored
 
 
+@pytest.mark.parametrize("backend", ["three", NATIVE])
+async def test_section_planes_cut_both_views_and_stay(local_viewer, tmp_path, backend):
+    """The view shown for a while is cut as the user's is, or the numbers are for two pictures; and afterwards the
+    planes are the ones that were set, the one that is off included."""
+    async with _browser_with(local_viewer, tmp_path, backend) as context:
+        page, _ = await _open(context, local_viewer, backend)
+        if not await page.evaluate(HAS_ADAPTER):
+            pytest.skip("this Chromium offers no WebGPU adapter")
+        await page.keyboard.press("Alt+1")  # from above: a turn about the vertical changes no area
+        await page.get_by_role("button", name="Scene info").first.click()
+        for tab in ("View", "Clip"):
+            await page.get_by_role("tab", name=tab, exact=True).first.click()
+        for axis in ("X", "Y"):
+            await page.get_by_role("button", name=f"+ {axis}", exact=True).click()
+        on = page.get_by_title("Enable / disable")
+        await on.nth(1).uncheck()
+        # An eighth of the plate is left.
+        place = page.get_by_text("X =").locator("xpath=..").locator("input")
+        await place.fill("3.5")
+        await place.press("Enter")
+        await place.blur()  # a field with the focus keeps the keys of the command palette
+
+        async def planes():
+            fields = on.first.locator("xpath=../../..").locator("input")
+            return await fields.evaluate_all("(all) => all.map((i) => [i.type, i.value, i.checked, i.disabled])")
+
+        def model_pixels(image) -> int:  # beside the panel on the left
+            return _count(image.crop((440, 0, *image.size)), _is_model)
+
+        part = await _performance_options(page)
+        before, were = await _still_view(page), await planes()
+        await on.first.dispatch_event("click")  # (the Settings window may lie over it)
+        whole = model_pixels(await _still_view(page))
+        await on.first.dispatch_event("click")
+        assert await planes() == were
+        assert 0 < model_pixels(before) < whole / 3
+
+        await part.get_by_role("button", name="Measure both views").click()
+        await _reaches(page, part, f"View 2 of 2: {NAMES[OTHER[backend]]}\nAs it is")
+        # Without faces or with the background alone there is nothing to see: the most of the pictures counts.
+        most = 0
+        while "View 2 of 2" in (said := await part.inner_text()) and "Turning" not in said and "Zooming" not in said:
+            most = max(most, model_pixels(await _viewport_pixels(page)))
+        assert 0 < most < whole / 3, f"{most} of {whole} pixels of the model in the other view, which is not cut"
+        await page.get_by_test_id("measure-result").wait_for(timeout=RUN_SECONDS * 1000)
+        assert await part.get_by_role("region").count() == 2, await part.inner_text()
+
+        assert await page.evaluate(VIEW_STATE) == NATIVE_STATE[backend]
+        assert await planes() == were
+        changed = ImageChops.difference(before, await _still_view(page)).getbbox()
+        assert changed is None, f"the view is drawn otherwise than before, within {changed}"
+
+
 # three.js tells its developer tools of each scene and renderer it makes: how a test gets at the groups.
 KEEP_SCENES = """window.__scenes = [];
 window.__THREE_DEVTOOLS__ = new EventTarget();
@@ -264,6 +318,52 @@ async def test_what_the_other_view_would_not_show_keeps_the_one_on_screen(local_
 
         await _command(page, "Colour by model")
         await only_three('"Colour by" is on')
+
+
+async def test_the_outline_of_the_selection_is_in_the_numbers_of_both_views(local_viewer, tmp_path):
+    async with _browser_with(local_viewer, tmp_path, "three") as context:
+
+        async def draws(selected: bool) -> dict[str, int]:
+            page, _ = await _open(context, local_viewer, "three")
+            if not await page.evaluate(HAS_ADAPTER):
+                pytest.skip("this Chromium offers no WebGPU adapter")
+            if selected:
+                await page.mouse.click(DESKTOP["width"] // 2, DESKTOP["height"] // 2)
+                await page.wait_for_timeout(1000)
+            part = await _performance_options(page)
+            await part.get_by_role("button", name="Measure both views").click()
+            result = page.get_by_test_id("measure-result")
+            await result.wait_for(timeout=RUN_SECONDS * 1000)
+            said = {name: await result.get_by_role("region", name=name).inner_text() for name in NAMES.values()}
+            await page.close()
+            return {name: int(re.search(r"Draws\s+(\d+)", text)[1]) for name, text in said.items()}
+
+        without, selected = await draws(False), await draws(True)
+        for name, draws_without in without.items():
+            # The mask, the row distances and the ring; three.js also draws the selected faces by themselves.
+            assert (
+                selected[name] >= draws_without + 3
+            ), f"{name}: {draws_without} draws, {selected[name]} with a selection"
+
+
+@pytest.mark.parametrize("backend", ["three", NATIVE])
+async def test_a_stored_model_deleted_meanwhile_stays_on_screen(local_viewer, tmp_path, backend):
+    """The other view would have to read it from the store again, and so would the way back."""
+    async with _browser_with(local_viewer, tmp_path, backend) as context:
+        page, _ = await _open(context, local_viewer, backend)
+        if not await page.evaluate(HAS_ADAPTER):
+            pytest.skip("this Chromium offers no WebGPU adapter")
+        part = await _performance_options(page)
+        before = await _still_view(page)
+        status, _ = await asyncio.to_thread(local_viewer.request, "DELETE", f"api/scopes/user:me/blobs/{FILE}")
+        assert status < 300
+        await part.get_by_role("button", name="Measure both views").click()
+        await page.get_by_test_id("measure-result").wait_for(timeout=RUN_SECONDS * 1000)
+        said = await part.inner_text()
+        assert f"{NAMES[OTHER[backend]]} was not: an open model can't be read again." in said
+        assert await part.get_by_role("region").count() == 1
+        assert await page.evaluate(VIEW_STATE) == NATIVE_STATE[backend]
+        assert ImageChops.difference(before, await _still_view(page)).getbbox() is None
 
 
 async def test_without_webgpu_the_one_view_is_measured_and_the_reason_said(local_viewer, tmp_path):

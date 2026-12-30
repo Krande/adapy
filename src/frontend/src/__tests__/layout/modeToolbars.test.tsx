@@ -23,6 +23,7 @@ const { AdaViewerProvider } = await import("@/state/AdaViewerContext");
 const { useSectionStore } = await import("@/state/sectionStore");
 const { useFeaAnimationStore } = await import("@/state/feaAnimationStore");
 const { useModelState } = await import("@/state/modelState");
+const { setActiveViewport } = await import("@/viewport/api/viewportApi");
 const P = await import("@/utils/scene/fea/playbackActions");
 const V = await import("@/viewer-core");
 const { readFileSync } = await import("node:fs");
@@ -145,8 +146,13 @@ test("the step slider's visibility follows the SESSION's result, never the live 
   C.resetCommands();
 });
 
-test("section commands add, switch, flip and clear the plane the toolbar edits", () => {
+test("section commands add, switch, flip and clear the plane the toolbar edits", (t) => {
   setup();
+  t.after(setActiveViewport({
+    kind: "three", unavailable: () => null, modelBounds: () => [0, 0, 0, 1, 1, 1], onModelBoundsChange: () => () => {},
+    captureState: () => ({ selected: 0 }), restoreState: () => {},
+    stateChange: () => ({ selection: false, visibility: false, hidden: 0, shown: 0, after: () => ({ selected: 0 }) }),
+  } as never));
   const planes = () => useSectionStore.getState().planes;
   assert.equal(C.getCommand(ID.sectionFlip)!.disabledReason?.(), "No section plane");
   run(ID.sectionX);

@@ -1,0 +1,631 @@
+"""What acts on the model in a Sesam result: decks made from scratch, with values known by hand.
+
+Beams have density 1000 and an area of 0.01 m2, 10 kg a metre; plates density 1000 and 0.02 m, 20 kg a square metre.
+No solver ran: the reactions are the ones statics gives, and a test with a wrong or missing one says so.
+"""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+
+from ada.fem.formats.sesam.results.sin_reader import open_sin
+from ada.fem.formats.sesam.results.sin_writer import SinDeck, write_sin
+from ada.fem.results.artefacts import bake_fea_artefacts_from_source
+from ada.fem.results.artefacts.manifest import read_manifest
+from ada.fem.results.artefacts.statics import read_statics
+
+BEAM, BEAM3, QUAD, TRIANGLE, QUAD8, HEX = 15, 23, 24, 25, 28, 21
+G = 10.0
+
+
+class _Deck(SinDeck):
+    """A deck of numbered nodes and elements, one material and one section of each kind."""
+
+    def __init__(self, nodes, elements, cases=1):
+        super().__init__()
+        self.reactions: list[list[float]] = []
+        for n, xyz in enumerate(nodes, 1):
+            self.add("GNODE", [n, n, 6, 123456])
+            self.add("GCOORD", [n, *xyz])
+        self.nodes = [np.asarray(xyz, float) for xyz in nodes]
+        for n, (kind, *conn) in enumerate(elements, 1):
+            self.add("GELMNT1", [n, n, kind, 0, *conn])
+            geono = 1 if kind in (BEAM, BEAM3) else 2
+            self.add("GELREF1", [n, 1, 0, 0, 0, 0, 0, 0, geono, 0, 0, 0])
+        self.add("MISOSEL", [1, 2.1e11, 0.3, 1000.0, 0, 0, 1, 1])
+        self.add("GBEAMG", [1, 0, 0.01, *[1e-6] * 13])
+        self.add("GELTH", [2, 0.02])
+        self.add_text("TDSECT", 1, "sec")
+        self.add_text("TDMATER", 1, "steel")
+        self.add("UNITS", [1, 1, 1, 1])
+        self.add("RDNODREA", [63, 6, 1, 2, 3, 4, 5, 6])
+        for n in range(1, cases + 1):
+            self.case(n)
+
+    def case(self, n, icalty=0, complx=0):
+        self.add("RDRESREF", [n, n, n, icalty, complx, 1, 10, 1, 0])
+        if icalty == 0:
+            self.add("RBLODCMB", [n, 0, 1, n, 1, 0])
+        for node in range(1, len(self.nodes) + 1):
+            self.add("RVNODDIS", [n, node, 63, 0, 0, 0, 0, 0, 0, 0])
+
+    def hold(self, *nodes):
+        for node in nodes:
+            self.add("BNBCD", [node, 6, 1, 1, 1, 1, 1, 1])
+
+    def react(self, node, *values, case=1, itrans=0):
+        self.add("RVNODREA", [case, node, 63, 0, itrans, *values, *[0.0] * (6 - len(values))])
+
+    def gravity(self, *accel, case=1):
+        self.add("BGRAV", [case, 0, 0, 0, *accel])
+
+    def pressure(self, element, *values, case=1, side=2):
+        self.add("BEUSLO", [case, 1, 0, 0, element, len(values), 0, side, *values])
+
+
+def _statics(deck, tmp_path):
+    path = write_sin(deck, tmp_path / "deck.SIN")
+    bake_fea_artefacts_from_source(path, tmp_path / "out")
+    assert json.loads((tmp_path / "out" / "fea.manifest.json").read_text())["statics"]["url"] == "fea.statics.bin"
+    return read_statics(tmp_path / "out" / "fea.statics.bin")
+
+
+def _case(deck, tmp_path):
+    statics = _statics(deck, tmp_path)
+    assert statics.covered, statics.not_covered
+    return statics.cases[0]
+
+
+def _column(n=3, height=3.0, **kwargs):
+    """A column of ``n`` elements, 30 kg."""
+    nodes = [(0, 0, height * i / n) for i in range(n + 1)]
+    return _Deck(nodes, [(BEAM, i, i + 1) for i in range(1, n + 1)], **kwargs)
+
+
+def _left(items) -> dict[str, int]:
+    return {item.kind: item.count for item in items}
+
+
+def test_a_column_under_its_own_weight(tmp_path):
+    deck = _column()
+    deck.hold(1)
+    deck.gravity(0, 0, -G)
+    deck.react(1, 0, 0, 300)
+    statics = _statics(deck, tmp_path)
+    np.testing.assert_allclose(statics.element_mass, [10, 10, 10])
+    np.testing.assert_allclose(statics.line_ends[:, [2, 5]], [[0, 1], [1, 2], [2, 3]])
+    assert statics.n_axes == 3 and statics.units["force"] == "N"
+    check = statics.cases[0].check
+    assert statics.cases[0].acceleration == (0, 0, -G)
+    assert check["inertia"][2] == pytest.approx(-300) and check["reactions"][2] == pytest.approx(300)
+    assert check["complete"] and check["reasons"] == []
+
+
+def test_a_column_held_at_both_ends(tmp_path):
+    deck = _column()
+    deck.hold(1, 4)
+    deck.gravity(0, 0, -G)
+    deck.react(1, 0, 0, 150)
+    deck.react(4, 0, 0, 150)
+    case = _case(deck, tmp_path)
+    assert case.reaction_nodes.tolist() == [0, 3] and case.check["complete"]
+
+
+def test_a_held_node_without_a_reaction_is_named(tmp_path):
+    deck = _column()
+    deck.hold(1, 4)
+    deck.gravity(0, 0, -G)
+    deck.react(1, 0, 0, 300)  # adds up, but the other support's is not there
+    case = _case(deck, tmp_path)
+    assert _left(case.left_out) == {"reaction": 1} and not case.check["complete"]
+
+
+def test_a_result_without_reactions_says_so(tmp_path):
+    deck = _column()
+    deck.hold(1)
+    deck.gravity(0, 0, -G)
+    case = _case(deck, tmp_path)
+    assert case.reaction_nodes is None and case.check["reactions"] is None
+    assert case.check["reasons"] == ["no reactions in the result"]
+
+
+def test_a_frame_with_point_masses_under_a_sloped_acceleration(tmp_path):
+    # Two 2 m columns and a 2 m beam, 20 kg each; 50 kg on node 2 (BNMASS) and 30 kg on node 3 (a mass element).
+    nodes = [(0, 0, 0), (0, 0, 2), (2, 0, 2), (2, 0, 0)]
+    deck = _Deck(nodes, [(BEAM, 1, 2), (BEAM, 2, 3), (BEAM, 3, 4)])
+    deck.add("BNMASS", [2, 6, 50, 50, 50, 1, 1, 1])
+    deck.add("GELMNT1", [4, 4, 11, 0, 3])
+    deck.add("GELREF1", [4, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    deck.add("MGMASS", [9, 6, 30, 0, 0, 0, 0, 0, 30, 0, 0, 0, 0, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    deck.hold(1, 4)
+    a = np.array([1.0, 2.0, -G])
+    deck.gravity(*a)
+    # All 140 kg: taken by node 1, with the moment of each mass about it.
+    masses = [(20, (0, 0, 1)), (20, (1, 0, 2)), (20, (2, 0, 1)), (50, (0, 0, 2)), (30, (2, 0, 2))]
+    moment = sum(np.cross(at, m * a) for m, at in masses)
+    deck.react(1, *(-140 * a), *(-moment))
+    deck.react(4)
+    statics = _statics(deck, tmp_path)
+    assert dict(zip(statics.mass_nodes.tolist(), statics.mass_values.tolist())) == {1: [50] * 3, 2: [30] * 3}
+    check = statics.cases[0].check
+    assert check["inertia"][:3] == pytest.approx([140, 280, -1400])
+    assert check["complete"], check
+    assert len(statics.element_mass) == 3  # the mass element is no element of the mesh that is drawn
+
+
+def test_a_mass_that_couples_directions_is_left_out(tmp_path):
+    deck = _column()
+    deck.add("GELMNT1", [4, 4, 11, 0, 4])
+    deck.add("GELREF1", [4, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    deck.add("MGMASS", [9, 6, 30, 0, 0, 0, 7, 0, 30, 0, 0, 0, 0, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    statics = _statics(deck, tmp_path)
+    assert _left(statics.left_out) == {"GMAS": 1} and not len(statics.mass_nodes)
+
+
+@pytest.mark.parametrize("extra", [{"eccno": 5}, {"transno": 3}])
+def test_a_mass_with_an_offset_or_axes_of_its_own_is_left_out(tmp_path, extra):
+    deck = _column()
+    deck.add("GELMNT1", [4, 4, 11, 0, 4])
+    deck.add("GELREF1", [4, 9, 0, 0, 0, 0, 0, 0, 0, 0, extra.get("eccno", 0), extra.get("transno", 0)])
+    deck.add("GECCEN", [5, 0, 1, 0.5])
+    deck.add("BNTRCOS", [3, 0, -1, 0, 1, 0, 0, 0, 0, 1])
+    deck.add("MGMASS", [9, 3, 30, 0, 0, 0, 0, 0])  # 30 kg along x only
+    deck.gravity(0, 0, -G)
+    statics = _statics(deck, tmp_path)
+    assert _left(statics.left_out) == {"GMAS": 1} and not len(statics.mass_nodes)
+    assert not statics.cases[0].check["complete"]
+
+
+def test_a_mass_by_direction_is_kept_by_direction(tmp_path):
+    deck = _column()
+    deck.add("BNMASS", [4, 6, 30, 0, 0, 0, 0, 0])
+    deck.gravity(2, 3, -G)
+    statics = _statics(deck, tmp_path)
+    assert statics.mass_values.tolist() == [[30, 0, 0]]
+    assert statics.cases[0].check["inertia"][:3] == pytest.approx([120, 90, -300])
+
+
+PLATE = [(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0)]
+
+
+@pytest.mark.parametrize("order, up", [((1, 2, 3, 4), 1), ((1, 4, 3, 2), -1)])
+@pytest.mark.parametrize("side", [1, 2])
+def test_a_pressure_pushes_along_the_plates_normal_whatever_its_side(tmp_path, order, up, side):
+    deck = _Deck(PLATE, [(QUAD, *order)])
+    deck.hold(1, 2, 3, 4)
+    deck.pressure(1, 5, 5, 5, 5, side=side)
+    for node in (1, 2, 3, 4):
+        deck.react(node, 0, 0, -5.0 * up)
+    case = _case(deck, tmp_path)
+    assert case.check["loads"] == pytest.approx([0, 0, 20 * up, 0, 0, 0])
+    assert case.check["complete"]
+
+
+def test_a_varying_pressure_and_a_triangle(tmp_path):
+    deck = _Deck(PLATE, [(TRIANGLE, 1, 2, 3)])
+    deck.pressure(1, 0, 6, 6)
+    case = _case(deck, tmp_path)
+    assert case.check["loads"][2] == pytest.approx(8)  # 2 m2 at a mean of 4
+
+
+def test_a_second_order_plate_is_loaded_when_the_load_is_linear(tmp_path):
+    nodes = [(0, 0, 0), (1, 0, 0), (2, 0, 0), (2, 1, 0), (2, 2, 0), (1, 2, 0), (0, 2, 0), (0, 1, 0)]
+    deck = _Deck(nodes, [(QUAD8, *range(1, 9))], cases=2)
+    deck.pressure(1, 0, 3, 6, 6, 6, 3, 0, 0)
+    deck.pressure(1, 0, 6, 6, 6, 6, 6, 0, 0, case=2)
+    statics = _statics(deck, tmp_path)
+    np.testing.assert_allclose(statics.element_mass, [80])
+    assert statics.cases[0].check["loads"][2] == pytest.approx(12)
+    assert _left(statics.cases[1].left_out) == {"BEUSLO": 1} and not len(statics.cases[1].pressure_faces)
+
+
+def test_a_traction_is_in_global_components(tmp_path):
+    deck = _Deck(PLATE, [(QUAD, 1, 4, 3, 2)])
+    deck.add("BEUSLO", [1, 2, 0, 0, 1, 12, 0, 2, *[1, 2, 3] * 4])
+    assert _case(deck, tmp_path).check["loads"] == pytest.approx([4, 8, 12, 0, 0, 0])
+
+
+def test_a_pressure_on_a_solids_side_pushes_into_it(tmp_path):
+    cube = [(x, y, z) for z in (0, 2) for x, y in ((0, 0), (2, 0), (2, 2), (0, 2))]
+    deck = _Deck(cube, [(HEX, *range(1, 9))], cases=2)
+    deck.pressure(1, 5, 5, 5, 5, side=100000)  # side 1: nodes 5 6 7 8, the top
+    deck.pressure(1, 5, 5, 5, 5, side=10, case=2)  # side 5: nodes 4 1 5 8, x = 0
+    statics = _statics(deck, tmp_path)
+    np.testing.assert_allclose(statics.element_mass, [8000])
+    assert statics.cases[0].check["loads"][:3] == pytest.approx([0, 0, -20])
+    assert statics.cases[1].check["loads"][:3] == pytest.approx([20, 0, 0])
+
+
+def test_pressures_on_the_sides_of_several_solids(tmp_path):
+    corners = [(x, y, z) for z in (0, 2, 4) for x, y in ((0, 0), (2, 0), (2, 2), (0, 2))]
+    deck = _Deck(corners, [(HEX, *range(1, 9)), (HEX, *range(5, 13))], cases=2)
+    deck.pressure(2, 5, 5, 5, 5, side=100000)  # the top of the upper one
+    deck.pressure(1, 3, 3, 3, 3, side=1)  # the bottom of the lower one
+    deck.pressure(1, 1, 1, 1, 1, side=10, case=2)  # x = 0
+    deck.pressure(2, 1, 1, 1, 1, side=10, case=2)
+    deck.pressure(2, 1, 1, 1, 1, side=10, case=2)  # once more: they add, on one face
+    deck.pressure(2, 1, 1, 1, 1, side=11, case=2)  # no single side
+    statics = _statics(deck, tmp_path)
+    first, second = statics.cases
+    assert first.check["loads"] == pytest.approx([0, 0, -20 + 12, 0, 0, 0])
+    assert second.check["loads"][:3] == pytest.approx([12, 0, 0])
+    assert second.check["loads"][4] == pytest.approx(4 * -1 + 8 * 1)  # about the middle, z = 2
+    assert _left(second.left_out) == {"BEUSLO": 1} and len(statics.face_nodes) == 4
+
+
+def test_line_loads_on_a_beam_a_part_of_it_and_a_plate_edge(tmp_path):
+    deck = _Deck([(0, 0, 0), (4, 0, 0), (4, 2, 0), (0, 2, 0)], [(BEAM, 1, 2), (QUAD, 1, 2, 3, 4)], cases=3)
+    q = [0, 0, -3, 0, 0, -9]
+    deck.add("BELOAD1", [1, 1, 0, 1, 1, 0, 0, 6, 0, *q])
+    deck.add("BELOAD1", [2, 1, 0, 1, 1, 1, 2, 6, 0, *[0, 0, -8] * 2])
+    deck.add("BELLO2", [3, 1, 0, 0, 2, 6, 0, 2, 0, *[7, 0, 0] * 2])  # edge 2: node 2 to 3
+    whole, part, edge = _statics(deck, tmp_path).cases
+    # 24 N at 7/3 m, 1/3 past the middle
+    assert whole.check["loads"] == pytest.approx([0, 0, -24, 24, 8, 0], rel=1e-6)
+    # 8 N at 1.5 m, about (2, 1, 0)
+    assert part.check["loads"] == pytest.approx([0, 0, -8, 8, -4, 0], rel=1e-6)
+    assert edge.check["loads"] == pytest.approx([14, 0, 0, 0, 0, 0], rel=1e-6)
+
+
+def test_a_three_node_beam_runs_from_end_to_end(tmp_path):
+    deck = _Deck([(0, 0, 0), (2, 0, 0), (4, 0, 0)], [(BEAM3, 1, 2, 3)], cases=2)
+    deck.add("BELLO2", [1, 1, 0, 0, 1, 9, 0, 0, 0, 0, 0, -1, 0, 0, -2, 0, 0, -3])
+    deck.add("BELLO2", [2, 1, 0, 0, 1, 9, 0, 0, 0, 0, 0, -1, 0, 0, -9, 0, 0, -3])
+    statics = _statics(deck, tmp_path)
+    np.testing.assert_allclose(statics.element_mass, [40])
+    assert statics.cases[0].check["loads"][2] == pytest.approx(-8)
+    assert _left(statics.cases[1].left_out) == {"BELLO2": 1}
+
+
+def test_an_eccentric_beam_weighs_where_it_is(tmp_path):
+    deck = _Deck([(0, 0, 0), (4, 0, 0)], [])
+    deck.add("GELMNT1", [1, 1, BEAM, 0, 1, 2])
+    deck.add("GELREF1", [1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 5, 0])
+    deck.add("GECCEN", [5, 0, 1, 0.5])
+    deck.gravity(0, 0, -G)
+    statics = _statics(deck, tmp_path)
+    np.testing.assert_allclose(statics.line_ends, [[0, 1, 0.5, 4, 1, 0.5]])
+    assert statics.cases[0].check["inertia"] == pytest.approx([0, 0, -400, -400, 0, 0])
+
+
+def test_a_nodes_own_frame_turns_its_load_and_reaction(tmp_path):
+    deck = _column()
+    deck.hold(1)
+    # local x' = global y, y' = -x, z' = z at nodes 1 and 4: BNTRCOS lists the columns of global to local
+    deck.add("BNTRCOS", [3, 0, -1, 0, 1, 0, 0, 0, 0, 1])
+    deck.add("BNDOF", [1, 3, 3])
+    deck.add("BNDOF", [4, 3, 3])
+    deck.add("BNLOAD", [1, 0, 0, 0, 4, 6, 5, 0, 0, 0, 0, 0])  # 5 N along global y, at 3 m
+    deck.react(1, -5, 0, 0, 0, 15, 0, itrans=3)  # global (0, -5, 0), moment (-15 .. 15) about x
+    case = _case(deck, tmp_path)
+    np.testing.assert_allclose(case.load_values, [[0, 5, 0, 0, 0, 0]], atol=1e-7)
+    np.testing.assert_allclose(case.reaction_values, [[0, -5, 0, -15, 0, 0]], atol=1e-6)
+    assert case.check["left_over"][:3] == pytest.approx([0, 0, 0], abs=1e-6)
+
+
+def test_a_load_on_a_held_node_is_counted_once(tmp_path):
+    deck = _column()
+    deck.hold(1)
+    deck.add("BNLOAD", [1, 0, 0, 0, 1, 6, 0, 0, -40, 0, 0, 0])
+    deck.add("BNLOAD", [1, 0, 0, 0, 4, 6, 0, 0, -10, 0, 0, 0])
+    deck.react(1, 0, 0, 50)  # the support takes both
+    case = _case(deck, tmp_path)
+    assert case.check["loads"][2] == pytest.approx(-50) and case.check["reactions"][2] == pytest.approx(50)
+    assert case.check["complete"], case.check
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_a_prescribed_displacement_without_its_reaction_is_named(tmp_path, stored):
+    deck = _column()
+    deck.hold(1)
+    deck.add("BNBCD", [4, 6, 2, 0, 0, 0, 0, 0])
+    deck.add("BNDISPL", [1, 1, 0, 0, 4, 6, 0.01, 0, 0, 0, 0, 0])
+    deck.react(1, -5, 0, 0, 0, -15, 0)
+    if stored:
+        deck.react(4, 5)
+    case = _case(deck, tmp_path)
+    assert case.check["complete"] is stored
+    assert _left(case.left_out) == ({} if stored else {"reaction": 1})
+
+
+def test_an_acceleration_that_is_not_uniform_is_listed(tmp_path):
+    deck = _column()
+    deck.add("BRIGAC", [1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0])
+    assert _left(_case(deck, tmp_path).left_out) == {"BRIGAC": 1}
+
+
+def test_cases_are_numbered_and_named_as_in_the_manifest(tmp_path):
+    deck = _two_cases_and_combinations()
+    deck.add_text("TDRESREF", 1, "own weight")
+    statics = _statics(deck, tmp_path)
+    manifest = json.loads((tmp_path / "out" / "fea.manifest.json").read_text())
+    listed = {c["n"]: c.get("name", "") for c in manifest["result_cases"]}
+    ours = {c.n: c.name for c in [*statics.cases, *statics.combinations]}
+    assert listed.items() <= ours.items()
+    steps = {s["value"]: s.get("name", "") for s in read_manifest(tmp_path / "out")["fields"][0]["steps"]}
+    assert set(ours) == set(listed) | set(steps) and {c.n for c in statics.cases} <= set(steps)
+    assert listed[1] == "own weight" and listed[10] == "sum"
+    assert all(c.step is None for c in statics.cases)
+
+
+@pytest.mark.parametrize("fz, agrees", [(390, True), (300, False)])
+def test_a_combinations_own_reactions_are_compared(tmp_path, fz, agrees):
+    deck = _two_cases_and_combinations()
+    deck.react(1, -35, 0, fz, 0, -105, 0, case=10)
+    for node in range(1, 5):
+        deck.add("RVNODDIS", [10, node, 63, 0, 0, 0, 0, 0, 0, 0])
+    ten = _statics(deck, tmp_path).combinations[0]
+    assert ten.stored_reactions == pytest.approx((-35, 0, fz, 0, -105, 0))
+    assert ten.check["reactions"][2] == pytest.approx(390)
+    assert ten.check["reasons"] == (
+        [] if agrees else ["the reactions do not add up to the ones stored for the combination"]
+    )
+
+
+def _two_cases_and_combinations():
+    """Case 1 the weight, case 2 50 N along x at the top; combinations 10 and 11 of them, and 12 of 10."""
+    deck = _column(cases=2)
+    deck.hold(1)
+    deck.gravity(0, 0, -G)
+    deck.add("BNLOAD", [2, 0, 0, 0, 4, 6, 50, 0, 0, 0, 0, 0])
+    deck.react(1, 0, 0, 300)
+    deck.react(1, -50, 0, 0, 0, -150, 0, case=2)
+    for n, terms in ((10, [1, 1.3, 0, 2, 0.7, 0]), (11, [2, -1, 0]), (12, [10, 2, 0])):
+        deck.add("RDRESREF", [n, n, 1, 100, 0, 1, 10, 1, 0])
+        deck.add("RDRESCMB", [n, 0, len(terms) // 3, *terms])
+    deck.add_text("TDRESREF", 10, "sum")
+    return deck
+
+
+def test_combinations_are_factors_of_the_basic_cases(tmp_path):
+    statics = _statics(_two_cases_and_combinations(), tmp_path)
+    assert [c.n for c in statics.cases] == [1, 2]
+    ten, eleven, twelve = statics.combinations
+    assert ten.name == "sum" and dict(ten.terms) == pytest.approx({1: 1.3, 2: 0.7})
+    assert dict(twelve.terms) == pytest.approx({1: 2.6, 2: 1.4})  # of a combination: down to the basic cases
+    assert ten.check["inertia"][2] == pytest.approx(-390) and ten.check["loads"][0] == pytest.approx(35)
+    assert all(c.check["complete"] for c in statics.combinations)
+
+
+def test_a_load_that_was_removed_makes_its_case_and_combinations_incomplete(tmp_path):
+    deck = _two_cases_and_combinations()
+    del deck.numeric["BNLOAD"]
+    statics = _statics(deck, tmp_path)
+    assert [c.check["complete"] for c in statics.cases] == [True, False]
+    assert statics.cases[1].check["left_over"][0] == pytest.approx(-50)
+    assert [c.check["complete"] for c in statics.combinations] == [False, False, False]
+
+
+def test_what_is_not_read_is_listed_by_kind_and_number(tmp_path):
+    deck = _column(cases=2)
+    deck.hold(1)
+    deck.gravity(0, 0, -G)
+    deck.react(1, 0, 0, 300)
+    deck.react(1, case=2)
+    deck.add("BNACCLO", [2, 1, 0, 0, 1, 6, 1, 0, 0, 0, 0, 0])
+    deck.add("BNACCLO", [2, 1, 0, 0, 2, 6, 1, 0, 0, 0, 0, 0])
+    deck.add("BNLOAD", [2, 1, 1, 0, 4, 6, 1, 0, 0, 0, 0, 0])  # a phase
+    deck.add("BNLOAD", [2, 0, 0, 0, 99, 6, 1, 0, 0, 0, 0, 0])  # no such node
+    deck.add("BELOAD1", [2, 1, 0, 0, 1, 0, 0, 6, 0, *[0, 0, -8] * 2])  # OPT 0
+    deck.add("BEISTE", [2, 1, 0, 1, 1, 2, 0, 50, 50])  # a thermal strain has no resultant
+    first, second = _statics(deck, tmp_path).cases
+    assert first.check["complete"] and not first.left_out
+    assert sorted((i.kind, i.count) for i in second.left_out) == [
+        ("BELOAD1", 1),
+        ("BNACCLO", 2),
+        ("BNLOAD", 1),
+        ("BNLOAD", 1),
+    ]
+    assert not second.check["complete"]
+
+
+def _repeats(deck, elements, case=1, factor=1.0, spans=(0, 0)):
+    """The own weight of beams of 10 kg a metre, once more as line loads with OPT 0."""
+    for element in elements:
+        deck.add("BELOAD1", [case, 1, 0, 0, element, *spans, 6, 0, *[0, 0, -10 * G * factor] * 2])
+
+
+def test_line_loads_that_repeat_the_self_weight_are_no_loads(tmp_path):
+    deck = _two_cases_and_combinations()
+    _repeats(deck, [1, 2, 3])
+    deck.add("BELOAD1", [2, 1, 0, 0, 1, 0, 0, 6, 0, *[0] * 6])  # all zeros is no load either
+    statics = _statics(deck, tmp_path)
+    assert not any(case.left_out or len(case.line_rows) for case in statics.cases)
+    assert all(c.check["complete"] for c in [*statics.cases, *statics.combinations])
+
+
+def test_only_the_line_loads_that_differ_from_the_self_weight_are_counted(tmp_path):
+    deck = _column(n=6)
+    deck.hold(1)
+    deck.gravity(0, 0, -G)
+    deck.react(1, 0, 0, 300)
+    _repeats(deck, [1, 2, 4, 5, 6])
+    _repeats(deck, [3], factor=1.01)
+    case = _case(deck, tmp_path)
+    assert _left(case.left_out) == {"BELOAD1": 1}
+    # What is left over is nothing: only the record itself tells
+    assert case.check["left_over"] == pytest.approx([0] * 6, abs=1e-4) and not case.check["complete"]
+
+
+@pytest.mark.parametrize("q", [(0, 0, -100, 0, 0, -101), (0, 0, -101, 0, 0, -100), (1, 0, -100, 1, 0, -100)])
+def test_a_repeat_is_one_at_both_ends_and_by_component(tmp_path, q):
+    deck = _column()
+    deck.gravity(0, 0, -G)
+    deck.add("BELOAD1", [1, 1, 0, 0, 1, 0, 0, 6, 0, *q])
+    assert _left(_case(deck, tmp_path).left_out) == {"BELOAD1": 1}
+
+
+def test_a_repeat_is_recognised_under_a_sloped_acceleration(tmp_path):
+    deck = _column()
+    deck.gravity(1, 0, -G)
+    deck.gravity(0, 2, 0)  # the records of a case add
+    deck.add("BELOAD1", [1, 1, 0, 0, 1, 0, 0, 6, 0, *[10, 20, -100] * 2])
+    assert not _case(deck, tmp_path).left_out
+
+
+@pytest.mark.parametrize("why", ["unknown mass", "no BGRAV", "no acceleration", "a part", "another OPT", "twice"])
+def test_what_is_not_surely_a_repeat_is_counted(tmp_path, why):
+    deck = _column()
+    if why != "no BGRAV":
+        deck.gravity(0, 0, 0 if why == "no acceleration" else -G)
+    if why == "unknown mass":
+        deck.numeric["GELREF1"][1][1] = 7  # a material the deck does not have
+    _repeats(deck, [2], spans=(0.2, 0.2) if why == "a part" else (0, 0))
+    if why == "twice":
+        _repeats(deck, [2])
+    if why == "another OPT":
+        deck.numeric["BELOAD1"][0][3] = 2
+    case = _case(deck, tmp_path)
+    assert _left(case.left_out) == {"BELOAD1": 1} and not len(case.line_rows)
+
+
+@pytest.mark.parametrize("kind, conn", [(QUAD, (1, 2, 3, 4)), (TRIANGLE, (1, 2, 3))])
+def test_a_shell_with_an_eccentricity_is_counted_once_for_the_model(tmp_path, kind, conn):
+    deck = _Deck(PLATE, [(kind, *conn)], cases=2)
+    deck.numeric["GELREF1"][0][10] = 5
+    deck.add("GECCEN", [5, 0, 0, 0.5])
+    deck.pressure(1, *[5] * len(conn))
+    statics = _statics(deck, tmp_path)
+    assert [(i.kind, i.count, i.mass_only) for i in statics.left_out] == [("eccentricity", 1, False)]
+    assert "nodes" in statics.left_out[0].why and not any(c.left_out for c in statics.cases)
+    assert not any(c.check["complete"] for c in statics.cases)
+
+
+@pytest.mark.parametrize("eccno, tail", [(6, []), (-1, [5]), (-1, [5, 6])])
+def test_an_eccentricity_that_is_not_in_the_file_is_counted(tmp_path, eccno, tail):
+    deck = _column()
+    deck.numeric["GELREF1"][1][10:] = [eccno, 0, *tail]
+    deck.add("GECCEN", [5, 0, 1, 0.5])
+    statics = _statics(deck, tmp_path)
+    assert [(i.kind, i.count, i.mass_only) for i in statics.left_out] == [("eccentricity", 1, False)]
+    assert "GECCEN" in statics.left_out[0].why
+
+
+@pytest.mark.parametrize("vectors", [False, True])
+def test_an_eccentricity_without_any_record_is_counted_and_an_empty_list_is_none(tmp_path, vectors):
+    deck = _Deck(PLATE, [(QUAD, 1, 2, 3, 4), (BEAM, 1, 2)])
+    if vectors:
+        deck.numeric["GELREF1"][0][10:] = [-1, 0, 0, 0, 0, 0]
+        deck.numeric["GELREF1"][1][10:] = [-1, 0, 5, 0]
+        deck.add("GECCEN", [5, 0, 1, 0.5])
+    else:
+        deck.numeric["GELREF1"][1][10] = 5
+    statics = _statics(deck, tmp_path)
+    assert _left(statics.left_out) == ({} if vectors else {"eccentricity": 1})
+
+
+def test_a_nested_combination_is_worked_out_once(tmp_path):
+    deck = _two_cases_and_combinations()
+    for n in range(13, 60):  # each of the two before it: walked anew each time, this would never end
+        deck.add("RDRESREF", [n, n, 1, 100, 0, 1, 10, 1, 0])
+        deck.add("RDRESCMB", [n, 0, 2, n - 1, 0.5, 0, n - 2, 0.5, 0])
+    last = _statics(deck, tmp_path).combinations[-1]
+    # 11 is (0, -1) and 12 is (2.6, 1.4): the means of means settle at (11 + 2 x 12) / 3
+    assert dict(last.terms) == pytest.approx({1: 5.2 / 3, 2: 1.8 / 3})
+
+
+def test_a_spring_to_ground_is_left_out_of_every_case(tmp_path):
+    deck = _column()
+    deck.add("GELMNT1", [4, 4, 18, 0, 4])
+    deck.add("GELREF1", [4, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    deck.hold(1)
+    deck.gravity(0, 0, -G)
+    deck.react(1, 0, 0, 300)
+    statics = _statics(deck, tmp_path)
+    assert _left(statics.left_out) == {"GSPR": 1} and not statics.cases[0].check["complete"]
+
+
+def test_a_mass_that_is_not_known_is_not_a_zero(tmp_path):
+    deck = _column(cases=2)
+    deck.numeric["GELREF1"][1][1] = 7  # a material the deck does not have
+    deck.hold(1)
+    deck.gravity(0, 0, -G)
+    deck.react(1, 0, 0, 200)
+    deck.react(1, case=2)
+    statics = _statics(deck, tmp_path)
+    np.testing.assert_array_equal(np.isnan(statics.element_mass), [False, True, False])
+    # 200 N balance the two beams that are known: only the list says that one is missing
+    assert [c.check["complete"] for c in statics.cases] == [False, True]
+
+
+def test_cases_that_are_not_static_are_refused_by_name(tmp_path):
+    deck = _column()
+    deck.case(2, icalty=1)
+    deck.case(3, icalty=6, complx=0)
+    statics = _statics(deck, tmp_path)
+    assert [c.n for c in statics.cases] == [1]
+    reasons = {r["n"]: r["reason"] for r in statics.refused}
+    assert "eigenvalue" in reasons[2] and "calculation type 6" in reasons[3]
+
+
+def test_modes_alone_are_not_covered(tmp_path):
+    deck = _column(cases=0)
+    deck.case(1, icalty=1)
+    statics = _statics(deck, tmp_path)
+    assert not statics.covered and "eigenvalue" in statics.not_covered
+
+
+def test_the_solvers_own_sum_is_kept_and_compared(tmp_path):
+    deck = _column()
+    deck.hold(1)
+    deck.gravity(0, 0, -G)
+    deck.react(1, 0, 0, 300)
+    deck.add("RSUMLOAD", [1, 0, 0, 0, -350, 0, 0, 0])
+    deck.add("RSUMREAC", [1, 0, 0, 0, 300, 0, 0, 0])
+    case = _case(deck, tmp_path)
+    assert case.solver_loads == (0, 0, -350, 0, 0, 0)
+    assert case.check["reasons"] == ["the loads do not add up to the solver's own sum"]
+
+
+def test_a_partial_bake_still_holds_every_case(tmp_path):
+    path = write_sin(_two_cases_and_combinations(), tmp_path / "deck.SIN")
+    bake_fea_artefacts_from_source(path, tmp_path / "one", steps=[2])
+    statics = read_statics(tmp_path / "one" / "fea.statics.bin")
+    assert [c.n for c in statics.cases] == [1, 2] and len(statics.combinations) == 3
+
+
+def test_records_chained_behind_a_slot_come_as_arrays_too(tmp_path):
+    """A solver's table by load case and element has one slot per key, and links a second record of the key behind the
+    first: the word three before a record's data points at the next. Here that word is the first record's, made so."""
+    deck = _Deck(PLATE, [(QUAD, 1, 2, 3, 4)])
+    deck.pressure(1, 1, 2, 3, 4)
+    deck.pressure(1, 5, 6, 7, 8)
+    path = write_sin(deck, tmp_path / "deck.SIN")
+    with open_sin(str(path)) as sin:
+        first, second = (int(p) for p in sin.type_blocks["BEUSLO"].pointer_table if p)
+    data = bytearray(path.read_bytes())
+    assert data[(first - 3) * 4 : (first - 2) * 4] == bytes(4)
+    data[(first - 3) * 4 : (first - 2) * 4] = second.to_bytes(4, "little")
+    path.write_bytes(data)
+    with open_sin(str(path)) as sin:
+        block = sin.type_blocks["BEUSLO"]
+        block.pointer_table, block.ndim = np.array([first], dtype=np.int64), 2
+        one_by_one = [list(r) for r in sin.iter_keyed_records("BEUSLO", (0, 4))]
+        n_data, words = sin.gather_keyed_records("BEUSLO", (0, 4))
+        assert [r.tolist() for r in np.split(words, np.cumsum(n_data)[:-1])] == one_by_one
+        assert [r[8:12] for r in one_by_one] == [[1, 2, 3, 4], [5, 6, 7, 8]]
+        assert sin.gather_keyed_records("BELLO2", (0, 4)) is None
+
+
+@pytest.mark.parametrize("back_to", [0, 1, 2])
+def test_records_linked_in_a_ring_are_each_read_once(tmp_path, back_to):
+    deck = _Deck(PLATE, [(QUAD, 1, 2, 3, 4)])
+    for value in (1, 2, 3):
+        deck.pressure(1, *[value] * 4, 0, 0, 0)  # the words before the next record are where its link goes
+    path = write_sin(deck, tmp_path / "deck.SIN")
+    with open_sin(str(path)) as sin:
+        at = [int(p) for p in sin.type_blocks["BEUSLO"].pointer_table if p]
+    data = bytearray(path.read_bytes())
+    for record, link in zip(at, [at[1], at[2], at[back_to]]):
+        data[(record - 3) * 4 : (record - 2) * 4] = link.to_bytes(4, "little")
+    path.write_bytes(data)
+    with open_sin(str(path)) as sin:
+        block = sin.type_blocks["BEUSLO"]
+        block.pointer_table, block.ndim = np.array([at[0]], dtype=np.int64), 2
+        one_by_one = [r[8:12] for r in sin.iter_keyed_records("BEUSLO", (0, 4))]
+        n_data, words = sin.gather_keyed_records("BEUSLO", (0, 4))
+    assert one_by_one == [(1,) * 4, (2,) * 4, (3,) * 4]
+    assert [tuple(r[8:12]) for r in np.split(words, np.cumsum(n_data)[:-1])] == one_by_one

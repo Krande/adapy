@@ -26,6 +26,11 @@ no model, file or user.
 | Turning and zooming on screen | The time between the frames that are shown, for 2.5 seconds each: the average, and the worst 5 %. |
 | What the numbers depend on | The graphics card as the browser names it, whether it is drawn in software, mains or battery, pixel ratio, window size, pixels, samples, triangles and draws. The result also says whether both views ran on the same card, as far as the browser tells. |
 
+With something selected, each measured frame also draws the outline of the selection, as the frames
+on screen do while the camera moves, and its three draws and their triangles are in the counts. Both
+views draw it with the same passes, and anew for each turned frame. It is left out along with the
+faces: "without faces" and "the background only" have none.
+
 The stored choice of renderer isn't touched: the other view is shown through a choice for now
 (`drawForNow` in `state/perfStore.ts`). Afterwards the user's renderer, camera and models are back,
 with the hidden parts, colours, selection and measurements. The switch loses only the
@@ -33,7 +38,10 @@ undo history. Section planes, the grid and the display settings are the same in 
 
 Only the view on screen is measured, and the result says why, when the other can't be shown (no
 WebGPU or no WebGL), when an open model can't be read again, or when something shown would not be
-the same in the other view, or not be there after the way back (`utils/viewCost/whyNotHandedOver.ts`):
+the same in the other view, or not be there after the way back (`utils/viewCost/whyNotHandedOver.ts`).
+A model that comes from an address or the store is asked for the way loading it would, without
+downloading it (`utils/scene/modelsReadable.ts`); one that doesn't answer within 15 seconds counts as
+one that can't be read. These things keep the other view from being shown:
 
 - an analysis result, or a timeline that is playing or not at its start
 - a model that was moved, hidden as a whole, or turned upright when it was opened, and parts of a
@@ -66,9 +74,26 @@ On the way back the models are waited for until the last one is there, however l
 only then are the hidden parts, colours, camera and measurements put back. A model that isn't loaded
 after 10 minutes is given up (`RELOAD_LIMIT_MS` in `loadedModelJournal.ts`), so a load that never ends
 doesn't block the button or saving; the rest is put back and a line above the button says that a model
-is missing. Models the user opens or closes meanwhile are left as the user has them: the camera isn't
-turned back then, and a measurement returns only while the model it was made on is open. One that the
+is missing. Models the user opens or closes meanwhile are left as the user has them, and one closed
+while it is being loaded again doesn't come back: the camera isn't turned back then, and a measurement returns only while the model it was made on is open. One that the
 user deleted during the run doesn't return.
+
+### Loads that are given up
+
+A renderer switch loads the open models again, one at a time (`sceneHelpers/loadedModelJournal.ts`).
+The first replaces what the scene holds, and waits in the queue that all such loads share
+(`sceneHelpers/loadModel.ts`); the others join it. A load can't be stopped,
+only given up, and there is one way to do that (`sceneHelpers/loadTicket.ts`): then it adds nothing
+to the scene when it arrives. It happens for three reasons:
+
+| Reason | What follows |
+|---|---|
+| Its window ran out: 30 seconds, 10 minutes for a model of a renderer switch. The window begins when the load does, not when it is queued | The next load runs. The console names the model. |
+| A later "replace" took its place. That one waits 30 seconds for the loads before it, then gives them all up, as it empties the scene anyway | Only the model of the "replace" is on screen. |
+| The user closed the model, or cleared the scene | The other models still load. |
+
+A "replaceSource", such as the result of a compile, keeps the other models: it waits for the loads
+before it, and takes none off.
 
 ## The path that was removed
 

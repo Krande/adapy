@@ -9,6 +9,7 @@ import {DIFF_OVERLAY} from "@/utils/scene/apply_viewer_ops";
 import {CLEARED_WITH_MODELS} from "@/utils/scene/clearThreeSceneModels";
 import {weldTintShown} from "@/utils/scene/connectionWeldTint";
 import {isBatched} from "@/utils/scene/meshLookup";
+import {drawSelectionOutline} from "@/utils/scene/selectionOutline";
 import {setThreeObjectColors} from "@/utils/scene/threeObjectColors";
 import {threeObjectsFaded} from "@/utils/scene/threeObjectFade";
 import type {ThreeViewportHandles} from "./threeViewport";
@@ -105,6 +106,8 @@ export function createThreeMeasurer({scene, camera, controls}: ThreeViewportHand
         frame: () => {
             spin();
             draw.call(renderer, scene, camera);
+            // As the loop does (ThreeCanvas.tsx). Its passes count onto the scene's draws; without faces it has none.
+            drawSelectionOutline(renderer, scene, camera);
             counted.draws = renderer.info.render.calls;
             counted.triangles = renderer.info.render.triangles;
         },

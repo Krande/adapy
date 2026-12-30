@@ -32,6 +32,7 @@ function counted<T extends object>(array: T, counter: {n: number}): T {
     });
 }
 
+const IDENTITY = Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 const PREPARED_MAGIC = 0x50474c42;
 const PREPARED_BYTES = 8 + 9 * 8;
 
@@ -88,6 +89,7 @@ export function nativeSceneStandIn(firstBox: number[], options: {objectsPerModel
         cameraPose: () => ({eye: [-5, 5, 5], target: [0, 0, 0], up: [0, 0, 1], fov: 60, orthographic: false, orthoHeight: 0, azimuth: 0, elevation: 0, roll: 0, distance: 1}),
         cameraUpdate: () => false,
         instanceMatrix: () => Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+        cameraMatrices: () => ({view: IDENTITY, proj: IDENTITY}),
     };
     if (options.preparedLoads === false) delete own.loadPreparedGlb;
     /** A file of a root and `perModel` drawn objects under it, each one segment of the one geometry. */
