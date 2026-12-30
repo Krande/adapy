@@ -1,6 +1,7 @@
 // The result layer (viewport/api/resultLayer.ts) over the adacpp WebGPU renderer: one geometry with
 // per-vertex colours and a morph (the displacement), one instance whose morph influence is the
 // deformation scale, without a three.js object behind them. No three.js in this module.
+import type {OutlinedLayer} from "@/viewport/native/movingOutline";
 import type {ResultMeshData, ResultMeshLayer, ResultOverlayLook} from "@/viewport/api/resultLayer";
 import {useAppearanceStore} from "@/state/appearanceStore";
 import {resultExposure} from "@/utils/scene/fea/resultShading";
@@ -22,8 +23,13 @@ export function noDepthWriteFlags(overlay: ResultOverlayLook, triangles: boolean
     return InstanceFlag.Transparent | (!triangles && (overlay.renderOrder ?? 0) < 0 ? InstanceFlag.Underlay : 0);
 }
 
-export class NativeResultLayer implements ResultMeshLayer {
+export class NativeResultLayer implements ResultMeshLayer, OutlinedLayer {
     readonly vertexCount: number;
+    /** The mesh as it was given, not copied: what the outline of its selected objects is made of. Empty for a
+     *  mesh without objects, whose arrays are not kept. */
+    readonly positions: Float32Array;
+    readonly indices: Uint32Array | null;
+    poseVersion = 0;
     private geometry: number;
     private instance: number;
     private alive = true;
@@ -50,7 +56,7 @@ export class NativeResultLayer implements ResultMeshLayer {
     private painted = false;
     private colorsVisible = true;
     private visible = true;
-    private influence = 0;
+    influence = 0;
     private order: number;
 
     constructor(
@@ -68,6 +74,8 @@ export class NativeResultLayer implements ResultMeshLayer {
         const M = module;
         const n = data.positions.length / 3;
         this.vertexCount = n;
+        this.positions = data.objects ? data.positions : new Float32Array(0);
+        this.indices = data.objects ? data.indices : null;
         const triangles = data.topology === "triangles";
         this.color = data.color ?? (triangles ? [1, 1, 1] : [0, 0, 0]);
         // Faces: both sides (a shell has no inside), cut by the section planes, and just behind
@@ -216,6 +224,7 @@ export class NativeResultLayer implements ResultMeshLayer {
         }
         this.module.HEAPF32.set(xyz.length === n ? xyz : xyz.subarray(0, n), this.morphPtr >>> 2);
         this.renderer.updateMorph(this.geometry, this.morphPtr, this.vertexCount);
+        this.poseVersion++;
         this.changed();
     }
 
@@ -229,6 +238,7 @@ export class NativeResultLayer implements ResultMeshLayer {
     setInfluence(influence: number): void {
         if (!Number.isFinite(influence) || influence === this.influence) return;
         this.influence = influence;
+        this.poseVersion++;
         this.push();
     }
 
@@ -255,6 +265,7 @@ export class NativeResultLayer implements ResultMeshLayer {
     setVisible(visible: boolean): void {
         if (visible === this.visible) return;
         this.visible = visible;
+        this.poseVersion++;
         this.push();
     }
 
@@ -264,6 +275,14 @@ export class NativeResultLayer implements ResultMeshLayer {
         this.order = order;
         this.renderer.setInstanceRenderOrder?.(this.instance, order);
         this.changed();
+    }
+
+    get shown(): boolean {
+        return this.alive && this.visible;
+    }
+
+    displacement(): Float32Array | null {
+        return this.morphPtr ? this.module.HEAPF32.subarray(this.morphPtr >>> 2, (this.morphPtr >>> 2) + this.vertexCount * 3) : null;
     }
 
     /** The renderer's instance of the layer: what a pick names. */
