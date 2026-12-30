@@ -18,6 +18,12 @@ from ada.cadit.step._native_audit import (
     native_step_to_step_fault,
     require_complete_native_output,
 )
+from ada.cadit.step._not_kept import (
+    BREP_WRITER_HAS,
+    PYTHON_STEP_WRITER_LACKS,
+    NextRoute,
+    as_skipped,
+)
 from ada.config import logger
 
 
@@ -30,6 +36,16 @@ def native_step_to_step_available() -> bool:
         return False
 
 
+def _routes_after(brep_writer_follows: bool) -> list[NextRoute]:
+    from ada.cadit.step.write._solid_source import NATIVE_ROOT_KINDS, _python_root_kinds
+
+    python = _python_root_kinds()
+    routes = [NextRoute(PYTHON_STEP_WRITER_LACKS, NATIVE_ROOT_KINDS - python)]
+    if brep_writer_follows:
+        routes.append(NextRoute(python - BREP_WRITER_HAS, NATIVE_ROOT_KINDS - BREP_WRITER_HAS))
+    return routes
+
+
 def native_step_to_step(
     step_path: str | pathlib.Path,
     out_path: str | pathlib.Path,
@@ -37,16 +53,28 @@ def native_step_to_step(
     angular_deg: float | None = None,
     num_threads: int = 0,
     on_progress=None,
+    brep_writer_follows: bool = True,
+    refuse_missing_bodies: bool = True,
 ) -> dict:
     """Re-export ``step_path`` to AP242 STEP at ``out_path`` with the native adacpp writer.
-    ``num_threads`` 0 = the cgroup-aware allotment. Returns the losslessness audit dict; raises if
+    ``num_threads`` 0 = the cgroup-aware allotment. Returns the losslessness audit dict, with
+    ``skipped``, ``total`` and ``reasons`` when solids or surface bodies are missing; raises if
     adacpp is unavailable, the installed build writes solids that do not read back, the file has B-splines whose
     knots are implied (``NativeStepKnotsUnsupported``), no solid converted, or the output is incomplete (dropped
-    faces/solids; faces the reader passed over because they span no area are reported instead)."""
+    faces/solids, or more bodies left out than the next writer would lose in turn). Reported instead are faces
+    the reader passed over because they span no area, lost links, colours, properties and curves, bodies of a kind
+    that no reader takes, solids written as a definition, unless a later writer makes faces of them (and loses no
+    body, where this result has them all), and open surfaces written as solids, which the Python writer does too.
+
+    ``brep_writer_follows`` False says that the caller does not go on to the B-rep writer after the Python one, as for
+    a file too large for it: a body the Python writer has no form for (``PYTHON_STEP_WRITER_LACKS``) is then reported
+    too, not refused. ``refuse_missing_bodies`` False has every missing body reported: for a caller whose other routes
+    gave no result. When missing bodies are all that is refused, the error is a ``BodiesLeftOut``."""
     import adacpp
 
     from ada.cadit.step.native_step_to_glb import _refuse_implied_knots
     from ada.cadit.step.read.native_names import with_plain_strings
+    from ada.cadit.step.write._solid_source import RootCensus, file_census
 
     if fault := native_step_to_step_fault():
         raise RuntimeError(f"the installed adacpp's own STEP to STEP writer cannot be used: {fault}")
@@ -77,8 +105,22 @@ def native_step_to_step(
         raise RuntimeError(
             f"native STEP->STEP wrote IFC's {entity} for {step_path}: STEP readers find no solid in that"
         )
-    # Last of the checks: it reports the faces left out, which must only be said of output that is kept.
-    require_complete_native_output(stats, "STEP->STEP", step_path, allow_faces_without_area=True)
+    # Last of the checks: it reports what is left out, which must only be said of output that is kept.
+    # The census has been taken already, for the knots.
+    census = file_census(step_path)
+    if census is None:  # an empty one is another matter: it may still have mapped items
+        census = RootCensus()
+    require_complete_native_output(
+        stats,
+        "STEP->STEP",
+        step_path,
+        allow_faces_without_area=True,
+        census=census,
+        next_routes=_routes_after(brep_writer_follows),
+        refuse_missing_bodies=refuse_missing_bodies,
+        allow_definitions=True,
+    )
+    stats.update(as_skipped(stats, step_path, census))
     logger.info(
         "adacpp-native STEP->STEP: solids %s/%s -> %s", stats.get("solids_out"), stats.get("solids_in"), out_path
     )

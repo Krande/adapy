@@ -100,13 +100,21 @@ def test_solids_that_do_not_read_back_are_refused(tmp_path):
         assert _solid_volumes(dest) == pytest.approx([6.0])
 
 
-def test_a_step_file_in_ifc_s_form_is_refused(tmp_path):
-    """An extrusion over a profile definition is IFC: OCC reads that file without a word and finds no solid."""
+def test_a_step_file_in_ifc_s_form_is_refused(tmp_path, monkeypatch):
+    """An extrusion over a profile definition is IFC: OCC reads that file without a word and finds no solid. adacpp
+    0.63.1 writes it so, a later one writes its faces, which are taken when the build is not refused for others."""
+    from ada.cadit.step import _native_audit
+
+    monkeypatch.setattr(_native_audit, "native_ngeom_to_step_fault", lambda: None)
     dest = tmp_path / "m.stp"
     dest.write_text("the last good export")
-    with pytest.raises(export.NativeExportUnsupported, match="PROFILE_DEF"):
+    try:
         export.native_to_stp(_part(), dest)
-    assert dest.read_text() == "the last good export"
+    except export.NativeExportUnsupported as exc:
+        assert "PROFILE_DEF" in str(exc)
+        assert dest.read_text() == "the last good export"
+    else:
+        assert _solid_volumes(dest) == pytest.approx([1.0])
 
 
 def _ifc_writer():
