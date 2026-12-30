@@ -315,6 +315,9 @@ export class NativeScene {
     /** Called whenever the set of models on screen has changed (a load, an unload, a result layer):
      *  the objects and the model's box are new. */
     readonly onModelsChanged = new Set<() => void>();
+    /** Called when the models' box (`modelBounds`) is another one: a model came, went or was replaced.
+     *  A result layer made again in the same place changes nothing and is not told. */
+    readonly onBoundsChanged = new Set<() => void>();
     /** The box the view frames instead of the whole model's (the Scene extents helper), or null. */
     private extentsBounds: Bounds | null = null;
     /** Called before the models on screen are replaced, while what is selected and hidden in them
@@ -349,6 +352,9 @@ export class NativeScene {
     parsedExtras: Record<string, unknown> | null = null;
     /** The result meshes drawn now (createResultLayer). */
     private readonly resultLayers = new Set<NativeResultLayer>();
+    /** The box of each result layer that is part of a model: its faces, element edges, coloured lines
+     *  and beam sections, whether or not it draws objects. Result points and annotations have none. */
+    private readonly resultBoxes = new Map<NativeResultLayer, Bounds>();
     /** Called before each frame is drawn, with the seconds since the last one (0 after an idle
      *  spell). Returning true asks for another frame: what plays a result keeps the loop running. */
     beforeFrame: ((dtSeconds: number) => boolean) | null = null;
@@ -758,6 +764,7 @@ export class NativeScene {
             layer.onRemove = null;
             layer.remove();
             this.resultLayers.delete(layer);
+            this.resultBoxes.delete(layer);
             this.segments.delete(instance);
         }
         if (model.resultSegments) model.instances = [];
@@ -1125,7 +1132,6 @@ export class NativeScene {
      *  scene per model -- 28 s of a 90 s load of 144 models. It is made when it is next read
      *  (`objects`), which loading a model does not do. */
     private rebuild(): void {
-        let box: Bounds | null = null;
         let count = 0;
         for (const model of this.models.values()) {
             // A result model's objects come and go with its layers: counted each time.
@@ -1136,13 +1142,34 @@ export class NativeScene {
                 model.pickable = n;
             }
             count += model.pickable;
-            const b = model.bounds;
-            box = box ? [Math.min(box[0], b[0]), Math.min(box[1], b[1]), Math.min(box[2], b[2]), Math.max(box[3], b[3]), Math.max(box[4], b[4]), Math.max(box[5], b[5])] : [...b];
         }
         this.objectList = null;
         this.pickableCount = count;
-        this.bounds = box;
+        const moved = this.measure();
         for (const listener of this.onModelsChanged) listener();
+        if (moved) for (const listener of this.onBoundsChanged) listener();
+    }
+
+    /** The box around every model on screen, a result's being that of its layers. True when it is
+     *  another one than before. Boxes only: each was measured once, when its model or layer was made. */
+    private measure(): boolean {
+        let box: Bounds | null = null;
+        const add = (b: Bounds) => {
+            box = box ? [Math.min(box[0], b[0]), Math.min(box[1], b[1]), Math.min(box[2], b[2]), Math.max(box[3], b[3]), Math.max(box[4], b[4]), Math.max(box[5], b[5])] : [...b];
+        };
+        for (const model of this.models.values()) if (!model.resultSegments) add(model.bounds);
+        for (const b of this.resultBoxes.values()) add(b);
+        const before = this.bounds, now = box as Bounds | null;
+        if (now === before || (now && before && now.every((v, i) => v === before[i]))) return false;
+        this.bounds = now;
+        return true;
+    }
+
+    /** A result layer that draws no objects came or went: only the box can have changed. */
+    private remeasure(): void {
+        if (!this.measure()) return;
+        for (const listener of this.onModelsChanged) listener();
+        for (const listener of this.onBoundsChanged) listener();
     }
 
     /** What fit-to-view and the named views frame: the extents box when one is set, else the model's. */
@@ -1245,9 +1272,22 @@ export class NativeScene {
         const drawn = data.objects ? resultSegments(data) : null;
         const layer = new NativeResultLayer(this.module, this.renderer, data, () => this.invalidate(), this.pixelRatio(), drawn?.segments ?? null);
         this.resultLayers.add(layer);
-        if (drawn) this.attachResultObjects(layer, data, drawn.objectOf);
+        // An annotation is not the model, and a result point may lie off the surface it belongs to.
+        const box = data.overlay || data.topology === "points" ? null : boundsOf(data.extent ?? data.positions, data.matrix);
+        if (box) this.resultBoxes.set(layer, box);
+        if (drawn) {
+            this.attachResultObjects(layer, data, drawn.objectOf);
+        } else {
+            if (box) {
+                layer.onRemove = () => {
+                    this.resultLayers.delete(layer);
+                    this.resultBoxes.delete(layer);
+                    this.remeasure();
+                };
+            }
+            if (box || opts.replaceModel) this.remeasure();
+        }
         if (opts.replaceModel) {
-            this.bounds = boundsOf(data.positions, data.matrix);
             this.fit(0);
             this.tellLoaded();
             for (const listener of this.onSelection) listener();
@@ -1295,6 +1335,7 @@ export class NativeScene {
         indexResultSegments(held.table, held.resultSegments!);
         layer.onRemove = () => {
             this.resultLayers.delete(layer);
+            this.resultBoxes.delete(layer);
             this.segments.delete(instance);
             held.resultSegments!.delete(instance);
             held.instances = held.instances.filter((i) => i !== instance);
@@ -1318,6 +1359,7 @@ export class NativeScene {
     private detachResultLayers(): void {
         for (const layer of this.resultLayers) layer.detach();
         this.resultLayers.clear();
+        this.resultBoxes.clear();
     }
 
     /** Every pickable object on screen, by path. Made on the first read after the models changed
@@ -1644,7 +1686,7 @@ export class NativeScene {
         return {right, up: norm(cross(back, right)), back};
     }
 
-    /** The loaded model's box (min xyz, max xyz). */
+    /** The box of the models on screen (min xyz, max xyz), undeformed; the same object until it changes. */
     get modelBounds(): Bounds | null {
         return this.bounds;
     }

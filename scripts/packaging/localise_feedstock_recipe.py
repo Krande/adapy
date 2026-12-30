@@ -19,8 +19,13 @@ CI can check before a release rather than after.
 
 The rewrite is deliberately textual and minimal. A YAML round-trip would drop the
 recipe's comments, and those comments are load-bearing: one of them records why a
-particular test is deselected. Only the source and the version change, and both are named in the
-result so a reader of the modified file can see what was done to it.
+particular test is deselected. What changes: the source, the version, and the range of the
+`ada-cpp` run requirement; the output names each.
+
+The `ada-cpp` range comes from the pins in pixi.toml (``--pixi``), so the package is tested with the
+ada-cpp this checkout is developed against: neither a newer release the pins don't allow yet, nor the
+older one a range in the published recipe still asks for. The published package follows the feedstock's
+own recipe, so when that recipe says anything else, a GitHub warning gives the line it needs.
 
 ``--test-workers N`` also changes how the packaged tests are run, never which: N at a time instead of
 one, and without the coverage report nothing here reads. A pull request waits for this run; the
@@ -52,6 +57,14 @@ _VERSION_LINE = re.compile(r'^(?P<indent>\s*)version:\s*"[^"]*"\s*$', re.MULTILI
 _PYTEST_TESTS = re.compile(r"^(?P<lead>\s*- pytest tests)(?= )(?P<rest>[^\n]*)$", re.MULTILINE)
 _PYTEST_REQUIREMENT = re.compile(r"^(?P<indent>[ \t]*)- pytest[ \t]*$", re.MULTILINE)
 _COVERAGE = re.compile(r" --cov(?:-report)?=\S+")
+
+#: The pins of the environments that follow ada-cpp's releases. The cross-kernel environment stays on
+#: an older ada-cpp on purpose, and its pin has no such mark.
+_ADACPP_PIN = re.compile(r'^ada-cpp = "(?P<range>[^"\n]+)"[ \t]*# release-watch: adacpp[ \t]*$', re.MULTILINE)
+#: The recipe's requirement, with or without a range; `ada-cpp-something` is another package.
+_ADACPP_REQUIREMENT = re.compile(
+    r"^(?P<lead>[ \t]*- ada-cpp)(?![\w.-])(?P<range>[^#\n]*)(?P<comment>#[^\n]*)?$", re.MULTILINE
+)
 
 
 class RecipeRewriteError(RuntimeError):
@@ -118,6 +131,28 @@ def run_tests_in_parallel(recipe_text: str, workers: int) -> str:
     return text
 
 
+def adacpp_pin(pixi_toml: pathlib.Path) -> str:
+    """The ada-cpp range this checkout's environments are held at."""
+    ranges = {m["range"] for m in _ADACPP_PIN.finditer(pixi_toml.read_text(encoding="utf-8"))}
+    if not ranges:
+        raise RecipeRewriteError(f"no `ada-cpp` pin marked `# release-watch: adacpp` in {pixi_toml}")
+    if len(ranges) > 1:
+        raise RecipeRewriteError(f"the `ada-cpp` pins in {pixi_toml} disagree: {', '.join(sorted(ranges))}")
+    return ranges.pop()
+
+
+def pin_adacpp(recipe_text: str, pin: str) -> tuple[str, str]:
+    """Return `recipe_text` with its `ada-cpp` requirement at `pin`, and the range it had ("" for none)."""
+    found = list(_ADACPP_REQUIREMENT.finditer(recipe_text))
+    if len(found) != 1:
+        raise RecipeRewriteError(f"expected one `- ada-cpp` requirement in the recipe, found {len(found)}")
+    requirement = found[0]
+    own = requirement["range"].strip()
+    comment = f"  {requirement['comment']}" if requirement["comment"] else ""
+    line = f"{requirement['lead']} {pin}{comment}"
+    return recipe_text[: requirement.start()] + line + recipe_text[requirement.end() :], own
+
+
 def project_version(pyproject: pathlib.Path) -> str:
     """The version this checkout declares, so the built package is named honestly."""
     text = pyproject.read_text(encoding="utf-8")
@@ -132,12 +167,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("recipe", type=pathlib.Path, help="the feedstock's recipe/recipe.yaml")
     parser.add_argument("--checkout", required=True, help="path the recipe should build from")
     parser.add_argument("--pyproject", type=pathlib.Path, default=None, help="take the version from here")
+    parser.add_argument("--pixi", type=pathlib.Path, required=True, help="take the ada-cpp range from this pixi.toml")
     parser.add_argument("-o", "--output", type=pathlib.Path, default=None, help="write here (default: in place)")
     parser.add_argument("--test-workers", type=int, default=0, help="run the packaged tests this many at a time")
     args = parser.parse_args(argv)
 
     version = project_version(args.pyproject) if args.pyproject else None
     rewritten = localise(args.recipe.read_text(encoding="utf-8"), args.checkout, version)
+    pin = adacpp_pin(args.pixi)
+    rewritten, own = pin_adacpp(rewritten, pin)
     if args.test_workers:
         faster = run_tests_in_parallel(rewritten, args.test_workers)
         print(
@@ -147,6 +185,13 @@ def main(argv: list[str] | None = None) -> int:
         rewritten = faster
     (args.output or args.recipe).write_text(rewritten, encoding="utf-8")
     print(f"recipe now builds {args.checkout}" + (f" as version {version}" if version else ""))
+    print(f"recipe now requires ada-cpp {pin}, the pin in {args.pixi}")
+    if own != pin:
+        print(
+            "::warning title=ada-cpp range of the feedstock::"
+            f"The feedstock's recipe has `- ada-cpp{f' {own}' if own else ''}`, this checkout pins {pin}. "
+            f"With the release that carries this pin, the recipe needs the line: - ada-cpp {pin}"
+        )
     return 0
 
 
