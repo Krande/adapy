@@ -145,14 +145,11 @@ def test_spline_plate_ifc_outer_curve_is_a_composite_with_a_bspline():
     assert "IfcBSplineCurveWithKnots" in kinds
 
 
-def test_spline_plate_builds_an_occ_solid_that_bulges():
-    from ada.cad import active_backend
-
-    be = active_backend()
+def test_spline_plate_builds_a_solid_that_bulges(pinned_backend):
     solid = _spline_plate().solid_occ()
-    assert be.is_valid(solid)
+    assert pinned_backend.is_valid(solid)
     # A flat unit square x 0.05 thick = 0.05; the +x bulge must add volume (analytic curve, not chord).
-    assert be.volume(solid) > 0.05 + 1e-4
+    assert pinned_backend.volume(solid) > 0.05 + 1e-4
 
 
 def test_spline_plate_get_unique_samples_the_spline_to_a_polyline():

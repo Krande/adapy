@@ -14,12 +14,14 @@ import numpy as np
 import pytest
 
 import ada
-from ada.cad import active_backend
 from ada.cadit.ifc.read.read_openings import circle_read_for
 from ada.config import logger
 from ada.fem.formats import conversion_report
 
 pytestmark = pytest.mark.adacpp
+#: For the tests that measure a solid. Of the kernels only adacpp builds what is read here: pythonocc's builders take no
+#: outline with 2D points, and sew no shell of the faceted bodies.
+on_adacpp = pytest.mark.parametrize("backend", ["adacpp"], indirect=True)
 
 SIDE, THICKNESS = 4.0, 0.2
 #: What cuts all of the slab: from below its underside to above its top
@@ -144,13 +146,11 @@ def _read(path, **kwargs):
     return obj
 
 
-def _measured(solid) -> tuple[float, np.ndarray]:
-    backend = active_backend()
+def _measured(backend, solid) -> tuple[float, np.ndarray]:
     return backend.volume(solid), np.asarray(backend.center_of_mass(solid), dtype=float)
 
 
-def _round_faces(solid) -> int:
-    backend = active_backend()
+def _round_faces(backend, solid) -> int:
     return sum(backend.face_surface_type(f).lower().startswith("cyl") for f in backend.faces(solid))
 
 
@@ -168,8 +168,8 @@ def _cut_by(tmp_path, model, profile, at=(1.5, 1.5)):
         return _read(model.write(tmp_path / "a.ifc")), report.findings
 
 
-def _assert_is(solid, expected, m=None, storey=None, tol=1e-5):
-    volume, centre = _measured(solid)
+def _assert_is(backend, solid, expected, m=None, storey=None, tol=1e-5):
+    volume, centre = _measured(backend, solid)
     world = (np.eye(4) if storey is None else storey) @ (np.eye(4) if m is None else m)
     assert volume == pytest.approx(expected[0], abs=tol)
     np.testing.assert_allclose(centre, world[:3, :3] @ expected[1] + world[:3, 3], atol=tol * 10)
@@ -182,24 +182,27 @@ SQUARE = (0.25 * THICKNESS, (1.0, 1.0, THICKNESS / 2))
 @pytest.mark.parametrize("storey", STOREYS)
 @pytest.mark.parametrize("place", [p for p in PLACES if p != "far away"])
 @pytest.mark.parametrize("kind", ["IfcSlab", "IfcBuildingElementProxy", "IfcPlate", "IfcBeam"])
-def test_an_opening_is_where_the_file_has_it(tmp_path, kind, place, storey):
+@on_adacpp
+def test_an_opening_is_where_the_file_has_it(tmp_path, kind, place, storey, pinned_backend):
     model = _Model(STOREYS[storey])
     model.opening(model.slab(PLACES[place], kind), model.square())
     obj = _read(model.write(tmp_path / "a.ifc"))
 
     assert isinstance(obj, ada.Shape)
-    _assert_is(obj.shape_global(), _slab_without(SQUARE), PLACES[place], STOREYS[storey])
+    _assert_is(pinned_backend, obj.shape_global(), _slab_without(SQUARE), PLACES[place], STOREYS[storey])
 
 
-def test_an_opening_far_from_the_origin_is_exact(tmp_path):
+@on_adacpp
+def test_an_opening_far_from_the_origin_is_exact(tmp_path, pinned_backend):
     model = _Model()
     model.opening(model.slab(PLACES["far away"]), model.square())
-    _assert_is(_read(model.write(tmp_path / "a.ifc")).solid_occ(), _slab_without(SQUARE))
+    _assert_is(pinned_backend, _read(model.write(tmp_path / "a.ifc")).solid_occ(), _slab_without(SQUARE))
 
 
 @pytest.mark.parametrize("storey", STOREYS)
 @pytest.mark.parametrize("place", ["at the origin", "away", "turned"])
-def test_a_plate_keeps_its_opening(tmp_path, place, storey):
+@on_adacpp
+def test_a_plate_keeps_its_opening(tmp_path, place, storey, pinned_backend):
     model = _Model(STOREYS[storey])
     plate = model.element("IfcPlate", PLACES[place], [model.slab_body(polyline=False)])
     material = model.f.create_entity("IfcMaterial", Name="S355")
@@ -208,12 +211,13 @@ def test_a_plate_keeps_its_opening(tmp_path, place, storey):
     obj = _read(model.write(tmp_path / "a.ifc"))
 
     assert isinstance(obj, ada.Plate)
-    _assert_is(obj.shape_global(), _slab_without(SQUARE), PLACES[place], STOREYS[storey])
+    _assert_is(pinned_backend, obj.shape_global(), _slab_without(SQUARE), PLACES[place], STOREYS[storey])
 
 
 @pytest.mark.parametrize("storey", STOREYS)
 @pytest.mark.parametrize("place", ["at the origin", "away", "turned"])
-def test_a_wall_and_its_opening_are_placed_by_the_storey_too(tmp_path, place, storey):
+@on_adacpp
+def test_a_wall_and_its_opening_are_placed_by_the_storey_too(tmp_path, place, storey, pinned_backend):
     model = _Model(STOREYS[storey])
     body = model.extruded(model.profile("IfcRectangleProfileDef", XDim=4, YDim=0.2), 0, 3, at=(2, 0))
     wall = model.element("IfcWall", PLACES[place], [body])
@@ -228,7 +232,7 @@ def test_a_wall_and_its_opening_are_placed_by_the_storey_too(tmp_path, place, st
 
     assert isinstance(obj, ada.Wall)
     expected = _slab_without((0.2, (1.5, 0, 1.5)), slab=(2.4, (2, 0, 1.5)))
-    _assert_is(obj.shape_global(), expected, PLACES[place], STOREYS[storey])
+    _assert_is(pinned_backend, obj.shape_global(), expected, PLACES[place], STOREYS[storey])
 
 
 def _two_boxes(model, m, gap):
@@ -246,7 +250,8 @@ def _two_boxes(model, m, gap):
 @pytest.mark.parametrize("mm", [False, True], ids=["m", "mm"])
 @pytest.mark.parametrize("gap", [0, 1], ids=["touching", "apart"])
 @pytest.mark.parametrize("place", ["at the origin", "away", "turned"])
-def test_a_body_of_several_items_is_cut_once(tmp_path, place, gap, mm):
+@on_adacpp
+def test_a_body_of_several_items_is_cut_once(tmp_path, place, gap, mm, pinned_backend):
     """The native stream reads it, and cuts the openings out of it itself."""
     m = PLACES[place]
     model = _Model(mm=mm)
@@ -263,15 +268,15 @@ def test_a_body_of_several_items_is_cut_once(tmp_path, place, gap, mm):
     blind = (0.25 * 0.1, (1.0, 3.0, 0.15))
     whole = (SIDE * SIDE * THICKNESS, (2 + gap / 2, 2, 0.1))
     expected = _slab_without(SQUARE, blind, slab=whole)
-    _assert_is(obj.shape_global(), expected, m)
+    _assert_is(pinned_backend, obj.shape_global(), expected, m)
 
     # The first shape read is the whole object; one of several solids is followed by each of them
     assembly.to_stp(tmp_path / "a.stp")
     data = (tmp_path / "a.stp").read_bytes()
     assert data.count(b"MANIFOLD_SOLID_BREP(") == 1 + gap
-    whole = active_backend().read_step_shapes(data, "M")[0].shape
-    assert len(active_backend().solids(whole)) == 1 + gap
-    _assert_is(whole, expected, m)
+    whole = pinned_backend.read_step_shapes(data, "M")[0].shape
+    assert len(pinned_backend.solids(whole)) == 1 + gap
+    _assert_is(pinned_backend, whole, expected, m)
 
 
 def test_a_body_the_ifc_kernel_built_is_taken_as_it_is(tmp_path, monkeypatch):
@@ -293,7 +298,8 @@ def test_a_body_the_ifc_kernel_built_is_taken_as_it_is(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("own", [False, True], ids=["the part is moved", "the object is moved"])
-def test_what_adapy_wrote_keeps_its_cuts(tmp_path, own):
+@on_adacpp
+def test_what_adapy_wrote_keeps_its_cuts(tmp_path, own, pinned_backend):
     def moved():
         return ada.Placement((3, 4, 5), xdir=(0, 1, 0), zdir=(0, 0, 1))
 
@@ -310,12 +316,13 @@ def test_what_adapy_wrote_keeps_its_cuts(tmp_path, own):
     read = {o.name: o for o in ada.from_ifc(tmp_path / "a.ifc").get_all_physical_objects()}
     for name, obj in before.items():
         assert type(read[name]) is type(obj)
-        _assert_is(read[name].shape_global(), _measured(obj.shape_global()))
+        _assert_is(pinned_backend, read[name].shape_global(), _measured(pinned_backend, obj.shape_global()))
 
 
 @pytest.mark.parametrize("target", [(5, 0, 0, 1.0), (5, 0, 0, 2.0), (0, 0, 0, -1.0)], ids=["moved", "scaled", "mirror"])
 @pytest.mark.parametrize("cut", ["extrusion", "outline", "block", "slot"])
-def test_an_opening_in_a_mapped_body(tmp_path, target, cut):
+@on_adacpp
+def test_an_opening_in_a_mapped_body(tmp_path, target, cut, pinned_backend):
     """The body is carried by a transform beside the placement: the cut is stated where that puts it back."""
     *origin, scale = target
     model = _Model()
@@ -355,7 +362,7 @@ def test_an_opening_in_a_mapped_body(tmp_path, target, cut):
     x, y = at[0] + middle[0], at[1] + middle[1]
     x = (x - origin[0]) / scale if scale > 0 else -x
     hole = (area / scale**2 * THICKNESS, (x, y / abs(scale), THICKNESS / 2))
-    _assert_is(obj.solid_occ(), _slab_without(hole))
+    _assert_is(pinned_backend, obj.solid_occ(), _slab_without(hole))
 
 
 def test_an_opening_of_a_body_in_several_places_is_reported(tmp_path):
@@ -394,14 +401,15 @@ CLIPPED = (3 * SIDE * THICKNESS, (1.5, 2.0, 0.1))
 BLIND = (0.09 * 0.1, (2.5, 3.0, 0.15))
 
 
-def test_a_clipped_body_keeps_its_clipping_beside_its_openings(tmp_path):
+@on_adacpp
+def test_a_clipped_body_keeps_its_clipping_beside_its_openings(tmp_path, pinned_backend):
     model = _Model(STOREYS["moved"])
     slab = _clipped_slab(model, PLACES["turned"])
     model.opening(slab, model.square())
     model.opening(slab, model.square(at=(2.5, 3.0), z=(0.1, 1.0), side=0.3), "one that ends inside")
     obj = _read(model.write(tmp_path / "a.ifc"))
     expected = _slab_without(SQUARE, BLIND, slab=CLIPPED)
-    _assert_is(obj.shape_global(), expected, PLACES["turned"], STOREYS["moved"])
+    _assert_is(pinned_backend, obj.shape_global(), expected, PLACES["turned"], STOREYS["moved"])
 
     # Asked again it has each cut once, and the geometry it carries has its own only
     assert [len(obj.solid_geom().bool_operations) for _ in range(2)] == [3, 3]
@@ -409,7 +417,8 @@ def test_a_clipped_body_keeps_its_clipping_beside_its_openings(tmp_path):
 
 
 @pytest.mark.parametrize("writer", ["native", "ifcopenshell"])
-def test_an_element_is_written_and_moved_with_its_openings(tmp_path, writer):
+@on_adacpp
+def test_an_element_is_written_and_moved_with_its_openings(tmp_path, writer, pinned_backend):
     model = _Model(STOREYS["moved and turned"])
     slab = _clipped_slab(model, PLACES["turned"])
     model.opening(slab, model.square())
@@ -417,30 +426,37 @@ def test_an_element_is_written_and_moved_with_its_openings(tmp_path, writer):
     assembly = ada.from_ifc(model.write(tmp_path / "a.ifc"))
     (obj,) = assembly.get_all_physical_objects()
     expected = _slab_without(SQUARE, BLIND, slab=CLIPPED)
-    _assert_is(copy.deepcopy(obj).solid_occ(), expected)
+    _assert_is(pinned_backend, copy.deepcopy(obj).solid_occ(), expected)
 
     assembly.to_ifc(tmp_path / "b.ifc", writer=writer)
     back = _read(tmp_path / "b.ifc")
-    _assert_is(back.shape_global(), expected, PLACES["turned"], STOREYS["moved and turned"])
+    _assert_is(pinned_backend, back.shape_global(), expected, PLACES["turned"], STOREYS["moved and turned"])
 
     old = obj.placement
     obj.placement = ada.Placement(old.origin + np.array((10, 0, 0)), xdir=old.xdir, ydir=old.ydir, zdir=old.zdir)
-    _assert_is(obj.shape_global(), expected, PLACES["turned"], _matrix((10, 0, 0)) @ STOREYS["moved and turned"])
+    _assert_is(
+        pinned_backend,
+        obj.shape_global(),
+        expected,
+        PLACES["turned"],
+        _matrix((10, 0, 0)) @ STOREYS["moved and turned"],
+    )
 
 
 @pytest.mark.parametrize("mm", [False, True], ids=["file in m", "file in mm"])
 @pytest.mark.parametrize("units", ["m", "mm"])
-def test_the_cuts_follow_a_change_of_units(tmp_path, mm, units):
+@on_adacpp
+def test_the_cuts_follow_a_change_of_units(tmp_path, mm, units, pinned_backend):
     model = _Model(mm=mm)
     model.opening(model.slab(PLACES["away"]), model.square())
     assembly = ada.from_ifc(model.write(tmp_path / "a.ifc"), units=units)
     (obj,) = assembly.get_all_physical_objects()
     in_units = {"m": 1.0, "mm": 1000.0}
-    assert active_backend().volume(obj.solid_occ()) == pytest.approx(3.15 * in_units[units] ** 3, rel=1e-6)
+    assert pinned_backend.volume(obj.solid_occ()) == pytest.approx(3.15 * in_units[units] ** 3, rel=1e-6)
 
     other = "m" if units == "mm" else "mm"
     assembly.units = other
-    assert active_backend().volume(obj.solid_occ()) == pytest.approx(3.15 * in_units[other] ** 3, rel=1e-6)
+    assert pinned_backend.volume(obj.solid_occ()) == pytest.approx(3.15 * in_units[other] ** 3, rel=1e-6)
 
 
 # ---- the outline of the opening ------------------------------------------------------------------------------------
@@ -520,7 +536,8 @@ OUTLINES = {
 
 @pytest.mark.parametrize("mm", [False, True], ids=["m", "mm"])
 @pytest.mark.parametrize("name", OUTLINES)
-def test_an_opening_has_the_outline_of_the_file(tmp_path, name, mm):
+@on_adacpp
+def test_an_opening_has_the_outline_of_the_file(tmp_path, name, mm, pinned_backend):
     """Its round faces are cylinders, not facets, and still are when it is written to IFC and read again."""
     make, area, (x, y), round_faces = OUTLINES[name]
     storey, m = STOREYS["moved and turned"], PLACES["turned"]
@@ -532,17 +549,18 @@ def test_an_opening_has_the_outline_of_the_file(tmp_path, name, mm):
     assembly.to_ifc(tmp_path / "b.ifc")
     for path in ("a.ifc", "b.ifc"):
         solid = _read(tmp_path / path).shape_global()
-        _assert_is(solid, expected, m, storey)
-        assert _round_faces(solid) == round_faces
+        _assert_is(pinned_backend, solid, expected, m, storey)
+        assert _round_faces(pinned_backend, solid) == round_faces
 
     assembly.to_stp(tmp_path / "a.stp")
-    backend = active_backend()
     written = [
-        s for r in backend.read_step_shapes((tmp_path / "a.stp").read_bytes(), "M") for s in backend.solids(r.shape)
+        s
+        for r in pinned_backend.read_step_shapes((tmp_path / "a.stp").read_bytes(), "M")
+        for s in pinned_backend.solids(r.shape)
     ]
     assert len(written) == 1
-    _assert_is(written[0], expected, m, storey)
-    assert _round_faces(written[0]) == round_faces
+    _assert_is(pinned_backend, written[0], expected, m, storey)
+    assert _round_faces(pinned_backend, written[0]) == round_faces
 
 
 TURN = 2 * math.pi
@@ -585,7 +603,8 @@ def test_the_circle_a_profile_is_read_for_is_the_one_that_is_cut(tmp_path, name)
         (((0.15, 0.2), (0.15, 0.2)), False),
     ],
 )
-def test_a_whole_turn_is_a_circle_however_its_trims_are_rounded(tmp_path, trims, degrees, sense):
+@on_adacpp
+def test_a_whole_turn_is_a_circle_however_its_trims_are_rounded(tmp_path, trims, degrees, sense, pinned_backend):
     """In radians a turn from 2.3, or from 20 degrees, comes out a little more than one: 9e-16 after the first."""
     model = _Model()
     if degrees:
@@ -598,8 +617,8 @@ def test_a_whole_turn_is_a_circle_however_its_trims_are_rounded(tmp_path, trims,
     obj, findings = _cut_by(tmp_path, model, _composite_circle(model, trims, sense))
     assert not findings
     solid = obj.solid_occ()
-    _assert_is(solid, _slab_without((ROUND * THICKNESS, (1.5, 1.5, 0.1))))
-    assert _round_faces(solid) == 1
+    _assert_is(pinned_backend, solid, _slab_without((ROUND * THICKNESS, (1.5, 1.5, 0.1))))
+    assert _round_faces(pinned_backend, solid) == 1
 
 
 def test_two_points_beside_each_other_are_no_whole_turn():
@@ -629,38 +648,42 @@ SHUFFLED = [(0, 0), (1, 1), (1, 0), (0, 1)]
     ],
     ids=["another order", "a point not used", "several parts", "no segments"],
 )
-def test_an_outline_goes_the_way_of_its_segments(tmp_path, points, lines):
+@on_adacpp
+def test_an_outline_goes_the_way_of_its_segments(tmp_path, points, lines, pinned_backend):
     model = _Model()
     profile = model.indexed(points, *lines)
     if not lines:
         profile.OuterCurve.Segments = None
     obj, findings = _cut_by(tmp_path, model, profile, at=(1, 1))
     assert not findings
-    _assert_is(obj.solid_occ(), _slab_without((THICKNESS, (1.5, 1.5, 0.1))))
+    _assert_is(pinned_backend, obj.solid_occ(), _slab_without((THICKNESS, (1.5, 1.5, 0.1))))
 
 
-def test_an_outline_of_parts_that_do_not_join_is_reported(tmp_path):
+@on_adacpp
+def test_an_outline_of_parts_that_do_not_join_is_reported(tmp_path, pinned_backend):
     model = _Model()
     obj, findings = _cut_by(tmp_path, model, model.indexed(SHUFFLED, (1, 3), (2, 4, 1)))
     assert [f.keyword for f in findings] == ["IfcArbitraryClosedProfileDef"]
-    _assert_is(obj.solid_occ(), _slab_without())
+    _assert_is(pinned_backend, obj.solid_occ(), _slab_without())
 
 
 @pytest.mark.parametrize("trims", [None, (0.0, 2 * math.pi)], ids=["plain", "trimmed"])
 @pytest.mark.parametrize("radius", [0.0, -0.25])
-def test_a_circle_without_a_radius_in_a_composite_curve_is_reported(tmp_path, radius, trims):
+@on_adacpp
+def test_a_circle_without_a_radius_in_a_composite_curve_is_reported(tmp_path, radius, trims, pinned_backend):
     model = _Model()
     obj, findings = _cut_by(tmp_path, model, _composite_circle(model, trims, radius=radius))
     assert ["without a Radius" in f.reason for f in findings] == [True]
-    _assert_is(obj.solid_occ(), _slab_without())
+    _assert_is(pinned_backend, obj.solid_occ(), _slab_without())
 
 
-def test_an_opening_extruded_against_its_normal(tmp_path):
+@on_adacpp
+def test_an_opening_extruded_against_its_normal(tmp_path, pinned_backend):
     model = _Model()
     profile = model.profile("IfcCircleProfileDef", Radius=0.25)
     model.opening(model.slab(PLACES["away"]), model.extruded(profile, 0.3, 0.2, at=(1, 1), direction=-1))
     expected = _slab_without((ROUND * 0.1, (1, 1, 0.15)))
-    _assert_is(_read(model.write(tmp_path / "a.ifc")).solid_occ(), expected)
+    _assert_is(pinned_backend, _read(model.write(tmp_path / "a.ifc")).solid_occ(), expected)
 
 
 # ---- what is not read ----------------------------------------------------------------------------------------------
@@ -672,7 +695,8 @@ def test_an_opening_extruded_against_its_normal(tmp_path):
         ("IfcCircleProfileDef", {"Radius": 0.0}),
     ],
 )
-def test_an_opening_that_is_left_out_is_in_the_report(tmp_path, monkeypatch, kind, lengths):
+@on_adacpp
+def test_an_opening_that_is_left_out_is_in_the_report(tmp_path, monkeypatch, kind, lengths, pinned_backend):
     said = []
     monkeypatch.setattr(logger, "warning", lambda text, *a: said.append(str(text)))
     model = _Model()
@@ -682,7 +706,7 @@ def test_an_opening_that_is_left_out_is_in_the_report(tmp_path, monkeypatch, kin
     with conversion_report.collect() as report:
         obj = _read(model.write(tmp_path / "a.ifc"))
 
-    _assert_is(obj.solid_occ(), _slab_without(SQUARE))  # the other one is cut
+    _assert_is(pinned_backend, obj.solid_occ(), _slab_without(SQUARE))  # the other one is cut
     (finding,) = report.findings
     assert (finding.kind, finding.keyword) == (conversion_report.OMITTED, kind)
     assert "unread" in finding.subject and "host" in finding.subject
@@ -690,7 +714,8 @@ def test_an_opening_that_is_left_out_is_in_the_report(tmp_path, monkeypatch, kin
     assert [t for t in said if '"unread" of "host"' in t]
 
 
-def test_a_conversion_to_step_cuts_and_reports(tmp_path, capsys):
+@on_adacpp
+def test_a_conversion_to_step_cuts_and_reports(tmp_path, capsys, pinned_backend):
     """The way a worker converts: the native writer refuses a cut, and the B-rep writer makes the file."""
     from ada.comms.rest.converters import engine_record
     from ada.comms.rest.converters.step_stream import _via_ifc_to_step
@@ -707,9 +732,8 @@ def test_a_conversion_to_step_cuts_and_reports(tmp_path, capsys):
     data = out.read_bytes()
     out.unlink()
 
-    backend = active_backend()
-    (solid,) = [s for r in backend.read_step_shapes(data, "M") for s in backend.solids(r.shape)]
-    _assert_is(solid, _slab_without((ROUND * THICKNESS, (1, 1, 0.1))), m, storey)
-    assert _round_faces(solid) == 1
+    (solid,) = [s for r in pinned_backend.read_step_shapes(data, "M") for s in pinned_backend.solids(r.shape)]
+    _assert_is(pinned_backend, solid, _slab_without((ROUND * THICKNESS, (1, 1, 0.1))), m, storey)
+    assert _round_faces(pinned_backend, solid) == 1
     said = str(engine_record.parse(capsys.readouterr().err))
     assert "unread" in said and "host" in said and "IfcEllipseProfileDef" in said

@@ -17,6 +17,7 @@ import type {PanelState} from "../panelStates";
 import {PLUGIN_TOOLBAR_ORDER} from "../pluginPanels";
 import {listToolbarPanels} from "../registry";
 import {toggle} from "../reveal";
+import {UiPicker, UiPickerIcon} from "../UiPicker";
 import {PANEL_TOGGLE_ATTR, ZONE_ATTR} from "../zoneKeys";
 import {CLASSIC_TOOLBAR, toolbarNames, toolbarPresence} from "./classicRules";
 import {MinimisedTray} from "./classicUndock";
@@ -102,6 +103,15 @@ export function ClassicToolbar() {
       {/* Feedback, while an admin offers it: pinned beside the status menu, so it is always in reach. */}
       <FeedbackButton className={(open) => navBtnClass(open)} testId="classic-feedback" />
       {end.map(button)}
+      {/* Which interface this is, and the others: named in the bar, so it is found without knowing of it. Last, as the panels of the buttons before it open under them. */}
+      <UiPicker testId="classic-ui-picker" className={(open) => navBtnClass(open)}>
+        {(label) => (
+          <>
+            <UiPickerIcon />
+            <span className="ml-2 hidden md:inline">{label}</span>
+          </>
+        )}
+      </UiPicker>
       {/* No palette button: Ctrl+K opens it, and the shortcuts dialog lists it. */}
       {customisable && <MinimisedTray />}
       {menuAt && <ToolbarButtonMenu at={menuAt} close={() => setMenuAt(null)} />}

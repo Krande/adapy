@@ -8,7 +8,9 @@ import pathlib
 import re
 import tempfile
 from collections import Counter
-from typing import Sequence
+from typing import Callable, Sequence
+
+from ada.config import logger
 
 from . import _not_kept
 from ._ifc_sweeps import Kind, curved_sweeps, may_have_curved_sweeps, sample
@@ -55,20 +57,46 @@ def _nothing_else_missing(stats: dict, not_read: dict[str, int], allowed: set[st
     solids_in = stats.get("solids_in")
     if not reasons <= allowed or stats.get("faces_dropped") != 0 or solids_in is None:
         return False
-    return stats.get("solids_out", 0) + sum(not_read.values()) >= solids_in
+    return bodies_out(stats) + sum(not_read.values()) >= solids_in
+
+
+def bodies_out(stats: dict) -> int:
+    """How many bodies a native writer wrote: ``solids_out``, and beside it ``surfaces_out``, the bodies with an open
+    surface, where a build has that."""
+    return (stats.get("solids_out") or 0) + (stats.get("surfaces_out") or 0)
+
+
+def surfaces_as_solids(stats: dict, surfaces: int) -> int:
+    """How many of the ``surfaces`` in the source are solids in the native result. A build that does not count the
+    surfaces it writes (``surfaces_out``) makes a solid of every one."""
+    return max(surfaces - (stats.get("surfaces_out") or 0), 0)
+
+
+def surface_count_unclear(stats: dict, surfaces: int, placed_often: Callable[[], bool]) -> str | None:
+    """Why ``surfaces_out`` does not tell whether the ``surfaces`` of the source were written as such; None when it
+    does, or a build has no such count. ``placed_often`` says whether something in the source may have several
+    places: it is not known whether a surface then counts once or for each."""
+    if not surfaces or stats.get("surfaces_out") is None:
+        return None
+    if stats["surfaces_out"] > surfaces:
+        return f"it counts {stats['surfaces_out']} surfaces of {surfaces}"
+    if (read := stats.get("solids_in")) is None or bodies_out(stats) > read:
+        return f"it counts {bodies_out(stats)} bodies written of {read} read"
+    return "a surface may have several places" if placed_often() else None
 
 
 _WITHOUT_AREA = "no surface that could be read, and a boundary that spans no area"
 
 
 class BodiesLeftOut(RuntimeError):
-    """A native writer left out whole solids or surface bodies that another route may write, and nothing else is
-    wrong with its output: where the other route fails, or writes fewer, the output is still the best there is.
-    Raised only after every check that refuses an output for good."""
+    """A native writer left out whole solids or surface bodies that another route may write, or made solids of
+    surfaces, and nothing else is wrong with its output: where the other route fails, or writes fewer, the output is
+    still the best there is. Raised only after every check that refuses an output for good."""
 
     def __init__(self, message: str, written: int):
         super().__init__(message)
-        #: The bodies in the refused output, each counted once however often it is placed. Those written as a
+        #: The bodies in the refused output, each counted once however often it is placed, without the surfaces that
+        #: are solids there. Those written as a
         #: definition are counted only when no body is missing: few readers find them, but nothing is lost.
         self.written = written
 
@@ -93,6 +121,8 @@ def require_complete_native_output(
     next_routes: Sequence[_not_kept.NextRoute] = (_not_kept.NextRoute(),),
     refuse_missing_bodies: bool = True,
     allow_definitions: bool = False,
+    surfaces: int = 0,
+    placed_often: Callable[[], bool] = lambda: False,
     report: bool = True,
 ) -> None:
     """Raise ``RuntimeError`` when a native writer's audit ``stats`` show it left geometry behind, wrote solids
@@ -110,7 +140,7 @@ def require_complete_native_output(
     Python writers read through the same resolver, so falling back leaves out the same faces.
 
     ``refuse_open_shells`` is for the routes whose fallback writes a surface as a surface: one that became a closed
-    solid is then a reason too, else it is reported.
+    solid is then a reason too, else it is reported. Those a build counts as surfaces (``surfaces_out``) became none.
 
     ``census`` is that of the STEP file that was converted (``_solid_source.file_census``), for the writers that read
     STEP: it tells what a build passed over without counting it, and what the Python route would lose as well.
@@ -124,6 +154,10 @@ def require_complete_native_output(
     may write its faces, as a missing one is, and reported otherwise. An output that has every body, some of them as
     a definition, is refused only for a route that loses none. Without it, any such solid is refused.
 
+    ``surfaces`` is the number of surface models in the source, for a caller whose other route writes them as such: a
+    result in which one is a solid is then refused as one is that lacks bodies, and so is one whose count of them is
+    not clear (:func:`surface_count_unclear`, also for ``placed_often``).
+
     ``report`` False leaves the reporting to the caller, who has more to check first
     (:func:`report_what_is_missing`).
     """
@@ -131,7 +165,7 @@ def require_complete_native_output(
     solids_out = stats.get("solids_out", 0)
     faces_dropped = stats.get("faces_dropped", 0)
     reasons = stats.get("drop_reasons")
-    short = solids_in is not None and solids_out < solids_in
+    short = solids_in is not None and bodies_out(stats) < solids_in
     missing = _not_kept.left_out(stats, census)
     not_read = _not_kept.not_read(stats) if census is not None else {}
     allowed = {FACES_WITHOUT_AREA} if allow_faces_without_area else set()
@@ -160,11 +194,24 @@ def require_complete_native_output(
             "outline that is read as a polygon gives flat faces for round ones"
         )
     shells = _not_kept.counts(stats, "shell_notes")
-    if refuse_open_shells and any(shells.get(note) for note in _not_kept.WRITTEN_AS_SOLID):
+    open_shells = sum(shells.get(note, 0) for note in _not_kept.WRITTEN_AS_SOLID)
+    if refuse_open_shells and (unclear := surface_count_unclear(stats, open_shells, placed_often)):
+        raise RuntimeError(f"native {label} may not have kept every open surface of {source}: {unclear}")
+    if refuse_open_shells and surfaces_as_solids(stats, open_shells):
         raise RuntimeError(f"native {label} wrote open surfaces of {source} as closed solids (shell_notes={shells})")
     # From here on the result is fit to be kept, should no other route give more.
+    changed = surfaces_as_solids(stats, surfaces)
+    right = max(bodies_out(stats) - changed, 0)
     if incomplete and refuse_missing_bodies:
-        raise BodiesLeftOut(incomplete, solids_out - no_brep)
+        raise BodiesLeftOut(incomplete, right - no_brep)
+    if changed and refuse_missing_bodies:
+        message = f"native {label} wrote {changed} of {surfaces} surface models of {source} as solids"
+        raise BodiesLeftOut(message, right - no_brep)
+    if unclear := surface_count_unclear(stats, surfaces, placed_often):
+        message = f"native {label} may not have kept every surface of {source}: {unclear}"
+        if refuse_missing_bodies:
+            raise BodiesLeftOut(message, max((stats.get("solids_out") or 0) - no_brep, 0))
+        logger.warning(message)
     # Last: it may have to look into the file.
     wanted = Counter(missing)
     if no_brep:
@@ -177,7 +224,7 @@ def require_complete_native_output(
             message = f"native {label} incomplete for {source}: it left out {_not_kept.in_words(bodies)}"
             if no_brep:
                 message += f", counting those that are a definition and no B-rep (not_brep={stats['not_brep']})"
-            raise BodiesLeftOut(message, solids_out if has_every_body else solids_out - no_brep)
+            raise BodiesLeftOut(message, right if has_every_body else right - no_brep)
     if report:
         report_what_is_missing(stats, label, source, census=census)
 

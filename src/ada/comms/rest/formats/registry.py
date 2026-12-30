@@ -86,6 +86,9 @@ class FormatHandler(Protocol):
     # Bypass the "derived blob already exists" short-circuit: for a handler whose real output
     # is a side effect (a DB write), not the derived blob.
     skip_cached_short_circuit: bool
+    # On a server without a queue: run on a thread of the server instead of in a job process
+    # (``local_jobs.start_worker_job``). For a kind that needs what lives in the server's process.
+    runs_in_server_process: bool
 
     def supports(self, job: Job) -> bool: ...
 
@@ -98,6 +101,7 @@ class SyntheticFormatHandler:
     kind: str = ""
     needs_source: bool = False
     skip_cached_short_circuit: bool = False
+    runs_in_server_process: bool = False
 
     def supports(self, job: Job) -> bool:
         return job.target_format == self.kind

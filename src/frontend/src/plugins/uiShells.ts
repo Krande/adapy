@@ -638,11 +638,16 @@ export function carryOnShellSwitch(carry: ShellSwitchCarry): () => void {
  * The URL a reloading shell switch goes to: `href` without `?ui=` (a stale one
  * would outrank the new sticky choice), plus every carried param the URL does
  * not already hold. A param in the URL wins over a carried one, and `ui` is
- * never carried. A throwing provider is skipped, never the switch.
+ * never carried. A throwing provider is skipped, never the switch. `params` are set in the URL
+ * (null: taken out of it) before the carried ones are added.
  */
-export function shellSwitchUrl(href: string): string {
+export function shellSwitchUrl(href: string, params: Readonly<Record<string, string | null>> = {}): string {
   const url = new URL(href);
   url.searchParams.delete(UI_SHELL_URL_PARAM);
+  for (const [key, value] of Object.entries(params)) {
+    if (value === null) url.searchParams.delete(key);
+    else url.searchParams.set(key, value);
+  }
   for (const carry of _switchCarries) {
     let params: Record<string, string> | null | undefined;
     try {
@@ -707,9 +712,9 @@ function stripUiParamInPlace(): void {
  * (a shell with a root of its own, one that sets `reloadOnSwitch`) the page
  * reloads into the new shell, carrying what it can: see `shellSwitchUrl` and
  * `loadedByShellSwitch`. `reload: false` only persists the choice; the
- * next page load picks it up.
+ * next page load picks it up. `label` is the toast's name for what is switched to (default: the shell's).
  */
-export function setActiveUiShell(id: string | null, opts: { reload?: boolean; reason?: UiShellSwitchReason } = {}): void {
+export function setActiveUiShell(id: string | null, opts: { reload?: boolean; reason?: UiShellSwitchReason; label?: string } = {}): void {
   // Read BEFORE anything below changes it: the shell this switch is FROM, for the switch toast
   // and for nothing else, so a caller that only wants `reload: false` (persist-only, no switch)
   // pays nothing extra. The toast (and its "Switch back" button) fires for a switch away from
@@ -754,7 +759,7 @@ export function setActiveUiShell(id: string | null, opts: { reload?: boolean; re
     // `reason`, and only an actual change of shell (picking the one already active is a no-op,
     // not a switch to announce).
     if (opts.reason && next.id !== fromId) {
-      const label = getUiShell(next.id)?.label ?? next.id;
+      const label = opts.label ?? getUiShell(next.id)?.label ?? next.id;
       for (const l of [..._switchNoticeListeners]) {
         try {
           // fromId is non-null here: it is computed from this same `opts.reason` check, above.
@@ -767,13 +772,18 @@ export function setActiveUiShell(id: string | null, opts: { reload?: boolean; re
     return;
   }
 
+  reloadForUiSwitch();
+}
+
+/** Reload into the stored interface, bringing the models back as a shell switch does; `params` as in `shellSwitchUrl`. */
+export function reloadForUiSwitch(params: Readonly<Record<string, string | null>> = {}): void {
   try {
     if (typeof sessionStorage !== "undefined") sessionStorage.setItem(UI_SHELL_SWITCH_RELOAD_KEY, "1");
   } catch {
     // No session storage: the scene restore follows its own setting.
   }
   try {
-    window.location.replace(shellSwitchUrl(window.location.href));
+    window.location.replace(shellSwitchUrl(window.location.href, params));
   } catch {
     if (typeof window !== "undefined") window.location.reload();
   }

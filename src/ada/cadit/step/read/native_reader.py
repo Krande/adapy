@@ -125,7 +125,9 @@ def decode_step_root_meta(meta, name_text: Callable[[str], str] = native_text):
     ip = [[(rep_id, name_text(name)) for rep_id, name in path] for path in meta.instance_paths]
     # The solid is named after its owning product (the deepest assembly-path level), matching the
     # Python reader's _solid_name; fall back to the solid's own id when it has no named product.
-    product = ip[0][-1][1] if (ip and ip[0]) else None
+    rep_id, product = ip[0][-1] if (ip and ip[0]) else (None, None)
+    if product == f"asm_{rep_id}":  # what the reader calls a level whose product has no name
+        product = None
     gid = product or name_text(str(meta.id))
     color = Color(meta.color[0], meta.color[1], meta.color[2]) if meta.has_color else None
     # column-major (glTF) 16-float -> 4x4 (order='F'); a lone identity collapses to no transform,

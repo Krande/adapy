@@ -31,6 +31,7 @@ from ..ifc.read.test_read_openings import (
     _Model,
     _two_boxes,
 )
+from ..ifc.read.test_read_wall import BESIDE, HOLE, MITRED, _File
 from .step_by_hand import StepByHand
 
 pytestmark = pytest.mark.adacpp
@@ -471,17 +472,16 @@ def test_coloured_parts_of_a_placed_product_are_no_copies_but_noted(tmp_path):
 
 @pytest.mark.parametrize("label", ["", "same"])
 @pytest.mark.parametrize("placed", [False, True])
-def test_a_coloured_face_does_not_stand_for_a_solid(tmp_path, monkeypatch, label, placed):
+def test_a_coloured_face_does_not_stand_for_a_solid(tmp_path, monkeypatch, pinned_backend, label, placed):
     """Whether the reader gives the face the name of its solid or none."""
-    from ada.cad import StepShapeData, active_backend
+    from ada.cad import StepShapeData
 
-    backend = active_backend()
-    read = backend.read_step_shapes
+    read = pinned_backend.read_step_shapes
 
     def named(data, unit):
         return [StepShapeData(d.shape, d.name or label) for d in read(data, unit)]
 
-    monkeypatch.setattr(type(backend), "read_step_shapes", lambda self, data, unit: named(data, unit))
+    monkeypatch.setattr(type(pinned_backend), "read_step_shapes", lambda self, data, unit: named(data, unit))
     step = _by_hand(tmp_path / "a.step", ("same", (0,)), coloured=("same",), placed=placed)
     solids, others, _ = read_back.solids_of_step(step)
     assert len(solids) == (2 if placed else 1) and others == {}
@@ -627,3 +627,103 @@ def test_a_polygon_is_no_circle_where_the_body_is_read_with_its_openings_cut_out
 
     result = check(*_converted(tmp_path, OPENINGS["a polygon of 16 points"], boxes))
     assert (result.verdict, result.compared) == (PASSED, 2), str(result)
+
+
+# -- bodies with operations of their own, and walls -------------------------------------------------------- #
+def _block(file, start, end, width=0.3):
+    return file.extruded([(start, 0), (end, 0), (end, width), (start, width)])
+
+
+def _clipped(file, first):
+    plane = file.f.createIfcPlane(file.axes((0, 0, 2)))
+    half = file.f.createIfcHalfSpaceSolid(plane, False)
+    return file.f.createIfcBooleanClippingResult("DIFFERENCE", first, half)
+
+
+def _with_hole(file, first):
+    return file.f.createIfcBooleanResult("DIFFERENCE", first, file.extruded(HOLE, 1, file.axes((0, 0, 1))))
+
+
+def _joined(file, first, second):
+    return file.f.createIfcBooleanResult("UNION", first, second)
+
+
+#: name -> the items of a body, and those of the body with an operation of it lost, and how many
+#: solids it is
+OWN_OPERATIONS = {
+    "a clip": (lambda f: [_clipped(f, _block(f, 0, 4))], lambda f: [_block(f, 0, 4)], 1),
+    "a hole": (lambda f: [_with_hole(f, _block(f, 0, 4))], lambda f: [_block(f, 0, 4)], 1),
+    "a union": (lambda f: [_joined(f, _block(f, 0, 2), _block(f, 1, 4))], lambda f: [_block(f, 0, 2)], 1),
+    "a clip of what is united": (
+        lambda f: [_joined(f, _block(f, 0, 2), _clipped(f, _block(f, 2, 4)))],
+        lambda f: [_joined(f, _block(f, 0, 2), _block(f, 2, 4))],
+        1,
+    ),
+    "a hole in what is taken off": (
+        lambda f: [f.f.createIfcBooleanResult("DIFFERENCE", _block(f, 0, 4), _with_hole(f, _block(f, 0.5, 3)))],
+        lambda f: [f.f.createIfcBooleanResult("DIFFERENCE", _block(f, 0, 4), _block(f, 0.5, 3))],
+        3,  # both ends, and what the hole leaves
+    ),
+}
+#: name -> the items of a wall, those of the wall with a part of it lost, and how many solids it is read as
+WALLS = {
+    "a Wall": (lambda f: [f.extruded(BESIDE)], lambda f: [f.extruded(MITRED)], 1),
+    "mitred": (lambda f: [f.extruded(MITRED)], lambda f: [f.extruded(BESIDE)], 1),
+    "clipped": OWN_OPERATIONS["a clip"],
+    "two solids apart": (lambda f: [_block(f, 0, 1), _block(f, 2.5, 4)], lambda f: [_block(f, 0, 1)], 2),
+    "two solids that touch": (lambda f: [_block(f, 0, 2), _block(f, 2, 4)], lambda f: [_block(f, 0, 2)], 1),
+    "two solids that overlap": (lambda f: [_block(f, 0, 2.5), _block(f, 2, 4)], lambda f: [_block(f, 0, 2.5)], 1),
+    "one solid in another": (lambda f: [_block(f, 0, 4), _block(f, 1, 2, 0.2)], lambda f: [_block(f, 1, 2, 0.2)], 1),
+}
+
+
+def _by_the_reader(folder, name, items, kind, profile=None):
+    """An IFC file of one product, with an opening of ``profile`` through it, and the STEP file the reader and the
+    B-rep writer make of it."""
+    file = _File()
+    if kind == "IfcWall":
+        made = file.wall(*items(file))
+    else:
+        made = file.product(kind, items(file), file.placed())
+        file.rooted("IfcRelContainedInSpatialStructure", RelatedElements=[made], RelatingStructure=file.storey)
+    if profile is not None:
+        across = file.axes((0.6, 1, 0.8), (0, -1, 0))
+        file.opening(made, file.extruded(profile, 2, across))
+    folder = folder / name
+    folder.mkdir()
+    ifc = file.write(folder)
+    ada.from_ifc(ifc).to_stp(folder / "result.step")
+    return ifc, folder / "result.step"
+
+
+def _passes_and_fails_with_a_part_lost(folder, whole, less, kind, solids, profile=None):
+    source, right = _by_the_reader(folder, "whole", whole, kind, profile)
+    result = check(source, right)
+    assert (result.verdict, result.compared, result.total) == (PASSED, solids, solids), str(result)
+    lost = check(source, _by_the_reader(folder, "less", less, kind, profile)[1])
+    assert lost.verdict == FAILED, str(lost)
+    assert "volume off by" in lost.reasons[0] or "missing" in lost.reasons[0], str(lost)
+
+
+@pytest.mark.parametrize("name", OWN_OPERATIONS)
+def test_a_body_with_its_own_operations_passes_and_one_that_lost_one_fails(tmp_path, name):
+    whole, less, solids = OWN_OPERATIONS[name]
+    _passes_and_fails_with_a_part_lost(tmp_path, whole, less, "IfcBuildingElementProxy", solids)
+
+
+@pytest.mark.parametrize("profile", [None, _ring(16, 0.25)], ids=["whole", "with a polygon read as a circle"])
+@pytest.mark.parametrize("name", WALLS)
+def test_a_wall_passes_and_one_that_lost_a_part_fails(tmp_path, name, profile):
+    whole, less, solids = WALLS[name]
+    _passes_and_fails_with_a_part_lost(tmp_path, whole, less, "IfcWall", solids, profile)
+
+
+def test_a_wall_with_a_solid_that_cannot_be_built_is_not_compared(tmp_path, monkeypatch, pinned_backend):
+    def raises(self, op, a, b):
+        raise RuntimeError("no result")
+
+    ifc, step = _by_the_reader(tmp_path, "whole", WALLS["two solids that overlap"][0], "IfcWall")
+    monkeypatch.setattr(type(pinned_backend), "boolean", raises)
+    result = check(ifc, step)
+    assert (result.verdict, result.compared, result.total) == (NOT_CHECKED, 0, 2), str(result)
+    assert "2 not compared: part of a union that cannot be built here" in result.notes

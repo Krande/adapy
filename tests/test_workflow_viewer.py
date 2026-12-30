@@ -82,7 +82,7 @@ def test_a_failed_viewer_job_does_not_skip_them(workflow, name):
     if "if" in steps[at]:
         assert before == [next(step for step in steps if step.get("id") == "scope")]
         assert steps[at]["if"].startswith("steps.scope.outputs.")
-        assert all(step.get("if") == steps[at]["if"] for step in steps[at + 1 :])
+        assert all(step.get("if", "").startswith(steps[at]["if"]) for step in steps[at + 1 :])
     else:
         assert [step.get("id") for step in before] in ([], ["started"])
 

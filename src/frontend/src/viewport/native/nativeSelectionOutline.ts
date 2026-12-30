@@ -212,6 +212,14 @@ export class NativeSelectionOutline {
         this.indexCount = geometry.indices.length;
     }
 
+    /** The vertices from number `first` (of the position array) on are elsewhere now; how many there are, and what
+     *  they draw, stay. */
+    moveVertices(positions: Float32Array, first: number): void {
+        if (!this.positions || !positions.length) return;
+        this.geometryVersion++;
+        this.device.queue.writeBuffer(this.positions, first * 4, positions);
+    }
+
     private upload(data: Float32Array | Uint32Array, usage: number): GpuBuffer {
         const buffer = this.device.createBuffer({size: data.byteLength, usage: usage | BufferUsage.CopyDst});
         this.device.queue.writeBuffer(buffer, 0, data);

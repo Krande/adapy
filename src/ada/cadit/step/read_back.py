@@ -6,8 +6,8 @@ both files and compares the volume and the centre of mass of each.
 
 - The STEP file is read by the active CAD backend, as any CAD program would.
 - What is expected comes from ifcopenshell's own exact shapes of the source, openings cut out. Not from its mesh, in
-  which a tube is 0.2 % too small. What is no closed solid there (surfaces, open bodies, a shape ifcopenshell cannot
-  build) is not compared, but counted, with the reason.
+  which a tube is 0.2 % too small. Solids that the IFC reader unites are united here too. What is no closed solid
+  there (surfaces, open bodies, a shape ifcopenshell cannot build) is not compared, but counted, with the reason.
 - The verdict is ``passed``, ``failed`` or ``not checked``. It is never ``passed`` when nothing was compared, and
   ``failed`` when the kernel cannot read the STEP file at all.
 
@@ -153,6 +153,29 @@ def _as_the_reader_cuts(ifc_file) -> None:
             item.SweptArea = ifc_file.create_entity("IfcCircleProfileDef", "AREA", None, at, circle.radius)
 
 
+def _united(backend, product, solids: list) -> list | None:
+    """The ``(solid, handle)`` of a product, united where the IFC reader unites them, or None where that fails."""
+    from ada.cadit.ifc.read.read_shapes import reads_as_union
+    from ada.geom.booleans import BoolOpEnum
+
+    try:
+        if not reads_as_union(product):
+            return solids
+    except Exception:  # noqa: BLE001 - the product is not read either, and found to be missing
+        return solids
+    try:
+        body = solids[0][1]
+        for _, handle in solids[1:]:
+            body = backend.boolean(BoolOpEnum.UNION, body, handle)
+        name, made = solids[0][0].name, []
+        for handle in backend.solids(body):
+            made.append((_measured(backend, handle, name), handle))
+            made[-1][0].area = float(backend.area(handle))
+    except Exception:  # noqa: BLE001 - whatever a CAD kernel raises
+        return None
+    return made or None
+
+
 def _in_3d(representation) -> bool:
     context = representation.ContextOfItems
     while context.is_a("IfcGeometricRepresentationSubContext"):  # its type and dimension are those of its parent
@@ -202,7 +225,8 @@ def solids_of_ifc(ifc_file) -> tuple[list[Solid], Counter]:
             skipped["no body, only other representations"] += 1
             continue
         name = product.Name or resolve_name(ifcopenshell.util.element.get_psets(product), product)
-        of_product: list[Solid] = []
+        of_product: list[tuple] = []  # each solid and its handle
+        left_out = skipped.total()
         for body in bodies:
             of_body = []
             ifcopenshell.get_log()  # empties it
@@ -225,10 +249,15 @@ def solids_of_ifc(ifc_file) -> tuple[list[Solid], Counter]:
                     continue
                 for solid, handle in zip(found, handles):
                     solid.area = float(backend.area(handle))
-                of_body += found
+                of_body += zip(found, handles)
             # The same solid in two representations is one.
-            of_product += [s for s in of_body if not any(_same_solid(s, other) for other in of_product)]
-        solids += of_product
+            of_product += [(s, h) for s, h in of_body if not any(_same_solid(s, other) for other, _ in of_product)]
+        if len(of_product) > 1 and (united := _united(backend, product, of_product)) is not of_product:
+            if united is None or skipped.total() > left_out:
+                skipped["part of a union that cannot be built here"] += len(of_product)
+                continue
+            of_product = united
+        solids += [s for s, _ in of_product]
     return solids, skipped
 
 

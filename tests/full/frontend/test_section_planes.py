@@ -35,8 +35,8 @@ WAYS = ["three", NATIVE]
 NO_MODEL = "Load a model to add section planes."
 # Two strips of the page, mirrored about its middle, clear of the panels at the left and the legend at the
 # right (and of the plane's own outline between them).
-LEFT = (510, 60, CENTRE[0] - 8, 780)
-RIGHT = (CENTRE[0] + 8, 60, 2 * CENTRE[0] - 510, 780)
+LEFT = (530, 60, CENTRE[0] - 8, 780)
+RIGHT = (CENTRE[0] + 8, 60, 2 * CENTRE[0] - 530, 780)
 # A view is at rest once nothing drawn has changed for this long, and for this many of the page's frames (a
 # slow page may give one a second): well over the 150 ms after which the WebGPU viewport draws a view that
 # has stopped moving with all its samples again (thin lines cover more pixels then than while it moves).
