@@ -42,6 +42,7 @@ from ada.cadit.ifc.write.geom.surfaces import (
     advanced_face,
     create_closed_shell,
     create_half_space_geom,
+    create_plane,
     curve_bounded_plane,
     triangulated_face_set,
 )
@@ -54,7 +55,9 @@ from ada.cadit.ifc.write.shapes.prim_revolve_area_solid import (
 )
 from ada.cadit.ifc.write.shapes.prim_sweep_area import generate_ifc_prim_sweep_geom
 from ada.cadit.ifc.write.shapes.sphere import generate_ifc_prim_sphere_geom
-from ada.geom.mirror import MIRROR, MirrorNotSupported, mirror_geometry, mirror_item
+from ada.geom import Geometry
+from ada.geom.booleans import BooleanOperation
+from ada.geom.mirror import MIRROR, MirrorNotSupported, mirror_geometry
 
 if TYPE_CHECKING:
     from ada.cadit.ifc.store import IfcStore
@@ -314,10 +317,61 @@ def generate_parametric_solid(shape: Shape | PrimSphere, f, mirrored: bool | Non
     return ifc_shape
 
 
+#: What IFC takes as an operand of a boolean result, of the geometry written here as an item
+_SOLID_OPERANDS = (geo_so.FacetedBrep, geo_so.RevolvedAreaSolid, geo_so.ExtrudedAreaSolid)
+
+
+def half_space_item(half_space: geo_su.HalfSpaceSolid, f):
+    return f.create_entity(
+        "IfcHalfSpaceSolid",
+        BaseSurface=create_plane(half_space.base_surface, f),
+        AgreementFlag=half_space.agreement_flag,
+    )
+
+
+def boolean_item(operator: str, first, second, f):
+    """The IFC item of ``first`` united with, cut by or intersected with ``second``. A clipping result takes a
+    half-space off a swept solid or another clipping result only; anything else is the plain boolean result."""
+    clips = (
+        operator == "DIFFERENCE"
+        and second.is_a("IfcHalfSpaceSolid")
+        and any(first.is_a(n) for n in ("IfcSweptAreaSolid", "IfcSweptDiskSolid", "IfcBooleanClippingResult"))
+    )
+    kind = "IfcBooleanClippingResult" if clips else "IfcBooleanResult"
+    return f.create_entity(kind, Operator=operator, FirstOperand=first, SecondOperand=second)
+
+
+def _check_operands(geometry: Geometry) -> None:
+    """Raises NotImplementedError for a body with operations that IFC cannot state, before anything is in the file"""
+    if not isinstance(geometry.geometry, _SOLID_OPERANDS):
+        raise NotImplementedError(f"boolean operations with a {type(geometry.geometry).__name__}")
+    for operation in geometry.bool_operations:
+        operand = operation.second_operand
+        if not isinstance(operand.geometry, geo_su.HalfSpaceSolid):
+            _check_operands(operand)
+        elif operand.bool_operations or not isinstance(operand.geometry.base_surface, geo_su.Plane):
+            raise NotImplementedError("a half-space that is more than one side of a plane")
+
+
+def _with_operations(item, operations: list[BooleanOperation], converters: dict, f):
+    """``item`` after ``operations``, each operand after its own"""
+    for operation in operations:
+        operand = operation.second_operand
+        if isinstance(operand.geometry, geo_su.HalfSpaceSolid):
+            second = half_space_item(operand.geometry, f)
+        else:
+            second = converters[type(operand.geometry)](operand.geometry, f)
+            second = _with_operations(second, operand.bool_operations, converters, f)
+        item = boolean_item(operation.operator.value, item, second, f)
+    return item
+
+
 def parametric_body_representation(shape: Shape | PrimSphere, f, mirrored: bool | None = None):
     """The ``Body`` IfcShapeRepresentation of a shape's parametric geometry (a primitive, or a Shape carrying an
-    ada.geom solid/surface). Raises NotImplementedError for geometry with no parametric IFC form. ``mirrored``: whether
-    a carried geometry is written as its mirror image (``plan.mirrored``); that of its placement when not given."""
+    ada.geom solid/surface, with the boolean operations that geometry has of its own). ``shape.booleans`` are openings
+    and clips of the product, for the caller. Raises NotImplementedError for geometry with no parametric IFC form.
+    ``mirrored``: whether a carried geometry is written as its mirror image (``plan.mirrored``); that of its placement
+    when not given."""
     a = shape.parent.get_assembly()
     body_context = a.ifc_store.get_context("Body")
 
@@ -365,8 +419,9 @@ def parametric_body_representation(shape: Shape | PrimSphere, f, mirrored: bool 
     is_geom_shape = type(shape) in (Shape, ShapeProxy) or (
         isinstance(shape, Shape) and type(shape) not in param_geom_map and getattr(shape, "_geom", None) is not None
     )
+    operations = []
     if is_geom_shape:
-        param_geo = shape.geom.geometry
+        param_geo, operations = shape.geom.geometry, shape.geom.bool_operations
     else:
         param_geo = shape
 
@@ -374,9 +429,12 @@ def parametric_body_representation(shape: Shape | PrimSphere, f, mirrored: bool 
     if ifc_geom_converter is None:
         raise NotImplementedError(f'Shape type "{type(shape)}" is not yet supported for export to IFC')
 
+    if operations:
+        _check_operands(shape.geom)
     if is_geom_shape and (is_mirrored(shape) if mirrored is None else mirrored):
-        param_geo = mirror_item(param_geo)
-    solid_geom = ifc_geom_converter(param_geo, f)
+        image = mirror_geometry(shape.geom)
+        param_geo, operations = image.geometry, image.bool_operations
+    solid_geom = _with_operations(ifc_geom_converter(param_geo, f), operations, param_geom_map, f)
 
     repr_type_map = {
         PrimSphere: "CSG",
@@ -402,6 +460,8 @@ def parametric_body_representation(shape: Shape | PrimSphere, f, mirrored: bool 
     # A primitive written as a swept solid (shapes/swept_primitives.py) is one.
     if repr_type_str == "CSG" and solid_geom.is_a("IfcSweptAreaSolid"):
         repr_type_str = "SweptSolid"
+    if operations:
+        repr_type_str = "Clipping" if solid_geom.is_a("IfcBooleanClippingResult") else "CSG"
     return f.create_entity(
         "IfcShapeRepresentation",
         ContextOfItems=body_context,
