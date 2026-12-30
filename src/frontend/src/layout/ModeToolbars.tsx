@@ -27,8 +27,7 @@ import {useOptionsStore} from "@/state/optionsStore";
 import {useSectionStore} from "@/state/sectionStore";
 import {useSceneFrameStore} from "@/state/sceneFrameStore";
 import {sectionAxis, sectionConstant} from "@/utils/scene/sectionOffset";
-import {activeViewport} from "@/viewport/api/viewportApi";
-import {useNativeViewport} from "@/viewport/native/nativeModel";
+import {useSectionBounds} from "@/viewport/api/sectionBounds";
 import {hasEmbeddedDoc, useCellBuilderStore} from "@/state/cellBuilderStore";
 import {isSequenceModel, SEQUENCE_REPLAY_REFUSAL} from "@/state/animation/sequenceModel";
 import {useColorByStore} from "@/state/colorByStore";
@@ -149,12 +148,10 @@ const AXIS_LABELS = ["X", "Y", "Z"] as const;
 /** Section planes: one per axis, on / off, flip, the gizmo, the position along the axis (slid or
  *  typed, in model coordinates: utils/scene/sectionOffset), remove all. */
 export function SectionToolbar({className = BAR}: {className?: string}) {
-  // Re-render only when planes or activeId change (plus model bounds/placement).
+  // Re-render only when planes or activeId change (plus what there is to cut, and its placement).
   useSectionStore(useShallow((s) => ({planes: s.planes, activeId: s.activeId})));
-  useModelState((s) => s.boundingBox);
-  useNativeViewport((s) => s.model);
   const shift = useSceneFrameStore((s) => s.offset);
-  const bounds = activeViewport()?.modelBounds() ?? null;
+  const bounds = useSectionBounds();
   const plane = workingPlane();
   const at = sectionAxis(plane, bounds, shift);
   const {position, lo, hi} = at;

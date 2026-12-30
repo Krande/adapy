@@ -32,6 +32,7 @@ import {useIsMobile, useIsWide, useMediaQuery} from "@/utils/useIsMobile";
 import {sectionAxis} from "@/utils/scene/sectionOffset";
 import {refsUnder} from "@/utils/tree_view/treeRefs";
 import {useSelectionCount, useSelectionToken} from "@/viewport/api/useViewportSelection";
+import {useSectionBounds} from "@/viewport/api/sectionBounds";
 import {activeViewport} from "@/viewport/api/viewportApi";
 
 import {openCommandPalette} from "../../CommandPalette";
@@ -757,6 +758,7 @@ function Chips() {
   const {sheet, setSheet} = useSheet();
   const {planes} = useSectionStore(useShallow((s) => ({planes: s.planes, activeId: s.activeId})));
   const shift = useSceneFrameStore((s) => s.offset);
+  const bounds = useSectionBounds();
   const {tool, measurements} = useMeasureStore(useShallow((s) => ({tool: s.tool, measurements: s.measurements.length})));
   const selected = useSelectionCount();
   const hidden = useHiddenCount();
@@ -770,7 +772,7 @@ function Chips() {
   const chips: React.ReactNode[] = [];
   if (planes.length) {
     const plane = workingPlane();
-    const at = sectionAxis(plane, activeViewport()?.modelBounds() ?? null, shift);
+    const at = sectionAxis(plane, bounds, shift);
     const more = planes.length > 1 ? ` (+${planes.length - 1})` : "";
     chips.push(
       <Chip

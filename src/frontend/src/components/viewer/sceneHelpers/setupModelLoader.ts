@@ -17,6 +17,7 @@ import {AnimationController} from "@/utils/scene/animations/AnimationController"
 import {registerNodeAnimation} from "@/utils/scene/animations/nodeAnimation";
 import {updateAllPointsSize} from "@/utils/scene/updatePointSizes";
 import type {LoadMetricsRecorder} from "@/utils/scene/loadMetrics";
+import {addThreeModelBox} from "@/utils/scene/threeModelBox";
 import {DEFAULT_SOURCE_UP_AXIS, uprightSceneBox, type SourceUpAxis} from "@/utils/scene/sourceUpAxis";
 import {applyAdaptiveClipping} from "@/components/viewer/sceneHelpers/adaptiveClipping";
 import {placeInSceneFrame} from "@/state/sceneFrameStore";
@@ -246,7 +247,6 @@ export async function setupModelLoaderAsync(
     // likewise stores a world box. Sphere radius is translation-invariant, so the
     // adaptive-clipping fit below is unaffected.
     const worldBox = localBox.clone().translate(gltf_scene.position);
-    modelStore.setBoundingBox(worldBox);
 
     // THIS is the object that carries the source -> scene transform: the up-axis rotation applied
     // by uprightSceneBox and the recentring offset applied just above. The object registered as
@@ -290,6 +290,8 @@ export async function setupModelLoaderAsync(
         modelKeyMapRef.current = new Map<string, THREE.Object3D>();
     }
     modelKeyMapRef.current.set(model_hash, modelGroup);
+    // Told once the model is in the scene: section planes that exist cut it before its first frame.
+    addThreeModelBox(modelGroup, worldBox);
 
     if (animations.length > 0) {
         // Set the hasAnimation flag to true in the store
@@ -302,9 +304,8 @@ export async function setupModelLoaderAsync(
     {
         const cam = getViewerRuntime().camera.current;
         const ctl = getViewerRuntime().controls.current;
-        const box = useModelState.getState().boundingBox; // fresh — setBoundingBox ran above
-        if (cam && box && !box.isEmpty()) {
-            const radius = box.getBoundingSphere(new THREE.Sphere()).radius;
+        if (cam && !worldBox.isEmpty()) {
+            const radius = worldBox.getBoundingSphere(new THREE.Sphere()).radius;
             // autoFitOverride === false is a compile/recompile result: the camera must not move, so
             // the range may only widen, never clamp the controls back toward the new model.
             applyAdaptiveClipping(cam as THREE.PerspectiveCamera, ctl, radius, {widenOnly: autoFitOverride === false});

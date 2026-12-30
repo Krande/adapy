@@ -53,6 +53,7 @@ import {paintElemField} from "../fea/streaming/paintElemField";
 import {paintNodeField} from "../fea/streaming/paintNodeField";
 import {followShownRange, notePaintedShown} from "../fea/streaming/shownRangeRepaint";
 import {followEdgeVisibility} from "../fea/streaming/edgeVisibility";
+import {addThreeModelBox} from "@/utils/scene/threeModelBox";
 import {fetchBeamSolidWarpSidecar, tryLoadBeamSolids} from "../fea/streaming/beamSolids";
 import {installElementEdges} from "../fea/streaming/elementEdges";
 import {refreshUndeformedGhost, setFeaResultColorsVisible, syncFeaOverlayVisibility} from "../fea/streaming/visibility";
@@ -109,6 +110,9 @@ async function attachBeamSolids(
     if (!beamSolid) return;
     ensureResultLook(beamSolid.mesh);
     active.mesh.add(beamSolid.mesh);
+    // Part of the model on screen: section planes that exist cut it from its first frame.
+    beamSolid.mesh.updateWorldMatrix(true, false);
+    addThreeModelBox(beamSolid.mesh);
     active.beamSolidMesh = beamSolid.mesh;
     active.beamSolidBasePositions = beamSolid.basePositions;
     // The source-numbered index, for the element-edge overlay built when the
