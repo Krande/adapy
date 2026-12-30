@@ -11,6 +11,11 @@ outputs:
   run:
     description: "false when nothing the pull request changes can matter to the job, else true"
     value: ${{ steps.decide.outputs.run }}
+  tests:
+    description: >-
+      For conda-package, when nothing the pull request changes can matter to it but tests of the package: their
+      paths, separated by blanks. Else empty, and the package is built.
+    value: ${{ steps.decide.outputs.tests }}
 runs:
   using: composite
   steps:

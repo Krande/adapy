@@ -59,6 +59,8 @@ def build():
         traction_values=np.full((1, 4, 3), 0.25),
         reaction_nodes=np.array([0, 4]),
         reaction_values=np.array([[-5.25, -2.25, 20, 0, 0, 0], [0, 0, 41.75, 0, 0, -1]]),
+        spring_nodes=np.array([3]),
+        spring_values=np.array([[0, 0, 2.5, 0.5, 0, 0]]),
         solver_reactions=(-5.25, -2.25, 61.75, 0.0, -83.5, -1.0),
     )
     part = StaticCase(
@@ -130,6 +132,8 @@ def expected(statics) -> dict:
             "tractionValues": _flat(full.traction_values),
             "reactionNodes": _flat(full.reaction_nodes),
             "reactionValues": _flat(full.reaction_values),
+            "springNodes": _flat(full.spring_nodes),
+            "springValues": _flat(full.spring_values),
             "solver": {"reactions": list(full.solver_reactions)},
         },
         "partStep": statics.cases[1].step,

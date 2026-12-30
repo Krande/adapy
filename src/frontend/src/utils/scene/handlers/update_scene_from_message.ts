@@ -42,6 +42,7 @@ export interface ReplaceModelOptions {
     metrics?: import("@/utils/scene/loadMetrics").LoadMetricsRecorder | null;
     /** Override the post-load auto-fit (undefined = scene config; false = never). */
     autoFitOverride?: boolean;
+    isAbandoned?: SetupModelLoaderOptions["isAbandoned"];
 }
 
 /** Tear the scene down and load `options.url` as its one model; the scene's emptying meanwhile is
@@ -60,6 +61,7 @@ async function replaceModelNow(options: ReplaceModelOptions) {
         requestHeaders,
         metrics,
         autoFitOverride,
+        isAbandoned,
     } = options;
     // clearScene releases the scene frame with what it clears (clear_scene.ts). A `translate: true`
     // caller (a compile/recompile result, an FEA result, reusing the offset on screen) pins it across
@@ -86,6 +88,7 @@ async function replaceModelNow(options: ReplaceModelOptions) {
             requestHeaders,
             metrics,
             autoFitOverride,
+            isAbandoned,
         });
     } finally {
         release?.();

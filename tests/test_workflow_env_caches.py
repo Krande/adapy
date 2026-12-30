@@ -27,6 +27,8 @@ def _installs(workflow: str):
         for step in job.get("steps", []):
             if not step.get("uses", "").startswith("prefix-dev/setup-pixi@"):
                 continue
+            if step["with"].get("run-install") is False:  # pixi alone: no environment, so no cache
+                continue
             for entry in entries:
                 inputs = dict(step["with"])
                 if inputs["environments"] == "${{ matrix.environments }}":

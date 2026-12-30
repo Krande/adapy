@@ -2,7 +2,7 @@
 // angle and a label with the value, through the viewport's overlay layers and billboards
 // (viewport/api/overlayLayer.ts, billboards.ts) -- what core's own overlays are drawn through on both
 // viewports. Drawn over the model, so a measurement is seen from anywhere. No three.js.
-import {useMeasureStore, clearMeasurements, type Measurement, type MeasurePoint} from "@/state/measureStore";
+import {useMeasureStore, forgetMeasurements, type Measurement, type MeasurePoint} from "@/state/measureStore";
 import {requestRender} from "@/state/perfStore";
 import type {BillboardLayer, Billboard} from "@/viewport/api/billboards";
 import type {OverlayLayer} from "@/viewport/api/overlayLayer";
@@ -221,7 +221,7 @@ export function setExtraMeasureViewports(vps: readonly ViewportApi[]): void {
  *  included -- empties the Measure tab's store. A model that replaces the scene takes them away too. */
 export function bindMeasureDrawing(): void {
     if (unbind) return;
-    const view = register({owner: "core:measure", id: "measurements", lifetime: {kind: "view"}, onReplace: "forget", forget: clearMeasurements, draw: (h) => {
+    const view = register({owner: "core:measure", id: "measurements", lifetime: {kind: "view"}, onReplace: "forget", forget: forgetMeasurements, draw: (h) => {
         const lines = h.lines(MEASURE_LAYER);
         const labels = h.labels(MEASURE_LAYER);
         const hoverLines = h.lines(MEASURE_HOVER_LAYER);
@@ -247,7 +247,7 @@ export function bindMeasureDrawing(): void {
     }});
     // A model that replaces what is on screen: what was measured is gone with what it was measured on.
     const offLoaded = onModelLoaded((info) => {
-        if (!info.added) clearMeasurements();
+        if (!info.added) forgetMeasurements();
     });
     unbind = () => {
         offLoaded();
