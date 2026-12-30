@@ -20,6 +20,7 @@ from ada.cadit.step._native_audit import (
     ifc_entity_in_step,
     ifc_sweeps_not_kept,
     native_ifc_to_step_fault,
+    report_what_is_missing,
     require_complete_native_output,
 )
 from ada.cadit.step.ifc_to_step_check import states_colours, step_content
@@ -44,7 +45,8 @@ def native_ifc_to_step(
 ) -> dict:
     """Convert ``ifc_path`` to AP242 STEP at ``out_path`` with the native adacpp reader+writer.
     Returns the losslessness audit dict; raises if adacpp is unavailable, the installed build writes solids that do
-    not read back or lose their colour, or the output is not complete."""
+    not read back or lose their colour, or the output is not complete or has an open surface as a closed solid.
+    What else is missing, as a second colour of a product, is reported."""
     import adacpp
 
     if fault := native_ifc_to_step_fault():
@@ -70,7 +72,9 @@ def native_ifc_to_step(
             f"native IFC->STEP incomplete for {ifc_path} (products_skipped={skipped}, "
             f"faces_dropped={stats.get('faces_dropped', 0)}, reasons={stats.get('drop_reasons')})"
         )
-    require_complete_native_output(stats, "IFC->STEP", ifc_path)
+    # The B-rep writer keeps an open surface open, so one that became a solid is a reason to fall back. What a file
+    # lacks is only said of one that is kept, after the last check.
+    require_complete_native_output(stats, "IFC->STEP", ifc_path, refuse_open_shells=True, report=False)
     if entity := ifc_entity_in_step(out_path):
         raise RuntimeError(f"native IFC->STEP wrote IFC's {entity} for {ifc_path}: STEP readers find no solid in that")
     content = step_content(out_path)
@@ -83,6 +87,7 @@ def native_ifc_to_step(
             "the installed adacpp does not keep the shape of every swept solid (flat faces for round ones, or corners "
             "left sharp): " + "; ".join(f"{kind}: {fault}" for kind, fault in changed.items())
         )
+    report_what_is_missing(stats, "IFC->STEP", ifc_path)
     logger.info(
         "adacpp-native IFC->STEP: solids %s/%s -> %s", stats.get("solids_out"), stats.get("solids_in"), out_path
     )

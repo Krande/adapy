@@ -15,7 +15,12 @@ from .read_color import set_product_color
 from .read_fasteners import import_ifc_fastener
 from .read_pipe import PIPE_SEGMENT_CLASSES, import_pipe_segment, is_pipe_zone
 from .read_plates import import_ifc_plate
-from .read_shapes import _has_body_representation, import_ifc_shape, import_ifc_sphere
+from .read_shapes import (
+    WALL_CLASSES,
+    _has_body_representation,
+    import_ifc_shape,
+    import_ifc_sphere,
+)
 from .read_wall import import_ifc_wall, set_wall_material
 from .reader_utils import get_parent
 
@@ -70,7 +75,7 @@ def _import_physical_ifc_elem(product, name, ifc_store: IfcStore):
             logger.warning(f'Plate import of "{name}" failed ("{e}"); importing as a generic shape')
             force_geom = True  # as the plates that ``import_ifc_plate`` itself makes a shape of
 
-    is_wall = pr_type in ["IfcWall", "IfcWallStandardCase"]
+    is_wall = pr_type in WALL_CLASSES
     if is_wall:
         try:
             return import_ifc_wall(product, name, ifc_store)
@@ -121,7 +126,7 @@ def _import_physical_ifc_elem(product, name, ifc_store: IfcStore):
     if sphere is not None:
         return sphere
 
-    obj = import_ifc_shape(product, name, ifc_store, force_geom=force_geom, join_solids=is_wall)
+    obj = import_ifc_shape(product, name, ifc_store, force_geom=force_geom)
     if is_wall:
         set_wall_material(obj, product, ifc_store)
 
