@@ -71,7 +71,7 @@ const { registerCoreUiShell } = await import("@/plugins/coreUiShell");
 const { registerDesktopUiShell } = await import("@/layout/desktop/desktopShell");
 const { default: UiShellHost } = await import("@/plugins/UiShellHost");
 const Parts = await import("@/layout/firstPictureParts");
-const { CHROME_WAIT_MS, firstPictureParts, loadFirstPicture } = await import("@/firstPicture");
+const { WANTED_WAIT_MS, firstPictureParts, loadFirstPicture } = await import("@/firstPicture");
 const { resetStartupPreset } = await import("@/layout/presets/presetFlag");
 const { registerCommand, unregisterCommand, commandsOwnedBy } = await import("@/layout/commands");
 const { registerUiShell, resetUiShells, setActiveUiShell, setUiShellSwitchHost } = await import("@/plugins/uiShells");
@@ -183,9 +183,31 @@ test("a shell's header that never loads leaves its strip empty, and the view is 
     registerUiShell({ id: "t-own", label: "Own", chrome: { header: () => new Promise(() => {}) } }, "t"),
   );
   assert.equal(has(el, "data-canvas-stand-in"), 1);
-  assert.ok(waited >= CHROME_WAIT_MS - 20, `kept back ${waited} ms`);
+  assert.ok(waited >= WANTED_WAIT_MS - 20, `kept back ${waited} ms`);
   await act(async () => root.unmount());
 });
+
+for (const [what, part, href, backend] of [
+  ["status bar", Parts.StatusBarPart, "http://localhost/?ui=desktop", "three"],
+  ["three.js-free viewport", Parts.NativeViewportPart, "http://localhost/", "adacpp-native"],
+] as const) {
+  test(`a ${what} whose file never comes does not keep the page blank`, async () => {
+    const { load } = part;
+    const { renderBackend } = usePerfStore.getState();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    part.load = () => new Promise(() => {});
+    usePerfStore.setState({ renderBackend: backend });
+    try {
+      openAt(href);
+      const late = new Promise<boolean>((done) => (timer = setTimeout(done, WANTED_WAIT_MS + 5000, false)));
+      assert.equal(await Promise.race([loadFirstPicture().then(() => true), late]), true, "the page is drawn");
+    } finally {
+      clearTimeout(timer);
+      part.load = load;
+      usePerfStore.setState({ renderBackend });
+    }
+  });
+}
 
 test("a shell's header that is late appears when it is there: once, loaded once, and what it registers goes with the shell", async () => {
   let loads = 0;
@@ -284,15 +306,17 @@ test("only what the page, the shell, the layout and the viewport in use need is 
   };
   assert.deepEqual(at("http://localhost/"), [...page, P.ClassicLayoutPart, P.ModeSceneScopePart]);
   assert.deepEqual(at("http://localhost/?preset=minimal"), [...page, P.MinimalLayoutPart, P.ModeSceneScopePart]);
-  assert.equal(firstPictureParts().chrome.length, 0);
-  assert.deepEqual(at("http://localhost/?ui=desktop"), [...page, P.ClassicLayoutPart, P.ModeSceneScopePart, P.StatusBarPart]);
-  assert.equal(firstPictureParts().chrome.length, 1, "and the shell's header");
+  assert.equal(firstPictureParts().wanted.length, 0);
+  assert.deepEqual(at("http://localhost/?ui=desktop"), [...page, P.ClassicLayoutPart, P.ModeSceneScopePart]);
+  assert.equal(firstPictureParts().wanted[0], P.StatusBarPart);
+  assert.equal(firstPictureParts().wanted.length, 2, "and the shell's header");
   assert.deepEqual(at("http://localhost/?popout=core.objectInfo"), []);
   assert.deepEqual(at("http://localhost/?simfollow=a"), []);
   const { renderBackend } = usePerfStore.getState();
   usePerfStore.setState({ renderBackend: "adacpp-native" });
   try {
-    assert.equal(at("http://localhost/").includes(P.NativeViewportPart), true);
+    at("http://localhost/");
+    assert.deepEqual(firstPictureParts().wanted, [P.NativeViewportPart]);
   } finally {
     usePerfStore.setState({ renderBackend });
   }
