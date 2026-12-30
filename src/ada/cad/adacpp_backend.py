@@ -624,21 +624,8 @@ class AdacppBackend:
                     f"AdacppBackend.build: Face bound {type(bound).__name__!r} not yet ported to adacpp."
                 )
             shape = self._cad.polygon_face([self._xyz(p) for p in bound.polygon])
-        elif isinstance(g, su.PolygonalFaceSet):
-            # n-gon mesh: a planar face per (1-based) index loop, sewn into a shell.
-            faces = [
-                self._cad.polygon_face([self._xyz(g.coordinates[i - 1]) for i in face_idx]) for face_idx in g.faces
-            ]
-            shape = self._cad.sew_faces(faces)
-        elif isinstance(g, su.TriangulatedFaceSet):
-            # Triangle mesh (IfcTriangulatedFaceSet): one planar face per 1-based
-            # index triple, sewn into a shell — same treatment as PolygonalFaceSet.
-            idx = [int(i) for i in g.indices]
-            faces = [
-                self._cad.polygon_face([self._xyz(g.coordinates[i - 1]) for i in idx[k : k + 3]])
-                for k in range(0, len(idx), 3)
-            ]
-            shape = self._cad.sew_faces(faces)
+        elif isinstance(g, (su.PolygonalFaceSet, su.TriangulatedFaceSet)):
+            shape = self._build_face_set(geometry.id, g)
         elif isinstance(g, so.RectangularPyramid):
             # Rectangular base + 4 triangular sides (apex centred above), placed at the frame.
             x, y, z = g.x_length, g.y_length, g.z_length
@@ -752,6 +739,127 @@ class AdacppBackend:
             if loops is not None:
                 return self._cad.solid_from_polygons(loops)
         return self._solid_from_faces(self._shell_faces(geometry_id, shell))
+
+    def _build_face_set(self, geometry_id, g) -> ShapeHandle:
+        """Build a TriangulatedFaceSet or PolygonalFaceSet: a solid (or compound of solids) when it
+        states Closed=True and its indices actually bound volume(s); an open sewn shell otherwise.
+        A set that states Closed=True but has a gap is reported and left open."""
+        from ada.fem.formats import conversion_report
+        from ada.geom.booleans import BoolOpEnum
+        from ada.geom.face_sets import closed_bodies, says_closed
+
+        if says_closed(g):
+            found = closed_bodies(g)
+            if found.bodies:
+                if found.split:
+                    conversion_report.current().approximated(
+                        "cad builder",
+                        type(g).__name__,
+                        str(geometry_id),
+                        f"{found.split} non-planar polygon(s) split into triangles",
+                        count=found.split,
+                    )
+                if found.cavities_wound_as_bodies:
+                    conversion_report.current().note(
+                        "cad builder",
+                        type(g).__name__,
+                        str(geometry_id),
+                        f"{found.cavities_wound_as_bodies} inner shell(s) treated as cavity by containment",
+                        count=found.cavities_wound_as_bodies,
+                    )
+                pts_list = found.points.tolist()
+                solids = []
+                for body in found.bodies:
+                    solid = self._face_set_shell_solid(found.points, pts_list, body.shells[0])
+                    for cavity in body.shells[1:]:
+                        outward = [[list(reversed(lp)) for lp in face] for face in cavity]
+                        cavity_solid = self._face_set_shell_solid(found.points, pts_list, outward)
+                        solid = self.boolean(BoolOpEnum.DIFFERENCE, solid, cavity_solid)
+                    solids.append(solid)
+                return self._combine_solids(solids)
+            conversion_report.current().approximated(
+                "cad builder",
+                type(g).__name__,
+                str(geometry_id),
+                f"declared closed, left as open surface: {found.why}",
+            )
+        return self._open_face_set(g)
+
+    def _face_set_shell_solid(self, points, pts_list: list, shell: list) -> ShapeHandle:
+        """Build one closed shell of a face set into a solid: via solid_from_polygons when all faces
+        are plain polygons (O(N) in C++), else per-face planar builders + MakerVolume."""
+        if all(len(face) == 1 for face in shell) and self._has_polygon_solids():
+            loops = [[pts_list[i] for i in face[0]] for face in shell]
+            return self._cad.solid_from_polygons(loops)
+        faces = [
+            (
+                self._cad.polygon_face([pts_list[i] for i in face[0]])
+                if len(face) == 1
+                else self._planar_polygon_face(points, pts_list, face)
+            )
+            for face in shell
+        ]
+        return self._solid_from_faces(faces)
+
+    def _planar_polygon_face(self, points, pts_list: list, face_loops: list[list[int]]) -> ShapeHandle:
+        """A planar polygon face with one or more hole loops (0-based indices into ``points``)."""
+        import numpy as np
+
+        from ada.geom.face_sets import oriented_face_loops
+
+        unit_n, loops = oriented_face_loops(points, face_loops)
+        origin = pts_list[loops[0][0]]
+        e = np.eye(3)[int(np.argmin(np.abs(unit_n)))]
+        ref = np.cross(unit_n, e)
+        ref = (ref / np.linalg.norm(ref)).tolist()
+        encoded = [
+            [[0.0, *pts_list[lp[k]], *pts_list[lp[(k + 1) % len(lp)]]] for k in range(len(lp))] for lp in loops
+        ]
+        return self._cad.build_advanced_face_planar(origin, unit_n.tolist(), ref, encoded)
+
+    def _combine_solids(self, solids: list[ShapeHandle]) -> ShapeHandle:
+        """Combine one or more solids into a single handle without boolean fusion when possible."""
+        from ada.geom.booleans import BoolOpEnum
+
+        if len(solids) == 1:
+            return solids[0]
+        try:
+            return self.deserialize_brep(self.serialize_cells(solids))
+        except NotImplementedError:
+            # Older ada-cpp without PlateState / shape_from_brep: fall back to boolean union.
+            shape = solids[0]
+            for other in solids[1:]:
+                shape = self.boolean(BoolOpEnum.UNION, shape, other)
+            return shape
+
+    def _open_face_set(self, g) -> ShapeHandle:
+        """Build a TriangulatedFaceSet or PolygonalFaceSet as an open sewn shell, keeping face holes."""
+        import numpy as np
+
+        import ada.geom.surfaces as su
+
+        if isinstance(g, su.PolygonalFaceSet):
+            if g.holes:
+                points = np.array([self._xyz(p) for p in g.coordinates], dtype=float).reshape(-1, 3)
+                pts_list = points.tolist()
+                faces = []
+                for i, face_idx in enumerate(g.faces):
+                    if i in g.holes:
+                        loops = [[int(k) - 1 for k in face_idx], *[[int(k) - 1 for k in h] for h in g.holes[i]]]
+                        faces.append(self._planar_polygon_face(points, pts_list, loops))
+                    else:
+                        faces.append(self._cad.polygon_face([pts_list[int(k) - 1] for k in face_idx]))
+            else:
+                faces = [
+                    self._cad.polygon_face([self._xyz(g.coordinates[i - 1]) for i in face_idx]) for face_idx in g.faces
+                ]
+            return self._cad.sew_faces(faces)
+        idx = [int(i) for i in g.indices]
+        faces = [
+            self._cad.polygon_face([self._xyz(g.coordinates[i - 1]) for i in idx[k : k + 3]])
+            for k in range(0, len(idx), 3)
+        ]
+        return self._cad.sew_faces(faces)
 
     def build_many(self, geometries: "list[Geometry]", threads: int = 0) -> "tuple[list, list]":
         """:meth:`build` for many geometries at once. Returns ``(shapes, errors)``, both as long as

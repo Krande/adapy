@@ -274,7 +274,7 @@ class IfcReader:
             n_found = 0
             for rep_map in tp.RepresentationMaps:
                 mapped_rep = rep_map.MappedRepresentation
-                if mapped_rep is None or mapped_rep.RepresentationIdentifier != "Body":
+                if mapped_rep is None or mapped_rep.RepresentationIdentifier not in ("Body", "Facetation", None):
                     continue
                 for item in mapped_rep.Items:
                     try:

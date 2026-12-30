@@ -226,7 +226,24 @@ class _InBodies:
 def _is_solid(item) -> bool:
     if item.is_a("IfcSolidModel") or item.is_a("IfcBooleanResult") or item.is_a("IfcCsgPrimitive3D"):
         return True
-    return item.is_a("IfcTessellatedFaceSet") and bool(getattr(item, "Closed", False))
+    if item.is_a("IfcTessellatedFaceSet") and getattr(item, "Closed", None) is True:
+        from ada.cadit.ifc.read.geom.surfaces import polygonal_face_set, triangulated_face_set
+        from ada.geom.face_sets import closed_bodies
+
+        if item.is_a("IfcTriangulatedFaceSet"):
+            return bool(closed_bodies(triangulated_face_set(item)).bodies)
+        if item.is_a("IfcPolygonalFaceSet"):
+            return bool(closed_bodies(polygonal_face_set(item)).bodies)
+        return True
+    return False
+
+
+def _by_type(ifc_file, name: str):
+    """Entities of ``name`` in ``ifc_file``, or empty when the schema (e.g. IFC2X3) has no such entity."""
+    try:
+        return ifc_file.by_type(name)
+    except RuntimeError:  # entity absent in older IFC schemas such as IFC2X3
+        return ()
 
 
 def _style_colours(ifc_file, style) -> set[tuple[float, float, float]]:
@@ -240,14 +257,18 @@ def _style_colours(ifc_file, style) -> set[tuple[float, float, float]]:
     return out
 
 
-def _lost_colours(ifc_file, written: set[tuple[float, float, float]]) -> list[tuple[float, float, float]]:
+def _lost_colours(
+    ifc_file,
+    written: set[tuple[float, float, float]],
+    bodies: _InBodies | None = None,
+) -> list[tuple[float, float, float]]:
     """The colours on the bodies of the exported products, or on parts of them, that are not among ``written``.
 
     Where a colour is used is asked only of those that are not: they are few, or none."""
     of_style: dict[int, set] = {}
     arrived: dict[tuple, bool] = {}
     lost = set()
-    bodies = _InBodies(ifc_file)
+    bodies = _InBodies(ifc_file) if bodies is None else bodies
     for styled in ifc_file.by_type("IfcStyledItem"):
         if styled.Item is None:
             continue  # the style of a material
@@ -262,6 +283,51 @@ def _lost_colours(ifc_file, written: set[tuple[float, float, float]]) -> list[tu
         if missing and styled.Item in bodies:
             lost |= missing
     return sorted(lost)
+
+
+def _lost_face_colours(
+    ifc_file, written: set[tuple[float, float, float]], bodies: _InBodies
+) -> tuple[list[tuple[float, float, float]], int]:
+    """Per-face colours (IfcIndexedColourMap) on exported bodies that were not carried into STEP:
+    returns ``(missing_colours, n_collapsed_sets)``."""
+    missing: set[tuple[float, float, float]] = set()
+    collapsed = 0
+    for cmap in _by_type(ifc_file, "IfcIndexedColourMap"):
+        if cmap.MappedTo is None or cmap.MappedTo not in bodies:
+            continue
+        colour_list = getattr(getattr(cmap, "Colours", None), "ColourList", None) or ()
+        if not colour_list:
+            continue
+        indices = getattr(cmap, "ColourIndex", None) or ()
+        valid = [int(i) for i in indices if 1 <= int(i) <= len(colour_list)]
+        used = (
+            {tuple(round(float(v), 4) for v in colour_list[i - 1]) for i in valid}
+            if valid
+            else {tuple(round(float(v), 4) for v in c) for c in colour_list}
+        )
+        if len(used) > 1:
+            collapsed += 1
+        for c in used:
+            if not any(same_colour(c, w) for w in written):
+                missing.add(c)
+    return sorted(missing), collapsed
+
+
+def _omitted_textures(ifc_file, bodies: _InBodies) -> int:
+    """Count of exported bodies carrying surface textures (IfcIndexedTextureMap or IfcSurfaceStyleWithTextures)."""
+    seen: set[int] = set()
+    for tmap in _by_type(ifc_file, "IfcIndexedTextureMap"):
+        if tmap.MappedTo is not None and tmap.MappedTo in bodies:
+            seen.add(tmap.MappedTo.id())
+    for styled in ifc_file.by_type("IfcStyledItem"):
+        if styled.Item is None or styled.Item.id() in seen:
+            continue
+        if any(
+            s.is_a("IfcSurfaceStyleWithTextures") for style in styled.Styles or () for s in ifc_file.traverse(style)
+        ):
+            if styled.Item in bodies:
+                seen.add(styled.Item.id())
+    return len(seen)
 
 
 def _hex(colour) -> str:
@@ -291,13 +357,32 @@ def check_ifc_to_step(ifc_file, step_path: str | pathlib.Path, stats: dict | Non
             _STAGE, "solids", "", "the STEP file holds no solid: the IFC file has only surfaces or curves"
         )
 
-    if lost := _lost_colours(ifc_file, content.colours):
+    bodies = _InBodies(ifc_file)
+    if lost := _lost_colours(ifc_file, content.colours, bodies):
         report.omitted(
             _STAGE,
             "colours",
             ", ".join(_hex(c) for c in lost[:10]) + (" ..." if len(lost) > 10 else ""),
             "colour(s) of the IFC file that no shape in the STEP file has",
             count=len(lost),
+        )
+    lost_face, collapsed_sets = _lost_face_colours(ifc_file, content.colours, bodies)
+    if lost_face or collapsed_sets:
+        subject = ", ".join(_hex(c) for c in lost_face[:10]) + (" ..." if len(lost_face) > 10 else "")
+        report.omitted(
+            _STAGE,
+            "face colours",
+            subject or f"{collapsed_sets} face set(s)",
+            "per-face colours (IfcIndexedColourMap) were reduced to one colour per body",
+            count=max(len(lost_face), collapsed_sets),
+        )
+    if n_textures := _omitted_textures(ifc_file, bodies):
+        report.omitted(
+            _STAGE,
+            "textures",
+            f"{n_textures} textured body(ies)",
+            "STEP does not carry surface textures",
+            count=n_textures,
         )
     return content
 
