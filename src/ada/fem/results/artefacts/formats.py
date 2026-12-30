@@ -218,7 +218,12 @@ BEAM_COMPACT_BEAM_BYTES = 56
 STATICS_MAGIC = b"AFST"
 
 
-STATICS_VERSION = 1
+# 2: the forces of springs to ground, in a table of their own beside the reactions.
+# Whoever adds up what acts on a part of the model without them gets a wrong sum, so
+# a reader of version 1 must refuse the file. A version 1 file reads as one with no
+# such force: it lists its springs under ``left_out``.
+STATICS_VERSION = 2
+STATICS_VERSIONS_READ = (1, 2)
 
 
 STATICS_HEADER_BYTES = 16  # magic + version + json_len + 4-byte pad

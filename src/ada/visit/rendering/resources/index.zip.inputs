@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # `pixi run wbuild` rebuilds the bundle and rewrites this. Only main's release workflow commits the two.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 d6de69b752b3ee10d66fa30cbc795d8723f2d1f20ea10a8f1918d856c055d797
-bundle-sha256 fc852d5769b89e523cbb964431e08de2a7c84c556c2991131570a69e8e8d4331
+inputs-sha256 e1608933597a6f44d176e9dd33d1bd5cc45cabdc0fee0324a8875aa440857720
+bundle-sha256 39d84ff76d09ca382d8037a8ebc96e2e754eda641f0be2dbb18764228f504b35
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.63.1
 pin:ADACPP_RENDER_REF ae49f6f82989185f0f2c8213cf124db9557eabed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -1027,7 +1027,7 @@ src/frontend/src/services/feaFieldBlob.ts 88d1d31ec462c2fab71ed2ed18647c1a223b61
 src/frontend/src/services/feaManifestPoll.ts 981e8bb00d88446dabb0a3f98f78305197c94b99
 src/frontend/src/services/feaMeshEdges.ts 5c9226219e7fa49ca8b272291221cf893e77e709
 src/frontend/src/services/feaMeshElements.ts 9448e622c0e3ee7f34fc5d54d8450223d5030c2c
-src/frontend/src/services/feaStatics.ts 8dd6322e003c811063036378739e43ebfa835904
+src/frontend/src/services/feaStatics.ts 3c1bf4087e98f5e4f75dd92f8538d72357b34d6d
 src/frontend/src/services/fuzzy.ts 1ec9acd7b377eddd7a2e17359f012f8acd778752
 src/frontend/src/services/galleryFolder.ts a95308dbf1f3706980564643e806bd9848442638
 src/frontend/src/services/groupSourceDeps.ts 91822eaa1b3322c49102bb691a8316978427dd0f
