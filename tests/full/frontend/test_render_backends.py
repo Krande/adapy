@@ -922,8 +922,8 @@ async def test_fea_element_fields_and_result_points(local_viewer, backend, fem_f
 
             # result points: a marker each, which the panel's switch takes away and brings back
             await _select_field(page, "sesam.resultpoints.g_stress")
-            # (counted over the model only: the panel's own switch changes too)
-            model = (420, 200, 1000, 700)
+            # (counted over the model only: the panel's own switch changes too, and it ends at 527)
+            model = (530, 200, 1000, 700)
             with_markers = (await _pixels(page)).crop(model).tobytes()
             markers = page.get_by_label("Result points")
             await markers.uncheck()
