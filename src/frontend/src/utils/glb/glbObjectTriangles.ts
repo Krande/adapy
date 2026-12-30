@@ -10,6 +10,8 @@
 // precision, as that reader places them, before they become 32-bit. Triangles only; a compressed
 // primitive (Draco, meshopt) is skipped. No three.js in this module.
 
+import {rangeTriangles} from "./rangeTriangles";
+
 export interface ObjectTriangles {
     /** xyz per vertex, in the world (only the vertices the triangles use). */
     positions: Float32Array;
@@ -31,6 +33,8 @@ const CHUNK_JSON = 0x4e4f534a;
 const CHUNK_BIN = 0x004e4942;
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 const DRAW_RANGES = "draw_ranges_";
+/** glTF is; typed arrays over its bytes read true only where the machine is too. */
+const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
 interface Accessor {
     bufferView?: number;
@@ -166,6 +170,43 @@ export function glbObjectReader(bytes: Uint8Array): GlbObjectReader {
         return (parts = found);
     };
 
+    /** A primitive's positions and indices as plain arrays over the file's bytes, kept once made: reading an
+     *  object from them is several times quicker than number by number. Null when they are not laid out
+     *  for that (interleaved, off their alignment, another type); `reader` takes those. */
+    const flat = new Map<Primitive, {positions: Float32Array; indices: Uint32Array | Uint16Array} | null>();
+    const flatOf = (primitive: Primitive): {positions: Float32Array; indices: Uint32Array | Uint16Array} | null => {
+        const had = flat.get(primitive);
+        if (had !== undefined) return had;
+        const array = (at: number | undefined, type: string): Float32Array | Uint32Array | Uint16Array | null => {
+            const accessor = at === undefined ? undefined : doc.accessors?.[at];
+            if (!accessor || accessor.type !== type || accessor.bufferView === undefined || accessor.sparse || !bin) return null;
+            const bufferView = doc.bufferViews?.[accessor.bufferView];
+            const Kind = {5126: Float32Array, 5125: Uint32Array, 5123: Uint16Array}[accessor.componentType];
+            if (!bufferView || bufferView.buffer !== 0 || !Kind) return null;
+            const components = type === "VEC3" ? 3 : 1;
+            if (bufferView.byteStride && bufferView.byteStride !== components * Kind.BYTES_PER_ELEMENT) return null;
+            const start = bin.byteOffset + (bufferView.byteOffset ?? 0) + (accessor.byteOffset ?? 0);
+            const length = accessor.count * components;
+            if (start % Kind.BYTES_PER_ELEMENT || start + length * Kind.BYTES_PER_ELEMENT > bin.byteOffset + bin.byteLength) return null;
+            return new Kind(bin.buffer as ArrayBuffer, start, length);
+        };
+        const positions = array(primitive.attributes?.POSITION, "VEC3"), indices = array(primitive.indices, "SCALAR");
+        const made = positions instanceof Float32Array && indices && !(indices instanceof Float32Array) ? {positions, indices} : null;
+        flat.set(primitive, made);
+        return made;
+    };
+
+    /** The triangles of an object drawn by one part, read from `flatOf`; null when that cannot. */
+    const flatTriangles = (id: string, offset: readonly [number, number, number]): ObjectTriangles | null => {
+        const own = index().get(id);
+        if (!LITTLE_ENDIAN || own?.length !== 1) return null;
+        const {primitive, matrix: m, start, count} = own[0];
+        if ((primitive.mode ?? 4) !== 4 || primitive.extensions) return null;
+        const arrays = flatOf(primitive);
+        if (!arrays) return null;
+        return rangeTriangles(arrays.positions, arrays.indices, start, count < 0 ? Infinity : count, m, offset);
+    };
+
     /** An accessor's element `i`, component `c`, as a number. */
     const reader = (accessorIndex: number): ((i: number, c: number) => number) | null => {
         const accessor = doc.accessors?.[accessorIndex];
@@ -226,6 +267,8 @@ export function glbObjectReader(bytes: Uint8Array): GlbObjectReader {
 
     return {
         triangles(id, offset = [0, 0, 0]) {
+            const quick = flatTriangles(id, offset);
+            if (quick) return quick;
             const positions: number[] = [];
             const indices: number[] = [];
             for (const {pos, matrix, corners} of partsOf(id)) {

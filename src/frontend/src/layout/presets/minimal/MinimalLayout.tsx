@@ -21,6 +21,7 @@ import {ShortcutsDialogHost, openShortcutsDialog} from "@/components/options/Sho
 import {useMeasureStore} from "@/state/measureStore";
 import {useFeedbackConfig} from "@/utils/feedback/draftStore";
 import MeasurePanel from "@/components/info_box_scene/MeasurePanel";
+import SectionMassPanel from "@/components/info_box_scene/SectionMassPanel";
 import {armMeasureTool, disarmMeasureTool} from "@/utils/measure/measureController";
 import {useObjectInfoStore} from "@/state/objectInfoStore";
 import {useSceneFrameStore} from "@/state/sceneFrameStore";
@@ -581,7 +582,11 @@ function OpenSheet({phone}: {phone: boolean}) {
 function SectionSheet({phone}: {phone: boolean}) {
   return (
     <ToolSheet kind="section" title="Section" phone={phone}>
-      <SectionToolbar className="flex flex-wrap items-center gap-1 text-sm" />
+      {/* One width, whatever it says: the weights change with every step of a drag. */}
+      <div className={`flex flex-col gap-1 ${phone ? "w-full" : "w-[22.5rem] max-w-full"}`}>
+        <SectionToolbar className="flex flex-wrap items-center gap-1 text-sm" />
+        <SectionMassPanel />
+      </div>
     </ToolSheet>
   );
 }
