@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # `pixi run wbuild` rebuilds the bundle and rewrites this. Only main's release workflow commits the two.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 dbe89eac7d9d2358ccf01c1e6ac7444cb93f974d28054777ec4e5ceb0e2de871
-bundle-sha256 7f2befe3dbb4438796760cf58ab027ffa2cbc5a9eb0e5b0b320a03f45feb3dca
+inputs-sha256 2a85f9fb1e5ca86eac3a42d95ab4578d71dd86ac402d0e2405cd2c911ddef804
+bundle-sha256 b2bd005eca1881bc22be00499c017c9db9273b7e628b669de28a3c7c4b37af47
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.63.1
 pin:ADACPP_RENDER_REF ae49f6f82989185f0f2c8213cf124db9557eabed
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -68,7 +68,7 @@ src/frontend/src/assets/treeSets.ts 21b4a3d0c1444cf6d4f562a0a85b2675d11be3e8
 src/frontend/src/assets/treeView.ts 58a412483eb148bb7186c703a25cec1f023d5f14
 src/frontend/src/assets/types.ts d3244d720177e2b121628d3114bf6a940dea7652
 src/frontend/src/assets/valueSuggestions.ts a761651692b2de6a942599405fa4954e2b27e31f
-src/frontend/src/components/OptionsComponent.tsx 33b8366c171e031e19e33596ac0b25f6c6d2bfc4
+src/frontend/src/components/OptionsComponent.tsx efdac37b9c61e5e92acb774a6f0151694bb8fe70
 src/frontend/src/components/ViewerWindow.tsx a9568e397344f73ead0c6606e829783590878ce5
 src/frontend/src/components/WebsocketStatusMenu.tsx 0d6ba3df8834ef84155105acea6439ef680b0d0d
 src/frontend/src/components/admin/AdminPanel.tsx fe2b15ff1d29030ff59edb77f521350ebece0960
@@ -266,15 +266,16 @@ src/frontend/src/components/feaSetup/FeaSetupStage.tsx d24191b4e001d41bd9d2b06b1
 src/frontend/src/components/feaSetup/FeaSetupToolbar.tsx e005e409a650bee641c6318fc85f89ccfcb02118
 src/frontend/src/components/feaSetup/FeaSetupViewport.tsx a133106c52bf4eee3647f5b2e1bb5c7bbb528777
 src/frontend/src/components/feedback/FeedbackAbout.tsx b6ffc4a3d336b1a23ea0107ce63743441b5b526c
-src/frontend/src/components/feedback/FeedbackAttachments.tsx 733e0a49b97cf51e580e8b3fff08a2a2fd1fed55
+src/frontend/src/components/feedback/FeedbackAttachments.tsx f9f298949ab59a6c6694875536c884e9cf20edd8
 src/frontend/src/components/feedback/FeedbackButton.tsx e5d830c94b5f77083f185f2cdfd133b98789c2f7
-src/frontend/src/components/feedback/FeedbackForm.tsx c345168d548338b9f50b747c836faffe6128bf67
+src/frontend/src/components/feedback/FeedbackForm.tsx 1baa735fbccce9304874c4e0dd7a0f717cfcde9d
 src/frontend/src/components/feedback/FeedbackLog.tsx f566034bc76715a3af8669dc168176b02e674a73
-src/frontend/src/components/feedback/FeedbackPanel.tsx af99c278b7ac25aba904145350ac8616223ba7ba
+src/frontend/src/components/feedback/FeedbackPanel.tsx 5ae8283141ec33144547ea4efc1901115f0f89e1
 src/frontend/src/components/feedback/MarkupEditor.tsx ca4f4d40759cf2f54be9728ab6ae483957f42c75
 src/frontend/src/components/feedback/RecordingIndicator.tsx 1f431b49632bca03b1d0f4f611dfdbe06fed8eca
 src/frontend/src/components/feedback/StoredFilePicker.tsx c596790924342f81c5125fc5cae2be32e95cd47d
 src/frontend/src/components/feedback/Tip.tsx 92d7bc59c273551e52f2223c8304fe53fd95154b
+src/frontend/src/components/feedback/WindowCaptureBar.tsx 596288a0beaa04fd87c27393ed9933a2c77f9b2c
 src/frontend/src/components/feedback/feedbackStyles.ts 83ed9ab39726d4aab88faa2156c5248be7c16126
 src/frontend/src/components/fileDrop/FileDropLayer.tsx e23182130fe5d82a6427cc8c542ef196370e589e
 src/frontend/src/components/fileDrop/StoreDroppedFilesDialog.tsx b1d031988a6cd5a676c9d790941e467869b50de9
@@ -743,7 +744,7 @@ src/frontend/src/layout/ColorByLegend.tsx 53c61c67bcb5929d586a774717ef7fc14e5508
 src/frontend/src/layout/CommandButton.tsx 6b723d47d96bf4aab535891593d236e85f97fc56
 src/frontend/src/layout/CommandPalette.tsx 8bc22f703b04ba1f763752e377c262b98fec48f9
 src/frontend/src/layout/ComposedLayout.tsx 6db83ba00f87a09a1ee4a5f15b8d1b2efea2c3c7
-src/frontend/src/layout/CoreDialogsHost.tsx 5173ad81d645198dd748b48d4171d73af8bd7328
+src/frontend/src/layout/CoreDialogsHost.tsx bd51e259f579eb45884bd2e2b1f8757149ba4aab
 src/frontend/src/layout/FloatLayer.tsx 3ae568a25aa7761ee4574e4683ddc08917d01c7f
 src/frontend/src/layout/LayoutHost.tsx 67eb1a931d197dcfe01e66fcb9cefacc3f1d980d
 src/frontend/src/layout/LayoutRoot.tsx b494b36bc66684c844fe5b26da7a7ddb3be07e02
@@ -766,6 +767,7 @@ src/frontend/src/layout/ShortcutKeys.tsx 01bcdd71bc217b2320bfb1a6e95d369e3137d7c
 src/frontend/src/layout/SplitButton.tsx 1302e13d96ff1459b4fa8d2270fc68c63faad599
 src/frontend/src/layout/StatusBar.tsx 153d893cef350322b70f4c9576d9607841407f9f
 src/frontend/src/layout/ToolRail.tsx be55f44c0595b74e01c370fc92a0a7ddf97e6f6d
+src/frontend/src/layout/UiPicker.tsx b2ad96a483084193e6108c5b815f40f671305787
 src/frontend/src/layout/ViewportOverlayLayer.tsx 81e77f0c860a2168fca317b43ffb24a93804b479
 src/frontend/src/layout/bindings.ts bfb1c3d02d4973f91c64abbb1e129df7b59cfad8
 src/frontend/src/layout/bodyPalette.ts ecf7aab328f9e7e56f5a9048445094f59fde2276
@@ -778,15 +780,15 @@ src/frontend/src/layout/connectionsTabActions.ts 275800809774b2f370d8bfc7d1f0498
 src/frontend/src/layout/controller.ts 2cc17aac57a2408dfc3cf7d8398bead42f4a6951
 src/frontend/src/layout/coreCommandIds.ts fa071a1703c81de7346121fac30727e616aa64c6
 src/frontend/src/layout/coreCommandModes.ts 0eb37fc5139c40b67da102545543bec67999be36
-src/frontend/src/layout/coreCommands.ts a3a1f8aa89764a4eacab02188b5f56247b7efc1c
+src/frontend/src/layout/coreCommands.ts 733b36f9227565d8e6eda20d4ab4ff6afd3eaf6f
 src/frontend/src/layout/coreDialogs.ts c307df03188b83ed8dc244b70d391b569cc4a7c3
 src/frontend/src/layout/corePanelIds.ts cafe67e1a0e75f81115768fdc7ad90cf83d266ac
 src/frontend/src/layout/corePanels.ts dd510df16a8615a1d55e9160ce5315af647146d9
 src/frontend/src/layout/coreShortcutTable.ts ea59171c3fea84135863a16ed3d5c8e8ad14f4c2
 src/frontend/src/layout/customisable.ts 7252d406eddf475b3a2c3e95d5cfc18eb933ab40
-src/frontend/src/layout/desktop/DesktopHeader.tsx 24b265341df9df305386bd506fdb02cba4adec65
+src/frontend/src/layout/desktop/DesktopHeader.tsx 6ddc7c229911f36c8cc639e050a9af56dd144a68
 src/frontend/src/layout/desktop/DesktopPageHeader.tsx b574ba66a222b228510cd61a67346503031e7326
-src/frontend/src/layout/desktop/desktopMenus.ts d489a552ff3181580c08b38f15fe495b142a50db
+src/frontend/src/layout/desktop/desktopMenus.ts e75d084a022cb7fd6300ca3cf451cfa611032d7b
 src/frontend/src/layout/desktop/desktopShell.ts 28ffacf4a7d2dc93cdaf7f8cdf43bc43815f2f69
 src/frontend/src/layout/dockDrag.ts 99200d430336e28c58ab55ae4a2526023288c31d
 src/frontend/src/layout/flag.ts 181edab25b2e870fca06be132ceba7961f49a05f
@@ -813,11 +815,11 @@ src/frontend/src/layout/presets/classicMemory.ts 572734caabfa35cbf205b26e1555205
 src/frontend/src/layout/presets/classicPlace.tsx 97f3af13a45b8081e480338c78c562392e7a4be0
 src/frontend/src/layout/presets/classicRules.tsx 37a042a23e02d5ddd0e8e519bdb503418c11f985
 src/frontend/src/layout/presets/classicShell.ts 3304de35b3eb5f7a0e1b7b7122e321d41ba6bf8f
-src/frontend/src/layout/presets/classicToolbar.tsx b37de0b1a4154320ea723976ec87c0aa7bb1bef2
+src/frontend/src/layout/presets/classicToolbar.tsx 170dbd640819846bc288563deff6d4efb27997b2
 src/frontend/src/layout/presets/classicUndock.tsx fd46a1ed6396267254bd43399c02eda1fcb91dd2
 src/frontend/src/layout/presets/columnSlot.tsx a671e21d5f9ea88f3cefcf175185640df09b36bb
 src/frontend/src/layout/presets/groupCompact.ts da1c46651c483556cb6dd2fd1c6694e4b65741f9
-src/frontend/src/layout/presets/minimal/MinimalLayout.tsx f245f13247005488c3f2ca96ab32389d7a5eb3a3
+src/frontend/src/layout/presets/minimal/MinimalLayout.tsx a6c6c6340899851891d46974023f39cb1f47d423
 src/frontend/src/layout/presets/minimal/OpenChoices.tsx 06a951d0004b8ed4d149cf852cd3cb04f2bd9f17
 src/frontend/src/layout/presets/minimal/PropertiesPanel.tsx 8c2af410028be415efb9f7f3c6939fbe9607b18c
 src/frontend/src/layout/presets/minimal/ScopePicker.tsx 1fb69b53ce9f0925cfe365936e20c861e50cf504
@@ -852,6 +854,7 @@ src/frontend/src/layout/statusItems.ts 0f472e82738b37aa64abfcae35769dddd5c03c37
 src/frontend/src/layout/toastSlots.ts 22f2a357a2c863345ad86707b8b30668eaac73a9
 src/frontend/src/layout/toolRailModel.ts 7aadb09869638b401a77a8eedeaeda328ea77b04
 src/frontend/src/layout/toolRailState.ts a69c4dfcb5d9d473f25e17d757dcc1478471c525
+src/frontend/src/layout/uiChoices.ts 364b8ba2190dfcad6d5631e4d6c67923acf53812
 src/frontend/src/layout/uiFreeze.ts 6220be184845d15dd39b28be1acf08b2fe76d5bd
 src/frontend/src/layout/usePlacedElsewhere.ts eadd5da65b9e92d10b15e76a979fcd2939b0354a
 src/frontend/src/layout/viewerPersistence.ts dd88e89399586ddfccc5737307b24d0a3c8e35c5
@@ -866,7 +869,7 @@ src/frontend/src/layout/zoneKeys.ts 6fa5d78b144677ce0225e0fb45d697a3f2ae926e
 src/frontend/src/plugins/PluginColorFields.tsx 052212ddf7b4e5fa5af6d278d764be678655e0c1
 src/frontend/src/plugins/PluginSlots.tsx a054b9f514506f355589b5772933537d7d57dab8
 src/frontend/src/plugins/UiShellHost.tsx 863c3d6efae565fe0a0497561b56b1612e9a6d96
-src/frontend/src/plugins/UiShellSwitcher.tsx 103f509bdb28b6ce16325b96fef3878f5990a106
+src/frontend/src/plugins/UiShellSwitcher.tsx 18ef62c4d81ba7bfd420e11462f4235236aba9bf
 src/frontend/src/plugins/builderCellMenuItems.ts a20adf5e27b62f644b11c95a89be1e24b575fb28
 src/frontend/src/plugins/builderDuplicateRiders.ts 3a66cb665b23572abad57e935616ac34c77af551
 src/frontend/src/plugins/builderMirrorRiders.ts b48a1dd6f6281011f528bfb8a51f7abc591e558b
@@ -905,7 +908,7 @@ src/frontend/src/plugins/sceneOverlays.ts 138cec37678f4ca1812bf62025dd22712c797e
 src/frontend/src/plugins/scenePicks.ts 970da8fe4e0e4495f65fc87275ef48d757c17fc1
 src/frontend/src/plugins/sceneTreeRoots.ts 19959197f5dea7a4f29b3f17e2ef0c227afa88aa
 src/frontend/src/plugins/sidecarLoaders.ts 9fb03af55889c64f28a963e2360698a451090c11
-src/frontend/src/plugins/uiShells.ts 20f878ddea895779eb3dd1d3da00730d76d5f63c
+src/frontend/src/plugins/uiShells.ts 0ef49e91c8a941f06972aa3e86e757df75bea480
 src/frontend/src/plugins/urlParams.ts 6ce1057ed16b5b6197e66321ff5a96ffc875a10f
 src/frontend/src/register.tsx e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 src/frontend/src/runtime/config.ts 82d30ad10d37cbaeded9512388885f0b5c061210
@@ -1374,7 +1377,7 @@ src/frontend/src/utils/feaSetup/partitionMode.ts de76e4e2a4e9262e619ab9707176ad9
 src/frontend/src/utils/feaSetup/partitionSelection.ts 8fe3c6e7637e80c230ed2d5dfe33b9dec6978372
 src/frontend/src/utils/feaSetup/resolveTargets.ts 4bc332ea666fff8d93dad9f1f0fabc5994a352fa
 src/frontend/src/utils/feaSetup/types.ts 69942d7fc90f487c70c3e3c0314a69d54c55ecd9
-src/frontend/src/utils/feedback/addImages.ts 758ea731631356dab814c03615e7097e723f1338
+src/frontend/src/utils/feedback/addImages.ts d809635b224d00f6fe3d1c5eb5fd6c16bc5cae84
 src/frontend/src/utils/feedback/draftDb.ts 873eedde77d4f82e151d70395593e215251c093b
 src/frontend/src/utils/feedback/draftKeeper.ts 0372fd957ff80b0c76af94f922d019433ace4a81
 src/frontend/src/utils/feedback/draftStore.ts 90783a6e05b1cf207e2614625d954971632cc2da
@@ -1391,6 +1394,8 @@ src/frontend/src/utils/feedback/screenRecorder.ts 5050ecaa56d82fdf2e293f1d6c3037
 src/frontend/src/utils/feedback/sendFailure.ts d442b1812ccf99422465d6bed064d3b42854f591
 src/frontend/src/utils/feedback/sendFeedback.ts 4571e9fd29829e4cecba7aecd0e92aea0df77153
 src/frontend/src/utils/feedback/traceBuilder.ts 6bd7f42d1702966e703a39315ef80e85647fa78f
+src/frontend/src/utils/feedback/windowCapture.ts 0d0b4154ad6a397c4f220da66593608c1b10091f
+src/frontend/src/utils/feedback/windowCaptureState.ts 6c6b266c8c38beb5c3463cfe0656cf17cc2a2623
 src/frontend/src/utils/feedback/withoutModels.ts 5c3271862a783b4e91ecadb405cedf6e9271392e
 src/frontend/src/utils/fem/conceptGlyphs.ts 3a5ab7951cfc93b2b69c7c07b6a1dcf697aa6cef
 src/frontend/src/utils/fem/conceptPicking.ts 3db8ca41cb324c09c3cf4b53669a993465254fb2
