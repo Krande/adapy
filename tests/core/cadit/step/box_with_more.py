@@ -21,6 +21,14 @@ EXTRUDED = "#9100=EXTRUDED_FACE_SOLID('',#9017,#9002,2.);\n"
 CURVES = "#9100=GEOMETRIC_CURVE_SET('',(#9018));\n"
 
 
+def reads_every_solid() -> bool:
+    """Whether the adacpp build writes the primitives (as a CSG_SOLID) and the swept faces of a STEP file too, and
+    counts what it does not read. 0.63.1 passes over those."""
+    import adacpp
+
+    return "not_exact" in (adacpp.cad.stream_step_to_step.__doc__ or "")
+
+
 def box_faces(open_: bool):
     from ada.geom.surfaces import OpenShell
     from ada.geom.sweep_brep import extrusion_to_shell

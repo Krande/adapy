@@ -78,7 +78,20 @@ BREP_WRITER_HAS = frozenset(
 _NOT_READ = "not-read:"
 #: How all builds count a solid of a kind they read and could make nothing of, among the ``drop_reasons``.
 NO_GEOMETRY = "root:no-geometry"
+#: Builds may say instead what is wrong with the solid: ``extrusion:<why>``, ``revolve:<why>``, ... By the start of
+#: such a reason, the types it may be of beside BOOLEAN_RESULT, which gives the reason of its operand. Any other
+#: reason is taken for a part that is missing in a solid.
+_NOTHING_MADE = {
+    "extrusion:": ("EXTRUDED_AREA_SOLID", "EXTRUDED_FACE_SOLID"),
+    "revolve:": ("REVOLVED_AREA_SOLID", "REVOLVED_FACE_SOLID"),
+    "sweep:": ("SWEPT_DISK_SOLID",),
+    "sphere:": ("SPHERE",),
+    "boolean:": (),
+    "solid:": (),
+}
 
+#: What is said of the solids that ``not_brep`` counts.
+_DEFINITION = "as an exact definition, not as faces: few STEP readers find a solid in it"
 #: What a shell note of adacpp means.
 _SHELL_NOTES = {
     "shell:open": "an open surface, written as a closed solid",
@@ -112,6 +125,12 @@ def not_read(stats: dict) -> dict[str, int]:
     return {why[len(_NOT_READ) :]: n for why, n in reasons.items() if why.startswith(_NOT_READ)}
 
 
+def no_geometry(stats: dict) -> dict[str, int]:
+    """How many solids of a kind that is read gave nothing, by the reason among the ``drop_reasons``."""
+    reasons = stats.get("drop_reasons") or {}
+    return {why: n for why, n in reasons.items() if why == NO_GEOMETRY or why.startswith(tuple(_NOTHING_MADE))}
+
+
 def left_out(stats: dict, census: dict[str, int] | None = None) -> dict[str, int]:
     """What the source has and the written file has not, by type, whichever entry of ``stats`` says so.
 
@@ -132,31 +151,36 @@ def left_out(stats: dict, census: dict[str, int] | None = None) -> dict[str, int
         else:
             logger.info("whether every solid was read is unknown: a BOOLEAN_RESULT is too long to read its operands")
     # Those of a kind that is read, but which the reader made nothing of.
-    if census is not None and (n := (stats.get("drop_reasons") or {}).get(NO_GEOMETRY)):
-        found[_one_of_those_read(census)] = n
+    for why, n in no_geometry(stats).items() if census is not None else ():
+        kind = _one_of_those_read(census, why)
+        found[kind] = found.get(kind, 0) + n
     return dict(sorted(found.items()))
 
 
-def _one_of_those_read(census: dict[str, int]) -> str:
-    """The kinds in ``census`` that a solid without geometry may be of: the statistics do not say which it is."""
+def _one_of_those_read(census: dict[str, int], why: str) -> str:
+    """The kinds in ``census`` that a solid without geometry may be of, for the reason ``why``: the statistics do not
+    say which it is. The reason itself where ``census`` has none of them."""
     from ada.cadit.step.write._solid_source import NATIVE_ROOT_KINDS
 
-    return " or ".join(sorted(kind for kind, n in census.items() if n and kind in NATIVE_ROOT_KINDS)) or NO_GEOMETRY
+    may_be = NATIVE_ROOT_KINDS
+    if why != NO_GEOMETRY:
+        may_be = {"BOOLEAN_RESULT", *_NOTHING_MADE[why.partition(":")[0] + ":"]}
+    return " or ".join(sorted(kind for kind, n in census.items() if n and kind in may_be)) or why
 
 
 def _by_census(stats: dict, census: dict[str, int]) -> dict[str, int]:
-    from ada.cadit.step.write._solid_source import NATIVE_ROOT_KINDS, left_out_by_native
+    from ada.cadit.step.write._solid_source import (
+        NATIVE_ROOT_KINDS,
+        left_out_by_native,
+        roots_passed_over,
+    )
 
     lost = left_out_by_native(census)
     known = sum(n for kind, n in census.items() if kind in NATIVE_ROOT_KINDS)
     more = (stats.get("solids_in") or 0) - known
     solids = {kind: n for kind, n in lost.items() if kind != _MAPPED and not is_no_body(kind)}
-    if more > 0 and solids:
-        # A build that reads kinds this code takes for unread. Its statistics do not say which.
-        lost = {kind: n for kind, n in lost.items() if kind not in solids}
-        if (rest := sum(solids.values()) - more) > 0:
-            lost[" or ".join(sorted(solids))] = rest
-    return lost
+    others = {kind: n for kind, n in lost.items() if kind not in solids}
+    return {**others, **roots_passed_over(solids, more)}
 
 
 class NextRoute(NamedTuple):
@@ -199,6 +223,22 @@ def worth_another_route(
     bodies = bodies_of(missing, source)
     lost_in_turn = sum((census or {}).get(kind, 0) for kind in route.loses)
     return bodies if sum(bodies.values()) > lost_in_turn else {}
+
+
+def lost_by(route: NextRoute, source: str | pathlib.Path, census: dict[str, int] | None) -> dict[str, int]:
+    """The bodies of a STEP file that ``route`` would lose, by type, going by its ``census``. The kinds that only
+    later builds read (``is_unread``) are among them where a root of another kind needs the pure-Python reader: else
+    the Python writer gets them from the native one. ``source`` as for :func:`worth_another_route`."""
+    from ada.cadit.step.write._solid_source import (
+        is_unread,
+        roots_but,
+        what_native_cannot_read,
+    )
+
+    by_python = what_native_cannot_read(census) is not None
+    roots = roots_but(census, frozenset())
+    lost = {k: n for k, n in roots.items() if k in route.loses or k in route.lacks or (by_python and is_unread(k))}
+    return bodies_of(lost, source)
 
 
 def bodies_of(missing: dict[str, int], source: str | pathlib.Path) -> dict[str, int]:
@@ -272,7 +312,9 @@ def no_solids(source: str | pathlib.Path, found: int) -> dict[str, int]:
 
 def as_skipped(stats: dict, source: str | pathlib.Path, census: dict[str, int] | None) -> dict:
     """``skipped``, ``total`` and ``reasons`` as the Python writers' statistics have them, for a native result that is
-    kept: the bodies it lacks, by type. Empty when it lacks none, whatever else is not in it.
+    kept: the bodies it lacks, by type. Empty when it lacks none, whatever else is not in it. A solid written as a
+    definition is not among them: it is in the file, exactly, and only the conversion report says that few readers
+    find it.
 
     A MAPPED_ITEM counts by its name. A build with ``not_exact`` tells those that place a solid from the others; for
     an earlier one it is not known here what each places."""
@@ -290,8 +332,10 @@ def _why_left_out(kind: str) -> str:
 
     if kind == _MAPPED:
         return "what a mapped item places once more is not in the result"
-    if " or " in kind or kind == NO_GEOMETRY:
+    if " or " in kind:
         return "a solid that is not read, of one of these kinds"
+    if kind == NO_GEOMETRY or kind.startswith(tuple(_NOTHING_MADE)):
+        return "a solid the native reader or writer made nothing of"
     if is_unread(kind):
         return "no reader takes this kind of solid or surface"
     return "the native writer does not write this"
@@ -302,9 +346,9 @@ def report(
 ) -> None:
     """Say what a result that is kept lacks (``missing``, by type), or states as something else: one WARNING with
     kinds and counts, and a finding for each kind in the conversion report when one is being collected. Silent for a
-    complete file."""
-    shells = counts(stats, "shell_notes")
-    if not (faces_without_area or missing or shells):
+    complete file. A solid written as a definition is exact, so it is told as that, not as left out."""
+    shells, definitions = counts(stats, "shell_notes"), counts(stats, "not_brep")
+    if not (faces_without_area or missing or shells or definitions):
         return
     parts = [f"{faces_without_area} face(s) ({why_no_area})"] if faces_without_area else []
     parts += [in_words(missing)] if missing else []
@@ -312,6 +356,8 @@ def report(
     if shells:
         notes = (f"{n} {kind} ({_SHELL_NOTES.get(kind, 'a shell')})" for kind, n in shells.items())
         said.append("wrote shells that are not as they should be: " + ", ".join(notes))
+    if definitions:
+        said.append(f"wrote {in_words(definitions)} {_DEFINITION}")
     logger.warning("native %s %s; in %s", label, "; and ".join(said), source)
 
     from ada.fem.formats import conversion_report
@@ -326,6 +372,8 @@ def report(
     for kind, n in shells.items():
         why = _SHELL_NOTES.get(kind, "a note of the native writer on a shell")
         found.approximated("native step writer", kind, subject, why, count=n)
+    for kind, n in definitions.items():
+        found.approximated("native step writer", kind, subject, _DEFINITION, count=n)
 
 
 # ---------------------------------------------------------------------------------------- what the file holds

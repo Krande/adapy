@@ -165,8 +165,14 @@ DISK = "#910=SWEPT_DISK_SOLID('x',#911,1.,$,0.,1.);\n#911=POLYLINE('',(#901,#912
         pytest.param(
             "native",
             "#910=CSG_SOLID('x',#911);\n#911=BLOCK('',#902,1.,1.,1.);\n",
-            {"not read:BLOCK": 1},
+            [{"not read:BLOCK": 1}, {"no geometry": 1}],
             id="native-wrapped-block",
+        ),
+        pytest.param(
+            "native",
+            "#910=SPHERE('x',1.,#901);\n",
+            [{"not read:SPHERE": 1}, {"geometry:Sphere": 1}],
+            id="native-sphere",
         ),
         pytest.param(
             "native",
@@ -185,14 +191,24 @@ def test_a_solid_the_reader_does_not_give_is_counted(tmp_path, reader, statement
     head, end = src.read_text().rsplit("ENDSEC;", 1)
     src.write_text(head + POINT + statements + "ENDSEC;" + end)
 
-    assert _counts(stream_step_to_ifc(src, tmp_path / "out.ifc")) == {
-        "total": 2,
-        "emitted": 1,
-        "skipped": 1,
-        "total_instances": 2,
-        "instances": 1,
-        "reasons": reasons,
-    }
+    counts = _counts(stream_step_to_ifc(src, tmp_path / "out.ifc"))
+    # Two where adacpp 0.63.1 passes over the solid and a later one yields it, read or without geometry.
+    assert counts.pop("reasons") in (reasons if isinstance(reasons, list) else [reasons])
+    assert counts == {"total": 2, "emitted": 1, "skipped": 1, "total_instances": 2, "instances": 1}
+
+
+@needs_native
+def test_a_sphere_the_reader_gives_hides_no_other_solid(tmp_path):
+    """A later adacpp yields the sphere and passes over the others, which are still named."""
+    box = _shell(tmp_path, ada.PrimBox("box", (0, 0, 0), (1, 1, 1)))
+    src = _write_step(tmp_path / "in.stp", [("a", box, [0.0])])
+    head, end = src.read_text().rsplit("ENDSEC;", 1)
+    more = "#910=SPHERE('x',1.,#901);\n#911=BLOCK('',#902,1.,1.,1.);\n#912=RIGHT_ANGULAR_WEDGE('',#902,1.,1.,1.,0.5);\n"
+    src.write_text(head + POINT + more + "ENDSEC;" + end)
+
+    reasons = _counts(stream_step_to_ifc(src, tmp_path / "out.ifc"))["reasons"]
+    assert reasons.pop("not read:SPHERE", 0) + reasons.pop("geometry:Sphere", 0) == 1
+    assert reasons == {"not read:BLOCK": 1, "not read:RIGHT_ANGULAR_WEDGE": 1}
 
 
 @needs_native

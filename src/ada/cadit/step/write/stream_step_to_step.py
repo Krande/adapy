@@ -175,7 +175,9 @@ def stream_step_to_step(
                     prog(f"streaming-step {total}", 0.1 + 0.8 * min(0.99, total / 10000.0))
 
     # The readers say what they leave out in the report only.
-    not_read = {f.keyword: f.count for f in of_reader.findings if f.kind == conversion_report.OMITTED}
+    not_read: Counter = Counter()
+    for f in of_reader.of_kind(conversion_report.OMITTED):
+        not_read[f.keyword] += f.count
     conversion_report.current().absorb(of_reader)
     if MESH_SET not in not_read:
         not_read.update(_report_mesh_sets(src_path))
@@ -191,5 +193,5 @@ def stream_step_to_step(
         "instances": instances,
         "total_instances": total_instances,
         "reasons": dict(reasons),
-        "not_read": not_read,
+        "not_read": dict(not_read),
     }

@@ -450,7 +450,7 @@ def _iter_native_solids(src_path, left_out: Counter):
         file_census,
         native_losses,
         roots_but,
-        roots_nobody_reads,
+        roots_passed_over,
     )
 
     stats = NativeReadStats()
@@ -482,10 +482,10 @@ def _iter_native_solids(src_path, left_out: Counter):
     losses = native_losses(stats, census)
     if losses.skipped:
         left_out["not resolved"] += losses.skipped
-    nobody_reads = roots_nobody_reads(census)
-    for kind, n in roots_but(census, NATIVE_ROOT_KINDS | {MESH_SET}).items():
-        if losses.unread or kind not in nobody_reads:  # a build may take those too
-            left_out[f"not read:{kind}"] += n
+    # Later builds yield some of these too; one that gave no geometry is counted already.
+    more = stats.buffers - sum(losses.native_roots.values())
+    for kind, n in roots_passed_over(roots_but(census, NATIVE_ROOT_KINDS | {MESH_SET}), more).items():
+        left_out[f"not read:{kind}"] += n
     _add_mesh_sets(left_out, src_path, getattr(census, "mesh_sets", 0))
     if mapped_items := getattr(census, "mapped_items", 0):
         logger.warning("native STEP reader does not place the %d MAPPED_ITEM of %s", mapped_items, src_path)

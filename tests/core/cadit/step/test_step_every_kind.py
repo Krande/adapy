@@ -1,6 +1,7 @@
 """Converting a STEP file gives a result whatever kind of solid, surface, mesh or set is in it, and each is either in
 the result or named in the conversion report."""
 
+import pathlib
 import re
 
 import pytest
@@ -9,7 +10,7 @@ from ada.cadit.step._not_kept import BREP_WRITER_HAS
 from ada.cadit.step.write import _solid_source
 from ada.fem.formats import conversion_report
 
-from .box_with_more import box_file
+from .box_with_more import box_file, reads_every_solid
 
 _AXIS = "#9099=AXIS1_PLACEMENT('',#9001,#9002);\n"
 _PROFILE = """\
@@ -129,10 +130,13 @@ def _convert(source, monkeypatch, capsys, over_the_limit: bool):
     with conversion_report.collect() as report:
         out = step_stream._via_step_stream_to_step(source, lambda *_: None)
     try:
-        written = len(_WRITTEN.findall(out.read_text()))
+        # A primitive in the native result; the Python writer writes it as faces.
+        written = len(_WRITTEN.findall(text := out.read_text())) + len(re.findall(r"=\s*CSG_SOLID\(", text))
     finally:
         out.unlink()
-    omitted = {f.keyword: f.count for f in report.findings if f.kind == "omitted"}
+    omitted: dict[str, int] = {}
+    for f in report.of_kind("omitted"):
+        omitted[f.keyword] = omitted.get(f.keyword, 0) + f.count
     return engine_record.parse(capsys.readouterr().err), written, omitted
 
 
@@ -156,23 +160,31 @@ def test_a_file_with_one_of_each_kind_gives_a_result(tmp_path, monkeypatch, caps
     assert written + sum(omitted.values()) == (3 if beside else 2), (record, omitted)
     if omitted and record["engine"].startswith("adacpp"):
         # A solid the native reader makes nothing of is counted, but not which one it is.
-        named = [found for found in omitted if kind in found.split(" or ")]
+        kinds = {kind}
+        if kind == "BOOLEAN_RESULT" and reads_every_solid():  # these name the operand
+            kinds |= {"BLOCK", "HALF_SPACE_SOLID"}
+        named = [found for found in omitted if kinds & set(found.split(" or "))]
         assert len(named) == (kind != "SWEPT_DISK_SOLID") and omitted.keys() - named == (
-            {"SPHERE"} if beside else set()
+            {"SPHERE"} if beside and not reads_every_solid() else set()
         )
 
 
 @pytest.mark.parametrize("over", [False, True], ids=["under-the-limit", "over-the-limit"])
 def test_the_native_result_is_kept_when_the_python_reader_stops(tmp_path, monkeypatch, capsys, over):
     """Refused for the spheres, which Python writes; but its reader raises at the curve. The SWEPT_DISK_SOLID is in the
-    result, so what the Python route said of it must not be in the report."""
-    more = _STOPS_PYTHON + KINDS["SPHERE"] + "#9201=SWEPT_DISK_SOLID('',#9018,0.1,$,0.,1.);\n"
-    more += "#9202=SPHERE('',0.25,#9014);\n"
+    result, so what the Python route said of it must not be in the report. A build that writes the spheres too would
+    not be refused beside that one, so it gets a file without it."""
+    more = _STOPS_PYTHON + KINDS["SPHERE"] + _BALL % 9202
+    if not reads_every_solid():
+        more += _DISK % 9201
     record, written, omitted = _convert(box_file(tmp_path / "a.stp", more), monkeypatch, capsys, over)
-    assert (record["engine"], written, omitted) == ("adacpp:native STEP writer", 3, {"SPHERE": 2})
+    if reads_every_solid():  # the spheres are in it, but not as faces
+        assert (record["engine"], written, omitted) == ("adacpp:native STEP writer", 4, {})
+    else:
+        assert (record["engine"], written, omitted) == ("adacpp:native STEP writer", 3, {"SPHERE": 2})
+        assert (record["skipped"], record["total"], record["reasons"]) == (2, 5, {"SPHERE": 2})
     assert [step["to"] for step in record["fallbacks"]] == ["python STEP writer", "adacpp:native STEP writer"]
     assert "BOUNDED_SURFACE_CURVE" in record["fallbacks"][1]["reason"]
-    assert (record["skipped"], record["total"], record["reasons"]) == (2, 5, {"SPHERE": 2})
 
 
 @pytest.mark.parametrize("name", [name for name in KINDS if name.split()[0] not in _solid_source.UNREAD_KINDS])
@@ -208,11 +220,70 @@ def test_the_result_with_the_most_bodies_wins(
 ):
     """Only the native reader takes a SWEPT_DISK_SOLID, and only the Python one a SPHERE."""
     more = "".join(_DISK % (9201 + i) for i in range(disks)) + "".join(_BALL % (9301 + i) for i in range(balls))
+    if reads_every_solid():  # the native result has every body, the spheres as definitions
+        engine, written, omitted = "adacpp:native STEP writer", 1 + disks + balls, {}
     record, *found = _convert(box_file(tmp_path / "a.stp", more), monkeypatch, capsys, over)
     assert (record["engine"], *found) == (engine, written, omitted)
     assert len(record["fallbacks"]) == (engine == "python STEP writer")  # known before the slow route runs
-    left_out = sum(omitted.values())
-    assert (record["skipped"], record["total"], record["reasons"]) == (left_out, written + left_out, omitted)
+    if left_out := sum(omitted.values()):
+        assert (record["skipped"], record["total"], record["reasons"]) == (left_out, written + left_out, omitted)
+
+
+def _definitions(report) -> dict[str, int]:
+    return {f.keyword: f.count for f in report.findings if f.kind == "approximated"}
+
+
+def test_a_complete_native_result_is_not_replaced_by_one_that_loses_a_body(tmp_path):
+    """The Python route would write three B-reps, and lose the disk."""
+    pytest.importorskip("adacpp")
+    from ada.comms.rest.converters import step_stream
+
+    if not reads_every_solid():
+        pytest.skip("this adacpp does not write a SPHERE")
+    source = box_file(tmp_path / "a.stp", _DISK % 9201 + _BALL % 9301 + _BALL % 9302)
+    with conversion_report.collect() as report:
+        out = step_stream._via_step_stream_to_step(source, lambda *_: None)
+    text = out.read_text()
+    out.unlink()
+    assert len(_WRITTEN.findall(text)) == 2 and len(re.findall(r"=\s*CSG_SOLID\(", text)) == 2
+    assert _definitions(report) == {"CSG_SOLID": 2} and len(report.findings) == 1
+
+
+@pytest.mark.parametrize(("emitted", "native"), [(2, True), (3, False)])
+def test_a_later_route_is_held_against_every_body_of_a_complete_native_result(
+    tmp_path, monkeypatch, capsys, emitted, native
+):
+    """On made-up statistics of three solids, two of them definitions: the Python route should lose none, and may
+    write fewer all the same."""
+    adacpp = pytest.importorskip("adacpp")
+    from ada.cadit.step._native_audit import native_step_to_step_fault
+    from ada.cadit.step.write import stream_step_to_step as module
+
+    if native_step_to_step_fault():  # asked before the statistics are replaced
+        pytest.skip("this adacpp's STEP to STEP writer is not used")
+    stats = {"solids_in": 3, "solids_out": 3, "faces_dropped": 0, "drop_reasons": {}, "not_kept": {}}
+    stats |= {"not_brep": {"CSG_SOLID": 2}, "not_exact": {}, "shell_notes": {}}
+
+    def native_writer(_, out, **__):
+        pathlib.Path(out).write_text("#1=MANIFOLD_SOLID_BREP('',#9);\n#2=CSG_SOLID('',#9);\n#3=CSG_SOLID('',#9);\n")
+        return dict(stats)
+
+    def python_writer(_, out, **__):
+        out.write_text("#1=MANIFOLD_SOLID_BREP('',#9);\n" * emitted)
+        skipped = 3 - emitted
+        reasons = {"surface:OffsetSurface": skipped} if skipped else {}
+        return {"emitted": emitted, "skipped": skipped, "total": 3, "reasons": reasons, "not_read": {}}
+
+    native_writer.__doc__ = "not_kept"  # what a build that says what it did not keep is known by
+    monkeypatch.setattr(adacpp.cad, "stream_step_to_step", native_writer)
+    monkeypatch.setattr(module, "stream_step_to_step", python_writer)
+    source = box_file(tmp_path / "a.stp", _BALL % 9301 + _BALL % 9302)
+    record, written, omitted = _convert(source, monkeypatch, capsys, True)
+    assert (record["engine"], written, omitted) == (
+        "adacpp:native STEP writer" if native else "python STEP writer",
+        3,
+        {},
+    )
 
 
 @pytest.mark.parametrize("emitted", [0, 1])
@@ -230,7 +301,11 @@ def test_the_native_result_is_kept_when_python_writes_fewer_bodies(tmp_path, mon
     monkeypatch.setattr(module, "stream_step_to_step", writes_less)
     more = _DISK % 9201 + _BALL % 9301 + _BALL % 9302
     record, *found = _convert(box_file(tmp_path / "a.stp", more), monkeypatch, capsys, True)
-    assert (record["engine"], *found) == ("adacpp:native STEP writer", 2, {"SPHERE": 2})
+    expected = (4, {}) if reads_every_solid() else (2, {"SPHERE": 2})
+    assert (record["engine"], *found) == ("adacpp:native STEP writer", *expected)
+    if reads_every_solid():  # it has every body, and the Python route is known to lose the disk
+        assert record["fallbacks"] == []
+        return
     assert f"wrote {emitted} bodies, fewer than the 2" in record["fallbacks"][-1]["reason"]
 
 
@@ -248,6 +323,9 @@ def test_a_solid_in_several_places_counts_once(tmp_path, monkeypatch, capsys):
         writer.add_solid_instances(box_faces(False), name="box", instances=[(place, None) for place in moved])
     head, end, tail = path.read_text().rpartition("ENDSEC;")
     path.write_text(head + SQUARE + _DISK % 9201 + _BALL % 9301 + _BALL % 9302 + end + tail)
+    if reads_every_solid():
+        assert native_step_to_step(path, tmp_path / "out.stp")["solids_out"] == 4  # nothing is missing
+        return
     record, _, omitted = _convert(path, monkeypatch, capsys, False)
     assert (record["engine"], omitted) == ("python STEP writer", {"SWEPT_DISK_SOLID": 1})
     assert (record["skipped"], record["total"]) == (1, 4)
@@ -358,3 +436,109 @@ def test_a_mesh_beside_a_long_set_is_a_body_of_its_own(tmp_path):
     assert (census["TRIANGULATED_FACE_SET"], census.in_meshes) == (2, {"TRIANGULATED_FACE_SET": 1})
     rest = _solid_source.roots_but(census, _solid_source.NATIVE_ROOT_KINDS)
     assert rest == {"TRIANGULATED_FACE_SET": 1, "TESSELLATED_GEOMETRIC_SET": 1}
+
+
+def _native_that_gives(monkeypatch, written: str, **stats) -> None:
+    """A native writer that writes the statements ``written`` and gives made-up statistics."""
+    adacpp = pytest.importorskip("adacpp")
+    from ada.cadit.step._native_audit import native_step_to_step_fault
+
+    if native_step_to_step_fault():  # asked before the writer is replaced
+        pytest.skip("this adacpp's STEP to STEP writer is not used")
+    complete = {"faces_dropped": 0, "drop_reasons": {}, "not_kept": {}, "not_exact": {}, "shell_notes": {}}
+
+    def writer(_, out, **__):
+        pathlib.Path(out).write_text(written)
+        return {**complete, **stats}
+
+    writer.__doc__ = "not_kept"  # what a build that says what it did not keep is known by
+    monkeypatch.setattr(adacpp.cad, "stream_step_to_step", writer)
+
+
+def _python_that_gives(monkeypatch, emitted: int | None) -> None:
+    """A Python writer of so many bodies; None for one that raises."""
+    from ada.cadit.step.write import stream_step_to_step as module
+
+    def writer(_, out, **__):
+        if emitted is None:
+            raise ValueError("a statement the reader does not know")
+        out.write_text("#1=MANIFOLD_SOLID_BREP('',#9);\n" * emitted)
+        return {"emitted": emitted, "skipped": 0, "total": emitted, "reasons": {}, "not_read": {}}
+
+    monkeypatch.setattr(module, "stream_step_to_step", writer)
+
+
+@pytest.mark.parametrize("emitted", [None, 0])
+def test_a_native_result_of_definitions_only_is_kept_when_python_gives_nothing(tmp_path, monkeypatch, capsys, emitted):
+    """It has no body as faces, and lacks another one: still more than an error or an empty file."""
+    counts = {"solids_in": 2, "solids_out": 1, "not_brep": {"CSG_SOLID": 1}}
+    _native_that_gives(monkeypatch, "#1=CSG_SOLID('',#9);\n", drop_reasons={"not-read:BLOCK": 1}, **counts)
+    _python_that_gives(monkeypatch, emitted)
+    source = box_file(tmp_path / "a.stp", KINDS["BLOCK"])
+    record, written, omitted = _convert(source, monkeypatch, capsys, False)
+    assert (record["engine"], written, omitted) == ("adacpp:native STEP writer", 1, {"BLOCK": 1})
+    assert ("does not know" if emitted is None else "wrote no body") in record["fallbacks"][-1]["reason"]
+
+
+def test_a_native_result_that_is_not_exact_does_not_replace_the_one_of_python(tmp_path, monkeypatch, capsys):
+    """It has more bodies, and lacks one, but can never be kept."""
+    counts = {"solids_in": 4, "solids_out": 3, "not_exact": {"extrusion:outline-is-a-polygon": 1}}
+    three = "#1=MANIFOLD_SOLID_BREP('',#9);\n" * 3
+    _native_that_gives(monkeypatch, three, drop_reasons={"root:no-geometry": 1}, **counts)
+    _python_that_gives(monkeypatch, 2)
+    record, written, _ = _convert(box_file(tmp_path / "a.stp", KINDS["BLOCK"]), monkeypatch, capsys, False)
+    assert (record["engine"], written, len(record["fallbacks"])) == ("python STEP writer", 2, 1)
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["counted", "not-counted"])
+@pytest.mark.parametrize("copied", [None, 1, 3])
+def test_the_b_rep_copy_replaces_the_python_result_only_with_as_many_bodies(
+    tmp_path, monkeypatch, capsys, copied, known
+):
+    """Python writes a box and a sphere, and has no form for the FACETED_BREP. ``copied``: what the copy has, None
+    where the CAD kernel finds no shape."""
+    from ada.cadit.step import _not_kept, native_step_to_step
+    from ada.comms.rest.converters import step_stream
+
+    files = []
+
+    def copy(_, out):
+        files.append(out)
+        if copied is None:
+            raise RuntimeError("the CAD kernel finds no shape in the STEP file")
+        out.write_text("#1=MANIFOLD_SOLID_BREP('',#9);\n" * copied)
+        return copied, copied
+
+    def no_native(*_, **__):
+        raise RuntimeError("not this time")
+
+    monkeypatch.setattr(native_step_to_step, "native_step_to_step", no_native)
+    monkeypatch.setattr(_not_kept, "bodies_for_brep_writer", lambda _: 3 if known else None)
+    monkeypatch.setattr(step_stream, "_copy_step_shapes", copy)
+    source = box_file(tmp_path / "a.stp", KINDS["SPHERE"] + KINDS["FACETED_BREP"].replace("#9101", "#9102"))
+    record, written, omitted = _convert(source, monkeypatch, capsys, False)
+    if copied == 3:
+        assert (record["engine"], written, omitted) == ("occ STEP writer", 3, {"SPHERE": 1})
+    else:
+        assert (record["engine"], written, omitted) == ("python STEP writer", 2, {"FACETED_BREP": 1})
+        assert (record["skipped"], record["total"], record["reasons"]) == (1, 3, {"FACETED_BREP": 1})
+        why = "finds no shape" if copied is None else "copied 1 bodies, and 2 are written"
+        assert why in record["fallbacks"][-1]["reason"]
+    assert len(files) == 1 and not files[0].exists()
+
+
+def test_a_kind_that_the_reader_and_the_writer_leave_out_is_counted_for_both(tmp_path, monkeypatch, capsys):
+    """One set of meshes that no reader takes, and one the Python writer has no form for."""
+    from ada.cadit.step import native_step_to_step
+
+    def no_native(*_, **__):
+        raise RuntimeError("not this time")
+
+    monkeypatch.setattr(native_step_to_step, "native_step_to_step", no_native)
+    more = _FACE + "#9101=TESSELLATED_GEOMETRIC_SET('',(#9097));\n"
+    more += KINDS["TRIANGULATED_FACE_SET"].replace("#9101", "#9197").replace("#9100", "#9196")
+    more += "#9201=TESSELLATED_GEOMETRIC_SET('',(#9197));\n"
+    record, written, omitted = _convert(box_file(tmp_path / "a.stp", more), monkeypatch, capsys, True)
+    both = {"TESSELLATED_GEOMETRIC_SET": 2}
+    assert (record["engine"], written, omitted) == ("python STEP writer", 1, both)
+    assert (record["skipped"], record["total"], record["reasons"]) == (2, 3, both)

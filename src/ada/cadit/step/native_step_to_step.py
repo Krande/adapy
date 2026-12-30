@@ -63,7 +63,8 @@ def native_step_to_step(
     knots are implied (``NativeStepKnotsUnsupported``), no solid converted, or the output is incomplete (dropped
     faces/solids, or more bodies left out than the next writer would lose in turn). Reported instead are faces
     the reader passed over because they span no area, lost links, colours, properties and curves, bodies of a kind
-    that no reader takes, and open surfaces written as solids, which the Python writer does too.
+    that no reader takes, solids written as a definition, unless a later writer makes faces of them (and loses no
+    body, where this result has them all), and open surfaces written as solids, which the Python writer does too.
 
     ``brep_writer_follows`` False says that the caller does not go on to the B-rep writer after the Python one, as for
     a file too large for it: a body the Python writer has no form for (``PYTHON_STEP_WRITER_LACKS``) is then reported
@@ -117,6 +118,7 @@ def native_step_to_step(
         census=census,
         next_routes=_routes_after(brep_writer_follows),
         refuse_missing_bodies=refuse_missing_bodies,
+        allow_definitions=True,
     )
     stats.update(as_skipped(stats, step_path, census))
     logger.info(

@@ -55,7 +55,8 @@ def test_a_tube_keeps_its_two_cylinders(tmp_path, capsys):
     assert round_faces >= 2
     if record["engine"] != NATIVE:
         assert record["engine"] == B_REP
-        assert str(TUBE) in record["fallbacks"][0]["reason"]
+        reason = record["fallbacks"][0]["reason"]
+        assert str(TUBE) in reason or "extrusion:outline-is-a-polygon" in reason  # what later builds say themselves
 
 
 #: A kind, the least number of round faces.

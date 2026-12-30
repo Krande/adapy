@@ -9,7 +9,7 @@ from ada.cadit.step.write import _solid_source
 from ada.config import logger
 from ada.fem.formats import conversion_report
 
-from .box_with_more import EXTRUDED, box_file, findings_of
+from .box_with_more import EXTRUDED, box_file, findings_of, reads_every_solid
 
 
 @pytest.fixture
@@ -67,6 +67,24 @@ def test_what_nobody_reads_is_no_reason_to_read_the_file_again():
     assert _solid_source.native_losses(NativeReadStats(buffers=2), census).total == 0
 
 
+@pytest.mark.parametrize(
+    ("more", "not_indexed", "unread"),
+    [
+        (0, {"BLOCK": 1, "SPHERE": 2}, {"RIGHT_ANGULAR_WEDGE": 1}),
+        (1, {"BLOCK": 1, "SPHERE": 1}, {"RIGHT_ANGULAR_WEDGE": 1}),
+        (2, {"BLOCK": 1}, {"RIGHT_ANGULAR_WEDGE": 1}),
+        (3, {"BLOCK or RIGHT_ANGULAR_WEDGE": 1}, {}),
+        (4, {}, {}),
+    ],
+)
+def test_the_spheres_a_later_build_yields_hide_no_other_solid(more, not_indexed, unread):
+    from ada.cadit.step.read.native_reader import NativeReadStats
+
+    census = _solid_source.RootCensus({"MANIFOLD_SOLID_BREP": 1, "SPHERE": 2, "BLOCK": 1, "RIGHT_ANGULAR_WEDGE": 1})
+    losses = _solid_source.native_losses(NativeReadStats(buffers=1 + more), census)
+    assert (losses.skipped, losses.not_indexed, losses.unread) == (0, not_indexed, unread)
+
+
 # --------------------------------------------------------------------------- the readers and the conversion
 
 
@@ -78,17 +96,22 @@ def test_the_python_writer_names_the_solids_it_does_not_read(tmp_path, monkeypat
     monkeypatch.setattr(_solid_source, "native_available", lambda: native)
     from ada.cadit.step.write.stream_step_to_step import stream_step_to_step
 
+    reads = native and reads_every_solid()
     source = box_file(tmp_path / "a.stp", EXTRUDED)
     with conversion_report.collect() as report:
-        assert stream_step_to_step(source, tmp_path / "out.stp")["emitted"] == 1
+        assert stream_step_to_step(source, tmp_path / "out.stp")["emitted"] == 1 + reads
+    if reads:
+        assert not findings_of(report) and not warnings
+        return
     assert findings_of(report) == {("omitted", "EXTRUDED_FACE_SOLID"): 1}
     assert len(warnings) == 1 and "1 EXTRUDED_FACE_SOLID" in warnings[0]
 
 
 def test_from_step_names_the_solids_it_does_not_read(tmp_path, warnings):
     model = ada.from_step(box_file(tmp_path / "a.stp", EXTRUDED))
-    assert len(list(model.get_all_physical_objects())) == 1
-    assert len([w for w in warnings if "1 EXTRUDED_FACE_SOLID" in w]) == 1
+    reads = reads_every_solid()
+    assert len(list(model.get_all_physical_objects())) == 1 + reads
+    assert len([w for w in warnings if "1 EXTRUDED_FACE_SOLID" in w]) == (not reads)
 
 
 @pytest.mark.parametrize("native", [True, False])

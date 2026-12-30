@@ -7,6 +7,7 @@ import math
 import pathlib
 import re
 import tempfile
+from collections import Counter
 from typing import Sequence
 
 from . import _not_kept
@@ -17,6 +18,9 @@ _IFC_ENTITY = re.compile(rb"=\s*([A-Z_]*_PROFILE_DEF[A-Z_]*)\s*\(")
 #: adacpp's name for a face its STEP reader passes over: it has no surface for the face (none is stated, or one of a
 #: kind it does not read), and the boundary spans no area to fit a plane to.
 FACES_WITHOUT_AREA = "face:degenerate-skipped(read)"
+#: Of what adacpp counts as ``not_exact``, the one entry without a loss of shape: the outlines of an extrusion touch
+#: each other or themselves, and its faces are written exactly. Compared as a whole, so any other entry is refused.
+_OUTLINES_TOUCH = "extrusion:outlines-touch"
 _CHUNK = 4 * 1024 * 1024
 _OVERLAP = 128
 _RED, _GREEN, _BLUE = (0.8, 0.2, 0.1), (0.1, 0.6, 0.3), (0.2, 0.4, 0.8)
@@ -59,11 +63,13 @@ _WITHOUT_AREA = "no surface that could be read, and a boundary that spans no are
 
 class BodiesLeftOut(RuntimeError):
     """A native writer left out whole solids or surface bodies that another route may write, and nothing else is
-    wrong with its output: where the other route fails, or writes fewer, the output is still the best there is."""
+    wrong with its output: where the other route fails, or writes fewer, the output is still the best there is.
+    Raised only after every check that refuses an output for good."""
 
     def __init__(self, message: str, written: int):
         super().__init__(message)
-        #: The bodies in the refused output, each counted once however often it is placed.
+        #: The bodies in the refused output, each counted once however often it is placed. Those written as a
+        #: definition are counted only when no body is missing: few readers find them, but nothing is lost.
         self.written = written
 
 
@@ -86,6 +92,7 @@ def require_complete_native_output(
     census: dict[str, int] | None = None,
     next_routes: Sequence[_not_kept.NextRoute] = (_not_kept.NextRoute(),),
     refuse_missing_bodies: bool = True,
+    allow_definitions: bool = False,
     report: bool = True,
 ) -> None:
     """Raise ``RuntimeError`` when a native writer's audit ``stats`` show it left geometry behind, wrote solids
@@ -113,6 +120,10 @@ def require_complete_native_output(
     ``refuse_missing_bodies`` False is for a caller without another route, or whose other route has failed: what is
     left out is then reported.
 
+    ``allow_definitions`` has a solid that is written as a definition (``not_brep``) refused only where another route
+    may write its faces, as a missing one is, and reported otherwise. An output that has every body, some of them as
+    a definition, is refused only for a route that loses none. Without it, any such solid is refused.
+
     ``report`` False leaves the reporting to the caller, who has more to check first
     (:func:`report_what_is_missing`).
     """
@@ -124,23 +135,26 @@ def require_complete_native_output(
     missing = _not_kept.left_out(stats, census)
     not_read = _not_kept.not_read(stats) if census is not None else {}
     allowed = {FACES_WITHOUT_AREA} if allow_faces_without_area else set()
+    incomplete = ""
     if (faces_dropped or reasons or short) and not (reasons and _nothing_else_missing(stats, not_read, allowed)):
-        whole_solids = {**not_read, _not_kept.NO_GEOMETRY: (reasons or {}).get(_not_kept.NO_GEOMETRY, 0)}
+        nothing_made = _not_kept.no_geometry(stats)
         only_those = census is not None and _nothing_else_missing(
-            stats, whole_solids, allowed | {_not_kept.NO_GEOMETRY}
+            stats, {**not_read, **nothing_made}, allowed | nothing_made.keys()
         )
-        if refuse_missing_bodies or not only_those:
-            message = (
-                f"native {label} incomplete for {source} (solids_in={solids_in}, solids_out={solids_out}, "
-                f"faces_dropped={faces_dropped}, reasons={reasons})"
-            )
-            raise BodiesLeftOut(message, solids_out) if only_those else RuntimeError(message)
-    if _solids_not_brep(stats) > 0:
+        incomplete = (
+            f"native {label} incomplete for {source} (solids_in={solids_in}, solids_out={solids_out}, "
+            f"faces_dropped={faces_dropped}, reasons={reasons})"
+        )
+        if not only_those:
+            raise RuntimeError(incomplete)
+    no_brep = _solids_not_brep(stats)
+    if no_brep and not (allow_definitions and isinstance(stats["not_brep"], dict)):
         raise RuntimeError(
             f"native {label} wrote solids of {source} that are no B-rep (not_brep={stats['not_brep']}): many STEP "
             "readers find no solid in those"
         )
-    if not_exact := _not_kept.counts(stats, "not_exact"):
+    not_exact = _not_kept.counts(stats, "not_exact")
+    if not_exact.keys() - {_OUTLINES_TOUCH}:
         raise RuntimeError(
             f"native {label} did not write the exact shape of every solid of {source} (not_exact={not_exact}): an "
             "outline that is read as a polygon gives flat faces for round ones"
@@ -148,12 +162,22 @@ def require_complete_native_output(
     shells = _not_kept.counts(stats, "shell_notes")
     if refuse_open_shells and any(shells.get(note) for note in _not_kept.WRITTEN_AS_SOLID):
         raise RuntimeError(f"native {label} wrote open surfaces of {source} as closed solids (shell_notes={shells})")
+    # From here on the result is fit to be kept, should no other route give more.
+    if incomplete and refuse_missing_bodies:
+        raise BodiesLeftOut(incomplete, solids_out - no_brep)
     # Last: it may have to look into the file.
+    wanted = Counter(missing)
+    if no_brep:
+        wanted.update(_not_kept.counts(stats, "not_brep"))
+    has_every_body = bool(no_brep) and not _not_kept.as_skipped(stats, source, census)
     for route in next_routes if refuse_missing_bodies else ():
-        if bodies := _not_kept.worth_another_route(missing, source, census, route):
-            raise BodiesLeftOut(
-                f"native {label} incomplete for {source}: it left out {_not_kept.in_words(bodies)}", solids_out
-            )
+        if has_every_body and _not_kept.lost_by(route, source, census):
+            continue
+        if bodies := _not_kept.worth_another_route(wanted, source, census, route):
+            message = f"native {label} incomplete for {source}: it left out {_not_kept.in_words(bodies)}"
+            if no_brep:
+                message += f", counting those that are a definition and no B-rep (not_brep={stats['not_brep']})"
+            raise BodiesLeftOut(message, solids_out if has_every_body else solids_out - no_brep)
     if report:
         report_what_is_missing(stats, label, source, census=census)
 

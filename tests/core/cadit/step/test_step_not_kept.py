@@ -19,7 +19,15 @@ from ada.cadit.step.write._solid_source import RootCensus
 from ada.config import logger
 from ada.fem.formats import conversion_report
 
-from .box_with_more import CURVES, EXTRUDED, SQUARE, box_faces, box_file, findings_of
+from .box_with_more import (
+    CURVES,
+    EXTRUDED,
+    SQUARE,
+    box_faces,
+    box_file,
+    findings_of,
+    reads_every_solid,
+)
 
 OK = {"solids_in": 1, "solids_out": 1, "faces_in": 6, "faces_out": 6, "faces_dropped": 0, "drop_reasons": {}}
 NEW = {**OK, "not_brep": {}, "not_exact": {}, "shell_notes": {}, "not_kept": {}}
@@ -246,12 +254,14 @@ def test_a_boolean_too_long_to_read_is_no_reason_to_refuse(warnings):
 
 
 def test_a_build_that_reads_more_kinds_than_are_known(warnings):
-    census = RootCensus({**BOX, "SPHERE": 1, "BLOCK": 1})
-    routes = [_not_kept.NextRoute(lacks={"BLOCK", "SPHERE"})]
-    _check({**OK, "solids_in": 3, "solids_out": 3}, census=census, next_routes=routes)
+    census = RootCensus({**BOX, "SPHERE": 1, "BLOCK": 1, "TORUS": 1})
+    routes = [_not_kept.NextRoute(lacks={"BLOCK", "SPHERE", "TORUS"})]
+    _check({**OK, "solids_in": 4, "solids_out": 4}, census=census, next_routes=routes)
     assert not warnings
-    _check({**OK, "solids_in": 2, "solids_out": 2}, census=census, next_routes=routes)
-    assert len(warnings) == 1 and "1 BLOCK or SPHERE" in warnings[0]
+    # The first more is the sphere, which later builds read; which is the second is not known.
+    for more, missing in ((1, "1 BLOCK, 1 TORUS;"), (2, "1 BLOCK or TORUS;")):
+        _check({**OK, "solids_in": 1 + more, "solids_out": 1 + more}, census=census, next_routes=routes)
+        assert f"left out {missing}" in warnings.pop()
 
 
 @pytest.mark.parametrize(
@@ -272,9 +282,149 @@ def test_only_a_body_another_route_may_write_refuses_the_result(missing, refused
         assert len(warnings) == 1 and all(f"{n} {kind}" in warnings[0] for kind, n in missing.items())
 
 
-def test_round_faces_read_as_flat_ones_refuse_the_result():
-    with pytest.raises(RuntimeError, match="outline-is-a-polygon.*flat faces"):
-        _check({**NEW, "not_exact": {"extrusion:outline-is-a-polygon": 1}})
+@pytest.mark.parametrize(
+    "why",
+    ["extrusion:outline-is-a-polygon", "extrusion:nobody-knows", "extrusion:outlines-touch-a-bit", "nobody-knows"],
+)
+@pytest.mark.parametrize("beside", [{}, {"extrusion:outlines-touch": 1}])
+@pytest.mark.parametrize("refuse", [True, False])
+def test_a_solid_that_is_not_exact_refuses_the_result(warnings, why, beside, refuse):
+    """Also for a reason that is not known, and where no other route gives a result."""
+    stats = {**NEW, "solids_in": 2, "solids_out": 2, "not_exact": {why: 1, **beside}}
+    with pytest.raises(RuntimeError, match=f"exact shape.*{why}"):
+        _check(stats, census=BOX, refuse_missing_bodies=refuse, allow_definitions=True)
+    assert not warnings
+
+
+def test_outlines_that_touch_are_no_loss_of_shape(warnings):
+    _check({**NEW, "not_exact": {"extrusion:outlines-touch": 1}}, census=BOX)
+    assert not warnings
+
+
+@pytest.mark.parametrize(
+    ("why", "kind"),
+    [
+        ("root:no-geometry", "BOOLEAN_RESULT or EXTRUDED_AREA_SOLID or REVOLVED_FACE_SOLID"),
+        ("extrusion:no-height", "BOOLEAN_RESULT or EXTRUDED_AREA_SOLID"),
+        ("extrusion:nobody-knows", "BOOLEAN_RESULT or EXTRUDED_AREA_SOLID"),
+        ("revolve:nobody-knows", "BOOLEAN_RESULT or REVOLVED_FACE_SOLID"),
+        ("sweep:nobody-knows", "BOOLEAN_RESULT"),
+        ("solid:operand-missing", "BOOLEAN_RESULT"),
+    ],
+)
+def test_a_solid_that_nothing_was_made_of_is_never_passed_over(warnings, why, kind):
+    """By what the reason starts with, so also for one that is not known: refused, and reported where the result is
+    the only one there is."""
+    from ada.cadit.step._native_audit import BodiesLeftOut
+
+    kinds = ["EXTRUDED_AREA_SOLID", "BOOLEAN_RESULT", "REVOLVED_FACE_SOLID"]
+    kinds = kinds if why != "root:no-geometry" else kinds[:2]
+    kind = kind.removesuffix(" or REVOLVED_FACE_SOLID") if why == "root:no-geometry" else kind
+    census = RootCensus(dict.fromkeys(kinds, 1))
+    stats = {**NEW, "solids_in": 3, "solids_out": 2, "drop_reasons": {why: 1}}
+    with pytest.raises(BodiesLeftOut, match=why) as raised:
+        _check(stats, census=census)
+    assert raised.value.written == 2 and not warnings
+    with conversion_report.collect() as report:
+        _check(stats, census=census, refuse_missing_bodies=False)
+    assert findings_of(report) == {("omitted", kind): 1}
+    assert len(warnings) == 1 and f"left out 1 {kind}" in warnings[0]
+
+
+def test_an_unknown_reason_is_taken_for_a_damaged_solid(warnings):
+    from ada.cadit.step._native_audit import BodiesLeftOut
+
+    stats = {**NEW, "solids_in": 2, "drop_reasons": {"nobody-knows:it": 1}}
+    with pytest.raises(RuntimeError, match="nobody-knows:it") as raised:
+        _check(stats, census=BOX, refuse_missing_bodies=False)
+    assert not isinstance(raised.value, BodiesLeftOut) and not warnings
+
+
+@pytest.mark.parametrize(
+    ("beside", "patch", "refused"),
+    [
+        ({}, {}, 4),  # the Python route writes them all, with faces
+        ({"SWEPT_DISK_SOLID": 1}, {}, None),  # it would lose the disk
+        ({"EXTRUDED_FACE_SOLID": 1}, {}, None),
+        ({"SWEPT_DISK_SOLID": 1}, {"solids_in": 5, "drop_reasons": {"not-read:BLOCK": 1}}, 2),  # a body is missing
+        ({"SWEPT_DISK_SOLID": 1}, {"not_kept": {"TORUS": 1}}, 2),
+        ({"SWEPT_DISK_SOLID": 1}, {"not_kept": {"PRODUCT": 1, "GEOMETRIC_CURVE_SET": 1}}, None),  # none is
+    ],
+)
+def test_a_result_with_every_body_gives_way_only_to_one_that_loses_none(tmp_path, warnings, beside, patch, refused):
+    """Four solids, two of them definitions. ``refused``: the number a later result is held against."""
+    from ada.cadit.step._native_audit import BodiesLeftOut
+    from ada.cadit.step.native_step_to_step import _routes_after
+
+    stats = {**NEW, "solids_in": 4, "solids_out": 4, "not_brep": {"CSG_SOLID": 2}, **patch}
+    how = {
+        "census": RootCensus({"MANIFOLD_SOLID_BREP": 1 if beside else 2, "SPHERE": 2, **beside}),
+        "next_routes": _routes_after(True),
+        "allow_definitions": True,
+    }
+    if refused:
+        with pytest.raises(BodiesLeftOut) as raised:
+            _check(stats, tmp_path / "a.stp", **how)
+        assert raised.value.written == refused and not warnings
+        return
+    with conversion_report.collect() as report:
+        _check(stats, tmp_path / "a.stp", **how)
+    assert findings_of(report)[("approximated", "CSG_SOLID")] == 2 and len(warnings) == 1
+
+
+def test_a_swept_face_is_lost_only_where_the_python_reader_is_needed(tmp_path):
+    """Beside a boolean the native reader gives it to the Python writer."""
+    from ada.cadit.step.native_step_to_step import _routes_after
+
+    python = _routes_after(False)[0]
+    for kind, lost in {"BOOLEAN_RESULT": {}, "SPHERE": {"EXTRUDED_FACE_SOLID": 1}}.items():
+        census = RootCensus({**BOX, "EXTRUDED_FACE_SOLID": 1, kind: 1})
+        assert _not_kept.lost_by(python, tmp_path / "a.stp", census) == lost
+
+
+@pytest.mark.parametrize(
+    ("patch", "how", "why"),
+    [
+        ({"not_exact": {"extrusion:nobody-knows": 1}}, {"allow_definitions": True}, "exact shape"),
+        ({"not_brep": {"CSG_SOLID": 1}}, {}, "no B-rep"),
+        ({"shell_notes": {"shell:open": 1}}, {"refuse_open_shells": True}, "open surfaces"),
+    ],
+)
+@pytest.mark.parametrize(
+    "missing", [{"drop_reasons": {"root:no-geometry": 1}}, {"drop_reasons": {"not-read:BLOCK": 1}}]
+)
+def test_what_refuses_a_result_for_good_comes_before_a_missing_body(patch, how, why, missing):
+    """Else it counts as one to go back to, and is refused once more there."""
+    from ada.cadit.step._native_audit import BodiesLeftOut
+
+    stats = {**NEW, "solids_in": 3, "solids_out": 2, **missing}
+    with pytest.raises(BodiesLeftOut):
+        _check(stats, census=BOX, **how)
+    for refuse in (True, False):
+        with pytest.raises(RuntimeError, match=why) as raised:
+            _check({**stats, **patch}, census=BOX, refuse_missing_bodies=refuse, **how)
+        assert not isinstance(raised.value, BodiesLeftOut)
+
+
+def test_a_solid_written_as_a_definition(tmp_path, warnings):
+    """Refused where another route may write its faces, with those of its kind that are missing; else it is told as
+    what it is, and is not among the missing ones of the engine record."""
+    from ada.cadit.step._native_audit import BodiesLeftOut
+
+    stats = {**NEW, "solids_in": 4, "solids_out": 4, "not_brep": {"CSG_SOLID": 2}, "not_kept": {"CSG_SOLID": 1}}
+    with pytest.raises(BodiesLeftOut, match="left out 3 CSG_SOLID") as raised:
+        _check(stats, census=BOX, allow_definitions=True)
+    assert raised.value.written == 2
+    with pytest.raises(RuntimeError, match="no B-rep") as raised:  # the caller has not said that it may
+        _check(stats, census=BOX, refuse_missing_bodies=False)
+    assert not isinstance(raised.value, BodiesLeftOut) and not warnings
+
+    stats["not_kept"] = {}
+    with conversion_report.collect() as report:
+        _check(stats, census=BOX, allow_definitions=True, refuse_missing_bodies=False)
+    assert findings_of(report) == {("approximated", "CSG_SOLID"): 2}
+    assert len(warnings) == 1 and "2 CSG_SOLID as an exact definition" in warnings[0] and "left out" not in warnings[0]
+    assert _not_kept.as_skipped(stats, tmp_path / "a.stp", BOX) == {}
 
 
 # --------------------------------------------------------------------------- what the file holds
@@ -356,9 +506,11 @@ READ = {
     "TORUS": _AXIS + "#9101=TORUS('',#9099,1.,0.25);\n",
     "RIGHT_CIRCULAR_CYLINDER": _AXIS + "#9101=RIGHT_CIRCULAR_CYLINDER('',#9099,1.,0.5);\n",
 }
+SWEPT = ("EXTRUDED_FACE_SOLID", "REVOLVED_FACE_SOLID")  #: Builds after 0.63.1 read these.
 UNREAD = {
     "EXTRUDED_FACE_SOLID": EXTRUDED,
-    "REVOLVED_FACE_SOLID": _AXIS + "#9101=REVOLVED_FACE_SOLID('',#9017,#9099,1.);\n",
+    "REVOLVED_FACE_SOLID": "#9098=DIRECTION('',(0.,1.,0.));\n#9099=AXIS1_PLACEMENT('',#9001,#9098);\n"
+    "#9101=REVOLVED_FACE_SOLID('',#9017,#9099,1.);\n",
     "SWEPT_FACE_SOLID": "#9101=SWEPT_FACE_SOLID('',#9017);\n",
     "RIGHT_ANGULAR_WEDGE": _WEDGE,
     "ELLIPSOID": "#9101=ELLIPSOID('',#9004,1.,1.,1.);\n",
@@ -375,7 +527,8 @@ MESH = (
 def test_converting_a_file_with_a_solid_only_python_reads(tmp_path, convert, kind, wrapped):
     more = READ[kind] + ("#9102=CSG_SOLID('',#9101);\n" if wrapped else "")
     engine, fallbacks, text, findings = convert(box_file(tmp_path / "a.stp", more))
-    assert engine == PYTHON and len(fallbacks) == 1 and f"left out 1 {kind}" in fallbacks[0]
+    assert engine == PYTHON and len(fallbacks) == 1
+    assert f"left out 1 {kind}" in fallbacks[0] or (reads_every_solid() and "left out 1 CSG_SOLID" in fallbacks[0])
     assert text.count("MANIFOLD_SOLID_BREP(") == 2 and not findings
 
 
@@ -416,14 +569,15 @@ def test_converting_a_body_the_python_writer_has_no_form_for(
     source = box_file(tmp_path / "a.stp", more, items="#9101")
     monkeypatch.setattr(step_stream, "_BREP_REEXPORT_LIMIT", source.stat().st_size - over)
     engine, fallbacks, text, findings = convert(source)
+    sphere = "CSG_SOLID" if reads_every_solid() else "SPHERE"
     if kind in _not_kept.BREP_WRITER_HAS and not over:
-        assert engine == BREP and f"left out 1 {beside or kind}" in fallbacks[0].replace(f"1 {kind}, ", "")
+        assert engine == BREP and f"1 {sphere if beside else kind}" in fallbacks[0]
         assert text.count("SHELL_BASED_SURFACE_MODEL(") == 1
         # The one of FACETED_BREP has one face, so it does not close.
         loose = {("approximated", "FACETED_BREP or MANIFOLD_SOLID_BREP"): 1} if kind == "FACETED_BREP" else {}
         assert findings == loose | ({("omitted", beside): 1} if beside else {})
     elif beside:
-        assert engine == PYTHON and text.count("MANIFOLD_SOLID_BREP(") == 2 and f"1 {beside}" in fallbacks[0]
+        assert engine == PYTHON and text.count("MANIFOLD_SOLID_BREP(") == 2 and f"1 {sphere}" in fallbacks[0]
         assert list(findings.values()) == [1]
     else:
         assert (engine, fallbacks) == (NATIVE, []) and text.count("MANIFOLD_SOLID_BREP(") == 1
@@ -435,6 +589,11 @@ def test_converting_a_body_the_python_writer_has_no_form_for(
 def test_converting_a_file_with_a_solid_nobody_reads(tmp_path, convert, warnings, kind):
     """The Python route would lose it too, and take many times as long."""
     engine, fallbacks, text, findings = convert(box_file(tmp_path / "a.stp", UNREAD[kind]))
+    if kind in SWEPT and reads_every_solid():
+        # The native writer states a revolution in IFC's form, which is refused: Python writes its faces.
+        assert (engine, len(fallbacks)) == ((PYTHON, 1) if "REVOLVED" in kind else (NATIVE, 0))
+        assert text.count("MANIFOLD_SOLID_BREP(") == 2 and not findings
+        return
     assert (engine, fallbacks) == (NATIVE, []) and text.count("MANIFOLD_SOLID_BREP(") == 1
     assert findings == {("omitted", kind): 1}
     assert len(warnings) == 1 and f"left out 1 {kind}" in warnings[0]
@@ -445,7 +604,8 @@ def test_converting_a_file_the_python_reader_stops_at(tmp_path, convert):
     more = _WEDGE + "#9102=CSG_SOLID('',#9101);\n#9103=SPHERE('',0.5,#9001);\n"
     engine, fallbacks, _, findings = convert(box_file(tmp_path / "a.stp", more))
     assert (engine, fallbacks) == (NATIVE, [])
-    assert findings == {("omitted", "RIGHT_ANGULAR_WEDGE"): 1, ("omitted", "SPHERE"): 1}
+    sphere = ("approximated", "CSG_SOLID") if reads_every_solid() else ("omitted", "SPHERE")
+    assert findings == {("omitted", "RIGHT_ANGULAR_WEDGE"): 1, sphere: 1}
 
 
 @pytest.mark.parametrize(
@@ -454,6 +614,9 @@ def test_converting_a_file_the_python_reader_stops_at(tmp_path, convert):
 def test_converting_to_ifc_reports_what_the_reader_passes_over(tmp_path, convert, warnings, kind, more):
     """The Python writer has no form for any of them, so the native result is kept."""
     engine, fallbacks, text, findings = convert(box_file(tmp_path / "a.stp", more), "ifc")
+    if kind in ("SPHERE", *SWEPT) and reads_every_solid():
+        assert (engine, fallbacks, findings) == (NATIVE_IFC, [], {})
+        return
     assert (engine, fallbacks) == (NATIVE_IFC, []) and text.upper().count("IFCADVANCEDBREP(") == 1
     assert findings == {("omitted", kind): 1}
     assert len(warnings) == 1 and f"left out 1 {kind}" in warnings[0]
@@ -474,9 +637,12 @@ def test_converting_a_complete_file_of_booleans_and_cavities(tmp_path, convert, 
         f"#9113=ORIENTED_CLOSED_SHELL('',*,{shell},.F.);\n#9114=BREP_WITH_VOIDS('',{shell},(#9113));\n"
     )
     engine, fallbacks, _, findings = convert(box_file(path, more), target)
-    assert engine == (NATIVE if target == "step" else NATIVE_IFC) and fallbacks == []
+    if target == "step" and reads_every_solid():  # it says that a boolean is no B-rep, which Python makes it
+        assert engine == PYTHON and "2 BOOLEAN_RESULT" in fallbacks[0]
+    else:
+        assert engine == (NATIVE if target == "step" else NATIVE_IFC) and fallbacks == []
+        assert not [w for w in warnings if "left out" in w]
     assert not [found for found in findings if found[0] == "omitted"]
-    assert not [w for w in warnings if "left out" in w]
 
 
 def test_converting_a_file_with_curves_beside_a_solid(tmp_path, convert, warnings):
@@ -544,12 +710,13 @@ def test_the_record_of_a_kept_result_counts_the_missing_bodies(tmp_path, record_
     more = UNREAD["RIGHT_ANGULAR_WEDGE"] + CURVES.replace("#9100", "#9105")
     more += "#9106=PROPERTY_DEFINITION('a','',#1);\n#9107=MAPPED_ITEM('',#9108,#9004);\n"
     record = record_of(box_file(tmp_path / "a.stp", more), target)
+    mapped = {} if target == "step" and reads_every_solid() else {"MAPPED_ITEM": 1}  # it places no solid here
     assert record == {
         "engine": NATIVE if target == "step" else NATIVE_IFC,
         "fallbacks": [],
-        "skipped": 2,
-        "total": 3,
-        "reasons": {"MAPPED_ITEM": 1, "RIGHT_ANGULAR_WEDGE": 1},
+        "skipped": 1 + len(mapped),
+        "total": 2 + len(mapped),
+        "reasons": {**mapped, "RIGHT_ANGULAR_WEDGE": 1},
     }
 
 

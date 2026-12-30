@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+from collections import Counter
 from typing import TYPE_CHECKING
 
 from ada.core.file_system import new_temp_path
@@ -105,13 +106,17 @@ def _via_step_stream_to_step(
     try:
         with conversion_report.collect() as findings:
             writer, written, stats = _python_step_to_step(src_path, out_path, on_progress, brep_writer_follows)
-        why = f"it wrote {written} bodies, fewer than the {refused.written} of the native writer" if refused else ""
+        # The native file has at least one solid, if only as a definition, so an empty one never replaces it.
+        keep_native = refused is not None and written < max(refused.written, 1)
+        why = f"it wrote {written} bodies, fewer than the {refused.written} of the native writer" if keep_native else ""
+        if keep_native and not refused.written:
+            why = "it wrote no body"
     except Exception as exc:  # noqa: BLE001 - the reader stops at the first entity it does not know
         if refused is None:
             conversion_report.current().absorb(findings)
             raise
-        written, why = 0, exc
-    if refused is not None and written < refused.written:
+        keep_native, why = True, exc
+    if keep_native:
         logger.warning("STEP->STEP by way of Python failed (%s); keeping the native result", why)
         engine_record.fell_back(writer, _NATIVE_WRITER, why)
         return native(refuse_missing_bodies=False)
@@ -127,7 +132,8 @@ def _python_step_to_step(
 
     That one leaves out what the Python writer does write, primitives and booleans among it. So it takes over only
     when it can copy as many bodies as the Python writer wrote, and never when ``brep_writer_follows`` is False, as for
-    a file too large to hold in memory.
+    a file too large to hold in memory. It writes to a file of its own, which replaces the one of the Python writer
+    only when it has no fewer bodies.
 
     Returns the writer whose result it is, how many bodies that wrote, each counted once however often it is placed,
     and ``skipped``, ``total`` and ``reasons``: the bodies it left out, by kind. The findings of that writer, and of
@@ -155,14 +161,35 @@ def _python_step_to_step(
             if can_copy is None or can_copy >= written:
                 logger.warning("STEP->STEP: %s; falling back to the B-rep writer", why)
                 engine_record.fell_back(_PYTHON_WRITER, _BREP_WRITER, why)
-                return _BREP_WRITER, *_brep_step_to_step(src_path, out_path, can_copy)
-            not_the_brep_writer = f"the B-rep writer would copy {can_copy} bodies, and {written} are written"
+                # Without a number to hold it to, each placement counts as a body of its own in the copy.
+                least = written if can_copy is not None else max(written, stats.get("instances", 0))
+                copy = new_temp_path(suffix=".step")
+                try:
+                    with conversion_report.collect() as of_copy:
+                        copied, lacks = _brep_step_to_step(src_path, copy, can_copy)
+                    if copied >= least:
+                        copy.replace(out_path)
+                        conversion_report.current().absorb(of_copy)
+                        return _BREP_WRITER, copied, lacks
+                    not_the_brep_writer = f"the B-rep writer copied {copied} bodies, and {least} are written"
+                except Exception as exc:  # noqa: BLE001 - what the Python writer wrote is still there
+                    if not written:
+                        raise
+                    not_the_brep_writer = f"the B-rep writer failed ({exc})"
+                finally:
+                    copy.unlink(missing_ok=True)
+                engine_record.fell_back(_BREP_WRITER, _PYTHON_WRITER, not_the_brep_writer)
+            else:
+                not_the_brep_writer = f"the B-rep writer would copy {can_copy} bodies, and {written} are written"
         logger.warning("STEP->STEP: %s; left out %s, as %s", why, in_words(no_form), not_the_brep_writer)
     report = conversion_report.current()
     report.absorb(findings)
     for kind, n in no_form.items():
         report.omitted("python step writer", kind, str(src_path), "the writer has no form for it", count=n)
-    return _PYTHON_WRITER, written, _lacking(written, bodies_of({**stats.get("not_read", {}), **no_form}, src_path))
+    # A kind can be in both: a set of meshes that no reader takes, and one the writer has no form for.
+    lacks = Counter(stats.get("not_read", {}))
+    lacks.update(no_form)
+    return _PYTHON_WRITER, written, _lacking(written, bodies_of(lacks, src_path))
 
 
 def _lacking(written: int, bodies: dict[str, int]) -> dict:

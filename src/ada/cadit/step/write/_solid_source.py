@@ -67,9 +67,12 @@ NATIVE_ROOT_KINDS = frozenset(
     }
 )
 
+#: What builds after 0.63.1 index beside them. Which kinds a build reads it does not say, only how many roots.
+LATER_ROOT_KINDS = frozenset({"SPHERE", "EXTRUDED_FACE_SOLID", "REVOLVED_FACE_SOLID"})
+
 #: The solids and surface models of AP242 (the subtypes of solid_model, the CSG primitives, and the models beside
-#: them) that neither reader takes. Not here: HALF_SPACE_SOLID, which is no body but an operand of a boolean, and
-#: the abstract types, which no file has.
+#: them) that neither the reader of 0.63.1 nor the Python one takes. Not here: HALF_SPACE_SOLID, which is no body but
+#: an operand of a boolean, and the abstract types, which no file has.
 UNREAD_KINDS = frozenset(
     """
     SWEPT_FACE_SOLID EXTRUDED_FACE_SOLID EXTRUDED_FACE_SOLID_WITH_TRIM_CONDITIONS
@@ -545,6 +548,22 @@ def roots_but(census: dict[str, int] | None, kinds: frozenset[str]) -> dict[str,
     return rest
 
 
+def roots_passed_over(roots: dict[str, int], more: int) -> dict[str, int]:
+    """Those of ``roots`` (:func:`roots_but` ``NATIVE_ROOT_KINDS``) that a native read passed over which gave ``more``
+    roots than the file has of ``NATIVE_ROOT_KINDS``. Those are taken for ``LATER_ROOT_KINDS`` first. Where it is not
+    known which of several kinds are missing, they are counted together, as ``A or B``."""
+    rest = {kind: n for kind, n in sorted(roots.items()) if n}
+    for later in (True, False):
+        kinds = [kind for kind in rest if (kind in LATER_ROOT_KINDS) is later]
+        if more <= 0 or not kinds:
+            continue
+        there = sum(rest.pop(kind) for kind in kinds)
+        if there > more:
+            rest[" or ".join(kinds)] = there - more
+        more -= there
+    return dict(sorted(rest.items()))
+
+
 def implied_knots_in(census: dict[str, int] | None) -> str | None:
     """The B-spline entity with implied knots the census met, which the native reader reads wrongly."""
     return getattr(census, "implied_knots", None)
@@ -602,16 +621,20 @@ def native_losses(
     exact = getattr(census, "exact", True)
     census = census or {}
     native_roots = {kind: n for kind, n in sorted(census.items()) if kind in NATIVE_ROOT_KINDS and n}
-    short = max(sum(native_roots.values()) - stats.buffers, 0)
-    unread = roots_nobody_reads(census)
-    if stats.buffers - sum(native_roots.values()) >= sum(unread.values()):
-        unread = {}  # the installed build yields more than the roots known here: it reads these kinds
+    more = stats.buffers - sum(native_roots.values())
+    short = max(-more, 0)
+    unread, not_indexed = roots_nobody_reads(census), roots_native_cannot_read(census)
+    if more > 0:  # the installed build reads more kinds than those known here
+        rest = roots_passed_over(roots_but(census, NATIVE_ROOT_KINDS | {MESH_SET}), more)
+        python = _python_root_kinds()
+        unread = {kind: n for kind, n in rest.items() if python.isdisjoint(kind.split(" or "))}
+        not_indexed = {kind: n for kind, n in rest.items() if kind not in unread}
     return NativeLosses(
         skipped=short if exact else 0,
         skipped_unknown=bool(short) and not exact,
         undecodable=stats.undecodable,
         empty=stats.empty,
-        not_indexed=roots_native_cannot_read(census) if count_not_indexed else {},
+        not_indexed=not_indexed if count_not_indexed else {},
         native_roots=native_roots,
         unread=unread,
     )
@@ -629,8 +652,8 @@ def report_native_losses(
     """Account for a finished native read of ``src_path``: one WARNING for the file with the
     counts of what produced no geometry, and a finding per cause in the conversion report when
     one is being collected. Silent when nothing was lost. ``census`` is taken here unless the
-    caller already has it. ``python_next``: the pure-Python reader gets the file, and
-    :func:`report_python_losses` then says what no reader takes. ``mapped_items``: for a conversion, name the
+    caller already has it. ``python_next``: the pure-Python reader gets the file, so nothing of this read is in the
+    result and it is only logged. :func:`report_python_losses` and :func:`report_unresolved` then say what is missing. ``mapped_items``: for a conversion, name the
     MAPPED_ITEMs too, which place a representation once more, a body or something else."""
     if census is None:
         census = step_root_census(src_path)
@@ -672,7 +695,7 @@ def report_native_losses(
 
     from ada.fem.formats import conversion_report
 
-    if conversion_report.is_collecting():
+    if conversion_report.is_collecting() and not python_next:
         report = conversion_report.current()
         subject = str(src_path)
         stage = "native step reader"
@@ -740,15 +763,39 @@ def report_python_losses(src_path: str | pathlib.Path, census: dict[str, int] | 
     return lost
 
 
-def _python_solids(src_path) -> Iterator[Geometry]:
+def report_unresolved(
+    src_path: str | pathlib.Path, census: dict[str, int] | None, not_taken: dict[str, int], read: int
+) -> int:
+    """Say how many roots of the file gave nothing in either reader, once the pure-Python one is through with a file
+    that the native one gave up: a statement it does not recognise is passed over without an error. ``not_taken`` is
+    what :func:`report_python_losses` returned, ``read`` how many solids it gave. Returns the number, 0 where the
+    census is not exact."""
+    if census is None or not getattr(census, "exact", True):
+        return 0
+    expected = sum(n - not_taken.get(kind, 0) for kind, n in census.items() if kind in NATIVE_ROOT_KINDS)
+    if (missing := expected - read) <= 0:
+        return 0
+    from ada.fem.formats import conversion_report
+
+    why = "neither reader could resolve the root"
+    logger.warning("STEP reader left out %d of the roots in %s: %s", missing, src_path, why)
+    if conversion_report.is_collecting():
+        conversion_report.current().omitted("python step reader", "STEP root", str(src_path), why, count=missing)
+    return missing
+
+
+def _python_solids(src_path, given_up: dict[str, int] | None = None) -> Iterator[Geometry]:
+    """The solids of the strict pure-Python reader. ``given_up`` is the census of a file the native reader gave up."""
     # local_pool=False: random-access two-pass index (valid for any reference order).
     # Strict: ``reader="auto"`` is documented as lossless, so a solid the reader cannot build
     # raises ``StepStreamUnsupported`` instead of being dropped. Callers that accept losing
     # unsupported solids ask for ``reader="tolerant"`` explicitly.
     from ada.cadit.step.read.stream_reader import stream_read_step
 
-    report_python_losses(src_path)
-    yield from stream_read_step(src_path, local_pool=False, tolerant=False)
+    not_taken, read = report_python_losses(src_path), 0
+    for read, geom in enumerate(stream_read_step(src_path, local_pool=False, tolerant=False), 1):
+        yield geom
+    report_unresolved(src_path, given_up, not_taken, read)
 
 
 def read_solids(src_path: str | pathlib.Path) -> Iterator[Geometry]:
@@ -796,11 +843,11 @@ def read_solids(src_path: str | pathlib.Path) -> Iterator[Geometry]:
         report_native_losses(
             src_path, stats, census, action="reading the file with the pure-Python reader", python_next=True
         )
-        yield from _python_solids(src_path)
+        yield from _python_solids(src_path, census)
         return
     except NATIVE_DECODE_ERRORS as exc:
         logger.warning("native STEP reader failed (%s); falling back to pure-Python for %s", exc, src_path)
-        yield from _python_solids(src_path)
+        yield from _python_solids(src_path, census)
         return
 
     yield first
