@@ -1,10 +1,10 @@
 """May a stored STEP result be handed out, by the writer it names?
 
-adacpp's STEP writers (0.44 to 0.63.0 at least) can write a file no CAD kernel finds a solid in, count its solids as
-written, and such files are stored as the result of a conversion, by the worker and by browsers. All of them open the
-file with the same description, whatever the source was; adapy's own writers and the CAD kernel's do not. So a stored
-STEP file that opens with it is not used, and its source is converted again, unless the record stored with it says
-that its writer had passed the check of its own output (``ada.cadit.step._native_audit``).
+adacpp's STEP writers (0.44 to 0.63.0; later ones for some shapes) can write a file no CAD kernel finds a solid in,
+count its solids as written, and such files are stored as the result of a conversion, by the worker and by browsers.
+All of them open the file with the same description, whatever the source was; adapy's own writers and the CAD kernel's
+do not. So a stored STEP file that opens with it is not used, and its source is converted again, unless the record
+stored with it says that its writer had passed the check of its own output (``ada.cadit.step._native_audit``).
 
 Only the first bytes are read, and only of STEP files. Stdlib-only: the API's image has no CAD package.
 """

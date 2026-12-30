@@ -28,8 +28,8 @@ def sectioned_solid_horizontal(
     this is a fixed-reference sweep over the directrix range [first, last] cross-section distance,
     and along a horizontal alignment, with or without a gradient, it is read as one. Along any other
     directrix it is evaluated to a triangulated shell (no OCC kernel, which otherwise explodes the
-    swept solid into thousands of loose faces). Varying cross-sections aren't handled yet
-    (NotImplementedError -> the caller's kernel fallback)."""
+    swept solid into thousands of loose faces). There, a profile with a void or an arc is not handled, nor are
+    varying cross-sections along any directrix (NotImplementedError -> the caller's kernel fallback)."""
     import numpy as np
 
     from ada.cadit.ifc.plan.sweeps import profile_with_swapped_axes
@@ -59,6 +59,10 @@ def sectioned_solid_horizontal(
         )
 
     outer = getattr(profile, "outer_curve", None)
+    if getattr(profile, "inner_curves", None):
+        raise NotImplementedError("the sweep of one polygon has no void")
+    if any(isinstance(s, geo_cu.ArcLine) for s in getattr(outer, "segments", None) or ()):
+        raise NotImplementedError("the sweep of one polygon has no arcs")
     # The 2D profile outline (the swept cross-section). IndexedPolyCurve/PolyLine expose their
     # vertices directly; a bare curve type without a vertex list can't seed a swept polygon.
     if isinstance(outer, geo_cu.IndexedPolyCurve):
