@@ -3,11 +3,12 @@
 // mediabunny down to the MP4 writer and the canvas source (a namespace
 // `await import("mediabunny")` kept the whole library, demuxers and all).
 
-import {BufferTarget, CanvasSource, Mp4OutputFormat, Output, QUALITY_HIGH, canEncodeVideo} from "mediabunny";
+import {BufferTarget, CanvasSource, Mp4OutputFormat, Output, QUALITY_HIGH, QUALITY_MEDIUM, canEncodeVideo} from "mediabunny";
 
 import type {FrameSink} from "./frameSink";
 
-export async function createMp4Sink(canvas: HTMLCanvasElement, fps: number): Promise<FrameSink> {
+/** `quality`: "medium" for a picture that is full of detail all over, where "high" makes a very large file. */
+export async function createMp4Sink(canvas: HTMLCanvasElement, fps: number, quality: "medium" | "high" = "high"): Promise<FrameSink> {
     let codec: "avc" | "hevc" | "vp9" | "av1" | null = null;
     for (const candidate of ["avc", "hevc", "vp9", "av1"] as const) {
         if (await canEncodeVideo(candidate, {width: canvas.width, height: canvas.height})) {
@@ -20,7 +21,7 @@ export async function createMp4Sink(canvas: HTMLCanvasElement, fps: number): Pro
     }
     const target = new BufferTarget();
     const output = new Output({format: new Mp4OutputFormat(), target});
-    const source = new CanvasSource(canvas, {codec, quality: QUALITY_HIGH});
+    const source = new CanvasSource(canvas, {codec, quality: quality === "high" ? QUALITY_HIGH : QUALITY_MEDIUM});
     output.addVideoTrack(source, {frameRate: fps});
     await output.start();
     return {

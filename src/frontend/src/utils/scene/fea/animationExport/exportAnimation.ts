@@ -15,6 +15,7 @@
 
 import {useColorStore} from "@/state/colorLegendStore";
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
+import {downloadBlob} from "@/utils/downloadBlob";
 import {activeViewport} from "@/viewport/api/viewportApi";
 import {hasResultTarget, setResultInfluence} from "@/utils/scene/fea/resultInfluence";
 import {getColormap} from "@/utils/scene/fea/colormaps";
@@ -143,17 +144,6 @@ function legendInfo(): LegendInfo {
     };
 }
 
-function download(blob: Blob, name: string) {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
-}
-
 /** The orientation gizmo's own canvas (an <orientation-gizmo> element), if mounted. */
 function gizmoCanvas(): HTMLCanvasElement | null {
     return document.querySelector<HTMLCanvasElement>("orientation-gizmo canvas");
@@ -191,7 +181,7 @@ async function renderFrames(source: FrameSource, settings: ExportSettings, optio
             settings.format === "mp4" ? (await import("./mp4Sink")).createMp4Sink(canvas, fps) : createGifSink(canvas, fps),
         pose: lookedThroughPose,
         decorate: gizmoDecoration(settings),
-        save: download,
+        save: downloadBlob,
     });
 }
 /** Render the planned frames of the active FEA session and download the result. A scene camera the

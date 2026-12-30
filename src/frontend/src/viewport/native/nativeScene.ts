@@ -10,6 +10,8 @@ import {makeGlbPosable, type PosableGlb} from "@/utils/glb/glbPosable";
 import type {ModelNodePoser} from "@/viewport/api/modelPose";
 import {leaveWorkBehind} from "@/viewport/api/workLeftBehind";
 import type {ApplyEffectsOptions, EffectData, EffectsClock, EffectsDescription, ViewportEffects} from "@/viewport/api/viewportEffects";
+import type {PresentationDescription, ViewportPresentation} from "@/viewport/api/viewportPresentation";
+import {NativePresentation} from "./nativePresentation";
 import {placeInstance, planNodePlacement} from "./nodePlacement";
 import {notifyModelAnimationChange, type ModelAnimation, type ViewportCameraPose} from "@/viewport/api/viewportApi";
 import {growObjectBounds, indexResultSegments, resultSegments} from "./resultObjects";
@@ -24,13 +26,13 @@ import {linearColor, srgbChannel, srgbHexText} from "@/utils/scene/sceneColor";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useGroundGridStore} from "@/state/groundGridStore";
 import {EDGE_HIDDEN_FACE_PX, usePerfStore} from "@/state/perfStore";
-import {LOOK_SETTINGS, defaultColorLinear, hexChannels, hexLinear, lightIntensities, nativeLook, selectionEdgeColor, useAppearanceStore} from "@/state/appearanceStore";
+import {BLOOM_STRENGTH, LOOK_SETTINGS, defaultColorLinear, hexChannels, hexLinear, lightIntensities, nativeLook, selectionEdgeColor, useAppearanceStore} from "@/state/appearanceStore";
 import {glbUncoloured, UNCOLOURED_BLACK} from "@/utils/glb/glbUncoloured";
 import type {ObjectColorState} from "@/viewport/api/objectColors";
 import {FADE_COLOR} from "@/viewport/api/objectFade";
 import {type Box6, type Vec3} from "@/viewport/api/sceneFrame";
 import {placeInSceneFrame, sceneOffset, useSceneFrameStore} from "@/state/sceneFrameStore";
-import {glbObjectReader, type GlbObjectReader} from "@/utils/glb/glbObjectTriangles";
+import {glbObjectReader, type GlbObjectReader, type ObjectTriangles} from "@/utils/glb/glbObjectTriangles";
 import {computeEdgeArrays} from "@/utils/mesh_select/edgeCore";
 import {boundingSphere, clipRangeFor, DEFAULT_VIEW, framePose, namedViewPose, ORTHO_FIT_BOX_MARGIN, ORTHO_FIT_MARGIN, orthoFramePose, selectionFramePose} from "@/viewport/api/cameraFrame";
 import {followProjection} from "@/state/projectionStore";
@@ -39,7 +41,7 @@ import {FEATURE_EDGE_ANGLE_DEG, glbReadOptions, nativeFeatureEdgeAngle, type Pre
 import {GROUND_GRID, groundGridLines} from "@/viewport/api/groundGrid";
 import {mergeOutlineGeometry, NativeSelectionOutline, type OutlineGeometry, type OutlinePlane} from "./nativeSelectionOutline";
 import type {GpuDrawDevice} from "@/viewport/adacpp/gpuTypes";
-import {InstanceFlag, SegmentFlag, Topology, type AdacppModule, type AdacppStats, type CameraPoseInfo, type GpuDeviceLike, type GpuLike, type LoadedGlb, type LoadedGlbObjects, type RawPick, type WebRendererApi} from "@/viewport/adacpp/types";
+import {InstanceFlag, SegmentFlag, Topology, type AdacppModule, type AdacppStats, type CameraPoseInfo, type EnvironmentSettings, type GpuDeviceLike, type GpuLike, type LoadedGlb, type LoadedGlbObjects, type RawPick, type WebRendererApi} from "@/viewport/adacpp/types";
 
 /** A press released within this many pixels of where it went down is a click, not a drag. */
 const TAP_SLOP_PX = 6;
@@ -275,6 +277,8 @@ export class NativeScene {
     // loaded, and the loop keeps drawing for as long as the renderer says something still moves.
     private effectsSince = 0;
     private timelineTime: number | null = null;
+    /** The moment a film's frame shows (`holdEffects`), whatever the time is; null: the clocks run. */
+    private heldTime: number | null = null;
     /** The pickable objects by path; null until asked for since the models last changed. */
     private objectList: NativeObject[] | null = [];
     private pickableCount = 0;
@@ -380,33 +384,22 @@ export class NativeScene {
     ) {
         this.cssWidth = container.clientWidth;
         this.cssHeight = container.clientHeight;
+        this.presentation = this.makePresentation(renderer);
         // The appearance settings, shared with the three.js viewport (state/appearanceStore.ts):
         // set here and when they change, never per frame.
-        const background = () => {
-            const [r, g, b] = hexChannels(useAppearanceStore.getState().background);
-            renderer.setBackground(r, g, b);
-        };
         const lights = () => {
             const {ambient, headlight} = lightIntensities();
             renderer.setLighting(ambient, headlight);
         };
-        // The look of the native viewport alone (for now): tone mapping, bloom, image-based lighting.
-        // At the defaults both calls switch everything off, which is how the renderer draws anyway.
-        const look = () => {
-            if (typeof renderer.setPost !== "function" || typeof renderer.setEnvironment !== "function") return;
-            const {post, environment} = nativeLook();
-            renderer.setPost(post);
-            renderer.setEnvironment(environment);
-        };
-        background();
+        this.applyBackground();
         lights();
-        look();
+        this.applyLook();
         this.defaultSegmentColor = packSegmentColor(...defaultColorLinear());
         this.selectedSegmentColor = packSegmentColor(...hexLinear(useAppearanceStore.getState().selectionColor));
         this.selectedEdgeSegmentColor = packSegmentColor(...hexLinear(selectionEdgeColor()));
         this.cleanups.push(useAppearanceStore.subscribe((now, before) => {
-            if (now.background !== before.background) background();
-            if (LOOK_SETTINGS.some((k) => now[k] !== before[k])) look();
+            if (now.background !== before.background) this.applyBackground();
+            if (LOOK_SETTINGS.some((k) => now[k] !== before[k])) this.applyLook();
             const lightsChanged =
                 now.brightness !== before.brightness ||
                 now.ambientShare !== before.ambientShare ||
@@ -484,6 +477,33 @@ export class NativeScene {
         );
         this.home(0);
         this.bindInput();
+    }
+
+    /** The Background setting. A presentation's sea has its sky there instead. */
+    private applyBackground(): void {
+        if (this.presentation.hasOcean) return;
+        const [r, g, b] = hexChannels(useAppearanceStore.getState().background);
+        this.renderer.setBackground(r, g, b);
+    }
+
+    /** The environment the renderer has. Off is how it starts, and is not said again: once the host has set
+     *  one, a presentation's sea no longer lights the model with its own sky. */
+    private environmentSent = JSON.stringify({enabled: false});
+
+    /** The look of the native viewport alone (for now): tone mapping, bloom, image-based lighting. At the
+     *  defaults everything is off, which is how the renderer draws anyway. A presentation has its own. */
+    private applyLook(): void {
+        const r = this.renderer;
+        if (typeof r.setPost !== "function" || typeof r.setEnvironment !== "function") return;
+        const {post, environment} = nativeLook();
+        const shown = this.presentation.shown;
+        const {toneMapping = "aces", exposure = 1, bloom = true} = shown?.look ?? {};
+        r.setPost(shown ? {hdr: true, toneMapping, exposure, bloom, bloomStrength: BLOOM_STRENGTH} : post);
+        const wanted: EnvironmentSettings = environment.enabled && !this.presentation.hasOcean ? environment : {enabled: false};
+        const text = JSON.stringify(wanted);
+        if (text === this.environmentSent) return;
+        r.setEnvironment(wanted);
+        this.environmentSent = text;
     }
 
     /** Throws, with the reason, when WebGPU or the renderer cannot start. */
@@ -709,6 +729,7 @@ export class NativeScene {
     private tellLoaded(): void {
         // First the effects held from outside: on the models as they are now.
         this.reholdExternal();
+        this.presentation.modelsChanged();
         for (const listener of this.onLoaded) {
             try {
                 listener();
@@ -823,18 +844,24 @@ export class NativeScene {
      *  asks for the frames, and a paused timeline shows its moment, still. Effects held from outside
      *  with a clock of their own (the playback clock) are drawn at its time. */
     private advanceEffects(now: number): boolean {
-        if (!this.drawsEffects || !this.hasEffects) return false;
-        const clock = this.externalClock();
-        if (clock) {
-            this.renderer.setTime!(clock.time());
-            return false;
-        }
-        if (this.timelineTime !== null) {
-            this.renderer.setTime!(this.timelineTime);
-            return false;
-        }
-        this.renderer.setTime!((now - this.effectsSince) / 1000);
-        return this.renderer.animating?.() ?? false;
+        if (!this.drawsEffects || !(this.hasEffects || this.presentation.hasOcean)) return false;
+        const still = this.stillTime();
+        this.renderer.setTime!(still ?? (now - this.effectsSince) / 1000);
+        return still === null && (this.renderer.animating?.() ?? false);
+    }
+
+    /** The effects' time when it is not the wall clock that moves them, else null. */
+    private stillTime(): number | null {
+        return this.heldTime ?? this.externalClock()?.time() ?? this.timelineTime;
+    }
+
+    /** Hold the effects' clock at `seconds`; null: it runs again, the wall clock from where it was held. */
+    private holdEffects(seconds: number | null): void {
+        if (seconds === null && this.heldTime !== null) this.effectsSince = performance.now() - this.heldTime * 1000;
+        this.heldTime = seconds;
+        // Told at once: a hidden tab runs no frames of its own, but a film is made in it all the same.
+        if (seconds !== null) this.renderer.setTime?.(seconds);
+        this.invalidate();
     }
 
     // ----- effects from outside a model's file (`applyEffects`, viewport/api/viewportEffects.ts) -----
@@ -911,6 +938,21 @@ export class NativeScene {
             unresolved.push(...ids);
             return;
         }
+        const perInstance = this.segmentsUnder(model, ids, unresolved);
+        if (!perInstance.size) return;
+        const id = r.addEmissiveRamp();
+        r.setEmissiveRamp(id, desc);
+        held.ramps.push(id);
+        for (const [instance, segments] of perInstance) {
+            const list = Uint32Array.from(segments);
+            this.segmentEmissive(instance, list, id);
+            held.glowing.push({instance, segments: list});
+        }
+    }
+
+    /** Per instance, the segments of `model`'s objects `ids` and of everything below them; ids that name
+     *  nothing in it go into `unresolved`. */
+    private segmentsUnder(model: LoadedModel, ids: readonly string[], unresolved: string[]): Map<number, number[]> {
         const table = model.table;
         const index = (model.idIndex ??= new Map(table.ids.map((id, i) => [id, i])));
         const children = (model.children ??= childrenOf(table.parents));
@@ -932,25 +974,22 @@ export class NativeScene {
                 if (list) list.push(table.segments[2 * k + 1]);
                 else perInstance.set(instance, [table.segments[2 * k + 1]]);
             }
-            stack.push(...(children[o] ?? []));
+            for (const child of children[o] ?? []) stack.push(child);
         }
-        if (!perInstance.size) return;
-        const id = r.addEmissiveRamp();
-        r.setEmissiveRamp(id, desc);
-        held.ramps.push(id);
-        for (const [instance, segments] of perInstance) {
-            const list = Uint32Array.from(segments);
-            this.segmentEmissive(instance, list, id);
-            held.glowing.push({instance, segments: list});
-        }
+        return perInstance;
     }
 
     /** `segments` of `instance` glow with ramp `ramp` (-1: as their instance does). */
     private segmentEmissive(instance: number, segments: Uint32Array, ramp: number): void {
-        const p = this.stageScratch(segments.byteLength);
+        this.renderer.setSegmentEmissive!(instance, this.stageIndices(segments), segments.length, ramp);
+    }
+
+    /** `indices` where the renderer reads them, until the next thing staged. */
+    private stageIndices(indices: ArrayLike<number>): number {
+        const p = this.stageScratch(indices.length * 4);
         // The view is taken now: the heap may have grown.
-        new Uint32Array(this.module.HEAPU8.buffer, p >>> 0, segments.length).set(segments);
-        this.renderer.setSegmentEmissive!(instance, p, segments.length, ramp);
+        new Uint32Array(this.module.HEAPU8.buffer, p >>> 0, indices.length).set(indices);
+        return p;
     }
 
     /** Take what `entry` holds out of the renderer. */
@@ -974,6 +1013,89 @@ export class NativeScene {
     /** The models on screen changed: every effect held from outside is put on them again. */
     private reholdExternal(): void {
         for (const entry of this.external) this.holdExternal(entry);
+    }
+
+    // ----- the presentation mode (`applyPresentation`, viewport/api/viewportPresentation.ts) -----
+
+    private readonly presentation: NativePresentation;
+    /** Whoever applied the presentation that is shown. */
+    private presenter: object | null = null;
+
+    /** Whether the renderer module has the presentation mode (an older one does not). */
+    get drawsPresentation(): boolean {
+        return this.presentation.available;
+    }
+
+    /** Whether a presentation is shown: without the ground grid and the feature edges. */
+    get presenting(): boolean {
+        return this.presentation.shown !== null;
+    }
+
+    private makePresentation(renderer: WebRendererApi): NativePresentation {
+        return new NativePresentation({
+            renderer,
+            offsetZ: () => this.offset[2],
+            epoch: () => this.sceneEpoch,
+            segmentsOf: (source, ids, unresolved) => {
+                const model = [...this.models.values()].find((m) => m.sourceName === source);
+                // Not on screen (yet): painted once it is.
+                if (!model) return {perInstance: new Map(), onScreen: () => false};
+                return {
+                    perInstance: this.segmentsUnder(model, ids ?? model.table.ids, unresolved),
+                    onScreen: () => this.models.get(model.key) === model,
+                };
+            },
+            stage: (indices) => this.stageIndices(indices),
+            setFloating: (source, body) => {
+                for (const model of this.models.values()) {
+                    if (model.sourceName !== source) continue;
+                    for (const instance of model.instances) {
+                        for (const drawn of [instance, this.ghosts.get(instance), this.transparentGhosts.get(instance)]) {
+                            if (drawn !== undefined) this.renderer.setInstanceFloating?.(drawn, body);
+                        }
+                    }
+                }
+                this.outlineFor = null; // it leaves out what floats
+            },
+        });
+    }
+
+    /** Show `spec` until removed, in place of the presentation shown before; null on a renderer without. */
+    applyPresentation(spec: PresentationDescription): ViewportPresentation | null {
+        if (!this.drawsPresentation) return null;
+        const token = {};
+        this.presenter = token;
+        this.present(spec);
+        return {
+            update: (next) => {
+                if (this.presenter === token) this.present(next);
+            },
+            remove: () => {
+                if (this.presenter !== token) return;
+                this.presenter = null;
+                this.present(null);
+            },
+            unresolved: () => (this.presenter === token ? this.presentation.unresolved : []),
+            time: () => this.stillTime() ?? (performance.now() - this.effectsSince) / 1000,
+            holdTime: (seconds) => this.holdEffects(seconds),
+        };
+    }
+
+    private present(spec: PresentationDescription | null): void {
+        if (this.disposed) return;
+        const {presenting} = this;
+        const hadOcean = this.presentation.hasOcean;
+        if (spec) this.presentation.show(spec);
+        else this.presentation.hide();
+        this.applyLook();
+        // The sea had its sky there.
+        if (hadOcean && !this.presentation.hasOcean) this.applyBackground();
+        if (presenting !== this.presenting) {
+            this.addGrid();
+            this.applyEdgeLod();
+        }
+        this.effectsSince ||= performance.now();
+        this.invalidate();
     }
 
     /** Whether the renderer module places nodes by time at all (an older one does not). */
@@ -1770,6 +1892,14 @@ export class NativeScene {
         return this.objectReader(model)?.vertices(model.table.ids[at.index], this.offset) ?? null;
     }
 
+    /** The triangles of the object `key` names, in the world, read and null as `objectVertices`. */
+    objectTriangles(key: string): ObjectTriangles | null {
+        const at = this.where.get(key);
+        const model = at?.model;
+        if (!at || !model?.file || model.animations || model.pose) return null;
+        return this.objectReader(model)?.triangles(model.table.ids[at.index], this.offset) ?? null;
+    }
+
     // The selection outline (nativeSelectionOutline.ts): a WebGPU canvas over this one, drawn after
     // each frame while something shown is selected.
 
@@ -1821,7 +1951,8 @@ export class NativeScene {
     /** The triangles of the selected objects that are shown, where they are drawn (`shiftSource`
      *  included), as one geometry; null for none. Read from each model's file as `objectFeatureEdges`
      *  reads them, which gives them where the model was placed (and missing in the same cases: result
-     *  models, models whose parts move). */
+     *  models, models whose parts move). A model that floats moves in the renderer alone, so it has none:
+     *  there the selection's colour shows it. */
     private outlineGeometry(): OutlineGeometry | null {
         const parts: OutlineGeometry[] = [];
         for (const key of [...this.outlineParts.keys()]) if (!this.selected.has(key)) this.outlineParts.delete(key);
@@ -1829,7 +1960,7 @@ export class NativeScene {
             if (this.hidden.has(key)) continue;
             const at = this.where.get(key);
             const model = at?.model;
-            if (!at || !model?.file || model.animations || model.pose) continue;
+            if (!at || !model?.file || model.animations || model.pose || this.presentation.bodyOf(model.sourceName)) continue;
             let cached = this.outlineParts.get(key);
             const offset = this.offset;
             if (!cached || cached.model !== model || cached.offset.some((v, i) => v !== offset[i])) {
@@ -2014,7 +2145,7 @@ export class NativeScene {
     private addGrid(): void {
         for (const handle of this.gridHandles) this.removeLines(handle);
         this.gridHandles = [];
-        if (!useGroundGridStore.getState().visible || this.gridHidden) return;
+        if (!useGroundGridStore.getState().visible || this.gridHidden || this.presenting) return;
         const flags = InstanceFlag.Unlit | InstanceFlag.NoPick | InstanceFlag.Underlay;
         const {lines, centre} = groundGridLines(true, GROUND_GRID, this.gridCentre);
         this.gridHandles = [
@@ -2213,6 +2344,7 @@ export class NativeScene {
             if (geometry === undefined) return;
             ghost = this.renderer.addInstance(geometry);
             this.ghosts.set(instance, ghost);
+            this.renderer.setInstanceFloating?.(ghost, this.presentation.bodyOf(model.sourceName));
         }
         const p = (this.matrixRoom ||= this.module._malloc(64));
         const matrix = this.renderer.instanceMatrix?.(instance);
@@ -2280,6 +2412,7 @@ export class NativeScene {
             if (geometry === undefined) return;
             ghost = this.renderer.addInstance(geometry);
             this.transparentGhosts.set(instance, ghost);
+            this.renderer.setInstanceFloating?.(ghost, this.presentation.bodyOf(model.sourceName));
         }
         const p = (this.matrixRoom ||= this.module._malloc(64));
         const matrix = this.renderer.instanceMatrix?.(instance);
@@ -2940,7 +3073,7 @@ export class NativeScene {
     private applyEdgeLod(): void {
         const p = usePerfStore.getState();
         this.renderer.setEdgeLod?.(p.nativeEdgeLodPx);
-        this.renderer.setEdgeMinFace?.(p.nativeEdgesShown ? p.nativeEdgeMinFacePx : EDGE_HIDDEN_FACE_PX);
+        this.renderer.setEdgeMinFace?.(p.nativeEdgesShown && !this.presenting ? p.nativeEdgeMinFacePx : EDGE_HIDDEN_FACE_PX);
         this.renderer.setCulling(p.adacppFrustumCull, p.adacppConeCull, p.adacppOcclusionCull);
         this.renderer.setGpuTiming?.(p.nativeGpuTiming);
     }
