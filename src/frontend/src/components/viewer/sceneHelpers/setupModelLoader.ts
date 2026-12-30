@@ -6,7 +6,9 @@ import {useAnimationStore} from "@/state/animationStore";
 import {getViewerRuntime} from "@/state/viewerRuntime";
 import {zoomToAll} from "./setupCameraControlsHandlers";
 import {bulkLoadActive, noteBulkModel} from "@/utils/scene/loadingView";
+import {disposeObject3D} from "@/utils/scene/dispose_object";
 import {takeIfHeld} from "@/utils/scene/heldHidden";
+import {removeModelRoot} from "@/utils/tree_view/removeModelRoot";
 import {SimulationDataExtensionMetadata} from "@/extensions/design_and_analysis_extension";
 import {requestRender} from "@/state/perfStore";
 import {FilePurpose} from "@/flatbuffers/base/file-purpose";
@@ -66,6 +68,9 @@ export interface SetupModelLoaderOptions {
      * then rotates it upright BEFORE measuring the bounding box the recentering
      * frame is derived from (see utils/scene/sourceUpAxis). */
     sourceUpAxis?: SourceUpAxis;
+    /** Whether the load was given up meanwhile (sceneHelpers/loadTicket.ts): asked after each long wait, and then
+     *  nothing is added to the scene. */
+    isAbandoned?: () => boolean;
 }
 
 export async function setupModelLoaderAsync(
@@ -81,6 +86,7 @@ export async function setupModelLoaderAsync(
         metrics,
         autoFitOverride,
         sourceUpAxis = DEFAULT_SOURCE_UP_AXIS,
+        isAbandoned,
     } = options;
     const main_scene = getViewerRuntime().scene.current;
     if (main_scene == null) {
@@ -94,6 +100,11 @@ export async function setupModelLoaderAsync(
 
     // 1) load the GLTF
     const gltf = await loadGLTF(modelUrl, undefined, requestHeaders, metrics);
+
+    if (isAbandoned?.()) {
+        disposeObject3D(gltf.scene);
+        return modelGroup;
+    }
 
     const gltf_scene = gltf.scene;
     // A glTF document is allowed to carry no default scene, and a loader that only fails on the
@@ -218,6 +229,18 @@ export async function setupModelLoaderAsync(
 
     // delegate all the caching to our helper (sourceName -> the tree root label)
     await cacheAndBuildTree(model_hash, rawUD, sourceName, displayName);
+
+    if (isAbandoned?.()) {
+        // Only what was told of it so far: the tree row, the extras, the animations.
+        removeModelRoot((n) => n.model_key === model_hash);
+        if (sourceName && !modelStore.loadedSourceNames.has(sourceName)) modelStore.setAssetExtras(sourceName, null);
+        if (animations.length > 0) {
+            animationStore.setHasAnimation(false);
+            getViewerRuntime().animationController.current?.clear();
+        }
+        disposeObject3D(gltf_scene);
+        return modelGroup;
+    }
 
     // Union of per-geometry boundingBoxes (set cheaply in prepareLoadedModel via
     // fastComputeBounds) — avoids setFromObject's per-vertex iteration on large

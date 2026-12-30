@@ -6,7 +6,7 @@
 
 import type * as THREE from "three";
 
-import {usePerfStore, type RenderBackend} from "@/state/perfStore";
+import {viewBackend, type RenderBackend} from "@/state/perfStore";
 import type {FrameDisplacementBackend} from "./backend";
 import {FrameRecorder} from "./recorder";
 import {THREE_MAX_FRAMES, ThreeFrameBackend} from "./threeBackend";
@@ -28,7 +28,7 @@ export function frameBackendFor(kind: RenderBackend): {backend: FrameDisplacemen
 
 /** The renderer drawing the viewport now. */
 export function activeRenderBackend(): RenderBackend {
-    return usePerfStore.getState().renderBackend;
+    return viewBackend();
 }
 
 let active: FrameRecorder | null = null;

@@ -135,6 +135,51 @@ def test_auto_gives_the_python_reader_a_try_when_native_yields_nothing(two_solid
     assert "pure-Python reader" in message
 
 
+@pytest.mark.parametrize("undecodable", [False, True])
+def test_a_native_read_that_was_given_up_is_not_in_the_report(two_solids, monkeypatch, tmp_path, undecodable):
+    """The pure-Python reader reads the file whole, so the result lacks nothing."""
+    import ada.cadit.ngeom.deserialize as deserialize
+    from ada.cadit.step.write.stream_step_to_step import stream_step_to_step
+
+    calls = _fake_native(monkeypatch, two_solids, keep=("pl", "box") if undecodable else ())
+    if undecodable:
+        monkeypatch.setattr(deserialize, "deserialize_geometries", lambda blob: [])
+
+    with conversion_report.collect() as report:
+        stats = stream_step_to_step(two_solids, tmp_path / "out.stp")
+
+    assert calls and (stats["emitted"], stats["skipped"], stats["not_read"]) == (2, 0, {})
+    assert report.findings == []
+
+
+@pytest.mark.parametrize("keep", [(), ("pl",)])
+def test_an_import_that_the_python_reader_completes_reports_nothing(two_solids, monkeypatch, keep):
+    _fake_native(monkeypatch, two_solids, keep=keep)
+    with conversion_report.collect() as report:
+        assert _shape_names(ada.from_step(two_solids, reader="kernel_free")) == ["box", "pl"]
+    assert report.findings == []
+
+
+@pytest.mark.parametrize("by", ["writer", "import"])
+def test_a_root_that_neither_reader_takes_is_reported_once(two_solids, monkeypatch, tmp_path, by):
+    """The pure-Python reader passes over a statement with a blank in its number, and says nothing."""
+    from ada.cadit.step.write.stream_step_to_step import stream_step_to_step
+
+    text, n = re.subn(r"#(\d+)(\s*=\s*MANIFOLD_SOLID_BREP\('box')", r"# \1\2", two_solids.read_text())
+    assert n == 1
+    two_solids.write_text(text)
+    _fake_native(monkeypatch, two_solids, keep=())
+
+    with conversion_report.collect() as report:
+        if by == "writer":
+            stats = stream_step_to_step(two_solids, tmp_path / "out.stp")
+            assert (stats["emitted"], stats["not_read"]) == (1, {"STEP root": 1})
+        else:
+            assert _shape_names(ada.from_step(two_solids, reader="kernel_free")) == ["pl"]
+    (finding,) = report.findings
+    assert (finding.kind, finding.stage, finding.count) == ("omitted", "python step reader", 1)
+
+
 def test_auto_uses_the_python_reader_for_roots_native_does_not_read(two_solids, monkeypatch, warnings):
     calls = _fake_native(monkeypatch, two_solids, keep=("pl", "box"))
     monkeypatch.setattr(_solid_source, "step_root_census", lambda path: {"MANIFOLD_SOLID_BREP": 2, "BLOCK": 1})

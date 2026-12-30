@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 
 import { studioViewArea } from "@/components/partition/PaneStage";
 import SpaceMouseConnectChip from "@/components/viewer/SpaceMouseConnectChip";
-import { usePerfStore } from "@/state/perfStore";
+import { useViewBackend } from "@/state/perfStore";
 import { useFeaSetupStore } from "@/state/feaSetup/feaSetupStore";
 import type { FeaPickKind } from "@/utils/feaSetup/types";
 
@@ -35,7 +35,7 @@ const LEGEND_ITEMS: readonly [string, string][] = [
 ];
 
 export default function FeaSetupStage() {
-  const backend = usePerfStore((s) => s.renderBackend);
+  const backend = useViewBackend();
   const pickKind = useFeaSetupStore((s) => s.pickKind);
   const [host, setHost] = useState<HTMLElement | null>(null);
 

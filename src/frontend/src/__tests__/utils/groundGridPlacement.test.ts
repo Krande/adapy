@@ -138,5 +138,9 @@ test("three.js: a merged mesh gives a box per draw range, where the model is pla
     const root = new THREE.Group();
     root.position.set(0, 0, -7);
     root.add(mesh);
-    assert.deepEqual(threeObjectBoxes([root]), [0, 0, -7, 1, 1, -6, 50, 0, -7, 51, 1, -6]);
+    const boxes = [0, 0, -7, 1, 1, -6, 50, 0, -7, 51, 1, -6];
+    assert.deepEqual(threeObjectBoxes([root]), boxes);
+    // The pick mesh and the overlays hang on the mesh, and arrive when they are ready: no objects.
+    mesh.add(new THREE.Mesh(geometry.clone()));
+    assert.deepEqual(threeObjectBoxes([root]), boxes);
 });

@@ -37,13 +37,17 @@ function boxesOf(mesh: Ranged): Float64Array {
     return boxes;
 }
 
+/** Hung on a merged mesh and drawn from its triangles (its pick mesh, a selection's or a mark's overlay): no
+ *  object of the model, and there or not depending on when one looks. */
+const isHelperOf = (o: THREE.Object3D): boolean => !(o as Ranged).drawRanges && !!(o.parent as Ranged | null)?.drawRanges;
+
 export function threeObjectBoxes(roots: Iterable<THREE.Object3D>): number[] {
     const out: number[] = [];
     const box = new THREE.Box3();
     for (const root of roots) {
         root.updateWorldMatrix(true, true);
         root.traverse((o) => {
-            if (!(o as THREE.Mesh).isMesh) return;
+            if (!(o as THREE.Mesh).isMesh || isHelperOf(o)) return;
             const local = boxesOf(o as Ranged);
             for (let i = 0; i < local.length; i += 6) {
                 box.min.set(local[i], local[i + 1], local[i + 2]);
