@@ -20,7 +20,14 @@ if TYPE_CHECKING:
     from ada.cadit.ifc.store import IfcStore
 
 
+#: The classes read as a Wall, or as a shape of all their solids
+WALL_CLASSES = ("IfcWall", "IfcWallStandardCase")
+
+
 def import_ifc_shape(product: ifcopenshell.entity_instance, name, ifc_store: IfcStore, force_geom: bool = False):
+    """The generic ``Shape`` of a product, with its own body, placement and colour.
+
+    ``force_geom`` reads the body also where ``ifc.import_shape_geom`` is off."""
     logger.info(f'importing Shape "{name}"')
 
     color = get_product_color(product, ifc_store.f)
@@ -187,12 +194,41 @@ def python_geometries(product: ifcopenshell.entity_instance) -> list:
         from ada.cadit.ifc.read.geom.geom_reader import mapped_instance_group
 
         folded = mapped_instance_group(product)
+        if folded is None and product.is_a() in WALL_CLASSES:
+            # One body of the solids of a wall, not left to the IFC kernel, which not every environment has
+            folded = _union(geometries, product)
         if folded is not None:
             geometries = [folded]
         else:
             logger.debug(f"product {product.is_a()} has {len(geometries)} Body geometries; kernel fallback")
             geometries = []
     return geometries
+
+
+def reads_as_union(product: ifcopenshell.entity_instance) -> bool:
+    """Whether all solids of a product are read as one body, their union, so that what they share is in it once"""
+    if product.is_a() not in WALL_CLASSES:
+        return False
+    geometries = python_geometries(product)
+    return bool(geometries) and not getattr(geometries[0], "transforms", None)
+
+
+def _union(geometries: list, product) -> Geometry | None:
+    """Several parametric solids as one body, each kept as it is stated: the first, and the others united with it. None
+    where one of them is anything else, or is carried by a transform of its own."""
+    from typing import get_args
+
+    from ada.geom.booleans import BooleanOperation, BoolOpEnum
+    from ada.geom.solids import SOLID_GEOM_TYPES, AdvancedBrep, FacetedBrep
+
+    solids = [g if isinstance(g, Geometry) else Geometry(product.GlobalId, g) for g in geometries]
+    parametric = tuple(t for t in get_args(SOLID_GEOM_TYPES) if t not in (AdvancedBrep, FacetedBrep))
+    if any(not isinstance(s.geometry, parametric) or s.transforms for s in solids):
+        return None
+    logger.info(f'the {len(solids)} solids of "{product.Name or product.GlobalId}" are read as one body, their union')
+    first, *others = solids
+    first.bool_operations = [*first.bool_operations, *(BooleanOperation(s, BoolOpEnum.UNION) for s in others)]
+    return first
 
 
 def _native_geom_blob(product: ifcopenshell.entity_instance, ifc_store: IfcStore):

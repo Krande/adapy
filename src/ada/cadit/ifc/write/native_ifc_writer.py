@@ -188,9 +188,10 @@ def _placed_records(obj, prod, rec, stored: bool, with_products: bool, with_csg:
             # A placement holds no scale (a file's length unit read into the transforms): the body takes it.
             geometry = obj.solid_geom() if obj.booleans else obj.geom
             if prod.openings and with_products and len(mats) < 2:
-                # The openings state these cuts already: the body keeps the half-space cuts alone.
-                half_spaces = [cut.operation(obj) for cut in prod.cuts]
-                geometry = Geometry(geometry.id, geometry.geometry, geometry.color, bool_operations=half_spaces)
+                # The openings state these cuts already: the body keeps its own operations and the half-space cuts.
+                own = geometry.bool_operations[: len(geometry.bool_operations) - len(obj.booleans)]
+                kept = [*own, *(cut.operation(obj) for cut in prod.cuts)]
+                geometry = Geometry(geometry.id, geometry.geometry, geometry.color, bool_operations=kept)
             geometry = mirror_geometry(geometry) if mirrored else geometry
             geometry = scale_geometry(geometry, scale) if scale != 1.0 else geometry
             items = mesh_items(geometry.geometry) if with_csg and not geometry.bool_operations else None

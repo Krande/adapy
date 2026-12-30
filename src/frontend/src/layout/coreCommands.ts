@@ -26,7 +26,7 @@ import {useStore} from "zustand";
 import {runtime} from "@/runtime/config";
 import {useFileLinkStore} from "@/hooks/fileLink";
 import {copyLinkDisabledReason, copyViewLink} from "@/utils/clipboard/copyViewLink";
-import {listUiShells, activeUiShellId, setActiveUiShell} from "@/plugins/uiShells";
+import {activeUiChoiceKey, listUiChoices, pickUiChoice} from "./uiChoices";
 import {promptDialog} from "@/plugins/dialogs";
 import {capabilities} from "@/services/capabilities";
 import {workerPreferred} from "@/services/compute/executionPolicy";
@@ -1444,18 +1444,15 @@ export function coreCommandSpecs(): CommandSpec[] {
       run: () => useThemeStore.getState().setPreset(id as ThemePresetId),
     });
   }
-  for (const shell of listUiShells()) {
+  for (const ui of listUiChoices()) {
     specs.push({
-      id: uiShellCommandId(shell.id),
-      label: shell.label,
+      id: uiShellCommandId(ui.key),
+      label: ui.label,
       group: "User interface",
-      checked: () => activeUiShellId() === shell.id,
-      // Persisted, then in place (core's own UI, composed shells) or by a reload (`setActiveUiShell`).
-      // "palette": an explicit pick in the command palette, so the switch toast
-      // (unless this is core -> core, a no-op above) says why.
-      run: () => {
-        if (activeUiShellId() !== shell.id) setActiveUiShell(shell.id, { reason: "palette" });
-      },
+      checked: () => activeUiChoiceKey() === ui.key,
+      // Persisted, then in place (composed shells) or by a reload (`pickUiChoice`).
+      // "palette": an explicit pick in the command palette, so the switch toast says why.
+      run: () => pickUiChoice(ui.key, "palette"),
     });
   }
   // Icons, for the tool rail and the marking menu.

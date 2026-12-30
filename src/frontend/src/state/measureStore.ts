@@ -22,6 +22,10 @@ export interface MeasurePoint {
     model: Vec3;
     /** What it snapped to. */
     kind: SnapKind;
+    /** The model it was made on, when that is known: its key until it is loaded again, */
+    modelKey?: string;
+    /** and its source, once a measurement was put back after a reload. */
+    source?: string;
     /** The feature edge it lies on, for an edge or midpoint snap (in the world). */
     edge?: readonly [Vec3, Vec3];
 }
@@ -105,6 +109,22 @@ export function endPendingMeasurement(): boolean {
 
 export function removeMeasurement(id: number): void {
     useMeasureStore.setState((s) => ({measurements: s.measurements.filter((m) => m.id !== id)}));
+}
+
+const forgottenListeners = new Set<(gone: readonly Measurement[]) => void>();
+
+/** Called with the measurements that went because the scene was cleared or its models loaded again, and not by the
+ *  user's hand. Returns the unsubscribe function. */
+export function onMeasurementsForgotten(listener: (gone: readonly Measurement[]) => void): () => void {
+    forgottenListeners.add(listener);
+    return () => void forgottenListeners.delete(listener);
+}
+
+/** The scene was cleared or its models are loaded again: the measurements go with them. */
+export function forgetMeasurements(): void {
+    const {measurements} = useMeasureStore.getState();
+    clearMeasurements();
+    if (measurements.length) forgottenListeners.forEach((l) => l(measurements));
 }
 
 /** Every measurement off the screen, and the one being made (the scene was cleared or replaced). */
