@@ -156,3 +156,73 @@ test("changes landing on the same frame start one segment", () => {
     ]);
     assert.deepEqual(segs.map((s) => [s.from, s.to, s.change]), [[0, 3, "start"], [3, 6, "a 1 → 2; b false → true"]]);
 });
+test("a frame that comes late after one that made the targets again is put down to them", () => {
+    // Its cost shows in the interval of the frame after it, on this thread or on the GPU ...
+    for (const [cost, ms] of [["gpuMs", 40], ["renderMs", 25], ["gpuMs", 4]] as const) {
+        const fs = frames(120);
+        Object.assign(fs[59], {samples: 1, targetsRemade: "move", [cost]: ms});
+        delay(fs, 60, 30);
+        const [slow] = analyze(fs, []).slow;
+        assert.deepEqual([slow.index, slow.cause], [60, "targets made again"], `${cost} ${ms}`);
+        assert.match(slow.detail, /frame #59 went to 1 sample: render/);
+    }
+    // ... and with two frames queued, in that of the frame after the next: both wait for the GPU.
+    const fs = frames(120);
+    Object.assign(fs[58], {samples: 4, targetsRemade: "setting", gpuMs: 60});
+    fs[59].gpuMs = 45;
+    delay(fs, 60, 30);
+    assert.deepEqual(analyze(fs, []).slow.map((s) => [s.index, s.cause]), [[60, "targets made again"]]);
+});
+
+test("targets made again are not blamed for what something else did", () => {
+    const late = (change: (fs: RecordedFrame[]) => void, load?: MainThreadEntry) => {
+        const fs = frames(120);
+        Object.assign(fs[59], {samples: 1, targetsRemade: "move"});
+        delay(fs, 60, 60);
+        change(fs);
+        return analyze(fs, load ? [load] : []).slow[0].cause;
+    };
+    assert.equal(late((fs) => (fs[60].heapMB = 150)), "gc");
+    assert.equal(late((fs) => (fs[59].listenersMs = 50)), "listeners");
+    assert.equal(late(() => {}, {kind: "load", name: "native:load a", start: 1990, durationMs: 60}), "load");
+    // long after it
+    const fs = frames(120);
+    Object.assign(fs[30], {samples: 1, targetsRemade: "move", gpuMs: 40});
+    fs[59].gpuMs = 40;
+    delay(fs, 60, 30);
+    assert.equal(analyze(fs, []).slow[0].cause, "gpu");
+});
+
+test("the frame that smooths a rested view waited for the rest: neither the browser nor the targets", () => {
+    const fs = frames(120);
+    Object.assign(fs[60], {samples: 4, targetsRemade: "rest", callbacks: 9});
+    delay(fs, 60, 150);
+    assert.equal(analyze(fs, []).slow[0].cause, "rest");
+});
+
+test("the report says the choice and the frames by samples, also for each stretch", () => {
+    const fs = frames(30);
+    fs.forEach((f, i) => (f.samples = i < 10 ? 4 : 1));
+    const changes = [{at: 0, frame: 10, key: "nativeMsaa", from: "still", to: "off"}];
+    const recording = {
+        startedAt: "2026-12-18T10:00:00.000Z", durationMs: 500, environment: {}, settings: {nativeMsaa: "still"}, settingChanges: changes,
+        segments: settingSegments(fs, changes), frames: fs, mainThread: [], analysis: analyze(fs, []),
+    };
+    const text = recordingSummary(recording);
+    assert.match(text, /edge smoothing \(MSAA\) When still → Off · frames: 20 with 1 sample, 10 with 4/);
+    assert.match(text, /#0-9 start:.* · 0 with 1 sample, 10 with 4/);
+    assert.match(text, /#10-29 nativeMsaa still → off:.* · 20 with 1 sample, 0 with 4/);
+});
+
+test("a recording made before the samples were kept is reported and replayed as before", () => {
+    const fs = frames(30).map((f, i) => ({...f, camera: [i, 0, 0, 0, 0, 0, 0, 0, 1, 45, 0]}));
+    const changes = [{at: 0, frame: 10, key: "nativeMsaaWhileMoving", from: false, to: true}];
+    const old = JSON.parse(JSON.stringify({
+        startedAt: "2026-12-18T10:00:00.000Z", durationMs: 500, environment: {}, settings: {nativeMsaaWhileMoving: false}, settingChanges: changes,
+        segments: settingSegments(fs, changes), frames: fs, mainThread: [], analysis: analyze(fs, []),
+    }));
+    const text = recordingSummary(old);
+    assert.doesNotMatch(text, /edge smoothing|with 1 sample|undefined/);
+    assert.match(text, /nativeMsaaWhileMoving false → true: 20 frames/);
+    assert.equal(cameraPath(old.frames).length, 30);
+});

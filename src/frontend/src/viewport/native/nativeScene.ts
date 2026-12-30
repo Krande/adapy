@@ -16,13 +16,13 @@ import {useCameraControlsStore} from "@/state/cameraControlsStore";
 import {useVisibilityStore} from "@/state/visibilityStore";
 import {dragAction, mouseButtonOf, wheelZoomFactor, type CameraAction} from "@/utils/camera/cameraMapping";
 import {acquireSharedRenderer, startOnSharedCanvas, useWebGpuAdapter} from "@/viewport/adacpp/rendererModule";
-import type {FrameRecorder} from "./frameRecorder";
+import type {FrameRecorder, TargetsRemade} from "./frameRecorder";
 import {rolledUpAxis} from "@/utils/camera/roll";
 import {nativeViewPose} from "./viewPose";
 import {linearColor} from "@/utils/scene/sceneColor";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useGroundGridStore} from "@/state/groundGridStore";
-import {EDGE_HIDDEN_FACE_PX, usePerfStore} from "@/state/perfStore";
+import {EDGE_HIDDEN_FACE_PX, usePerfStore, type NativeMsaa} from "@/state/perfStore";
 import {LOOK_SETTINGS, defaultColorLinear, hexChannels, hexLinear, lightIntensities, nativeLook, selectionEdgeColor, useAppearanceStore} from "@/state/appearanceStore";
 import {glbUncoloured, UNCOLOURED_BLACK} from "@/utils/glb/glbUncoloured";
 import type {ObjectColorState} from "@/viewport/api/objectColors";
@@ -447,7 +447,7 @@ export class NativeScene {
         this.cleanups.push(usePerfStore.subscribe((now, before) => {
             if (
                 now.pixelRatioCap !== before.pixelRatioCap ||
-                now.nativeMsaaWhileMoving !== before.nativeMsaaWhileMoving
+                now.nativeMsaa !== before.nativeMsaa
             ) this.invalidate();
             if (
                 now.nativeEdgeLodPx !== before.nativeEdgeLodPx || now.nativeEdgeMinFacePx !== before.nativeEdgeMinFacePx ||
@@ -1535,6 +1535,7 @@ export class NativeScene {
             this.canvas.width = width;
             this.canvas.height = height;
             this.renderer.resize(width, height);
+            this.applyFixedSamples();
             this.renderer.render();
             // The frame just drawn is the canvas' picture until this task ends.
             ctx.drawImage(this.canvas, 0, 0);
@@ -1600,6 +1601,7 @@ export class NativeScene {
         try {
             this.syncSize();
             this.flushStates();
+            this.applyFixedSamples();
             this.renderer.render();
             ctx.drawImage(this.canvas, 0, 0, this.canvas.width, this.canvas.height, 0, 0, width, height);
             if (this.drawOutline(this.canvas.width, this.canvas.height, true)) ctx.drawImage(this.outline!.canvas, 0, 0, this.canvas.width, this.canvas.height, 0, 0, width, height);
@@ -2804,7 +2806,7 @@ export class NativeScene {
             this.flushStates();
             const t1 = recorder ? performance.now() : 0;
             const effectsMoving = this.advanceEffects(now);
-            this.applySampleCount(now);
+            const targetsRemade = this.applySampleCount(now);
             const t2 = recorder ? performance.now() : 0;
             this.renderer.render();
             this.drawOutline();
@@ -2820,6 +2822,7 @@ export class NativeScene {
                     rafTime: p.rafTime, start: now, prepareMs: p.prepareMs, flushMs: t1 - t0, effectsMs: t2 - t1,
                     renderMs: t3 - t2, listenersMs: performance.now() - t3, moving: p.moving, dragHeld: this.dragHeld,
                     width: this.canvas.width, height: this.canvas.height, camera: this.cameraSample(),
+                    samples: this.samples, ...(targetsRemade ? {targetsRemade} : {}),
                     inputAt: this.lastInputAt, submitAt: t3,
                 });
             }
@@ -2915,13 +2918,21 @@ export class NativeScene {
     private samples = 4;
     private settleTimer: ReturnType<typeof setTimeout> | null = null;
 
-    /** Performance > nativeMsaaWhileMoving: the frame's samples a pixel. A frame whose camera
+    /** Samples a pixel of the frame drawn last. */
+    get frameSamples(): number {
+        return this.samples;
+    }
+
+    /** What the samples of the last frame followed: a frame that changes them says whether the setting did it. */
+    private msaaDrawn: NativeMsaa | null = null;
+
+    /** Performance > nativeMsaa: the frame's samples a pixel. A frame whose camera
      *  differs from the last frame's, or follows one within MSAA_SETTLE_MS, is "moving"; once the camera has
-     *  rested that long the view is drawn once more, antialiased. */
-    private applySampleCount(now: number): void {
-        const set = this.renderer.setSampleCount;
-        if (typeof set !== "function") return;
-        const p = usePerfStore.getState();
+     *  rested that long, a view that is smoothed only at rest is drawn once more, antialiased.
+     *  Returns why the renderer makes its targets again for this frame; null when it keeps them. */
+    private applySampleCount(now: number): TargetsRemade | null {
+        if (typeof this.renderer.setSampleCount !== "function") return null;
+        const choice = usePerfStore.getState().nativeMsaa;
         const cam = this.cameraSample();
         const last = this.lastCamera;
         if (cam.length !== last.length || cam.some((v, i) => v !== last[i])) {
@@ -2929,17 +2940,36 @@ export class NativeScene {
             this.lastCameraMove = now;
         }
         const moving = now - this.lastCameraMove < MSAA_SETTLE_MS;
-        const samples = p.nativeMsaaWhileMoving || !moving ? 4 : 1;
-        if (samples !== this.samples) {
-            set.call(this.renderer, samples);
-            this.samples = samples;
-        }
-        if (samples === 1 && !this.settleTimer) {
+        const switched = this.msaaDrawn !== null && choice !== this.msaaDrawn;
+        this.msaaDrawn = choice;
+        const remade = this.setSamples(choice === "always" || (choice === "still" && !moving) ? 4 : 1);
+        // Only a view that is to be smoothed at rest has a frame to come: any other rests as it is.
+        if (choice === "still" && moving && !this.settleTimer) {
             this.settleTimer = setTimeout(() => {
                 this.settleTimer = null;
                 this.invalidate();
             }, MSAA_SETTLE_MS);
+        } else if (choice !== "still" && this.settleTimer) {
+            clearTimeout(this.settleTimer);
+            this.settleTimer = null;
         }
+        if (!remade) return null;
+        return switched ? "setting" : moving ? "move" : "rest";
+    }
+
+    /** True when the renderer's samples changed. */
+    private setSamples(samples: number): boolean {
+        if (samples === this.samples) return false;
+        this.renderer.setSampleCount?.(samples);
+        this.samples = samples;
+        return true;
+    }
+
+    /** A picture drawn outside the loop has the samples of a setting that no frame was drawn with yet (a paused
+     *  view). Smoothed at rest only, it has those of the frame on screen. */
+    private applyFixedSamples(): void {
+        const choice = usePerfStore.getState().nativeMsaa;
+        if (choice !== "still" && typeof this.renderer.setSampleCount === "function") this.setSamples(choice === "always" ? 4 : 1);
     }
 
     /** Resolves when the GPU finished what was submitted so far; null without a queue. */
