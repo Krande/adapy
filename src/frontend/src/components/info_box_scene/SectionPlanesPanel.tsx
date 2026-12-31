@@ -5,6 +5,7 @@ import {useSceneFrameStore} from "@/state/sceneFrameStore";
 import {SectionPositionInput} from "@/layout/SectionPositionInput";
 import {sectionAxis, sectionConstant} from "@/utils/scene/sectionOffset";
 import {useSectionBounds} from "@/viewport/api/sectionBounds";
+import SectionMassPanel from "./SectionMassPanel";
 
 const AXIS_LABELS = ["X", "Y", "Z"] as const;
 
@@ -111,6 +112,8 @@ const SectionPlanesPanel = () => {
                     </div>
                 );
             })}
+
+            <SectionMassPanel />
 
             {planes.length > 0 && (
                 <div className="mt-2 space-y-1 text-xs">

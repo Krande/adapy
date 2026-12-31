@@ -6,9 +6,9 @@ module to that kernel. So does importing the OCC adapter package (``ada.occ``) p
 ``to_occ_shape``, which hands out the kernel's own shape.
 
 The places that do so today are counted below, by file. The counts only go down: a new import fails,
-and so does an entry whose file has fewer than it says. ``CALCULATION_IMPORTS`` lists the few that may
-stay, and why. The test can't see a module name held in a variable, nor one import swapped for another
-in the same file.
+and so does an entry whose file has fewer than it says. A number that has to go up is named, with its
+reason, in the pull request. ``CALCULATION_IMPORTS`` lists the few that may stay, and why. The test
+can't see a module name held in a variable, nor one import swapped for another in the same file.
 """
 
 from __future__ import annotations
@@ -27,13 +27,13 @@ KERNELS = ("OCC", "OCP", "adacpp")
 TO_OCC_SHAPE = "ada.cad.to_occ_shape"
 
 #: The adapters: the files that may import a kernel.
-ADAPTERS = ("cad/adacpp_backend.py", "cad/doc.py", "occ/")
+ADAPTERS = ("cad/adacpp_backend.py", "occ/")
 
 #: Loads the adapters, so it may import ``ada.occ``.
 ADAPTER_LOADERS = ("cad/", "occ/")
 
-#: Imports that stay: these files use adacpp to calculate, not as a CAD kernel. No CAD shape goes in or
-#: comes out, so there is nothing for an adapter to translate and ``ada.cad`` has no part in it.
+#: Imports that stay: these files use adacpp to compare finished triangles, or lines and numbers. No
+#: geometry is built or meshed, so ``ada.cad`` has no part in it.
 CALCULATION_IMPORTS = {
     # Contacts between members: the bytes of a GLB, or vertices and triangles, in; measurements, patch
     # polygons, member names and vertices out.
@@ -42,16 +42,14 @@ CALCULATION_IMPORTS = {
     # Joints between beams: names, axis lines and section sizes in; member indices, centres and angles
     # out.
     "clash/native_joints.py": 2,
-    # Meshes of beam sections for results: outlines, and for the expansion a frame per beam, in;
-    # vertices and triangles out.
-    "fem/results/artefacts/beam_compact.py": 1,
-    "fem/results/artefacts/beam_extrude.py": 2,
 }
 
-#: Other imports of a kernel, by file. Most belong in an adapter behind ``ada.cad``; the reader of SIN
-#: files, the mesh compression, the offscreen renderer and the comparison of GLB files pass no CAD shape
+#: Other imports of a kernel, by file. Most belong in an adapter behind ``ada.cad``, those that turn beam
+#: sections into triangles (``beam_compact.py``, ``beam_extrude.py``) too: that is geometry. The reader of
+#: SIN files, the mesh compression, the offscreen renderer and the comparison of GLB files do no CAD work
 #: and need not move there.
 KERNEL_IMPORTS = {
+    "cad/doc.py": 1,
     "cad/registry.py": 2,
     "cad/shape_cache.py": 1,
     "cadit/ifc/backend.py": 1,
@@ -77,6 +75,8 @@ KERNEL_IMPORTS = {
     "comms/rest/converters/pipelines.py": 1,
     "comms/rest/partition_export.py": 2,
     "comms/rest/utilities/diff.py": 1,
+    "fem/results/artefacts/beam_compact.py": 1,
+    "fem/results/artefacts/beam_extrude.py": 2,
     "fem/results/sin_native.py": 1,
     "visit/glb_export.py": 2,
     "visit/gltf/meshopt.py": 2,
@@ -100,6 +100,9 @@ OCC_ADAPTER_IMPORTS = {
     "geom_compare/surfaces.py": 1,
     "visit/scene_handling/scene_from_step_stream.py": 1,
 }
+
+#: Ends the message of every failure.
+RULE = "The counts only go down. A number that has to go up is named, with its reason, in the pull request."
 
 #: Functions that import, or look up, the module their string argument names.
 _IMPORT_FUNCTIONS = {"import_module", "__import__", "find_spec", "lazy_reexport"}
@@ -165,14 +168,17 @@ def _differences(found: dict[str, list[int]], listed: dict[str, int]) -> list[st
     return out
 
 
+def _check(found: dict[str, list[int]], listed: dict[str, int]) -> None:
+    differences = _differences(found, listed)
+    assert not differences, "\n".join([*differences, RULE])
+
+
 def test_only_the_adapters_import_a_kernel():
-    differences = _differences(_found(ADAPTERS, *KERNELS), CALCULATION_IMPORTS | KERNEL_IMPORTS)
-    assert not differences, "\n".join(differences)
+    _check(_found(ADAPTERS, *KERNELS), CALCULATION_IMPORTS | KERNEL_IMPORTS)
 
 
 def test_the_occ_adapter_is_reached_through_the_cad_layer():
-    differences = _differences(_found(ADAPTER_LOADERS, "ada.occ"), OCC_ADAPTER_IMPORTS)
-    assert not differences, "\n".join(differences)
+    _check(_found(ADAPTER_LOADERS, "ada.occ"), OCC_ADAPTER_IMPORTS)
 
 
 def test_the_adapters_do_not_import_the_visualisation():
@@ -184,8 +190,7 @@ def test_the_adapters_do_not_import_the_visualisation():
 
 
 def test_nothing_takes_the_kernels_own_shape():
-    differences = _differences(_found(ADAPTER_LOADERS, TO_OCC_SHAPE), {})
-    assert not differences, "\n".join(differences)
+    _check(_found(ADAPTER_LOADERS, TO_OCC_SHAPE), {})
 
 
 @pytest.mark.parametrize(
@@ -232,3 +237,8 @@ def test_a_count_that_is_too_high_or_too_low_is_reported():
     found = {"new.py": [3], "more.py": [1, 2], "fewer.py": [1], "same.py": [1]}
     listed = {"more.py": 1, "fewer.py": 2, "same.py": 1, "gone.py": 1}
     assert [line.split(":")[0] for line in _differences(found, listed)] == ["fewer.py", "gone.py", "more.py", "new.py"]
+
+
+def test_a_failure_says_that_the_counts_only_go_down():
+    with pytest.raises(AssertionError, match="only go down.* with its reason, in the pull request"):
+        _check({"new.py": [3]}, {})

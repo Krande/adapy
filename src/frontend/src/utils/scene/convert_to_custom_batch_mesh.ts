@@ -1,4 +1,4 @@
-import {ensureIndexed} from "./ensureIndexed";
+import {ensureIndexed, ensureNormals} from "./ensureIndexed";
 import {CustomBatchedMesh} from "../mesh_select/CustomBatchedMesh";
 import * as THREE from "three";
 import {DesignDataExtension, SimulationDataExtensionMetadata} from "@/extensions/design_and_analysis_extension";
@@ -21,6 +21,11 @@ import {defaultBlackColor} from "./defaultBlackColor";
 //
 // WeakSet so a disposed geometry isn't pinned in memory here.
 const claimedGeometries = new WeakSet<THREE.BufferGeometry>();
+
+/** Whether `mat` is lit by the vertex normals: lit, and not flat (which takes them from derivatives). */
+function readsNormals(mat: THREE.Material): boolean {
+    return (mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshLambertMaterial) && !mat.flatShading;
+}
 
 export function convert_to_custom_batch_mesh(original: THREE.Mesh, drawRanges: Map<string, [number, number]>, unique_key: string, is_design: boolean = true, ada_ext_data: SimulationDataExtensionMetadata | DesignDataExtension | null = null) {
     // CustomBatchedMesh holds a single base material; if the source was
@@ -68,11 +73,11 @@ export function convert_to_custom_batch_mesh(original: THREE.Mesh, drawRanges: M
     }
     claimedGeometries.add(geometry);
     ensureIndexed(geometry);
-    // adacpp's record and STEP/IFC writers write no NORMAL attribute. The mesh itself is drawn flat
-    // (normals from derivatives), but what shares its attributes with another material -- the
-    // selection overlay once the mesh is drawn by vertex colour (a user recolour) -- is lit by
-    // the normals and drew nothing visible without them.
-    if (!geometry.getAttribute("normal")) geometry.computeVertexNormals();
+    // adacpp's record and STEP/IFC writers write no NORMAL attribute, and a loaded model needs none:
+    // every material of it is flat (normals from derivatives; assignDefaultMaterial.ts). What draws
+    // its attributes with a smooth material of its own -- the selection overlay on a mesh drawn by
+    // vertex colour, the face highlight -- makes them first (CustomBatchedMesh). Beam solids can be
+    // smooth themselves: they get theirs below, once their materials are set.
 
     const customMesh = new CustomBatchedMesh(
         geometry,
@@ -112,9 +117,10 @@ export function convert_to_custom_batch_mesh(original: THREE.Mesh, drawRanges: M
             mat.flatShading = wantsFlatShading;
             mat.needsUpdate = true;
         } else if (mat instanceof THREE.MeshLambertMaterial) {
-            // Lambert has no flatShading prop (it's per-vertex by
-            // construction), so only side is meaningful here.
+            // Beam solids are drawn smooth in this mode; anything else flat, as a loaded model's
+            // materials all are in the end (assignDefaultMaterial.ts).
             mat.side = targetSide;
+            mat.flatShading = !isBeamSolid;
             mat.needsUpdate = true;
         } else {
             console.warn(`Unexpected base material type: ${mat.type}`);
@@ -126,6 +132,7 @@ export function convert_to_custom_batch_mesh(original: THREE.Mesh, drawRanges: M
     } else {
         applyFlags(customMesh.material);
     }
+    if ([customMesh.material].flat().some(readsNormals)) ensureNormals(geometry);
 
     // Eager picker registration. The worker build runs off the main
     // thread, so kicking it off here doesn't delay the model showing

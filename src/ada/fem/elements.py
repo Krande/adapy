@@ -83,6 +83,8 @@ class Elem(FemBase):
             raise ValueError(f'Unable to find {old_node.id} in this element "{self.id}"')
         self.nodes.pop(index)
         self.nodes.insert(index, new_node)
+        if self.eccentricity is not None:
+            self.eccentricity.replace_node(old_node, new_node)
 
     @property
     def type(self) -> ShellShapes | LineShapes | SolidShapes:
@@ -196,6 +198,8 @@ class Elem(FemBase):
         node_index = self.nodes.index(old_node)
         self.nodes.pop(node_index)
         self.nodes.insert(node_index, new_node)
+        if self.eccentricity is not None:
+            self.eccentricity.replace_node(old_node, new_node)
 
         self.update()
 
@@ -226,34 +230,38 @@ class HingeProp:
 class EccPoint:
     """An eccentricity end: a reference node + offset vector.
 
-    When given an array-backed node *proxy*, it stores only the node id (resolving the
-    proxy lazily via the store) so an eccentric element doesn't pin a Python object per
-    end. Object nodes are held directly (object path unchanged).
+    Given an array-backed node *proxy*, it stores the node's row in the store (resolving the proxy
+    lazily) so an eccentric element doesn't pin a Python object per end. The row and not the id: a
+    renumbering changes the ids and leaves the rows, and an id kept from before it names another node
+    or none. ``MeshArrays.remove_nodes``, which does move rows, moves these with them. Object nodes
+    are held directly.
     """
 
     def __init__(self, node: Node = None, ecc_vector: np.ndarray = None):
         self.ecc_vector = ecc_vector
         self._store = None
-        self._node_id = None
+        self._node_row = None
         self._node = None
         self.node = node
 
     @property
     def node(self) -> Node:
         if self._store is not None:
-            return self._store.node_proxy_by_id(self._node_id)
+            if self._node_row < 0:
+                raise ValueError("the node of this eccentricity was removed from the mesh")
+            return self._store.node_proxy(self._node_row)
         return self._node
 
     @node.setter
     def node(self, value):
         store = getattr(value, "_store", None)
-        if store is not None:  # array-backed proxy -> keep the id only, not the proxy
+        if store is not None:  # array-backed proxy -> keep the row only, not the proxy
             self._store = store
-            self._node_id = int(value.id)
+            self._node_row = value.row
             self._node = None
         else:
             self._store = None
-            self._node_id = None
+            self._node_row = None
             self._node = value
 
     def __repr__(self):
@@ -265,6 +273,12 @@ class Eccentricity:
     end1: EccPoint = None
     end2: EccPoint = None
     sh_ecc_vector: np.ndarray = None
+
+    def replace_node(self, old_node: Node, new_node: Node) -> None:
+        """Repoint the ends that are on ``old_node``, for an element whose node is replaced."""
+        for end in (self.end1, self.end2):
+            if end is not None and end.node is not None and end.node == old_node:
+                end.node = new_node
 
 
 class ConnectorTypes:

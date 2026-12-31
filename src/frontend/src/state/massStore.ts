@@ -15,7 +15,7 @@ import {persist} from "zustand/middleware";
 import {useFemConceptsStore} from "@/state/femConceptsStore";
 import {useLineageStore, type LineageEntry} from "@/state/lineageStore";
 import {legacyAwareStorage} from "@/state/legacyPersist";
-import {equipmentCog} from "@/utils/fem/femTakeoff";
+import {equipmentBox, equipmentCog} from "@/utils/fem/femTakeoff";
 import {
     MASS_CATEGORY_DEFS,
     massTakeoff,
@@ -23,6 +23,7 @@ import {
     type MassCategoryKey,
     type MassGlyphEntry,
     type MassObjectEntry,
+    type MassTakeoffInput,
     type MassTakeoffResult,
     type Vec3,
 } from "@/utils/scene/massTakeoff";
@@ -97,7 +98,15 @@ function objectMassEntries(): MassObjectEntry[] {
             const mass = typeof meta?.mass === "number" ? meta.mass : null;
             if (cog === null || mass === null) continue;
             seen.add(name);
-            out.push({name, type: typeof meta?.type === "string" ? meta.type : undefined, mass, cog});
+            const n1 = toVec3(meta?.axis?.n1), n2 = toVec3(meta?.axis?.n2);
+            out.push({
+                name,
+                type: typeof meta?.type === "string" ? meta.type : undefined,
+                mass,
+                cog,
+                source: cad.fileName,
+                axis: n1 && n2 ? [n1, n2] : undefined,
+            });
         }
     }
     return out;
@@ -128,15 +137,23 @@ function massGlyphEntries(): MassGlyphEntry[] {
 }
 
 function equipmentGlyphEntries(): EquipmentEntry[] {
-    return useFemConceptsStore.getState().equipment.map((e) => ({name: e.name, mass: e.mass, cog: equipmentCog(e)}));
+    return useFemConceptsStore.getState().equipment.map((e) => ({name: e.name, mass: e.mass, cog: equipmentCog(e), box: equipmentBox(e)}));
 }
 
-/** The take-off now: gathers the scene's current mass data and selection, and runs
- *  `massTakeoff` over them with the stored include ticks. Not reactive on its own -- a caller
- *  (the overlay, the COG marker) re-runs it from whatever makes it re-render. */
-export function massTakeoffNow(): MassTakeoffResult {
+/** Which categories count, by the stored ticks. */
+export function massIncludedNow(): Partial<Record<MassCategoryKey, boolean>> {
     const included: Partial<Record<MassCategoryKey, boolean>> = {};
     for (const {key} of MASS_CATEGORY_DEFS) included[key] = massIncluded(key);
+    return included;
+}
+
+/** Everything in the scene that has a mass, whatever is selected or ticked. */
+export function massEntriesNow(): Pick<MassTakeoffInput, "objects" | "massGlyphs" | "equipmentGlyphs"> {
+    return {objects: objectMassEntries(), massGlyphs: massGlyphEntries(), equipmentGlyphs: equipmentGlyphEntries()};
+}
+
+/** The names the take-off is scoped to: those of the 3D selection, null when nothing is selected. */
+export function massScopeNow(): ReadonlySet<string> | null {
     // Scoped by WHETHER something is selected (`hasActiveSelection`), never by whether that
     // selection happened to resolve to any names. A selection of draw ranges `massSelection.ts`
     // cannot name at all (no `id_hierarchy` entry) used to fall through to `null` here --
@@ -144,12 +161,12 @@ export function massTakeoffNow(): MassTakeoffResult {
     // selection's (here: none). `massTakeoff` already renders an empty-but-scoped take-off
     // correctly (every category at zero, `scoped: true`); the overlay is the one that turns
     // that into "selection has no mass data" (see `MassOverlay.tsx`).
-    const names = selectedObjectNames();
-    return massTakeoff({
-        objects: objectMassEntries(),
-        massGlyphs: massGlyphEntries(),
-        equipmentGlyphs: equipmentGlyphEntries(),
-        selectedNames: hasActiveSelection() ? names : null,
-        included,
-    });
+    return hasActiveSelection() ? selectedObjectNames() : null;
+}
+
+/** The take-off now: gathers the scene's current mass data and selection, and runs
+ *  `massTakeoff` over them with the stored include ticks. Not reactive on its own -- a caller
+ *  (the overlay, the COG marker) re-runs it from whatever makes it re-render. */
+export function massTakeoffNow(): MassTakeoffResult {
+    return massTakeoff({...massEntriesNow(), selectedNames: massScopeNow(), included: massIncludedNow()});
 }

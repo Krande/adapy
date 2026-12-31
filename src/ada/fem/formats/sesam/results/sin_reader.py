@@ -1508,8 +1508,6 @@ class SinFile:
         type-blocks). The PTAB-driven walk is O(num_super_elements ×
         num_types) and visits only meaningful pages.
         """
-        self.source.advise_random()
-
         # Step 1 — walk the header area to collect NORSAM / ALLOCATE /
         # RESULTS / IEND. Header records are packed contiguously starting
         # at byte 0; each starts with the 0x803 preamble.

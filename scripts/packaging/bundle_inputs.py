@@ -1,9 +1,11 @@
 """Stamp the inputs of the committed viewer bundle, and fail when they have moved on.
 
 ``src/ada/visit/rendering/resources/index.zip`` is built by ``pixi run wbuild`` from ``src/frontend``
-and committed, on main only (.github/workflows/tag-on-pr-merge.yaml). ``index.zip.inputs`` next to it
-ties it to its sources, so that a stale viewer cannot ship: a hash over everything the build reads, plus
-the per-file list it was made from (so a failing check can say which inputs changed).
+and committed, on main only (.github/workflows/tag-on-pr-merge.yaml), and not for a merge labelled
+``release-skip``. So a stamp on main that doesn't match ``src/frontend`` is no fault by itself: frontend
+changes were merged that nobody has released yet. ``index.zip.inputs`` is that stamp. It ties the bundle to
+its sources, so that no release ships a stale viewer: a hash over everything the build reads, plus the
+per-file list it was made from (so a failing check can say which inputs changed).
 
     python scripts/packaging/bundle_inputs.py write          # refresh the stamp (``pixi run wbuild`` does)
     python scripts/packaging/bundle_inputs.py check          # the rule of this checkout, see below
@@ -16,7 +18,8 @@ commits that ``origin/main`` doesn't have. Everywhere else -- on main, on a rele
 checkout without ``origin/main``, or when git can't tell -- the stamp must match, as with ``--built``.
 
 Stdlib only, needs ``git``, and no build: the hash is over git blob ids of the files as they would be
-committed, so it does not depend on the OS or on line endings.
+committed, so it does not depend on the OS or on line endings. ``moved_since_built`` alone needs no git: the
+package build (setup.py) and ``show()`` in a checkout ask it whether the viewer is older than its sources.
 
 What counts as an input (see ``is_input``): the tracked files under ``src/frontend`` the default Vite
 build can read -- sources, ``index.html``, ``public/``, the configs, ``package.json`` and the lock, the
@@ -127,6 +130,10 @@ def dockerfile_pins(root: pathlib.Path) -> dict[str, str]:
     return pins
 
 
+def _is_manifest(name: str) -> bool:
+    return name.rsplit("/", 1)[-1] in _VERSIONED and name.count("/") == FRONTEND.count("/") + 1
+
+
 def collect(root: pathlib.Path = REPO) -> dict[str, str]:
     """Every input, as {name: id}, where the name is a repo path or ``pin:<ARG>``."""
     tracked = _git(root, "ls-files", "-z", "--", FRONTEND).decode().split("\0")
@@ -137,7 +144,7 @@ def collect(root: pathlib.Path = REPO) -> dict[str, str]:
     )
     ids = dict(zip(wanted, _blob_ids(root, wanted)))
     for p in wanted:
-        if p.rsplit("/", 1)[-1] in _VERSIONED and p.count("/") == FRONTEND.count("/") + 1:
+        if _is_manifest(p):
             stripped = _strip_version(p, (root / p).read_bytes())
             if stripped is not None:
                 ids[p] = stripped
@@ -195,6 +202,44 @@ def changes(stamped: dict[str, str], now: dict[str, str]) -> list[str]:
         elif stamped[name] != now[name]:
             out.append(f"  changed  {name}")
     return out
+
+
+def _is_still(path: pathlib.Path, name: str, stamped: str) -> bool:
+    if not path.is_file():
+        return False
+    data = path.read_bytes()
+    if _is_manifest(name) and (stripped := _strip_version(name, data)) is not None:
+        return stripped == stamped
+    # As stored in git: a checkout on Windows may have turned the line endings into CRLF.
+    return any(
+        hashlib.sha1(b"blob %d\0" % len(d) + d, usedforsecurity=False).hexdigest() == stamped
+        for d in (data, data.replace(b"\r\n", b"\n"))
+    )
+
+
+def moved_since_built(root: pathlib.Path = REPO) -> list[str]:
+    """The inputs that changed or went away since the bundle in ``root`` was built; [] when it fits.
+
+    Without git, so that it also works in an unpacked source archive, even one inside another repository.
+    Two things ``check --built`` rejects are therefore no finding here. A file that was only added can't be
+    told from an untracked one; it reaches the bundle only through a changed input that refers to it. And a
+    bundle its stamp doesn't describe (built with another command, or replaced on purpose) has an unknown age.
+    Raises OSError or ValueError when it can't compare.
+    """
+    if not (root / STAMP).is_file():
+        return []
+    _, bundle, stamped = parse((root / STAMP).read_text(encoding="utf-8"))
+    if not bundle or bundle != bundle_digest(root):
+        return []
+    try:
+        pins = {f"pin:{name}": value for name, value in dockerfile_pins(root).items()}
+    except SystemExit as exc:
+        raise ValueError(str(exc)) from None
+    return [
+        name
+        for name, value in stamped.items()
+        if (pins.get(name) != value if name.startswith("pin:") else not _is_still(root / name, name, value))
+    ]
 
 
 def write(root: pathlib.Path = REPO) -> int:

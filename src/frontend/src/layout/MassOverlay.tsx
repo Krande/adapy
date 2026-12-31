@@ -11,7 +11,7 @@ import React, {useMemo} from "react";
 import {useFemConceptsStore} from "@/state/femConceptsStore";
 import {useLineageStore} from "@/state/lineageStore";
 import {massIncluded, needsMassRecompile, useMassOverlayStore, massTakeoffNow} from "@/state/massStore";
-import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
+import {useSelectionToken} from "@/viewport/api/useViewportSelection";
 import {MASS_CATEGORY_DEFS, type MassCategoryKey, type Vec3} from "@/utils/scene/massTakeoff";
 
 const KG_PER_TONNE = 1000;
@@ -27,7 +27,7 @@ function fmtCoord(v: Vec3 | null, i: number): string {
 /** Re-render whenever anything `massTakeoffNow()` reads changes: the 3D selection, a loaded
  *  model's lineage (object_metadata) and FemConcepts, and the overlay's own include ticks. */
 function useMassOverlayVersion(): void {
-    useSelectedObjectStore((s) => s.selectedObjects);
+    useSelectionToken();
     useLineageStore((s) => s.entries);
     useFemConceptsStore((s) => `${s.masses.length}|${s.equipment.length}`);
     useMassOverlayStore((s) => s.included);

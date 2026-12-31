@@ -81,6 +81,13 @@ export function equipmentCog(e: EquipmentGlyph): Vec3 {
     ) as Vec3;
 }
 
+/** An item's box where it is placed: one corner and the three edges from it, in model coordinates. */
+export function equipmentBox(e: EquipmentGlyph): {corner: Vec3; edges: [Vec3, Vec3, Vec3]} {
+    const edge = (i: number): Vec3 => [0, 1, 2].map((k) => e.axes[i][k] * (e.box_max[i] - e.box_min[i])) as Vec3;
+    const corner = [0, 1, 2].map((k) => e.origin[k] + e.axes[0][k] * e.box_min[0] + e.axes[1][k] * e.box_min[1] + e.axes[2][k] * e.box_min[2]) as Vec3;
+    return {corner, edges: [edge(0), edge(1), edge(2)]};
+}
+
 export interface TakeoffRow {
     key: "model" | "masses" | "equipment";
     label: string;
