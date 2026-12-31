@@ -82,7 +82,7 @@ KERNEL_IMPORTS = {
     "visit/gltf/meshopt.py": 2,
     "visit/rendering/adacpp_offscreen.py": 2,
     "visit/scene_handling/scene_from_step_stream.py": 1,
-    "visit/tessellate.py": 28,
+    "visit/tessellate.py": 8,
 }
 
 #: Imports of the OCC adapter package that go past ``ada.cad``, by file.
@@ -173,6 +173,14 @@ def test_only_the_adapters_import_a_kernel():
 def test_the_occ_adapter_is_reached_through_the_cad_layer():
     differences = _differences(_found(ADAPTER_LOADERS, "ada.occ"), OCC_ADAPTER_IMPORTS)
     assert not differences, "\n".join(differences)
+
+
+def test_the_adapters_do_not_import_the_visualisation():
+    """They mesh for it. ``occ/tessellating.py`` is no adapter code: it is the old name of the module."""
+    files = _package_references().items()
+    adapters = {name: refs for name, refs in files if name.startswith(ADAPTERS) and name != "occ/tessellating.py"}
+    found = {name: _lines(refs, "ada.visit.tessellate") for name, refs in adapters.items()}
+    assert len(found) > 2 and not any(found.values()), found
 
 
 def test_nothing_takes_the_kernels_own_shape():
