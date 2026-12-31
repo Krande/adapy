@@ -212,26 +212,18 @@ def arbitrary_closed_profile_def(ifc_entity: ifcopenshell.entity_instance) -> ge
 def _outline(ifc_entity: ifcopenshell.entity_instance, corners: list[tuple]) -> geo_su.ArbitraryProfileDef:
     """A profile by its corners, ``(x, y)`` or ``(x, y, radius)``, each radius an exact arc."""
     from ada.api.curves import CurvePoly2d
+    from ada.sections.profiles import radii_fit
 
     for name in ("FlangeSlope", "WebSlope", "BottomFlangeSlope", "TopFlangeSlope"):
         if getattr(ifc_entity, name, None):
             logger.warning(f"{ifc_entity.is_a()} #{ifc_entity.id()}: {name} is not read, the flange or web is straight")
-    if not _radii_fit(corners):
+    if not radii_fit(corners):
         logger.warning(f"{ifc_entity.is_a()} #{ifc_entity.id()}: its radii do not fit its edges, the corners are sharp")
         corners = [c[:2] for c in corners]
     return geo_su.ArbitraryProfileDef(
         profile_type=geo_su.ProfileType.from_str(ifc_entity.ProfileType),
         outer_curve=CurvePoly2d([c if len(c) == 3 and c[2] else c[:2] for c in corners]).curve_geom(),
         profile_name=ifc_entity.ProfileName,
-    )
-
-
-def _radii_fit(corners: list[tuple]) -> bool:
-    """Whether each edge between two corners, all of them right angles, has room for the radii at its ends."""
-    radii = [c[2] if len(c) == 3 else 0.0 for c in corners]
-    return min(radii) >= 0.0 and all(
-        radii[i - 1] + radii[i] <= math.dist(corners[i - 1][:2], corners[i][:2]) * (1.0 + 1e-9)
-        for i in range(len(corners))
     )
 
 

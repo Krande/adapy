@@ -44,9 +44,8 @@ def import_section_from_ifc(profile_def, units=Units.M, default_name: str | None
             t_w=profile_def.WebThickness,
             t_ftop=profile_def.FlangeThickness,
             t_fbtn=profile_def.FlangeThickness,
-            # Flange-root fillet radius (optional in IFC). Stored in the otherwise-unused ``r``
-            # for I-sections so iprofiles() rounds the four web/flange junctions instead of
-            # drawing sharp corners.
+            # Fillet radius between web and flange (optional in IFC), of an I, a T and a U: ``r``, which the
+            # outlines of these sections are rounded with.
             r=profile_def.FilletRadius,
             units=units,
             sec_str=name,
@@ -65,6 +64,7 @@ def import_section_from_ifc(profile_def, units=Units.M, default_name: str | None
             t_w=profile_def.WebThickness,
             t_ftop=profile_def.FlangeThickness,
             t_fbtn=profile_def.FlangeThickness,
+            r=profile_def.FilletRadius,
             units=units,
         )
     elif profile_def.is_a("IfcUShapeProfileDef"):
@@ -80,6 +80,7 @@ def import_section_from_ifc(profile_def, units=Units.M, default_name: str | None
             t_w=profile_def.WebThickness,
             t_ftop=profile_def.FlangeThickness,
             t_fbtn=profile_def.FlangeThickness,
+            r=profile_def.FilletRadius,
             units=units,
         )
     elif profile_def.is_a("IfcCircleHollowProfileDef"):
@@ -108,6 +109,44 @@ def import_section_from_ifc(profile_def, units=Units.M, default_name: str | None
         raise NotImplementedError(f'IFC section type "{profile_def}" is not yet implemented')
 
     return sec
+
+
+def place_in_profile(profile_def, sec: Section):
+    """Where the origin of ``sec``, read from ``profile_def``, is in the plane the profile is swept from
+    (``section_place.ProfilePlace``). Raises ValueError when ``sec`` is drawn with another outline."""
+    from ada.cadit.ifc.sections_props import read_profile_section_params
+
+    from .section_place import (
+        CENTRED,
+        curve_measures,
+        offset_of_outline,
+        place_of_section,
+        report_left_out,
+        stated_position,
+    )
+
+    if profile_def.is_a("IfcArbitraryClosedProfileDef"):
+        # A free outline has no Position. Kept as it is, it is where it is; a section recognised in it, or by its name,
+        # is drawn about an origin of its own, wherever the file has that.
+        if sec.type == BaseTypes.POLY or read_profile_section_params(profile_def) is not None:
+            return CENTRED
+        from ada.cadit.ifc.read.geom.surfaces import arbitrary_closed_profile_def
+
+        box, centroid = curve_measures(arbitrary_closed_profile_def(profile_def).outer_curve)
+        return CENTRED.moved(*offset_of_outline(sec, box, centroid))
+
+    ifc_class = profile_def.is_a()
+    dimensions = profile_def.get_info(recursive=False)
+    own = dimensions.get("Position")
+    position = CENTRED
+    if own is not None:
+        size = max((v for v in dimensions.values() if isinstance(v, float)), default=1.0)
+        direction = own.RefDirection.DirectionRatios[:2] if own.RefDirection is not None else (1.0, 0.0)
+        position = stated_position(own.Location.Coordinates[:2], direction, size)
+    by_adapy = read_profile_section_params(profile_def) is not None
+    if not by_adapy:
+        report_left_out(sec, ifc_class, dimensions)
+    return place_of_section(sec, ifc_class, dimensions, position, by_adapy)
 
 
 def _section_from_arbitrary_profile(profile_def, name, units, params: dict | None = None) -> Section | None:

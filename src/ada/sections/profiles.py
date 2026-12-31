@@ -1,4 +1,5 @@
 import dataclasses
+import math
 from dataclasses import dataclass
 
 from ada.api.curves import CurveOpen2d, CurvePoly2d
@@ -185,6 +186,47 @@ def drop_coincident(points, tol=1e-9):
     return kept
 
 
+def radii_fit(corners: list[tuple]) -> bool:
+    """Whether each edge of a closed outline has room for the radii at its ends. ``corners``: ``(x, y)`` or
+    ``(x, y, radius)``, all of them right angles."""
+    radii = [c[2] if len(c) == 3 else 0.0 for c in corners]
+    return min(radii) >= 0.0 and all(
+        radii[i - 1] + radii[i] <= math.dist(corners[i - 1][:2], corners[i][:2]) * (1.0 + 1e-9)
+        for i in range(len(corners))
+    )
+
+
+def drawn_fillet_radius(sec: Section) -> float | None:
+    """The radius the corners between web and flange of an I, a T or a channel are drawn with: ``Section.r`` where
+    the flanges and the web have room for it, else None, and the corners are sharp. The outline and the IFC writers
+    both ask here, so that a file states the radius the solid has."""
+    r = sec.r
+    if not r or r < 0.0:
+        return None
+    if sec.type == BaseTypes.IPROFILE:
+        if _top_flange_is_absent(sec.w_top, sec.t_w, sec.t_ftop):
+            return None
+        beside_web = (min(sec.w_top, sec.w_btn if sec.w_btn is not None else sec.w_top) - sec.t_w) / 2
+        along_web = (sec.h - sec.t_ftop - (sec.t_fbtn if sec.t_fbtn is not None else sec.t_ftop)) / 2
+    elif sec.type == BaseTypes.TPROFILE:
+        beside_web, along_web = (sec.w_top - sec.t_w) / 2, sec.h - sec.t_ftop
+    elif sec.type == BaseTypes.CHANNEL:
+        beside_web, along_web = sec.w_top - sec.t_w, (sec.h - sec.t_ftop - sec.t_fbtn) / 2
+    else:
+        return None
+    return r if r <= min(beside_web, along_web) * (1.0 + 1e-9) else None
+
+
+def _rounded(sec: Section, *corners: tuple) -> list[tuple]:
+    """The corners between web and flange with the fillet radius of ``sec``, which ``CurvePoly2d`` draws as an arc."""
+    r = drawn_fillet_radius(sec)
+    if r is not None:
+        return [(x, y, r) for x, y in corners]
+    if sec.r:
+        logger.warning(f"Section {sec.name!r}: its fillet radius {sec.r:g} does not fit, the corners are drawn sharp")
+    return list(corners)
+
+
 @_outline_cache
 def iprofiles(sec: Section, return_solid) -> SectionProfile:
     h = sec.h
@@ -240,20 +282,9 @@ def iprofiles(sec: Section, return_solid) -> SectionProfile:
         p8 = (-tw / 2, -h / 2 + tfbtn)
         p9 = (-tw / 2, h / 2 - tftop)
         p10 = (-wtop / 2, h / 2 - tftop)
-        # Round the four web/flange junctions (p4,p5,p8,p9) when the section carries a fillet
-        # radius (IfcIShapeProfileDef.FilletRadius, stored in ``r``). CurvePoly2d reads the 3rd
-        # tuple element as a per-vertex fillet radius and inserts the arc. A radius that won't
-        # fit (>= the flange overhang or half the web depth) is skipped — it would self-
-        # intersect the outline.
-        r = getattr(sec, "r", None)
-        overhang = (wtop - tw) / 2
-        web_half = h / 2 - max(tftop, tfbtn)
-        if r and 0 < r < min(overhang, web_half):
-
-            def _fil(pt):
-                return (pt[0], pt[1], r)
-
-            p4, p5, p8, p9 = _fil(p4), _fil(p5), _fil(p8), _fil(p9)
+        # The four web/flange junctions, rounded when the section carries a fillet radius
+        # (IfcIShapeProfileDef.FilletRadius, stored in ``r``).
+        p4, p5, p8, p9 = _rounded(sec, p4, p5, p8, p9)
         input_curve = drop_coincident([c1, c2, p3, p4, p5, p6, c4, c3, p7, p8, p9, p10])
         outer_curve = build_joined(input_curve)
 
@@ -297,6 +328,7 @@ def tprofiles(sec: Section, return_solid) -> SectionProfile:
         p8 = (-tw / 2, -h / 2)
         p9 = (-tw / 2, h / 2 - tftop)
         p10 = (-wtop / 2, h / 2 - tftop)
+        p4, p9 = _rounded(sec, p4, p9)  # IfcTShapeProfileDef.FilletRadius
         input_curve = [c1, c2, p3, p4, p5, p8, p9, p10]
         outer_curve = build_joined(input_curve)
 
@@ -410,14 +442,15 @@ def channel(sec: Section, return_solid=False) -> SectionProfile:
             disconnected=True,
         )
 
+    # IfcUShapeProfileDef.FilletRadius
+    inner = _rounded(sec, (sec.t_w, -sec.h / 2 + sec.t_fbtn), (sec.t_w, sec.h / 2 - sec.t_fbtn))
     input_curve = [
         p1,
         p2,
         p3,
         p4,
         (sec.w_top, -sec.h / 2 + sec.t_fbtn),
-        (sec.t_w, -sec.h / 2 + sec.t_fbtn),
-        (sec.t_w, sec.h / 2 - sec.t_fbtn),
+        *inner,
         (sec.w_top, sec.h / 2 - sec.t_ftop),
     ]
     outer_curve = build_joined(input_curve)
