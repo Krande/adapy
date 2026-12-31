@@ -6,7 +6,7 @@ file carries those four, so a viewer can add them up for any plane without the s
 
 * once: the analysis mass of every element, the real end points of line elements, the point masses, and the places
   that carry line and surface loads;
-* per basic case: the acceleration, the applied loads, the reactions, the spring forces;
+* per basic case: the accelerations, the applied loads, the reactions, the spring forces;
 * per combination: its factors over the basic cases;
 * everywhere: what was left out, by kind and number, and why.
 
@@ -17,6 +17,14 @@ from before the file existed has no ``statics`` entry in its manifest at all.
 Each case holds the check of the whole model (:func:`check_model`): the sum of all four parts must be zero.
 
 An element's mass is taken as spread evenly over it. A face has four nodes; a triangle repeats its last.
+
+A case's acceleration is the sum of up to three parts: one for the whole model, a rigid body's (a point's own and an
+angular part, ``linear + angular x (r - point)``) and one per node, linear between an element's corners. A line element
+has the rigid body's at its real end points, offsets included, and a node's at the end that belongs to it. With the
+last two the force of an element is no longer mass times one acceleration at its centre: :mod:`.inertia` has the exact
+sums, and counts what it cannot add up exactly. A point mass takes the acceleration at its node. A rotation at a speed
+is no part of its own: its acceleration goes with the square of the speed, so a case holds the acceleration, and a
+combination adds up forces.
 
 Layout, little-endian: a 16-byte header (magic, uint32 version, uint32 JSON length, zero pad), the JSON header padded
 with blanks to a multiple of 4, then the arrays. The JSON names each array by ``{"offset", "type", "shape"}``: the
@@ -42,6 +50,7 @@ from .formats import (
     STATICS_VERSION,
     STATICS_VERSIONS_READ,
 )
+from .inertia import Acceleration, element_inertia, inexact_elements
 
 STATICS_FILENAME = "fea.statics.bin"
 
@@ -86,7 +95,14 @@ class StaticCase:
 
     n: int
     name: str = ""
+    #: The whole model's acceleration. The two below add to it: :attr:`accelerated` asks for any of them.
     acceleration: tuple[float, float, float] | None = None
+    #: A rigid body's: ``(point, linear, angular)``, the acceleration at ``r`` being ``linear + angular x (r - point)``.
+    rigid_acceleration: tuple[tuple[float, float, float], ...] | None = None
+    #: Accelerations at nodes: point index, ``[ax, ay, az]``. The nodes ``None``: one for every point, in order; else
+    #: a node that is not named has none.
+    nodal_acceleration_nodes: np.ndarray | None = None
+    nodal_acceleration_values: np.ndarray | None = None
     #: Nodal forces and moments: point index, ``[fx, fy, fz, mx, my, mz]``. A node may appear more than once.
     load_nodes: np.ndarray = field(default_factory=_u32)
     load_values: np.ndarray = field(default_factory=lambda: _f32(0, 6))
@@ -116,6 +132,16 @@ class StaticCase:
     solver_loads: tuple[float, ...] | None = None
     solver_reactions: tuple[float, ...] | None = None
     check: dict | None = None
+
+    @property
+    def varies(self) -> bool:
+        """Whether the acceleration differs over the model."""
+        return self.rigid_acceleration is not None or self.nodal_acceleration_values is not None
+
+    @property
+    def accelerated(self) -> bool:
+        """Whether the case has an acceleration of any kind."""
+        return self.acceleration is not None or self.varies
 
 
 @dataclass
@@ -381,6 +407,34 @@ def _judge(
     }
 
 
+def _varying_inertia(statics: Statics, geom, line_ends, mass, points, about) -> dict[int, _Sum]:
+    """The inertia of the cases whose acceleration differs over the model, by their number."""
+    out = {case.n: _Sum() for case in statics.cases if case.varies}
+    fields = {case.n: Acceleration(case, len(points)) for case in statics.cases if case.varies}
+    for n, force, moment in element_inertia(geom, line_ends, mass, about, fields):
+        out[n].add(np.zeros(3), force, moment)
+    at = points[statics.mass_nodes]
+    for n, field_ in fields.items():
+        out[n].add(at - about, np.asarray(statics.mass_values, dtype=float) * field_(at, statics.mass_nodes))
+    return out
+
+
+def count_inexact_inertia(statics: Statics, geom) -> None:
+    """Add to ``left_out`` of each case how many elements its inertia cannot be added up for exactly (:mod:`.inertia`):
+    what a reader of a source calls when its cases are filled."""
+    fields = {case.n: Acceleration(case, len(geom.points)) for case in statics.cases if case.varies}
+    ends = np.asarray(statics.line_ends[: int(statics.n_axes)], dtype=float)
+    counts = inexact_elements(geom, ends, np.asarray(statics.element_mass, dtype=float), fields)
+    whys = (
+        "its shape is strongly warped or folded, and its acceleration varies over it",
+        "the accelerations at its mid-side nodes are not linear between its corners",
+    )
+    for case in statics.cases:
+        for count, why in zip(counts.get(case.n, ()), whys):
+            if count:
+                case.left_out.append(LeftOut("inertia of an element", count, why, mass_only=True))
+
+
 def check_model(statics: Statics, geom) -> None:
     """Add up the whole model for every case and combination, and set its ``check``.
 
@@ -401,17 +455,19 @@ def check_model(statics: Statics, geom) -> None:
     points = np.asarray(geom.points, dtype=float)
     about = _about(points)
     n_axes = int(statics.n_axes)
-    geometry = element_geometry(geom, np.asarray(statics.line_ends[:n_axes], dtype=float) if n_axes else None)
+    line_ends = np.asarray(statics.line_ends[:n_axes], dtype=float)
+    geometry = element_geometry(geom, line_ends if n_axes else None)
     mass = np.asarray(statics.element_mass, dtype=float)
     known = np.isfinite(mass) & np.isfinite(geometry.centre).all(axis=1)
     n_unknown = int((~known & (mass != 0.0)).sum())  # NaN is not 0 either
     masses = np.concatenate((np.repeat(mass[known][:, None], 3, axis=1), np.asarray(statics.mass_values, dtype=float)))
     places = np.concatenate((geometry.centre[known], points[statics.mass_nodes])) - about
 
+    varying = _varying_inertia(statics, geom, line_ends, np.where(known, mass, np.nan), points, about)
     sums: dict[int, tuple[_Sum, _Sum, _Sum | None, _Sum]] = {}
     for case in statics.cases:
-        inertia = _Sum()
-        if case.acceleration is not None:
+        inertia = varying.get(case.n) or _Sum()
+        if case.acceleration is not None and not case.varies:
             inertia.add(places, masses * np.asarray(case.acceleration, dtype=float))
         loads = _load_sum(statics, case, points, about)
         springs = _Sum()
@@ -426,9 +482,9 @@ def check_model(statics: Statics, geom) -> None:
             values = np.asarray(case.reaction_values, dtype=float)
             reactions.add(points[case.reaction_nodes] - about, values[:, :3], values[:, 3:])
         for item in [*statics.left_out, *case.left_out]:
-            if not item.mass_only or case.acceleration is not None:
+            if not item.mass_only or case.accelerated:
                 reasons.append(f"left out: {item}")
-        if n_unknown and case.acceleration is not None:
+        if n_unknown and case.accelerated:
             reasons.append(f"{n_unknown} elements of unknown mass")
         if case.solver_loads is not None:
             both = _Sum(inertia.total + loads.total, inertia.gross_force + loads.gross_force)
@@ -489,6 +545,13 @@ def _case_payload(case: StaticCase, arrays: _Arrays) -> dict:
     if case.step is not None:
         out["step"] = case.step
     out["acceleration"] = _round(case.acceleration) if case.acceleration is not None else None
+    if case.rigid_acceleration is not None:
+        out["rigid_acceleration"] = dict(zip(("point", "linear", "angular"), map(_round, case.rigid_acceleration)))
+    if case.nodal_acceleration_values is not None:
+        out["nodal_accelerations"] = {}
+        if case.nodal_acceleration_nodes is not None:
+            out["nodal_accelerations"]["nodes"] = arrays.put(case.nodal_acceleration_nodes, "u32")
+        out["nodal_accelerations"]["values"] = arrays.put(case.nodal_acceleration_values, "f32")
     if len(case.load_nodes):
         out["nodal_loads"] = {
             "nodes": arrays.put(case.load_nodes, "u32"),
@@ -609,8 +672,9 @@ def write_statics(statics: Statics, out_path: os.PathLike) -> dict:
 def read_statics(path: os.PathLike) -> Statics:
     """The :class:`Statics` in the file at ``path``, its checks as stored.
 
-    A version 1 file has no spring forces, and its checks no ``springs``. Raises ``ValueError`` for a file that is not
-    one, or of a version this does not know."""
+    A version 1 file has no spring forces, and its checks no ``springs``; one of version 1 or 2 has no acceleration
+    that differs over the model. Raises ``ValueError`` for a file that is not one, or of a version this does not
+    know."""
     data = pathlib.Path(path).read_bytes()
     if len(data) < STATICS_HEADER_BYTES or data[:4] != STATICS_MAGIC:
         raise ValueError(f"not a statics file: {pathlib.Path(path).name}")
@@ -634,6 +698,11 @@ def read_statics(path: os.PathLike) -> Statics:
         case = StaticCase(c["n"], c["name"], left_out=left(c["left_out"]), check=c["check"])
         case.step = c.get("step")
         case.acceleration = tuple(c["acceleration"]) if c["acceleration"] is not None else None
+        if rigid := c.get("rigid_acceleration"):
+            case.rigid_acceleration = tuple(tuple(rigid[part]) for part in ("point", "linear", "angular"))
+        if table := c.get("nodal_accelerations"):
+            case.nodal_acceleration_nodes = get(table["nodes"]) if "nodes" in table else None
+            case.nodal_acceleration_values = get(table["values"])
         if table := c.get("nodal_loads"):
             case.load_nodes, case.load_values = get(table["nodes"]), get(table["values"])
         if table := c.get("line_loads"):
@@ -692,6 +761,7 @@ __all__ = [
     "TOLERANCE",
     "check_model",
     "corner_pressures",
+    "count_inexact_inertia",
     "element_geometry",
     "read_statics",
     "write_statics",
