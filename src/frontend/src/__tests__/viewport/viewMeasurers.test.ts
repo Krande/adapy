@@ -152,7 +152,7 @@ test("WebGPU: parts, picture size, samples, camera and the pause are as before",
     };
     const scene = {
         paused: false, invalidate() {}, elements: {view: {}}, cameraSample: () => eye, applyCameraSample: (e: string) => void (eye = e),
-        drawingParts: () => ({renderer, module: {_malloc: () => 16, _free() {}, HEAPF32: heap}, canvas, edges: [1], faces: [2], grid: [3], samples}),
+        drawingParts: () => ({renderer, module: {_malloc: () => 16, _free() {}, HEAPF32: heap}, canvas, edges: [1], faces: [2], grid: [3], samples: 4}),
         frameCounters: {drawn: 0}, modelTriangles: 9, drawMeasuredOutline: () => ({draws: 0, triangles: 0}),
     };
     const state = () => ({matrices: [...matrices].sort(([a], [b]) => a - b).map(([id, m]) => [id, [...m]]), canvas: {...canvas}, samples, eye, size, paused: scene.paused});
@@ -178,13 +178,13 @@ test("WebGPU: parts, picture size, samples, camera and the pause are as before",
 
 test("WebGPU: a measurement draws with the samples of the chosen edge smoothing, and gives back the viewport's own", () => {
     const {nativeMsaa} = usePerfStore.getState();
-    let samples = 4;
+    let samples = 4, sceneSamples = 4;
     const renderer = {setSampleCount: (n: number) => void (samples = n) as unknown, cameraOrbit() {}};
-    const scene = {paused: false, invalidate() {}, elements: {view: {}}, cameraSample: () => "home", applyCameraSample() {}, drawingParts: () => ({renderer, module: {}, canvas: {}, edges: [], faces: [], grid: [], samples})};
+    const scene = {paused: false, invalidate() {}, elements: {view: {}}, cameraSample: () => "home", applyCameraSample() {}, drawingParts: () => ({renderer, module: {}, canvas: {}, edges: [], faces: [], grid: [], samples: sceneSamples})};
     try {
         for (const [choice, moving, resting] of [["off", 1, 1], ["still", 1, 4], ["always", 4, 4]] as const) {
             usePerfStore.getState().setNativeMsaa(choice);
-            samples = resting;
+            samples = sceneSamples = resting;
             const m = createNativeMeasurer(scene as unknown as NativeScene);
             assert.deepEqual(m.samples(), {moving, resting}, choice);
             m.hold();
