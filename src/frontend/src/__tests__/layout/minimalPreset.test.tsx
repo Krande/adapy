@@ -83,6 +83,7 @@ const { useSceneFrameStore } = await import("@/state/sceneFrameStore");
 const { useObjectInfoStore } = await import("@/state/objectInfoStore");
 const { useTreeViewStore } = await import("@/state/treeViewStore");
 const { useMeasureStore } = await import("@/state/measureStore");
+const { useEmptyCardStore } = await import("@/layout/presets/minimal/emptyCardStore");
 
 await layoutStore.getState().hydrate(memoryLayoutPersistence());
 registerCoreCommands();
@@ -230,6 +231,7 @@ function resetScene() {
   useObjectInfoStore.setState({ name: null });
   useMeasureStore.setState({ tool: null, measurements: [] });
   for (const id of [CORE_PANEL_IDS.objectInfo, CORE_PANEL_IDS.scene, CORE_PANEL_IDS.tree, CORE_PANEL_IDS.storage]) hide(id);
+  useEmptyCardStore.getState().setClosed(false);
 }
 
 // ---------------------------------------------------------------------------
@@ -766,6 +768,163 @@ test("minimal on a coarse pointer: the empty card offers Help, a short touch hel
   } finally {
     await mouse.unmount();
   }
+});
+
+// ---------------------------------------------------------------------------
+// Closing the card in the middle of an empty view.
+// ---------------------------------------------------------------------------
+
+/** Run with a focus that can be read and set, which the mini DOM leaves out. */
+async function withFocus(run: (focus: { on: (el: El | null) => void; at: () => string | null }) => Promise<void>) {
+  const doc = dom.miniDocument as unknown as { activeElement: El | null };
+  const proto = dom.MiniElement.prototype as unknown as { focus: unknown };
+  const before = proto.focus;
+  proto.focus = function (this: El) {
+    doc.activeElement = this;
+  };
+  try {
+    await run({ on: (el) => void (doc.activeElement = el), at: () => doc.activeElement?.getAttribute("data-testid") ?? null });
+  } finally {
+    proto.focus = before;
+    doc.activeElement = null;
+  }
+}
+
+const cardShown = (page: Awaited<ReturnType<typeof mountAt>>) => page.find("minimal-empty") !== null;
+
+test("the empty view's card closes with its x: named, the card's last stop, outside the part that scrolls", async () => {
+  resetScene();
+  const page = await mountAt("http://localhost/?preset=minimal");
+  try {
+    const x = page.find("minimal-empty-close")!;
+    assert.equal(x !== null, true);
+    assert.equal(x.tagName, "BUTTON");
+    assert.equal(x.getAttribute("aria-label"), "Close the opening panel");
+    assert.equal(x.getAttribute("title"), "Close the opening panel");
+    assert.equal(x.getAttribute("tabindex"), null, "in the Tab order");
+    assert.match(classOf(x), /\bh-8 w-8\b.*focus-visible:outline-2.*pointer-coarse:h-11 pointer-coarse:w-11/);
+    const labels = buttonsUnder(page.find("minimal-empty")!).map((b) => b.label);
+    assert.equal(labels[0], "Open a model", "the main action comes first");
+    assert.equal(labels[labels.length - 1], "Close the opening panel");
+    assert.equal(page.find("minimal-empty-body")!.contains(x), false);
+    await press(x, "the x");
+    assert.equal(cardShown(page), false);
+    assert.equal(page.find("minimal-tool-open") !== null, true, "the way to open a file stays");
+  } finally {
+    await page.unmount();
+  }
+});
+
+test("Escape closes the empty view's card, unless something above it or a field has the key", async () => {
+  resetScene();
+  registerCoreCommands();
+  const page = await mountAt("http://localhost/?preset=minimal");
+  try {
+    await escape(dom.miniDocument.createElement("input"));
+    assert.equal(cardShown(page), true, "typing in a field");
+
+    const dialog = dom.miniDocument.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dom.miniDocument.body.appendChild(dialog);
+    await escape();
+    dialog.remove();
+    assert.equal(cardShown(page), true, "an open dialog");
+
+    await press(page.find("minimal-tool-help"), "Help");
+    await escape();
+    assert.equal(page.find("minimal-help-menu") === null, true);
+    assert.equal(cardShown(page), true, "the help menu took it");
+
+    await act(async () => void reveal(CORE_PANEL_IDS.objectInfo));
+    await settle();
+    await escape();
+    assert.equal(isPanelOpen(CORE_PANEL_IDS.objectInfo), false);
+    assert.equal(cardShown(page), true, "the object info panel took it");
+
+    await escape();
+    assert.equal(cardShown(page), false);
+  } finally {
+    await page.unmount();
+  }
+});
+
+test("Escape leaves the empty view's card open while it is not drawn: content in the scene, the choices in the rail's sheet", async () => {
+  resetScene();
+  const page = await mountAt("http://localhost/?preset=minimal");
+  try {
+    await act(async () => useSceneFrameStore.setState({ hasContent: true }));
+    assert.equal(cardShown(page), false);
+    await escape();
+    await act(async () => useSceneFrameStore.setState({ hasContent: false }));
+    assert.equal(cardShown(page), true);
+    await escape();
+    assert.equal(cardShown(page), false, "drawn again, it takes the key");
+  } finally {
+    await page.unmount();
+    useEmptyCardStore.getState().setClosed(false);
+  }
+  await withScopes(true, [PERSONAL], async (server) => {
+    await press(server.find("minimal-tool-open"), "Open");
+    assert.equal(server.find("minimal-sheet-open") !== null, true);
+    assert.equal(cardShown(server), false);
+    await escape();
+    assert.equal(server.find("minimal-sheet-open") === null, true);
+    assert.equal(cardShown(server), true, "the sheet took it");
+  });
+});
+
+test("the empty view's card stays closed after a model came and went and after a remount at another width, and nothing is stored", async () => {
+  resetScene();
+  const stored = () => JSON.stringify(Object.entries(localStorage));
+  let page = await mountAt("http://localhost/?preset=minimal");
+  try {
+    const before = stored();
+    await press(page.find("minimal-empty-close"), "the x");
+    assert.equal(stored(), before);
+    await act(async () => useSceneFrameStore.setState({ hasContent: true }));
+    await act(async () => useSceneFrameStore.setState({ hasContent: false }));
+    assert.equal(cardShown(page), false);
+    await page.unmount();
+    await onPhone(async () => {
+      const phone = await mountAt("http://localhost/?preset=minimal");
+      assert.equal(cardShown(phone), false);
+      await phone.unmount();
+    });
+    page = await mountAt("http://localhost/?preset=minimal");
+    assert.equal(cardShown(page), false);
+  } finally {
+    await page.unmount();
+    useEmptyCardStore.getState().setClosed(false);
+  }
+});
+
+test("closing the empty view's card hands the focus to the way to open a file, and leaves a focus elsewhere alone", async () => {
+  await withFocus(async (focus) => {
+    const closed = async (from: (page: Awaited<ReturnType<typeof mountAt>>) => El | null, how: "x" | "escape") => {
+      resetScene();
+      const page = await mountAt("http://localhost/?preset=minimal");
+      try {
+        focus.on(from(page));
+        await (how === "x" ? press(page.find("minimal-empty-close"), "the x") : escape());
+        assert.equal(cardShown(page), false);
+        return focus.at();
+      } finally {
+        await page.unmount();
+      }
+    };
+    const body = () => dom.miniDocument.body as unknown as El;
+    assert.equal(await closed((p) => p.find("minimal-empty-close"), "x"), "minimal-tool-open");
+    assert.equal(await closed((p) => p.find("minimal-open"), "escape"), "minimal-tool-open");
+    assert.equal(await closed(body, "escape"), "minimal-tool-open", "from the page itself");
+    assert.equal(await closed((p) => p.find("minimal-tool-settings"), "escape"), "minimal-tool-settings", "it was on the rail");
+    useRailStore.getState().setRailHidden(true);
+    try {
+      assert.equal(await closed(body, "x"), "minimal-rail-show", "the rail is hidden");
+      await onPhone(async () => assert.equal(await closed(body, "x"), "minimal-tool-open", "a phone has the tab bar"));
+    } finally {
+      useRailStore.getState().setRailHidden(false);
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
