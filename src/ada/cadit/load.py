@@ -45,6 +45,9 @@ if TYPE_CHECKING:
 
 _FALSE = frozenset({"0", "false", "no", "off"})
 
+#: A Sesam results file, read by the input deck Sestra keeps in it.
+RESULTS_DECK_EXT = ".sin"
+
 # Bumped when the pickled Assembly schema changes incompatibly, so stale cache entries from
 # older code are ignored rather than mis-loaded.
 ASSEMBLY_CACHE_VERSION = "2"  # 2: ConceptFEM carries equipment
@@ -101,6 +104,9 @@ def load_source(
     ``step_reader``: the STEP reader (``ada.from_step``'s ``reader``). Default: the runtime's
     (``"kernel_free"`` under Pyodide, else the configured ``CadConfig.step_reader``).
 
+    A Sesam results file (``.sin``) is read by the input deck Sestra keeps in it, as a ``.fem`` is.
+    It isn't in ``SOURCE_EXTS``: it is a results source, which the callers offer for other targets.
+
     Raises :class:`UnsupportedFormat` for an extension it has no reader for.
     """
     import ada
@@ -109,7 +115,7 @@ def load_source(
 
     src_path = pathlib.Path(path)
     ext = normalize_ext(ext, src_path)
-    if ext not in SOURCE_EXTS:
+    if ext not in SOURCE_EXTS and ext != RESULTS_DECK_EXT:
         raise UnsupportedFormat(f"ada path does not handle {ext!r}")
 
     members_read = members and ext in IFC_SOURCE_EXTS
@@ -143,6 +149,9 @@ def load_source(
         model = ada.from_genie_xml(src_path)
     elif ext in FEM_DECK_SOURCE_EXTS:
         model = ada.from_fem(src_path)
+    elif ext == RESULTS_DECK_EXT:
+        # The format by name: the file on disk may have lost its suffix.
+        model = ada.from_fem(src_path, "sesam")
     else:  # ACIS_SOURCE_EXTS
         model = ada.from_acis(src_path)
 

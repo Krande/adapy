@@ -299,11 +299,15 @@ class ElemProxy(Elem):
     def updating_nodes(self, old_node: Node, new_node: Node) -> None:
         view = self.nodes
         view[view.index(old_node)] = new_node
+        if self.eccentricity is not None:
+            self.eccentricity.replace_node(old_node, new_node)
         self._shape = None
 
     def replace_node_with_other_node(self, old_node: Node, new_node: Node):
         view = self.nodes
         view[view.index(old_node)] = new_node
+        if self.eccentricity is not None:
+            self.eccentricity.replace_node(old_node, new_node)
         self._shape = None
 
     @property

@@ -6,8 +6,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ada.core.file_system import new_temp_path
-
 from .ada_export import _via_ada
 from .ada_load import (
     _FEM_SOURCE_EXTS,
@@ -364,12 +362,10 @@ def _register_ada_loadable() -> None:
     # was offered ``fem`` and ``glb`` and nothing else, and the viewer's "export
     # this model for GeniE" was greyed out for exactly the file the results work is
     # about. But the deck IS in there: SESTRA echoes the whole Input Interface File
-    # beside its results, ``_sin_to_fem`` already extracts it verbatim, and a .fem
-    # is ada-loadable. So the chain is extraction followed by the ordinary FEM
-    # export, with the same options and the same writer.
-    #
-    # Two steps rather than one because each half is already tested on its own:
-    # nothing here reimplements either the extraction or the concept rebuild.
+    # beside its results (``_sin_to_fem`` extracts it verbatim), and a .fem
+    # is ada-loadable. The loader reads a .sin by that deck, without the load records
+    # the reader has no use for, and the rest is the ordinary FEM export, with the
+    # same options and the same writer.
     for tgt in _GXML_TARGETS:
 
         def _sin_cad(
@@ -382,22 +378,15 @@ def _register_ada_loadable() -> None:
             reconstruct_surfaces=None,
             **_kw,
         ):
-            from ada.fem.formats.sesam.results.export_fem import export_fem_text
-
             on_progress("extracting input deck", 0.1)
-            deck = new_temp_path(suffix=".fem")
-            deck.write_text(export_fem_text(src), encoding="ascii")
-            try:
-                return _via_ada(
-                    deck,
-                    ".fem",
-                    _tgt,
-                    on_progress,
-                    fem_to_objects=fem_to_objects,
-                    merge_fem_objects=merge_fem_objects,
-                    reconstruct_surfaces=reconstruct_surfaces,
-                )
-            finally:
-                deck.unlink(missing_ok=True)
+            return _via_ada(
+                src,
+                ".sin",
+                _tgt,
+                on_progress,
+                fem_to_objects=fem_to_objects,
+                merge_fem_objects=merge_fem_objects,
+                reconstruct_surfaces=reconstruct_surfaces,
+            )
 
         ConverterRegistry.register(".sin", tgt, _sin_cad, options=fem_to_objects_options)

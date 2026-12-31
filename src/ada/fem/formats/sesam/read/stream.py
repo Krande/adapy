@@ -36,8 +36,9 @@ def _gelmnt_dict(vals: list[str]) -> dict:
 #: Cards no reader has a card for, counted rather than kept: kept, they would be scanned by every
 #: object reader's regex. BELOAD1 is the bulk of a loaded SESTRA deck (1.9M records, 92% of one
 #: superelement's 900 MB), so keeping it made the "small" remainder the whole file, ~25 times over.
-#: The counts go to ``read_loads.report_unread_load_records``, which names what is lost.
-UNREAD_CARDS = frozenset({"BELOAD1"})
+#: The counts go to ``read_loads.report_unread_load_records``, which names what is lost: a card
+#: goes in here with its text there (``read_loads._UNREAD_LOAD_RECORDS``).
+UNREAD_CARDS = frozenset({"BELOAD1", "BGRAV", "BNACCLO", "BNLOAD"})
 
 
 #: Bulky cards that one object reader each consumes (GELREF1: the sections' element references,
