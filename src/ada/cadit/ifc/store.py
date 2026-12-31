@@ -68,6 +68,8 @@ class IfcStore:
     source_unit_scale: float = 1.0
     # The first section read under each name that was not that of its profile
     unnamed_sections: dict = field(default_factory=dict)
+    # Where the origin of a section is in its profile, or why it has none there, by the profile's id: while a file is read
+    profile_places: dict = field(default_factory=dict)
     # The ids in ``f`` of the products read with a body that has their openings cut out already
     cut_bodies: set[int] = field(default_factory=set)
 
@@ -359,8 +361,10 @@ class IfcStore:
         self.reader.load_materials()
 
         # Load physical elements
+        self.profile_places = {}  # the ids are those of this file
         with shared_parent_placements():
             self.reader.load_objects(data_only=data_only, elements2part=elements2part)
+        self.profile_places = {}
 
         # Reconstruct pipes from IfcDistributionSystem groupings (segments were skipped above)
         self.reader.load_systems()

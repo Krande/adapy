@@ -165,6 +165,7 @@ def native_read_ifc_into(
     # member left as a shape from a product that is a shape in any reader.
     assembly._native_ifc_classes = classes
     materials: dict = {}
+    places: dict = {}
 
     # Lazy store retains each product's NGEOM blob (the zero-copy ndarray view the C++ IfcNgeomStream
     # yields — no memcpy) and, when cad_shape_store_compress is on, zlib-compresses it in place to cut
@@ -202,7 +203,7 @@ def native_read_ifc_into(
         rec = by_guid.pop(guid, None) if guid else None
         if rec is not None:
             try:
-                obj = member_object(rec, materials)
+                obj = member_object(rec, materials, places)
             except Exception as exc:  # noqa: BLE001 - not rebuildable: keep the product as its shape
                 logger.debug(f"native IFC reader: member {rec.get('name')!r} kept as a shape ({exc})")
                 obj = None
