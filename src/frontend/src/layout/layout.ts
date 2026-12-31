@@ -139,7 +139,8 @@ export interface LayoutPreset {
   defaults(ctx: { context: string; panels: RegisteredPanel[] }): LayoutDoc;
   /**
    * The preset's root renderer, which arranges its zones around the viewport.
-   * Lazy, React.lazy-compatible. The viewport is rendered exactly once and never
+   * Lazy, React.lazy-compatible; `loadedPart(Frame)` for one that is loaded with the preset, which is
+   * then drawn without a Suspense fallback. The viewport is rendered exactly once and never
    * inside a movable container: the WebGL canvas cannot be re-parented.
    */
   frame?: () => Promise<{ default: React.ComponentType<{ children?: React.ReactNode }> }>;

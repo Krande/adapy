@@ -16,8 +16,8 @@ import {adapyPluginsResolver} from './vite.plugin-resolver.mjs';
 // src/**/*.tsx) is inlined into the JS via the `inlineCssAtRuntime`
 // plugin below — keeps the embed strictly single-file.
 //
-// Output: src/frontend/dist-embed/index.js + index.d.ts (typed via
-// the separate `tsc --project tsconfig.embed.json` pass in package.json).
+// Output: src/frontend/dist-embed/index.js + index.d.ts. The build checks no
+// types: `tsc --noEmit -p tsconfig.embed.json` does.
 
 // Vite's library build extracts imported CSS to a sibling style.css.
 // paradoc wants one file, so collect every emitted .css asset, fold
@@ -126,9 +126,50 @@ function stubAppOnlyDynamicImports(): Plugin {
     };
 }
 
+// `new Worker(new URL("./x.worker.ts", import.meta.url), ...)` makes Vite emit the worker as a file of its
+// own, addressed from the server's root (`/assets/...`), where a page that embeds the viewer has nothing.
+// This inlines such a worker, as `?worker&inline` does for the others.
+const WORKER_FILE =
+    /new Worker\(\s*new URL\(\s*(["'])(\.{1,2}\/[^"']+)\1\s*,\s*import\.meta\.url\s*,?\s*\)\s*(?:,\s*\{[^{}]*\}\s*)?,?\s*\)/g;
+function inlineWorkerFiles(): Plugin {
+    return {
+        name: 'inline-worker-files',
+        enforce: 'pre',
+        transform(code, id) {
+            if (id.includes('/node_modules/') || !/\.tsx?$/.test(id)) return null;
+            const imports: string[] = [];
+            const out = code.replace(WORKER_FILE, (_match, _quote, file) => {
+                const name = `__adaInlineWorker${imports.length}`;
+                imports.push(`import ${name} from ${JSON.stringify(`${file}?worker&inline`)};\n`);
+                return `new ${name}()`;
+            });
+            return imports.length ? {code: imports.join('') + out, map: null} : null;
+        },
+    };
+}
+
+// Fails the build when it makes more than the one file, or when the Pyodide module itself gets in
+// instead of its stub: the alias below only knows the `@/` spelling of its path.
+function checkSingleFile(): Plugin {
+    return {
+        name: 'check-single-file',
+        generateBundle(_options, bundle) {
+            for (const file of Object.values(bundle)) {
+                const real = file.type === 'chunk' && file.moduleIds.find((id) => /\/src\/utils\/pyodide\/pyodide_(converter|worker)\b/.test(id));
+                if (real) this.error(`The embed must not hold Pyodide: ${real} is in ${file.fileName}, not embed/stubs/pyodide_converter.ts.`);
+            }
+        },
+        // The worker files and the CSS (folded into index.js by inlineCssAtRuntime) are only listed here.
+        writeBundle(_options, bundle) {
+            const extra = Object.keys(bundle).filter((name) => name !== 'index.js' && !name.endsWith('.css'));
+            if (extra.length) this.error(`The embed must be one file, but the build also made: ${extra.join(', ')}.`);
+        },
+    };
+}
+
 export default defineConfig({
     publicDir: false,
-    plugins: [react(), inlineCssAtRuntime(), versionInjectPlugin(), adapyPluginsResolver(), stubAppOnlyDynamicImports()],
+    plugins: [react(), inlineCssAtRuntime(), versionInjectPlugin(), adapyPluginsResolver(), stubAppOnlyDynamicImports(), inlineWorkerFiles(), checkSingleFile()],
     define: {
         // Library mode leaves `process.env.NODE_ENV` alone, so React shipped its development
         // build (react-dom.development: ~0.8 MB against ~0.13 MB) and its dev-only checks.

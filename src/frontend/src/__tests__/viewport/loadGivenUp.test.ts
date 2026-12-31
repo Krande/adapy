@@ -29,6 +29,7 @@ const {loadModel} = await import("@/components/viewer/sceneHelpers/loadModel");
 const {clearScene} = await import("@/utils/scene/handlers/clear_scene");
 const {unload_source_from_scene} = await import("@/utils/scene/handlers/unload_source_from_scene");
 const {useModelState} = await import("@/state/modelState");
+const {useAnimationStore} = await import("@/state/animationStore");
 const {useTreeViewStore} = await import("@/state/treeViewStore");
 const {getViewerRuntime} = await import("@/state/viewerRuntime");
 const {setActiveViewport} = await import("@/viewport/api/viewportApi");
@@ -38,13 +39,20 @@ await import("@/utils/scene/fea/streaming/teardown");
 await import("@/utils/scene/topologyTransparentView");
 type Kind = "three" | "native";
 
-/** One triangle, in a node called `name`. */
+/** One triangle, in a node called `name`; it moves when that begins with "moving". */
 function glb(name: string): Uint8Array {
     const bin = new Uint8Array(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]).buffer);
     const json = JSON.stringify({
-        asset: {version: "2.0"}, scene: 0, scenes: [{nodes: [0]}], nodes: [{name, mesh: 0}],
+        asset: {version: "2.0", ...(name.startsWith("moving") && {extras: {of: name}})}, scene: 0, scenes: [{nodes: [0]}], nodes: [{name, mesh: 0}],
         meshes: [{primitives: [{attributes: {POSITION: 0}}]}],
-        accessors: [{bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 1, 0]}],
+        accessors: [
+            {bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 1, 0]},
+            {bufferView: 0, byteOffset: 8, componentType: 5126, count: 2, type: "SCALAR", min: [0], max: [1]},
+            {bufferView: 0, componentType: 5126, count: 2, type: "VEC3"},
+        ],
+        ...(name.startsWith("moving") && {
+            animations: [{name, channels: [{sampler: 0, target: {node: 0, path: "translation"}}], samplers: [{input: 1, output: 2}]}],
+        }),
         bufferViews: [{buffer: 0, byteLength: 36}], buffers: [{byteLength: 36}],
     });
     const text = new TextEncoder().encode(json.padEnd(Math.ceil(json.length / 4) * 4));
@@ -131,9 +139,11 @@ beforeEach(() => {
     console.log = () => {};
     globalThis.requestAnimationFrame ??= ((f: () => void) => setTimeout(f, 0)) as never;
     globalThis.fetch = (async (input: string | Request) => {
-        const name = (typeof input === "string" ? input : input.url).split("/").pop()!;
+        const address = typeof input === "string" ? input : input.url;
+        const name = address.split("/").pop()!;
         const ok = await new Promise<boolean>((r) => waiting.set(name, r));
-        const answer = new Response(ok ? (glb(name.replace(".glb", "")) as BodyInit) : null, {status: ok ? 200 : 404});
+        const file = async () => (address.startsWith("blob:") ? (await fetch(address)).arrayBuffer() : (glb(name.replace(".glb", "")) as BodyInit));
+        const answer = new Response(ok ? await file() : null, {status: ok ? 200 : 404});
         return Object.defineProperty(answer, "body", {value: undefined}); // (no progress events here)
     }) as typeof fetch;
     ends.push(journal.onModelsChangedOutsideReplay(() => outside++));
@@ -169,6 +179,73 @@ test("three: a model closed while its tree is built leaves no row, no extras and
     await replay;
     only("b.glb");
     assert.deepEqual(Object.keys(useModelState.getState().assetExtrasByName), []);
+});
+
+/** A load of bytes in memory, whose reading waits for the test as a download does: `arrive(late.file())`. */
+function fromMemory(sourceName: string, extra: object = {}) {
+    let url = "";
+    const {createObjectURL} = URL;
+    URL.createObjectURL = (blob) => (url = createObjectURL(blob));
+    ends.push(() => void (URL.createObjectURL = createObjectURL));
+    const load = loadModel({sourceName, bytes: {from: "bytes", bytes: glb("moving-late")}, placement: "replace", autoFitOverride: false, ...extra});
+    return {load, file: () => url.split("/").pop()!};
+}
+
+for (const [held, name] of [["preparation", "late.glb"], ["tree", "late.glb"], ["preparation", "moving.glb"]] as const) {
+    test(`three: a model from memory (${name}), replaced during its ${held}, is freed and takes nothing from the newer one`, async () => {
+        switchTo("three", []);
+        let open!: () => void;
+        const gate = new Promise<void>((r) => (open = r));
+        const freed: string[] = [];
+        let parts = 0;
+        const prepareHook = async (root: InstanceType<typeof THREE.Object3D>) => {
+            root.traverse((o) => {
+                const {geometry} = o as {geometry?: InstanceType<typeof THREE.BufferGeometry>};
+                if (geometry) (parts++, geometry.addEventListener("dispose", () => freed.push(o.name)));
+            });
+            if (held === "preparation") await gate;
+        };
+        if (held === "tree") Object.assign(globalThis, {treeGate: gate});
+        const late = fromMemory(name, {prepareHook});
+        await flush();
+        await arrive(late.file());
+        assert.ok(parts > 0, "it is being built");
+        await pass(120); // nothing else is wanted: it may take its time
+        const lateEnd = outcome(late.load);
+        const newer = loadModel({...from("moving.glb", "replace"), prepareHook: undefined});
+        await pass(30);
+        assert.equal(await lateEnd, "NotWanted");
+        await arrive("moving.glb");
+        if (held === "preparation") {
+            await newer;
+            only("moving.glb");
+        }
+        open();
+        Object.assign(globalThis, {treeGate: undefined});
+        await newer;
+        await flush();
+        only("moving.glb");
+        assert.ok(freed.length >= parts, `its geometries are freed: ${freed.length} of ${parts}`);
+        assert.equal(useAnimationStore.getState().hasAnimation, true, "the newer model's animation is there to play");
+        assert.equal(getViewerRuntime().animationController.current!.getAnimationNames().length, 1);
+        assert.ok(useModelState.getState().assetExtrasByName["moving.glb"], "and its extras");
+        assert.deepEqual(Object.keys(useModelState.getState().assetExtrasByName), ["moving.glb"]);
+    });
+}
+
+test("native: a model from memory, replaced while it is read, is not handed to the viewport", async () => {
+    switchTo("native", []);
+    const late = fromMemory("late.glb");
+    await flush();
+    await asked(late.file());
+    const lateEnd = outcome(late.load);
+    const newer = loadModel(from("new.glb", "replace"));
+    await pass(30);
+    assert.equal(await lateEnd, "NotWanted");
+    await arrive("new.glb");
+    await newer;
+    await arrive(late.file());
+    only("new.glb");
 });
 
 for (const kind of ["three", "native"] as const) {
