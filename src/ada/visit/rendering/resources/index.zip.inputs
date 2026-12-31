@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # `pixi run wbuild` rebuilds the bundle and rewrites this. Only main's release workflow commits the two.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 eefaf4e06477c8c8203a2bf4c9950f1908169c233875c0ae550b484d1e79afd3
-bundle-sha256 0ded60e4fa6f17258e6c62e5bf2a8f00eb1e77e52fb4be6f271d177e983f96d4
+inputs-sha256 5110cb67ad794ec1201beca7318892fbe2847940678d5695fd3517b545e3f6af
+bundle-sha256 99ac495e4de92372d642a2363dbdf9462c7af1e6ca2ece2ba36b37a8940033d3
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.63.1
 pin:ADACPP_RENDER_REF ae49f6f82989185f0f2c8213cf124db9557eabed
 src/frontend/ascii-scripts.mjs 8361661986a644c9f83ad270f76c598df0875a0f
@@ -212,7 +212,8 @@ src/frontend/src/components/asset_browser/assetsTab/bulkLoad.ts 0090569211e38d07
 src/frontend/src/components/asset_browser/assetsTab/chrome.tsx be5ac1869a73817b350ce233a291c2b7ecc5cbc4
 src/frontend/src/components/asset_browser/assetsTab/delivery.ts 34cd291143770bc4df84a0435606650806fc4403
 src/frontend/src/components/asset_browser/assetsTab/loadAll.ts 09244b4b29159661ac53767ca53e7326675090cc
-src/frontend/src/components/asset_browser/assetsTab/loads.ts 07793256d48cf28e7cd96037fef9a932c083bde0
+src/frontend/src/components/asset_browser/assetsTab/loads.ts a9e22fb0f1eab38a6800aa7f7165ee733717acdf
+src/frontend/src/components/asset_browser/assetsTab/runBulkLoad.ts f39502ea3ecec66e3a1d86bde81b14d0f7cffabb
 src/frontend/src/components/asset_browser/assetsTab/useJointsCheck.ts 5fb536648d4455a97c02686898f7a108d46b68e1
 src/frontend/src/components/asset_browser/assetsTab/useNodeRequests.ts 3014a1b6a79d2c6c0b7fa85ded02fb52bd383210
 src/frontend/src/components/asset_browser/assetsTab/useSavedTreeView.ts e214fb51519e1cd126a7bfa5f1a6ea7d068efdb3
@@ -242,7 +243,7 @@ src/frontend/src/components/component_view/ConnectionBuilder.tsx 2397701be9c8fc0
 src/frontend/src/components/component_view/ConnectionBuilderPanel.tsx b4cbebf7bef79317010c1072c50512d3bcfc3b65
 src/frontend/src/components/component_view/connectionsTabs.ts f601ff373646a3850ea6bf02c9967ba1b8e9eac2
 src/frontend/src/components/console/ConsolePanel.tsx 847fa72fa67fdb911970bac8676eaab8a7b71218
-src/frontend/src/components/conversion/ConversionProgress.tsx d8a6f4488ae17bf40fc36a0723dadd9f1f69a468
+src/frontend/src/components/conversion/ConversionProgress.tsx af2aee110d2cae38d1ba08c643d4f5139ce27f49
 src/frontend/src/components/conversion/ExtendJobButton.tsx e5db5a121c0ae97d0ccf562046c463ef48a7d795
 src/frontend/src/components/conversion/claimedLoads.ts b9bc7c02af441bd40af2c43faf354b58fe56868e
 src/frontend/src/components/conversion/conversionProgress/AuditActivityBadge.tsx 2ca781ecc31ddc0028088d319a5a7e062e7ef9bb
@@ -496,32 +497,33 @@ src/frontend/src/components/simulations/fea/FeaObjectCard.tsx dc8a0ad4ccf9ef52eb
 src/frontend/src/components/simulations/fea/FeaRunForm.tsx 9384bab1973dca2cd6944fa798c89d1bc8dc0c57
 src/frontend/src/components/storage/FieldPickerModal.tsx cc5f8723119c49a5a7b4a78a106fc4bf7da7bb5e
 src/frontend/src/components/storage/GitHistoryPanel.tsx 5dd173dd9870939b23b2707d41c40c873857979a
-src/frontend/src/components/storage/StorageBrowser.tsx 325fbb2317748b0ccb16179939951b9875964552
+src/frontend/src/components/storage/StorageBrowser.tsx 13f6ce3720060a39c7e0153113bcb1b6ae591bce
 src/frontend/src/components/storage/browser/AssetTypeSections.tsx c3e4d89a9f60c1674d7b848b97efb2c5875c38ae
 src/frontend/src/components/storage/browser/BrowserDialogs.tsx bb40184161056755e59f4d3a77638a9425e4ecd1
 src/frontend/src/components/storage/browser/BrowserHeader.tsx dac9d29633fa9e04953c7428bdd37178a6468bb6
 src/frontend/src/components/storage/browser/DownloadFeaObjectDialog.tsx cd4435af012fb18a5f1105bbcc1e24c204bd7223
 src/frontend/src/components/storage/browser/FeaObjectRow.tsx 30dc3466842e0ce4493eb65c00dd3b34a0d19217
 src/frontend/src/components/storage/browser/FileRow.tsx 98485dfc28b2fa9d918889a741f4dc04e8bc8dec
-src/frontend/src/components/storage/browser/FileTreeList.tsx 822263b17f0e74f49067d50f095a03bc537ffe9d
-src/frontend/src/components/storage/browser/FolderRow.tsx 2deba964be09368fadb1069c432074cabe530f59
+src/frontend/src/components/storage/browser/FileTreeList.tsx 9f7aca2c74a1c9e570387c7175b26027f5eb5011
+src/frontend/src/components/storage/browser/FolderRow.tsx d52d252bb7a61f7268b0b39d3afcfbc83b7771c2
 src/frontend/src/components/storage/browser/ProceduralModelRow.tsx a9692df9fe3c675aa96636cb142a52017816b1dc
 src/frontend/src/components/storage/browser/SelectionToolbar.tsx 21eb23274088827efcbb1370038602d256c8f491
 src/frontend/src/components/storage/browser/UnsavedModelRow.tsx e3bb18dec3e7759ba44b0450418ab732d26c7599
 src/frontend/src/components/storage/browser/UploadProgress.tsx 015850fb7fb50bcd4ac82e04e70ecd9fea0b0b97
 src/frontend/src/components/storage/browser/VersionsTree.tsx 11e597476149ddde9d4bb74f1f5eeeaa24d137af
+src/frontend/src/components/storage/browser/bulkTargets.ts cefab30a134cb24cea973962ec86ce3fcb74ed19
 src/frontend/src/components/storage/browser/helpers.tsx d3cb94c3472e84aef4a1aae1dbc545c73a95edb6
 src/frontend/src/components/storage/browser/listEmpty.ts a5133ccb58444fd0d90b2de0ef89bf6cec849049
 src/frontend/src/components/storage/browser/rowLoadProgress.ts 0a4b00560abe145a7f7d9e9a92dd932404b0d41c
-src/frontend/src/components/storage/browser/useBulkActions.ts 80fb25e573c407ed9e371a97a0ebb749df67a53e
-src/frontend/src/components/storage/browser/useDragAndMenus.ts 188122a523731bb9cf3fd75cbb2ebe6d77cf0b75
+src/frontend/src/components/storage/browser/useBulkActions.ts 2b1f35153ba7d6fd91c2b4c6ffd10f759ba2f743
+src/frontend/src/components/storage/browser/useDragAndMenus.ts 1cbd9b49ff1df1a55d9c5521873469f37923a2df
 src/frontend/src/components/storage/browser/useFileOps.ts 9ed0f41f1c3b045efbf2416cc694faa3bed1a568
 src/frontend/src/components/storage/browser/useFolderTree.ts d1adbd4298a6b942c839a45da15de764860ba8ed
 src/frontend/src/components/storage/browser/useListKeyboardNav.ts fd7a56cd92784bb81466e12d938bd0dbf73b95ca
 src/frontend/src/components/storage/browser/useProceduralModels.ts c0797e36a93ba8059a9dda5e2f4650af7487b6f1
 src/frontend/src/components/storage/browser/useRowLoads.ts bbf726d9d7a666234f663e0897c47f29f422d6f7
 src/frontend/src/components/storage/browser/useUploads.ts 5210ca3358f5fdd8a77fdf01cad630f218d32204
-src/frontend/src/components/storage/storageMenuItems.tsx 2f39495a7e6978539ab158c7f90102e49114c56c
+src/frontend/src/components/storage/storageMenuItems.tsx c013da64490a4a70a00c1120ca2dcc05a3d65d6f
 src/frontend/src/components/storage/useStorageMutations.ts ba948c94c190fb9a60ff3c2428c6ce74e408e26f
 src/frontend/src/components/timeline/SequenceBar.tsx f198abab31ed4293c9613032f919c41655a7d009
 src/frontend/src/components/timeline/TimelineEditor.tsx 635a4be430905aa34dad8ca8745327e5e6ee54c8
@@ -646,7 +648,7 @@ src/frontend/src/components/viewer/sceneHelpers/cameraHomeOnEmpty.ts 26148489a68
 src/frontend/src/components/viewer/sceneHelpers/cameraKeys.ts b8d6d7f937db8e104ab6cf30153be29c00ed3da9
 src/frontend/src/components/viewer/sceneHelpers/dracoDecoder.ts 4c011a33de10240e91f79d158fd3aad3b1f3ec8b
 src/frontend/src/components/viewer/sceneHelpers/dracoDecoderFiles.ts fed1e168940a3a289620d1d273ee8131ef7ee3dc
-src/frontend/src/components/viewer/sceneHelpers/loadModel.ts 3a23a1a5c57ff9eccb9cd5769e197eb9a1f84ea1
+src/frontend/src/components/viewer/sceneHelpers/loadModel.ts 9eff7f16afa13ac81a4c79eed3662a470b857908
 src/frontend/src/components/viewer/sceneHelpers/loadTicket.ts e377887270862977288b976d637d557903ccd1f0
 src/frontend/src/components/viewer/sceneHelpers/loadedModelJournal.ts de9fd8ee96bc6dd2489ae421a2940153269b4e9d
 src/frontend/src/components/viewer/sceneHelpers/namedViews.ts 4802cb1101adc3d3e1dcc6ae1f06576ccf3a65de
@@ -1206,7 +1208,7 @@ src/frontend/src/state/layerRegistry.ts f94215c4c89f36d1edc84fa3837aa716af7d022a
 src/frontend/src/state/layersPanelStore.ts 0cb6753e5ce2289ba846d8a5e1faac1c26a56873
 src/frontend/src/state/legacyPersist.ts 5bf59c0eb6fdc2ee8d15f1370d0de6562dcc8d74
 src/frontend/src/state/lineageStore.ts 40acd82e626fb45b0641f86d114c0d6fd559c45f
-src/frontend/src/state/loadQueueStore.ts b0d8561c8776ceef4669597e97eb567b0eb442f2
+src/frontend/src/state/loadQueueStore.ts 1ca6d9613a3bdbc8034b5af8b70afe77276cb86b
 src/frontend/src/state/localBridgeStore.ts 4e8955b0697feb88e477f4952e298ac3ccb827d7
 src/frontend/src/state/massStore.ts 9b0600c2a5c0ca138f37ad795075707cfd8c82b5
 src/frontend/src/state/meStore.ts f1dfcf38520c57f1eba613c5e45fc7a11c5166ed
@@ -1727,6 +1729,7 @@ src/frontend/src/utils/scene/jointViewExit.ts da5bb28cc8466c5abcca6e3e8a9f042028
 src/frontend/src/utils/scene/labelDeclutter.ts 8f4b892f99da90f5a4e456fa45836004c19f1aa1
 src/frontend/src/utils/scene/loadMetrics.ts ddf719174a605b0886c7beb59b6bca5a7f4206ae
 src/frontend/src/utils/scene/loadQueuedFile.ts d4cf2b05446df8c9636a907f43784a323d6778b6
+src/frontend/src/utils/scene/loadStoredFiles.ts c31ed6caa1fe3e150513c215b7ee68ee0fcf725c
 src/frontend/src/utils/scene/loadTimeline.ts e0d0b7904e257d5911a473f5b34895f7d102f089
 src/frontend/src/utils/scene/loadTimingEntries.ts 0257c46c4e49df0e209720f7f3db7f1727697016
 src/frontend/src/utils/scene/loadingView.ts 0bd4a606c42e132e4b0647d3b15fa9989f26652c
@@ -1764,7 +1767,7 @@ src/frontend/src/utils/scene/section_clipping.ts 7103db65d787a3b5450fa576b310c2e
 src/frontend/src/utils/scene/selectionCommands.ts fb7f1e4f6c17d231ff85f6ad857860f81ff0401d
 src/frontend/src/utils/scene/selectionOutline.ts 4c381e35ac55cf40f1db8a7a9fa18793c8d8b8ce
 src/frontend/src/utils/scene/sourceUpAxis.ts 7950266ae8227e7dacdc00019654913abf1fc335
-src/frontend/src/utils/scene/storedBlob.ts 08eae881d71b9a001d5ff6fe00500629ed46c16d
+src/frontend/src/utils/scene/storedBlob.ts f94af4f4550f91088b71538e1ff4adeacb2cb973
 src/frontend/src/utils/scene/threeAppearance.ts 6552c93f67cfd327308889d6ce79e66f35b6ddf6
 src/frontend/src/utils/scene/threeModelBox.ts 27d6e58c5dd71b35904a000f3d3836ebec23a6c6
 src/frontend/src/utils/scene/threeObjectColors.ts a6ccb209277461e12641b7784baf07f110d57ce9
