@@ -173,6 +173,10 @@ leads to it. Shared code the chunk needs was moved out of modules that import th
 duplicated: starting the renderer lives in `viewport/adacpp/rendererModule.ts`, used by both WebGPU
 viewports.
 
+The rest of the frontend draws through `viewport/api` too: `src/__tests__/viewport/threeImports.test.ts`
+fails when a module outside `src/viewport` imports three.js and is not on the list in
+`threeImportList.ts`, which only gets shorter.
+
 The end-to-end test `tests/full/frontend/test_render_backends.py` runs the slice in Chromium
 (load, pick, select, hide, show all) and asserts that the page created no WebGL context.
 
