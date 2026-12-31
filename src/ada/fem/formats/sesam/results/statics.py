@@ -22,13 +22,18 @@ Loads, by load case (``LLC``), all in global axes unless said:
     a whole beam (``L1`` = ``L2`` = 0) and its force per length is the beam's own mass per length times the case's
     acceleration, by component and at both ends, within 1e-4 of its size; and only once for a beam and case. Any
     other with an ``OPT`` that is not 1 is left out by number, unless all its values are zero.
-``BELLO2``   a line load on the edge of a linear shell, or on a whole beam.
+``BELLO2``   a line load on the edge of a linear shell (:data:`_EDGES`), or on a whole beam.
 ``BEUSLO``   ``LOTYP`` 1 a pressure, positive along a shell's normal whatever its ``SIDE``, or into a solid's side;
     ``LOTYP`` 2 three global components per node.
 
 ``BEISTE`` (thermal strain) has no resultant on any element, and ``BNDISPL`` (a prescribed displacement) acts through
-the support's reaction, so neither is a load here; a held node without a reaction is counted as left out. A spring to
-ground holds the structure with a force that is in no reaction record, and is left out by number.
+the support's reaction, so neither is a load here; a held node without a reaction is counted as left out.
+
+Springs to ground (element type 18): a spring holds the structure with a force that is in no reaction record. It is
+minus the stiffness (``MGSPRNG``: ``MATNO NDOF``, then the terms on and below the diagonal, column by column) times
+the node's displacement in the case (``RVNODDIS``). The stiffness is in the node's own frame where ``BNDOF`` gives it
+one, the displacement where its record says so. Read with ``ELTYAD`` 0. At a node that is held as well the support's reaction is a force of its
+own beside it. A spring whose displacement is not in the result is counted as left out of that case.
 
 Reactions: ``RVNODREA``, the supports' force on the structure (measured: a 100 N load gives -100 N), turned from the
 node's frame where the record says it is in one.
@@ -60,6 +65,10 @@ if TYPE_CHECKING:
 
 #: ELTYP -> slots of a shell's corners in GELMNT1 order, and its node count (SCQS interleaves its mid-side nodes).
 _SHELLS = {24: ((0, 1, 2, 3), 4), 25: ((0, 1, 2), 3), 26: ((0, 1, 2), 6), 28: ((0, 2, 4, 6), 8)}
+#: ELTYP -> the two corners of each edge of a linear shell, as BELLO2's LINE counts them from 1. A quad's line starts at
+#: the node of its number. A triangle's lies opposite that node, so line 2 is from node 3 to node 1 (measured: only then
+#: do the edge loads add up to the solver's own sum, in force and in moment).
+_EDGES = {24: ((0, 1), (1, 2), (2, 3), (3, 0)), 25: ((1, 2), (2, 0), (0, 1))}
 #: A second-order shell's mid-side slots, each with the two corners it lies between.
 _MIDSIDES = {
     26: ((3, 0, 1), (4, 1, 2), (5, 2, 0)),
@@ -106,6 +115,17 @@ class _Rows:
         have = self.table[rows, first : first + count]
         out[:, : have.shape[1]] = have
         return out
+
+
+def _symmetric(table: _Rows, rows: np.ndarray, size: int) -> tuple[np.ndarray, np.ndarray]:
+    """``(which of rows are whole, their matrices (n, 6, 6))`` of ``MATNO NDOF K..`` records with ``NDOF`` ``size``:
+    the terms on and below the diagonal, column by column."""
+    column, row = np.triu_indices(size)
+    words = table.take(rows, 2, len(row))
+    whole = np.isfinite(words).all(axis=1)
+    full = np.zeros((int(whole.sum()), 6, 6))
+    full[:, row, column] = full[:, column, row] = words[whole]
+    return whole, full
 
 
 def _rows(records, name: str, key: tuple[int, ...] | None = None) -> _Rows:
@@ -330,9 +350,6 @@ def _point_masses(records, mesh, model: _Model, out: _LeftOut) -> tuple[np.ndarr
     matrix_of, ndof = _Lookup(matrices.int(0)), matrices.int(1)
     for block in mesh.elements:
         kind = int(block.elem_info.source_type or 0)
-        if kind == _GROUND_SPRING:
-            why = "a spring to ground: its force is in no reaction record"
-            out.add_to_all("GSPR", why, len(block.identifiers))
         if kind != _MASS:
             continue
         ids = np.asarray(block.identifiers, dtype=np.int64)
@@ -344,15 +361,10 @@ def _point_masses(records, mesh, model: _Model, out: _LeftOut) -> tuple[np.ndarr
         record = matrix_of(refs.material_and_section(ids)[0])
         read = np.zeros(len(ids), dtype=bool)
         for size in (3, 6):
-            # The lower triangle, column by column.
-            column, row = np.triu_indices(size)
             rows = np.flatnonzero(~offset & (_at(ndof, record, 0) == size))
-            words = matrices.take(record[rows], 2, len(row))
-            whole = np.isfinite(words).all(axis=1)
-            rows, words = rows[whole], words[whole]
+            whole, full = _symmetric(matrices, record[rows], size)
+            rows = rows[whole]
             read[rows] = True
-            full = np.zeros((len(rows), 6, 6))
-            full[:, row, column] = full[:, column, row] = words
             mass = np.diagonal(full, axis1=1, axis2=2)[:, :3].copy()
             full[:, range(3), range(3)] = 0.0
             turned = own_axes[rows] & (np.ptp(mass, axis=1) > 0)
@@ -431,6 +443,15 @@ def _to_global(values: np.ndarray, internal: np.ndarray, transforms: dict) -> np
         turns = np.array([np.eye(3) if turn is None else turn for turn in turns]).reshape(-1, 3, 3)
         out[:, part] = np.einsum("nij,nj->ni", turns[which], values[:, part])
     return out
+
+
+def _turn_results(values: np.ndarray, internal: np.ndarray, itrans: np.ndarray, transforms: dict) -> None:
+    """Turn the nodal results ``values`` ``(n, 6)`` whose ``ITRANS`` says so from their nodes' frames, in place."""
+    turned = np.flatnonzero(itrans > 0)
+    for node in np.unique(internal[turned]).tolist():
+        if all(matrix is None for matrix in transforms.get(node, (None,))):
+            raise ValueError(f"transformed nodal result at node {node} has no BNDOF/BNTRCOS definition")
+    values[turned] = _to_global(values[turned], internal[turned], transforms)
 
 
 def _read_loads(records, model: _Model, places: _Places, per_length: np.ndarray, out: _LeftOut) -> _Loads:
@@ -542,8 +563,8 @@ def _read_edge_lines(table: _Rows, model: _Model, places: _Places, loads: _Loads
                 if np.abs(middle - mean).max() > _SAME * max(np.abs(q).max(), 1e-30):
                     why = "a load that is not linear along a three-node beam"
                 q = np.concatenate((q[:3], q[6:]))
-        elif line >= 1 and eltyp in (24, 25) and ndof == 6 and line <= _SHELLS[eltyp][1] and np.isfinite(q).all():
-            a, b = model.nodes[element, line - 1], model.nodes[element, line % _SHELLS[eltyp][1]]
+        elif eltyp in _EDGES and 1 <= line <= len(_EDGES[eltyp]) and ndof == 6 and np.isfinite(q).all():
+            a, b = model.nodes[element, list(_EDGES[eltyp][line - 1])]
             row = places.line((element, "edge", line), element, np.concatenate((model.points[a], model.points[b])))
         else:
             why = "a layout other than a beam's or a linear shell edge's"
@@ -660,11 +681,7 @@ def _read_reactions(records, model: _Model) -> tuple[dict[int, tuple[np.ndarray,
         for k, component in enumerate(components[int(code)]):
             if 1 <= component <= 6:
                 values[rows, component - 1] = given[:, k]
-    turned = np.flatnonzero(itrans > 0)
-    for node in np.unique(internal[turned]).tolist():
-        if all(matrix is None for matrix in model.transforms.get(node, (None,))):
-            raise ValueError(f"transformed nodal result at node {node} has no BNDOF/BNTRCOS definition")
-    values[turned] = _to_global(values[turned], internal[turned], model.transforms)
+    _turn_results(values, internal, itrans, model.transforms)
     at = model.node(internal)
     out, nodes = {}, {}
     cases = np.unique(ires)
@@ -674,6 +691,96 @@ def _read_reactions(records, model: _Model) -> tuple[dict[int, tuple[np.ndarray,
         out[int(case)] = (at[rows], values[rows])
         nodes[int(case)] = set(internal[rows].tolist())
     return out, nodes
+
+
+@dataclass
+class _Springs:
+    """The springs to ground that can be read: one row each, its node and its stiffness in global axes."""
+
+    nodes: np.ndarray  # internal numbers
+    stiffness: np.ndarray  # (n, 6, 6)
+
+    @classmethod
+    def of(cls, records, mesh, model: _Model, out: _LeftOut) -> _Springs:
+        refs = model.references
+        blocks = [b for b in mesh.elements if int(b.elem_info.source_type or 0) == _GROUND_SPRING]
+        ids = [np.asarray(b.identifiers, dtype=np.int64) for b in blocks]
+        first = [np.asarray(b.node_refs, dtype=np.int64).reshape(len(b.identifiers), -1)[:, 0] for b in blocks]
+        ids, internal = (np.concatenate(v) if v else np.zeros(0, dtype=np.int64) for v in (ids, first))
+        if not len(ids):
+            return cls(internal, np.zeros((0, 6, 6)))
+        ref = refs.row(ids)
+        left = np.ones(len(ids), dtype=bool)
+
+        def leave_out(which: np.ndarray, why: str) -> None:
+            """Count those of ``which`` that no reason before this one has taken."""
+            out.add_to_all("GSPR", why, int((left & which).sum()))
+            left[which] = False
+
+        turned = (_at(refs.eccno, ref, 0) != 0) | (_at(refs.transno, ref, 0) != 0)
+        leave_out(turned, "a spring with an offset or axes of its own")
+        # ELTYAD tells variants of an element type apart. All that was compared with a solver's sums have 0 there, and
+        # what another number does to a spring's force is not known: such a spring is not taken for an ordinary one.
+        described = _Rows(*records.gather_ragged_records("GELMNT1", where_second_word=set(ids.tolist())))
+        variant = _at(described.int(3), _Lookup(described.int(1))(ids), 0) != 0
+        leave_out(variant, "ELTYAD is not 0: a variant of the element that is not read")
+        leave_out(model.node(internal) < 0, "its node is not in the mesh")
+        matrices = _rows(records, "MGSPRNG")
+        record = _Lookup(matrices.int(0))(refs.material_and_section(ids)[0])
+        stiffness, read = np.zeros((len(ids), 6, 6)), np.zeros(len(ids), dtype=bool)
+        for size in (3, 6):
+            # A record may be padded to whole lines of four; a longer one is no triangle.
+            longest = -(-(2 + size * (size + 1) // 2) // 4) * 4
+            fits = (_at(matrices.int(1), record, 0) == size) & (_at(matrices.n, record, 0) <= longest)
+            rows = np.flatnonzero(left & fits)
+            whole, full = _symmetric(matrices, record[rows], size)
+            stiffness[rows[whole]], read[rows[whole]] = full, True
+        leave_out(~read, "no MGSPRNG matrix read for it")
+        for row in np.flatnonzero(read & np.isin(internal, list(model.transforms))):
+            turn = np.eye(6)
+            for part, matrix in zip((slice(0, 3), slice(3, 6)), model.transforms[int(internal[row])]):
+                if matrix is not None:
+                    turn[part, part] = matrix
+            stiffness[row] = turn @ stiffness[row] @ turn.T
+        return cls(internal[read], stiffness[read])
+
+    def forces(self, records, case: int, model: _Model) -> tuple[np.ndarray, np.ndarray, list[LeftOut]]:
+        """``(point rows, forces and moments on the structure, what is left out)`` in result case ``case``."""
+        if not len(self.nodes):
+            return np.zeros(0, np.uint32), np.zeros((0, 6), np.float32), []
+        moved = _displacements(records, case, self.nodes, model.transforms)
+        # A component that is not in the file matters where the spring has a stiffness for it.
+        known = ~(np.isnan(moved) & (self.stiffness != 0.0).any(axis=1)).any(axis=1)
+        force = -np.einsum("nij,nj->ni", self.stiffness[known], np.nan_to_num(moved[known]))
+        missing = int((~known).sum())
+        left_out = [LeftOut("GSPR", missing, "its node's displacement is not in the result")] if missing else []
+        return model.node(self.nodes[known]).astype(np.uint32), force.astype(np.float32), left_out
+
+
+def _displacements(records, case: int, nodes: np.ndarray, transforms: dict) -> np.ndarray:
+    """``(len(nodes), 6)``: what ``nodes`` (internal numbers) move by in result case ``case``, in global axes; NaN for
+    what the file does not have. Reads their records only."""
+    out = np.full((len(nodes), 6), np.nan)
+    wanted = set(nodes.tolist())
+    got = records.gather_ragged_records("RVNODDIS", where_first_word=case, where_second_word=wanted)
+    if got is None or not len(got[0]):
+        return out
+    components = {}
+    for record in records.iter_records("RDNODRES") if "RDNODRES" in records.type_blocks else ():
+        components[int(record[0])] = [int(c) for c in record[2 : 2 + int(record[1])]]
+    table = _Rows(*got)
+    internal, irdva, itrans = (table.int(c) for c in (1, 2, 3))
+    given = table.take(np.arange(len(table)), 4, 6)
+    values = np.full((len(table), 6), np.nan)
+    for code in np.unique(irdva).tolist():
+        rows = np.flatnonzero(irdva == code)
+        for k, component in enumerate(components.get(code, range(1, 7))[:6]):
+            if 1 <= component <= 6:
+                values[rows, component - 1] = given[rows, k]
+    _turn_results(values, internal, itrans, transforms)
+    at = _Lookup(internal)(nodes)
+    out[at >= 0] = values[at[at >= 0]]
+    return out
 
 
 def _held_nodes(records, model: _Model) -> set[int]:
@@ -712,7 +819,15 @@ def _merge(terms: list[tuple[int, float]], table: _Table, width: tuple[int, ...]
 
 
 def _basic_cases(
-    records, loads: _Loads, model: _Model, names: dict, combinations: set[int], reactions, reacting, out: _LeftOut
+    records,
+    loads: _Loads,
+    springs: _Springs,
+    model: _Model,
+    names: dict,
+    combinations: set[int],
+    reactions,
+    reacting,
+    out: _LeftOut,
 ):
     """``reactions``, ``reacting``: :func:`_read_reactions`. ``(the static cases, the refused ones)``."""
     from ada.fem.formats.sesam.results.structural import read_load_case_map
@@ -756,6 +871,8 @@ def _basic_cases(
         elif not held:
             # Nothing holds the model: there is no reaction to miss.
             case.reaction_nodes, case.reaction_values = np.zeros(0, np.uint32), np.zeros((0, 6), np.float32)
+        case.spring_nodes, case.spring_values, missing_springs = springs.forces(records, n, model)
+        case.left_out += missing_springs
         case.solver_loads, case.solver_reactions = load_sums.get(n), reaction_sums.get(n)
         cases.append(case)
     return cases, refused
@@ -812,7 +929,7 @@ def read_statics(records, reader, mesh, geom: MeshGeometry) -> Statics:
     """The mass, loads and reactions of the superelement ``records`` has active.
 
     ``records``: an open :class:`~.sin_reader.SinFile`, or anything with its ``type_blocks``, ``iter_records``,
-    ``iter_text_records``, ``gather_ragged_records`` and ``gather_keyed_records``. ``reader``: the
+    ``iter_text_records``, ``gather_ragged_records`` (with its filters) and ``gather_keyed_records``. ``reader``: the
     :class:`~.read_sif.SifReader` over the same file, its step-invariant records read; ``mesh`` the mesh it gave, and
     ``geom`` the one the bake draws, made from it.
 
@@ -832,7 +949,8 @@ def read_statics(records, reader, mesh, geom: MeshGeometry) -> Statics:
     names = result_case_names(records) or {}
     combined = set(read_result_combination_terms(records))
     reactions, reacting = _read_reactions(records, model)
-    cases, refused = _basic_cases(records, loads, model, names, combined, reactions, reacting, out)
+    springs = _Springs.of(records, mesh, model, out)
+    cases, refused = _basic_cases(records, loads, springs, model, names, combined, reactions, reacting, out)
     if not cases:
         reasons = sorted({r["reason"] for r in refused})
         return Statics(not_covered="; ".join(reasons) or "the file has no result case")

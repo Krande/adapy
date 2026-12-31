@@ -786,7 +786,7 @@ class Ap242StreamWriter:
 
     def _emit_shell_buffered(self, g, nm, color, voids=()):
         """Emit ``g`` (a ClosedShell / ConnectedFaceSet / OpenShell /
-        ShellBasedSurfaceModel / AdvancedFace / FaceSurface) into a fresh buffer so a
+        ShellBasedSurfaceModel / FaceBasedSurfaceModel / AdvancedFace / FaceSurface) into a fresh buffer so a
         partial write (a shell whose Nth face uses an unsupported surface writes the
         earlier faces before returning None) is rolled back wholesale. Returns the
         emitted item id, or None when ``g`` is not an analytic shell/face or a face is
@@ -847,6 +847,16 @@ class Ap242StreamWriter:
                     return None
                 kw = "CLOSED_SHELL" if isinstance(sh, su.ClosedShell) else "OPEN_SHELL"
                 shell_ids.append(self._w(f"{kw}('',{self._refs(faces)})"))
+            if not shell_ids:
+                return None
+            item = self._w(f"SHELL_BASED_SURFACE_MODEL('{nm}',{self._refs(shell_ids)})")
+        elif isinstance(g, su.FaceBasedSurfaceModel):
+            shell_ids = []
+            for face_set in g.fbsm_faces:
+                faces = self._brep_faces(face_set.cfs_faces)
+                if faces is None:
+                    return None
+                shell_ids.append(self._w(f"OPEN_SHELL('',{self._refs(faces)})"))
             if not shell_ids:
                 return None
             item = self._w(f"SHELL_BASED_SURFACE_MODEL('{nm}',{self._refs(shell_ids)})")

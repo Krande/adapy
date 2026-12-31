@@ -25,7 +25,7 @@ import { useFeaAnimationStore } from "@/state/feaAnimationStore";
 import { useFeaCompareStore, type CompareOption, type FeaSplitPaneEntry } from "@/state/feaCompareStore";
 import { useFeaSetupStore } from "@/state/feaSetup/feaSetupStore";
 import { usePartitionStore } from "@/state/partition/partitionStore";
-import { usePerfStore } from "@/state/perfStore";
+import { usePerfStore, useViewBackend } from "@/state/perfStore";
 import { useSectionStore } from "@/state/sectionStore";
 import { parseGlb } from "@/topo/glb";
 import { encodeStudioGlb, type StudioBody } from "@/topo/studioGlb";
@@ -1557,7 +1557,7 @@ export default function FeaCompareStage({ options }: { options: readonly Compare
   const setActiveViewportId = useFeaCompareStore((s) => s.setActiveViewportId);
   const removeSplitPane = useFeaCompareStore((s) => s.removeSplitPane);
   const updateSplitPane = useFeaCompareStore((s) => s.updateSplitPane);
-  const backend = usePerfStore((s) => s.renderBackend);
+  const backend = useViewBackend();
 
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   const [focusedPaneId, setFocusedPaneId] = useState<string | null>(null);

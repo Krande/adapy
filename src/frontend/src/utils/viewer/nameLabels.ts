@@ -1,6 +1,6 @@
 import type {Billboard, BillboardLayer, Point3} from "@/viewport/api/billboards";
+import {textLabelImage} from "@/viewport/api/overlayManager";
 import type {ObjectRef} from "@/viewport/api/viewportApi";
-import {textLabelImage} from "@/utils/viewer/iconImages";
 
 // Name labels over the selected objects, as plain data: which object, its text and where it goes.
 // The viewport on screen says where an object is and draws the labels; nothing here knows which.

@@ -36,6 +36,7 @@ export function nativeMsaaChoice(value: unknown): (typeof NATIVE_MSAA_CHOICES)[n
 
 export interface PerfState {
     // Renderer backend -------------------------------------------------------
+    /** The user's own choice, which is stored. What draws now is `viewBackend()` / `useViewBackend()`. */
     renderBackend: RenderBackend;
     // Cluster culling levers of the adacpp renderer, read by the WebGPU viewport (no effect on three.js).
     adacppFrustumCull: boolean;
@@ -225,6 +226,28 @@ export function deprecatedRendererNotice(param: string): string {
     return `?renderer=${param} is deprecated: that backend was removed. The adacpp WebGPU viewport is shown instead; use ?renderer=webgpu.`;
 }
 
+/** A viewport shown for a while in place of the chosen one (a measurement of both). In a store of its own that
+ *  nothing persists: the stored choice is not even written again, so after a reload, a crash or a closed tab
+ *  the user's choice draws, with nothing to repair. */
+export const useViewForNow = create<{backend: RenderBackend | null}>(() => ({backend: null}));
+
+/** Draw with `backend` for now, whatever is chosen; null goes back to the choice. */
+export function drawForNow(backend: RenderBackend | null): void {
+    if (useViewForNow.getState().backend !== backend) useViewForNow.setState({backend});
+}
+
+/** The backend that is to draw now: the one shown for a while, else the user's choice. */
+export function viewBackend(): RenderBackend {
+    return useViewForNow.getState().backend ?? usePerfStore.getState().renderBackend;
+}
+
+/** `viewBackend` for a component. */
+export function useViewBackend(): RenderBackend {
+    const forNow = useViewForNow((s) => s.backend);
+    const chosen = usePerfStore((s) => s.renderBackend);
+    return forNow ?? chosen;
+}
+
 export const usePerfStore = create<PerfState>()(
     persist(
         (set) => ({
@@ -262,7 +285,11 @@ export const usePerfStore = create<PerfState>()(
 
             timeSlicedLoad: false,
 
-            setRenderBackend: (v) => set({renderBackend: v}),
+            setRenderBackend: (v) => {
+                set({renderBackend: v});
+                // After the choice, so the view changes once: a choice ends what was shown for a while.
+                drawForNow(null);
+            },
             setAdacppFrustumCull: (v) => set({adacppFrustumCull: v}),
             setAdacppConeCull: (v) => set({adacppConeCull: v}),
             setAdacppOcclusionCull: (v) => set({adacppOcclusionCull: v}),
@@ -325,6 +352,7 @@ export function perfOptionsSnapshot(): Record<string, unknown> {
     for (const [key, value] of Object.entries(state)) {
         if (typeof value !== "function") out[key] = value; // skip the set* actions
     }
+    out.renderBackend = viewBackend(); // the one that drew
     return out;
 }
 

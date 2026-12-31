@@ -13,7 +13,7 @@ import {FEEDBACK_FIELD_CLASS, NOTE_CLASS} from "./feedbackStyles";
 
 export type FormDraft = Pick<DraftData, "category" | "summary" | "notes" | "expected" | "steps" | "includeTrail">;
 
-export interface FeedbackFormProps extends Omit<FeedbackAttachmentsProps, "bug" | "limits"> {
+export interface FeedbackFormProps extends Omit<FeedbackAttachmentsProps, "bug" | "docs" | "limits"> {
     config: FeedbackConfig;
     draft: FormDraft;
     trailSteps: number;
@@ -131,7 +131,7 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = (p) => {
 
             {p.about}
 
-            <FeedbackAttachments {...p} bug={bug} limits={p.config.limits ?? DEFAULT_LIMITS} />
+            <FeedbackAttachments {...p} bug={bug} docs={d.category === "docs"} limits={p.config.limits ?? DEFAULT_LIMITS} />
 
             {bug && p.trailSteps > 0 && (
                 <label className="flex items-center gap-2 text-xs text-gray-300" data-feedback-trail={p.trailSteps}>

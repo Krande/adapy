@@ -15,7 +15,7 @@ const { renderToStaticMarkup } = await import("react-dom/server");
 const { default: MassOverlay } = await import("@/layout/MassOverlay");
 const { useMassOverlayStore } = await import("@/state/massStore");
 const { useLineageStore } = await import("@/state/lineageStore");
-const { useSelectedObjectStore } = await import("@/state/useSelectedObjectStore");
+const { setActiveViewport } = await import("@/viewport/api/viewportApi");
 
 /** A minimal lineage CAD entry -- just enough for massTakeoffNow's object_metadata scan (the
  *  same shape massStore.test.ts's own fakeCadEntry uses). */
@@ -35,8 +35,14 @@ const RECOMPILE_TABLE = "Model GLB has no beam/plate mass metadata — recompile
 function setLineage(entries: ReadonlyMap<string, unknown>): void {
   setServerState(useLineageStore, { entries } as never);
 }
-function setSelection(selectedObjects: ReturnType<typeof useSelectedObjectStore.getState>["selectedObjects"]): void {
-  setServerState(useSelectedObjectStore, { selectedObjects });
+/** The viewport on screen has these objects selected, and no name for any of them. */
+function setSelection(...ids: string[]): void {
+  setActiveViewport({
+    selectionCount: () => ids.length,
+    selection: () => ids.map((id) => ({ model: "m", id })),
+    selectionToken: () => ids,
+    onSelectionChange: () => () => {},
+  } as never);
 }
 
 function render(): string {
@@ -46,7 +52,7 @@ function render(): string {
 beforeEach(() => {
   setServerState(useMassOverlayStore, { enabled: true, included: {} });
   setLineage(new Map());
-  setSelection(new Map());
+  setSelection();
 });
 
 test("no CAD loaded at all: no recompile hint", () => {
@@ -75,7 +81,7 @@ test("a selection that resolves to no names, on a model without mass metadata: t
   setLineage(new Map([["g1", fakeCadEntry("g1", new Map([["beam1", { type: "Beam" }]]))]]));
   // hasActiveSelection() true, but nothing in the scene resolves it to a name -- massTakeoffNow's
   // own "scoped but empty" case (see massStore.test.ts).
-  setSelection(new Map([[{} as never, new Set(["range-1"])]]));
+  setSelection("range-1");
   const html = render();
   assert.ok(html.includes(RECOMPILE_SELECTION), "the emptySelection branch's own recompile wording");
   assert.ok(!html.includes(RECOMPILE_TABLE), "the table-footer wording belongs to the other branch, not shown here");
@@ -83,7 +89,7 @@ test("a selection that resolves to no names, on a model without mass metadata: t
 
 test("a selection that resolves to no names, on a model that DOES carry mass: the plain 'no mass data' message, no hint", () => {
   setLineage(new Map([["g1", fakeCadEntry("g1", new Map([["beam1", { mass: 10, cog: [1, 2, 3], type: "Beam" }]]))]]));
-  setSelection(new Map([[{} as never, new Set(["range-1"])]]));
+  setSelection("range-1");
   const html = render();
   assert.ok(html.includes("Selection has no mass data.<"), "the plain message, not the recompile wording");
   assert.doesNotMatch(html, /recompile/i);
@@ -103,7 +109,7 @@ for (const [label, objects] of [
   test(`${label}, no mass: no hint, since a recompile cannot add any`, () => {
     loadObjects(...objects);
     assert.doesNotMatch(render(), /recompile/i);
-    setSelection(new Map([[{} as never, new Set(["range-1"])]]));
+    setSelection("range-1");
     assert.doesNotMatch(render(), /recompile/i, "nor in the empty-selection message");
   });
 }

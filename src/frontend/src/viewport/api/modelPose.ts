@@ -74,13 +74,29 @@ class Pose implements ModelPose {
         if (now && now !== before && this.last) now.place(this.last);
     }
 
+    /** The model whose nodes are where a caller put them. */
+    get placed(): {source: string; poser: ModelNodePoser} | null {
+        return this.last && this.poser?.alive() ? {source: this.sourceName, poser: this.poser} : null;
+    }
+
     remove(): void {
+        const placed = this.placed;
+        if (placed) leftPlaced.set(placed.source, placed.poser);
         poses.delete(this);
         if (poses.size === 0) unbind();
     }
 }
 
 const poses = new Set<Pose>();
+/** Models whose nodes stay where a pose that was removed had put them, by source. */
+const leftPlaced = new Map<string, ModelNodePoser>();
+
+/** Whether nodes of a model on screen are placed from outside in a way that another viewport would not show: the
+ *  pose is no longer held, or the model was not loaded to be `posable` there. */
+export function posesLostBySwitch(posable: (sourceName: string) => boolean): boolean {
+    for (const [source, poser] of leftPlaced) if (!poser.alive()) leftPlaced.delete(source);
+    return leftPlaced.size > 0 || [...poses].some((p) => p.placed && !posable(p.placed.source));
+}
 let unbinders: (() => void)[] = [];
 
 function unbind(): void {

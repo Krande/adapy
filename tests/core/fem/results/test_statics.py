@@ -75,6 +75,8 @@ def test_what_is_written_reads_back(tmp_path):
         traction_faces=np.array([1]),
         traction_values=np.arange(12.0).reshape(1, 4, 3),
         left_out=[LeftOut("X", 2, "why")],
+        spring_nodes=np.array([2, 2]),
+        spring_values=np.arange(12.0).reshape(2, 6),
         solver_loads=(1.0, 2.0, 3.0, 4.0, 5.0, 6.0),
     )
     statics = Statics(
@@ -88,7 +90,7 @@ def test_what_is_written_reads_back(tmp_path):
         refused=[{"n": 8, "name": "m", "reason": "r"}],
     )
     entry = write_statics(statics, tmp_path / "s.bin")
-    assert entry == {"url": "s.bin", "bytes": (tmp_path / "s.bin").stat().st_size, "version": 1, "covered": True}
+    assert entry == {"url": "s.bin", "bytes": (tmp_path / "s.bin").stat().st_size, "version": 2, "covered": True}
     back = read_statics(tmp_path / "s.bin")
     np.testing.assert_array_equal(back.element_mass, [1.0, np.nan])
     np.testing.assert_array_equal(back.face_nodes, statics.face_nodes)
@@ -96,7 +98,7 @@ def test_what_is_written_reads_back(tmp_path):
     got = back.cases[0]
     assert got.acceleration == case.acceleration and got.left_out == case.left_out
     assert got.solver_loads == case.solver_loads and got.solver_reactions is None
-    for name in ("load", "line", "pressure", "traction", "reaction"):
+    for name in ("load", "line", "pressure", "traction", "reaction", "spring"):
         np.testing.assert_array_equal(getattr(got, f"{name}_values"), getattr(case, f"{name}_values"))
     np.testing.assert_array_equal(got.pressure_faces, [0, 1])
     assert back.combinations == statics.combinations and back.refused == statics.refused
@@ -113,9 +115,20 @@ def test_another_file_or_version_is_refused(tmp_path):
     path.write_bytes(b"AFBL" + bytes(12))
     with pytest.raises(ValueError, match="not a statics file"):
         read_statics(path)
-    path.write_bytes(b"AFST" + (2).to_bytes(4, "little") + bytes(8))
-    with pytest.raises(ValueError, match="version 2"):
+    path.write_bytes(b"AFST" + (3).to_bytes(4, "little") + bytes(8))
+    with pytest.raises(ValueError, match="version 3, expected 1 or 2"):
         read_statics(path)
+
+
+def test_a_version_1_file_reads_as_one_without_spring_forces(tmp_path):
+    path = tmp_path / "s.bin"
+    case = _reaction(StaticCase(1, "a", left_out=[LeftOut("GSPR", 1, "a spring to ground")]))
+    write_statics(Statics(element_mass=np.zeros(1), cases=[case]), path)
+    data = path.read_bytes()
+    assert b"springs" not in data  # a file without them differs from version 1 in its number alone
+    path.write_bytes(data[:4] + (1).to_bytes(4, "little") + data[8:])
+    back = read_statics(path).cases[0]
+    assert not len(back.spring_nodes) and back.left_out == case.left_out
 
 
 CUBE = [[0, 0, 0], [2, 0, 0], [2, 3, 0], [0, 3, 0], [0, 0, 4], [2, 0, 4], [2, 3, 4], [0, 3, 4]]
@@ -207,6 +220,14 @@ def test_the_solvers_own_sum_is_compared():
     assert _held(-10.0, 10.0, solver_loads=(0, 0, -10, 0, 0, 0))["complete"]
     check = _held(-10.0, 10.0, solver_loads=(0, 0, -20, 0, 0, 0))
     assert check["reasons"] == ["the loads do not add up to the solver's own sum"]
+
+
+@pytest.mark.parametrize("total, agrees", [(10.0, True), (4.0, False)])
+def test_the_solvers_own_sum_of_reactions_holds_the_springs(total, agrees):
+    springs = {"spring_nodes": np.array([0]), "spring_values": np.array([[0, 0, 6.0, 0, 0, 0]])}
+    check = _held(-10.0, 4.0, solver_reactions=(0, 0, total, 0, 0, 0), **springs)
+    assert check["reactions"][2] == 4.0 and check["springs"][2] == 6.0 and check["left_over"] == [0] * 6
+    assert check["reasons"] == ([] if agrees else ["the reactions do not add up to the solver's own sum"])
 
 
 def test_loads_that_cancel_leave_their_rounding_not_a_fault():

@@ -34,6 +34,7 @@ import {createThreeImageLayer} from "./threeImages";
 import {beginThreeFrameCapture} from "./threeFrameCapture";
 import {sceneNodeAnimation} from "@/utils/scene/animations/nodeAnimation";
 import {threeModelNodes} from "./threeModelPose";
+import {threeSourceObjects} from "./threeSourceObjects";
 import {frameBox} from "@/components/viewer/sceneHelpers/cameraFit";
 import {rangeBounds} from "@/utils/bboxSelection/rangeBounds";
 import {ancestorChain, buildTreeIndices, type TreeIndices} from "@/utils/tree_view/treeGraph";
@@ -294,6 +295,7 @@ export function createThreeViewport(h: ThreeViewportHandles): ViewportApi {
         saveScreenshot: (fileName) => void import("@/utils/takeScreenshot").then((m) => m.takeScreenshot(fileName)),
         // An export's frames, rendered with a copy of the camera at the export's size (./threeFrameCapture.ts).
         beginFrameCapture: beginThreeFrameCapture,
+        measurer: () => import("./threeMeasurer").then((m) => m.createThreeMeasurer(h)),
         modelBounds: threeModelBounds,
         onModelBoundsChange: (listener) => {
             let before = threeModelBounds();
@@ -502,6 +504,7 @@ export function createThreeViewport(h: ThreeViewportHandles): ViewportApi {
                 threeMeasure = m;
                 return m.threeSurfaceAt(x, y);
             }),
+        sourceObjects: threeSourceObjects,
         featureEdges: (ref) => threeMeasure?.threeFeatureEdges(ref) ?? null,
     };
 }

@@ -6,12 +6,12 @@
 
 import React, {Suspense} from "react";
 
-const Lazy = React.lazy(() => import("@/app").then((m) => ({default: m.AppRoot})));
+import {AppRootPart} from "./firstPictureParts";
 
 export function AppRoot({children}: {children: React.ReactNode}) {
   return (
     <Suspense fallback={null}>
-      <Lazy>{children}</Lazy>
+      <AppRootPart>{children}</AppRootPart>
     </Suspense>
   );
 }

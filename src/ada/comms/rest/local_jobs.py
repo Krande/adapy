@@ -27,7 +27,8 @@ details and contacts, selection exports -- are heavier than a thread should carr
 it. Those run in a CHILD PROCESS of this interpreter instead (``start_worker_job``, which starts
 :mod:`ada.comms.rest.local_runner`), through the worker's own pipeline, and report back over a
 pipe into the same registry. So does a procedural model's IFC / Genie export, which goes through
-the same native writers (``start_procedural_model_job``).
+the same native writers (``start_procedural_model_job``). An asset build takes the same way on a
+thread of this process, where the builders are (``formats/asset_build.py``).
 
 Deliberately NOT a job queue in NATS's sense: one dict, no persistence, no retries, no
 cross-process anything beyond a job's own process. A single-node convenience with the failure
@@ -53,6 +54,7 @@ import threading
 import time
 import traceback
 import uuid
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import IO, Any, Awaitable, Callable
 
@@ -533,10 +535,39 @@ class _UpdateRelay:
         pass
 
 
-def _run_inline(job: LocalJob, payload: dict[str, Any]) -> None:
-    from .local_runner import _run
+class _DaemonThreads(ThreadPoolExecutor):
+    """Runs each call on a daemon thread of its own. The threads of a plain executor are waited for
+    when the interpreter ends, so a server asked to stop would run on until the job was done."""
 
-    asyncio.run(_run(payload, _UpdateRelay(job)))
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future:
+        future: Future = Future()
+
+        def _call() -> None:
+            if not future.set_running_or_notify_cancel():
+                return
+            try:
+                result = fn(*args, **kwargs)
+            except BaseException as exc:  # noqa: BLE001 -- the future's reader gets it, as from any executor
+                future.set_exception(exc)
+            else:
+                future.set_result(result)
+
+        threading.Thread(target=_call, name="local-job-call", daemon=True).start()
+        return future
+
+
+def _run_on_thread(job: LocalJob, payload: dict[str, Any]) -> None:
+    """The job process's work, on this thread. On an event loop of its own, with a storage of its own
+    opened from the payload: nothing of the server's loop is used, and nothing here holds it up."""
+    from .local_runner import _run
+    from .worker.audit import no_reports_over_api
+
+    async def _main() -> None:
+        asyncio.get_running_loop().set_default_executor(_DaemonThreads())
+        await _run(payload, _UpdateRelay(job), job.cancel_event)
+
+    with no_reports_over_api():
+        asyncio.run(_main())
     if job.status == STATUS_RUNNING:
         if job.cancel_event.is_set():
             job.status, job.stage = STATUS_CANCELLED, "cancelled"
@@ -545,14 +576,17 @@ def _run_inline(job: LocalJob, payload: dict[str, Any]) -> None:
         job.status, job.stage = STATUS_ERROR, "error"
 
 
-def _run_job_process(job: LocalJob, payload: dict[str, Any], *, light: bool = False) -> None:
+def _run_job_process(
+    job: LocalJob, payload: dict[str, Any], *, light: bool = False, in_server_process: bool = False
+) -> None:
     """Wait for the job's turn in the local queue, start the job process, relay its updates, and
-    turn how it ended into the job's verdict. Runs on its own thread, one per job."""
+    turn how it ended into the job's verdict. Runs on its own thread, one per job, which does the
+    work itself for a kind that stays in this process (``in_server_process``)."""
     if not local_queue.queue.acquire(job, light=light):
         return  # cancelled while it waited: never started
     try:
-        if _inline():
-            _run_inline(job, payload)
+        if in_server_process or _inline():
+            _run_on_thread(job, payload)
             return
         with tempfile.TemporaryFile(prefix="ada-local-job-") as log:
             _supervise(job, payload, log)
@@ -697,7 +731,9 @@ def start_worker_job(
 ) -> LocalJob:
     """Run one job of a worker's kind -- a conversion, a FEA bake, a utility, a component build,
     a procedural IFC / Genie export -- in a child process of this server, through the worker's
-    own pipeline (:mod:`ada.comms.rest.local_runner`). Returns the handle at once.
+    own pipeline (:mod:`ada.comms.rest.local_runner`). Returns the handle at once. A kind whose
+    handler says ``runs_in_server_process`` (an asset build, which says why) goes through the same
+    pipeline on a thread of this server.
 
     ``model_row`` is the procedural model a job on one reads (the export), as this server's
     file store holds it: the job process has no database to read it from. ``light`` puts a short
@@ -729,7 +765,7 @@ def start_worker_job(
         created_at=time.time(),
     )
     try:
-        formats.resolve(queue_job)
+        handler = formats.resolve(queue_job)
     except formats.UnknownJobKind as exc:
         raise LookupError(f"this server has no handler for {target_format!r} jobs") from exc
     spec = storage.process_spec() if hasattr(storage, "process_spec") else None
@@ -756,7 +792,10 @@ def start_worker_job(
     threading.Thread(
         target=_run_job_process,
         args=(job, payload),
-        kwargs={"light": light or target_format in LIGHT_WORKER_KINDS},
+        kwargs={
+            "light": light or target_format in LIGHT_WORKER_KINDS,
+            "in_server_process": getattr(handler, "runs_in_server_process", False),
+        },
         name=f"local-job-{target_format}",
         daemon=True,
     ).start()
@@ -1076,123 +1115,6 @@ def start_procedural_import(
             "store": procedural_store(db_pool, storage, local=True),
         },
     )
-
-
-def start_asset_build(
-    *,
-    request: Any,
-    capability: str,
-    options: dict[str, Any],
-    derived_prefix: str,
-    derived_key: str,
-    storage: Any,
-    scope: Any,
-    exclude_nodes: Any = (),
-    provider_version: str | None = None,
-    parts: Any = (),
-) -> LocalJob:
-    """Run an ``asset_build`` in a thread -- the queue-less half of Decision 1's ``build`` kind.
-
-    Same argument as ``start_plugin_job``: a single-node viewer with an asset published in its
-    own scope should be able to load it, and a 503 there would make ``build`` a delivery kind
-    that only exists in a cluster. The builder sees exactly what the worker hands it (the sync
-    storage facade, the core-composed derived prefix, a cancel event), and the summary is
-    validated and stored the same way, so neither the builder nor the browser can tell the
-    transports apart.
-
-    Raises ``LookupError`` before returning when no builder here serves the capability -- a 501
-    the caller can read beats a job id that errors two polls later.
-    """
-    from ada.assets.build import BuildError, NothingToBuild
-    from ada.assets.builders import (
-        asset_builder,
-        empty_build_summary,
-        finish_build_summary,
-        invoke_builder,
-    )
-
-    builder = asset_builder(capability)  # LookupError if this process does not serve it
-    if parts:
-        from ada.assets.parts import PartsBuilder
-
-        builder = PartsBuilder(builder, parts)
-    excluded = sorted({str(n) for n in exclude_nodes or ()})
-    loop = asyncio.get_running_loop()
-
-    from ada.comms.rest.worker import _SyncStorageFacade
-
-    sync_storage = _SyncStorageFacade(storage, scope, loop)
-
-    job = LocalJob(
-        job_id=f"local-{uuid.uuid4().hex[:16]}",
-        plugin_id=capability,
-        scope_kind=getattr(scope, "kind", "shared"),
-        scope_id=getattr(scope, "id", None),
-        derived_key=derived_key,
-    )
-    registry.add(job)
-
-    def _on_progress(stage: str, frac: float) -> None:
-        _apply_update(job, {"stage": str(stage), "progress": frac})
-
-    def _store(summary: Any, *, stage: str) -> None:
-        _apply_update(job, {"stage": "upload", "progress": 0.95})
-        payload = summary.to_dict()
-        sync_storage.put_bytes(derived_key, json.dumps(payload).encode("utf-8"), content_encoding="gzip")
-        job.result = payload
-        _apply_update(job, {"status": STATUS_DONE, "stage": stage, "progress": 1.0})
-
-    def _run() -> None:
-        # The worker's handler (formats/asset_build.py) in a thread: the same builder call, the
-        # same summary (``finish_build_summary``), and the same answer for a node with nothing to
-        # draw (``empty_build_summary``).
-        try:
-            try:
-                result, honoured = invoke_builder(
-                    builder,
-                    options,
-                    exclude_nodes=excluded,
-                    request=request,
-                    storage=sync_storage,
-                    scope=scope,
-                    derived_prefix=derived_prefix,
-                    on_progress=_on_progress,
-                    cancel_event=job.cancel_event,
-                )
-            except NothingToBuild as exc:
-                if job.status != STATUS_RUNNING:
-                    return
-                logger.info("local asset build %s has nothing to draw: %s", job.job_id, exc)
-                _store(empty_build_summary(request, str(exc), provider_version=provider_version), stage="empty")
-                return
-            if job.status != STATUS_RUNNING:
-                return
-            if job.cancel_event.is_set():
-                _apply_update(job, {"status": STATUS_CANCELLED, "stage": "cancelled"})
-                return
-            summary = finish_build_summary(
-                result, honoured, request, derived_prefix=derived_prefix, exclude_nodes=excluded
-            )
-            _store(summary, stage="ready")
-        except BuildError as exc:
-            # A summary core refuses is the builder's bug, and it must not reach the store: the
-            # browser would then validate a blob it did not ask for and blame the wrong side.
-            if job.status != STATUS_RUNNING:
-                return
-            logger.error("local asset build %s refused its own summary: %s", job.job_id, exc)
-            _apply_update(job, {"error": str(exc), "status": STATUS_ERROR, "stage": "validate"})
-        except Exception as exc:  # noqa: BLE001 — the build's failure is data, not ours
-            if job.status != STATUS_RUNNING:
-                return
-            if job.cancel_event.is_set():
-                _apply_update(job, {"status": STATUS_CANCELLED, "stage": "cancelled"})
-                return
-            logger.exception("local asset build %s (%s) failed", job.job_id, capability)
-            _apply_update(job, {"error": f"{type(exc).__name__}: {exc}", "status": STATUS_ERROR, "stage": "error"})
-            logger.debug("local asset build traceback:\n%s", traceback.format_exc())
-
-    _start_queued(job, _run, f"local-asset-build-{capability}")
-    return job
 
 
 def start_asset_publish(

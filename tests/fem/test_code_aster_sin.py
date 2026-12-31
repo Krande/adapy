@@ -143,3 +143,46 @@ def test_a_stiffened_plate_in_tension_reads_back_from_the_sin(tmp_path, require_
     assert plate_force + nxx.mean() == pytest.approx(F, rel=0.02)
     assert nxx.min() > 0 and plate_force > 0
     assert np.median(sxx) == pytest.approx(F / (LY * T + 0.100 * 0.010), rel=0.05)
+
+
+@pytest.mark.parametrize("skewed", [False, True])
+def test_the_springs_that_hold_a_solved_beam_balance_its_load(tmp_path, require_solver, skewed):
+    """Two springs to ground with full stiffness matrices and a support in one direction, which is along an axis of the
+    node's own frame when ``skewed``: the forces read back are those of the solver's displacements."""
+    require_solver("code_aster")
+    from ada.fem import Csys, Spring
+    from ada.fem.results.artefacts.readers import make_stream_reader
+    from ada.fem.results.artefacts.statics import check_model
+
+    a = ada.Assembly("A") / (ada.Part("P") / [ada.Beam("bm", (0, 0, 0), (4, 1, 0.5), "IPE300")])
+    a.fem = a.to_fem_obj(1.0)
+    fem = a.fem
+    start, *_, middle, _, end = sorted(fem.nodes, key=lambda n: n.x)
+    first = max(e.id for e in fem.elements) + 1
+    random = np.random.default_rng(3)
+    for i, node in enumerate((start, end)):
+        root = random.normal(size=(6, 6))
+        stiff = (root @ root.T + 3 * np.eye(6)) * 1e6
+        node_set = fem.add_set(FemSet(f"held{i}", [node], FemSet.TYPES.NSET))
+        fem.add_spring(Spring(f"spring{i}", first + i, "SPRING1", stiff, node_set))
+    axes = [(np.sqrt(0.75), 0, 0.5), (0, 1, 0)]
+    csys = Csys("turned", coords=axes, parent=fem) if skewed else None
+    fem.add_bc(Bc("stop", fem.add_set(FemSet("stop", [start], FemSet.TYPES.NSET)), [1], csys=csys))
+    loaded = fem.add_set(FemSet("loaded", [middle], FemSet.TYPES.NSET))
+    step = fem.add_step(StepImplicitStatic("static"))
+    loads = [LoadPoint("down", -5e3, loaded, 3), LoadPoint("along", 2e3, loaded, 1)]
+    for load in loads:
+        step.add_load(load)
+    step.add_loadcase(LoadCase("both", None, loads=loads))
+    fem.options.CODE_ASTER.write_sin = True
+    a.to_fem("springs", "code_aster", scratch_dir=tmp_path, overwrite=True, execute=True)
+
+    with make_stream_reader(tmp_path / "springs" / "springsR1.SIN") as reader:
+        geom = reader.read_mesh_geometry()
+        statics = reader.try_statics(geom)
+    check_model(statics, geom)
+    (case,) = statics.cases
+    assert len(case.spring_nodes) == 2 and len(case.reaction_nodes) == 1
+    assert np.linalg.norm(case.spring_values[:, :3], axis=1).min() > 100
+    assert case.check["complete"], case.check["reasons"]
+    assert np.abs(case.check["left_over"]).max() < 1e-5 * case.check["force_scale"]

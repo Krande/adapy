@@ -6,6 +6,7 @@ No solver ran: the reactions are the ones statics gives, and a test with a wrong
 
 from __future__ import annotations
 
+import itertools
 import json
 
 import numpy as np
@@ -15,6 +16,7 @@ from ada.fem.formats.sesam.results.sin_reader import open_sin
 from ada.fem.formats.sesam.results.sin_writer import SinDeck, write_sin
 from ada.fem.results.artefacts import bake_fea_artefacts_from_source
 from ada.fem.results.artefacts.manifest import read_manifest
+from ada.fem.results.artefacts.readers import make_stream_reader
 from ada.fem.results.artefacts.statics import read_statics
 
 BEAM, BEAM3, QUAD, TRIANGLE, QUAD8, HEX = 15, 23, 24, 25, 28, 21
@@ -268,6 +270,24 @@ def test_line_loads_on_a_beam_a_part_of_it_and_a_plate_edge(tmp_path):
     # 8 N at 1.5 m, about (2, 1, 0)
     assert part.check["loads"] == pytest.approx([0, 0, -8, 8, -4, 0], rel=1e-6)
     assert edge.check["loads"] == pytest.approx([14, 0, 0, 0, 0, 0], rel=1e-6)
+
+
+@pytest.mark.parametrize("line, length, middle", [(1, 5.0, (1.5, 2.0)), (2, 4.0, (0.0, 2.0)), (3, 3.0, (1.5, 0.0))])
+def test_a_triangles_edge_has_the_number_of_the_node_opposite_it(tmp_path, line, length, middle):
+    deck = _Deck([(0, 0, 0), (3, 0, 0), (0, 4, 0)], [(TRIANGLE, 1, 2, 3)])
+    deck.add("BELLO2", [1, 1, 0, 0, 1, 6, 0, line, 0, *[0, 0, -10] * 2])
+    x, y = np.array(middle) - (1.5, 2.0)  # the check's moments are about the middle of the box
+    force = -10 * length
+    check = _case(deck, tmp_path).check
+    assert check["loads"] == pytest.approx([0, 0, force, y * force, -x * force, 0])
+
+
+def test_the_two_values_of_an_edge_load_go_with_the_edges_direction(tmp_path):
+    # Line 2 of a triangle runs from node 3 to node 1: 0 at (0, 4), 30 N/m at the origin; 60 N at a third of the way up
+    deck = _Deck([(0, 0, 0), (3, 0, 0), (0, 4, 0)], [(TRIANGLE, 1, 2, 3)])
+    deck.add("BELLO2", [1, 1, 0, 0, 1, 6, 0, 2, 0, 0, 0, 0, 0, 0, 30])
+    loads = _case(deck, tmp_path).check["loads"]
+    assert loads == pytest.approx([0, 0, 60, (4 / 3 - 2) * 60, 1.5 * 60, 0])
 
 
 def test_a_three_node_beam_runs_from_end_to_end(tmp_path):
@@ -527,15 +547,294 @@ def test_a_nested_combination_is_worked_out_once(tmp_path):
     assert dict(last.terms) == pytest.approx({1: 5.2 / 3, 2: 1.8 / 3})
 
 
-def test_a_spring_to_ground_is_left_out_of_every_case(tmp_path):
+def _spring(deck, element, node, stiffness=(), matno=9, **ref):
+    """A spring to ground; ``stiffness`` is ``{(row, column): value}`` from 1, on and below the diagonal."""
+    deck.add("GELMNT1", [element, element, 18, 0, node])
+    deck.add("GELREF1", [element, matno, 0, 0, 0, 0, 0, 0, 0, 0, ref.get("eccno", 0), ref.get("transno", 0)])
+    if stiffness:
+        triangle = [stiffness.get((i, j), 0) for j in range(1, 7) for i in range(j, 7)]  # K11 K21 .. K61 K22 ..
+        deck.add("MGSPRNG", [matno, 6, *triangle])
+
+
+def _move(deck, node, *values, case=1, itrans=0):
+    """Replace the node's displacement in the case."""
+    rows = deck.numeric["RVNODDIS"]
+    rows[:] = [r for r in rows if r[:2] != [case, node]]
+    deck.add("RVNODDIS", [case, node, 63, itrans, *values])
+
+
+def test_springs_to_ground_hold_a_model_with_no_support(tmp_path):
+    # 300 N shared by a spring at either end: 1000 N/m x 0.1 m and 500 N/m x 0.4 m
     deck = _column()
-    deck.add("GELMNT1", [4, 4, 18, 0, 4])
-    deck.add("GELREF1", [4, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
-    deck.hold(1)
     deck.gravity(0, 0, -G)
-    deck.react(1, 0, 0, 300)
+    _spring(deck, 4, 1, {(3, 3): 1000})
+    _spring(deck, 5, 4, {(3, 3): 500}, matno=10)
+    for record in deck.numeric["MGSPRNG"]:
+        record.append(0)  # padded to a whole line
+    for node in (1, 4):
+        deck.add("BNBCD", [node, 6, 0, 0, 0, 0, 0, 0])  # all free: no support
+    _move(deck, 1, 0, 0, -0.1, 0, 0, 0)
+    _move(deck, 4, 0, 0, -0.4, 0, 0, 0)
+    deck.add("RSUMREAC", [1, 0, 0, 0, 300, 0, 0, 0])
     statics = _statics(deck, tmp_path)
-    assert _left(statics.left_out) == {"GSPR": 1} and not statics.cases[0].check["complete"]
+    case = statics.cases[0]
+    assert case.spring_nodes.tolist() == [0, 3] and not len(case.reaction_nodes)
+    np.testing.assert_allclose(case.spring_values[:, 2], [100, 200], rtol=1e-6)
+    assert case.check["springs"][2] == pytest.approx(300) and case.check["reactions"][2] == 0
+    assert case.check["complete"] and not statics.left_out and not case.left_out
+
+
+def test_a_coupled_stiffness_is_read_by_columns(tmp_path):
+    # K51 couples a push along x with a turn about y: 0.01 m and -0.002 rad, by hand
+    deck = _column()
+    _spring(deck, 4, 1, {(1, 1): 5000, (5, 1): 600, (5, 5): 7000, (6, 2): 11, (2, 2): 13})
+    _move(deck, 1, 0.01, 0, 0, 0, -0.002, 0)
+    force, moment = 5000 * 0.01 - 600 * 0.002, 600 * 0.01 - 7000 * 0.002
+    deck.add("BNLOAD", [1, 0, 0, 0, 1, 6, force, 0, 0, 0, moment, 0])
+    case = _case(deck, tmp_path)
+    np.testing.assert_allclose(case.spring_values, [[-force, 0, 0, 0, -moment, 0]], rtol=1e-5, atol=1e-9)
+    assert case.check["complete"], case.check
+
+
+def test_a_rotation_spring_beside_a_support_at_the_same_node(tmp_path):
+    # The support holds node 1 but for its turn about y, which the spring does; 50 N at 3 m
+    deck = _column()
+    deck.add("BNBCD", [1, 6, 1, 1, 1, 1, 0, 1])
+    deck.add("BNLOAD", [1, 0, 0, 0, 4, 6, 50, 0, 0, 0, 0, 0])
+    deck.react(1, -50)
+    _spring(deck, 4, 1, {(1, 1): 1e9, (5, 5): 30000})
+    _move(deck, 1, 0, 0, 0, 0, 0.005, 0)
+    case = _case(deck, tmp_path)
+    np.testing.assert_allclose(case.spring_values, [[0, 0, 0, 0, -150, 0]], atol=1e-4)
+    np.testing.assert_allclose(case.reaction_values, [[-50, 0, 0, 0, 0, 0]])
+    assert case.check["complete"], case.check
+
+
+def test_a_spring_at_a_node_with_a_prescribed_displacement_adds_to_its_reaction(tmp_path):
+    # Node 1 is moved 0.01 m along z: the support pushes 40 N, against the spring's 30 N and a load of 10 N
+    deck = _column()
+    deck.add("BNBCD", [1, 6, 1, 1, 2, 1, 1, 1])
+    deck.add("BNLOAD", [1, 0, 0, 0, 1, 6, 0, 0, -10, 0, 0, 0])
+    deck.react(1, 0, 0, 40)
+    _spring(deck, 4, 1, {(3, 3): 3000})
+    _move(deck, 1, 0, 0, 0.01, 0, 0, 0)
+    check = _case(deck, tmp_path).check
+    assert check["reactions"][2] == 40 and check["springs"][2] == pytest.approx(-30) and check["complete"]
+
+
+@pytest.mark.parametrize("itrans", [0, 3])
+def test_a_spring_at_a_node_with_a_frame_of_its_own(tmp_path, itrans):
+    # local x' = global y, y' = -x. K11' = 1000 and K61' = 200 N; 0.02 m along global y is 0.02 along x'.
+    deck = _column()
+    deck.add("BNTRCOS", [3, 0, -1, 0, 1, 0, 0, 0, 0, 1])
+    deck.add("BNDOF", [1, 3, 3])
+    _spring(deck, 4, 1, {(1, 1): 1000, (4, 1): 200, (2, 2): 7})
+    _move(deck, 1, *((0.02, 0, 0) if itrans else (0, 0.02, 0)), 0, 0, 0, itrans=itrans)
+    # 20 N along y', and 4 Nm about x' = global y
+    deck.add("BNLOAD", [1, 0, 0, 0, 1, 6, 20, 0, 0, 4, 0, 0])  # in the node's frame
+    case = _case(deck, tmp_path)
+    np.testing.assert_allclose(case.spring_values, [[0, -20, 0, 0, -4, 0]], atol=1e-5)
+    assert case.check["complete"], case.check
+
+
+def test_a_spring_at_a_node_whose_turns_are_in_another_frame_than_its_moves(tmp_path):
+    deck = _column()
+    deck.add("BNTRCOS", [3, 0, -1, 0, 1, 0, 0, 0, 0, 1])
+    deck.add("BNDOF", [1, 3, 0])
+    _spring(deck, 4, 1, {(1, 1): 1000, (4, 1): 200})
+    _move(deck, 1, 0.02, 0, 0, 0, 0, 0, itrans=3)
+    case = _case(deck, tmp_path)
+    np.testing.assert_allclose(case.spring_values, [[0, -20, 0, -4, 0, 0]], atol=1e-5)
+
+
+@pytest.mark.parametrize("why", ["no record", "no table", "no component"])
+def test_a_spring_without_its_displacement_is_left_out_of_that_case(tmp_path, why):
+    deck = _column(cases=2)
+    _spring(deck, 4, 4, {(3, 3): 1000, (5, 5): 10})
+    _move(deck, 4, 0, 0, -0.1, 0, 0, 0)
+    if why == "no component":
+        _move(deck, 4, 0, 0, -0.1, case=2)  # no turn about y, which the spring resists
+    else:
+        _drop(deck, 4, case=2)
+    if why == "no table":
+        deck.numeric["RVNODDIS"] = [r for r in deck.numeric["RVNODDIS"] if r[0] == 1]
+    first, second = _statics(deck, tmp_path).cases
+    assert not first.left_out and first.check["springs"][2] == pytest.approx(100)
+    assert [(i.kind, i.count) for i in second.left_out] == [("GSPR", 1)] and "displacement" in second.left_out[0].why
+    assert not len(second.spring_nodes) and not second.check["complete"]
+
+
+def _drop(deck, node, case):
+    deck.numeric["RVNODDIS"] = [r for r in deck.numeric["RVNODDIS"] if r[:2] != [case, node]]
+
+
+def test_a_node_of_three_components_has_all_a_translation_spring_needs(tmp_path):
+    deck = _column()
+    _spring(deck, 4, 4, {(3, 3): 1000})
+    _move(deck, 4, 0, 0, -0.1)
+    assert _case(deck, tmp_path).check["springs"][2] == pytest.approx(100)
+
+
+@pytest.mark.parametrize("why", ["no matrix", "a full matrix", "an offset", "axes of its own", "a variant"])
+def test_a_spring_that_cannot_be_read_is_counted_once_for_the_model(tmp_path, why):
+    deck = _column(cases=2)
+    ref = {"an offset": {"eccno": 5}, "axes of its own": {"transno": 3}}.get(why, {})
+    _spring(deck, 4, 4, {} if why == "no matrix" else {(3, 3): 1000}, **ref)
+    deck.add("GECCEN", [5, 0, 1, 0.5])
+    if why == "a full matrix":
+        deck.numeric["MGSPRNG"][0][2:] = np.eye(6).ravel().tolist()
+    if why == "a variant":
+        deck.numeric["GELMNT1"][3][3] = 1  # ELTYAD
+    statics = _statics(deck, tmp_path)
+    assert _left(statics.left_out) == {"GSPR": 1} and not any(c.left_out for c in statics.cases)
+    assert not any(len(c.spring_nodes) or c.check["complete"] for c in statics.cases)
+
+
+#: Why a spring is not read, in the order the reasons are given: the first that holds is the one named.
+_UNREAD_SPRINGS = {
+    "an offset": "offset or axes",
+    "axes of its own": "offset or axes",
+    "a variant": "ELTYAD",
+    "no such node": "node is not in the mesh",
+    "no matrix": "no MGSPRNG",
+}
+
+
+@pytest.mark.parametrize("first, second", itertools.combinations(_UNREAD_SPRINGS, 2))
+def test_a_spring_with_two_reasons_is_counted_once_with_the_first(tmp_path, first, second):
+    deck, both = _column(), {first, second}
+    ref = {"eccno": 5 * ("an offset" in both), "transno": 3 * ("axes of its own" in both)}
+    node = 99 if "no such node" in both else 4
+    _spring(deck, 4, node, {} if "no matrix" in both else {(3, 3): 1000}, **ref)
+    deck.add("GECCEN", [5, 0, 1, 0.5])
+    if "a variant" in both:
+        deck.numeric["GELMNT1"][3][3] = 1  # ELTYAD
+    with make_stream_reader(write_sin(deck, tmp_path / "deck.SIN")) as reader:
+        statics = reader.try_statics(reader.read_mesh_geometry())
+    assert [(i.kind, i.count) for i in statics.left_out] == [("GSPR", 1)]
+    assert _UNREAD_SPRINGS[first] in statics.left_out[0].why
+    assert not len(statics.cases[0].spring_nodes) and not statics.cases[0].left_out
+
+
+def test_a_combination_adds_up_the_springs_of_its_cases(tmp_path):
+    deck = _two_cases_and_combinations()  # 10 is 1.3 times the first and 0.7 times the second
+    _spring(deck, 4, 4, {(1, 1): 1000, (3, 3): 1000})
+    deck.react(1, 0, 0, -100)  # beside the 300 N there: the spring takes 100 of them
+    _move(deck, 4, 0, 0, -0.1, 0, 0, 0)
+    statics = _statics(deck, tmp_path)
+    assert statics.cases[1].check["springs"] == [0] * 6
+    ten = statics.combinations[0]
+    assert ten.check["springs"][2] == pytest.approx(130) and ten.check["reactions"][2] == pytest.approx(260)
+    assert ten.check["complete"], ten.check
+
+
+def test_only_the_spring_nodes_displacements_are_read(tmp_path, monkeypatch):
+    from ada.fem.formats.sesam.results.sin_reader import SinFile
+
+    read = []
+    whole = SinFile.gather_ragged_records
+
+    def gather(self, name, **filters):
+        got = whole(self, name, **filters)
+        if name == "RVNODDIS":
+            read.append((filters["where_first_word"], len(got[0])))
+        return got
+
+    deck = _column(n=6, cases=3)
+    _spring(deck, 7, 4, {(3, 3): 1000})
+    path = write_sin(deck, tmp_path / "deck.SIN")
+    monkeypatch.setattr(SinFile, "gather_ragged_records", gather)
+    with make_stream_reader(path) as reader:
+        reader.try_statics(reader.read_mesh_geometry())
+    assert read == [(1, 1), (2, 1), (3, 1)]
+
+
+def _write_text(deck, path):
+    """The deck as a SIF: a result record (and UNITS) starts with its length, a result table with a control record."""
+
+    def record(name, words):
+        lines = [words[i : i + 4] for i in range(0, len(words), 4)]
+        heads = [name, *[""] * (len(lines) - 1)]
+        return "".join(f"{h:<8}" + "".join(f"{w:16.8E}" for w in line) + "\n" for h, line in zip(heads, lines))
+
+    out = []
+    for name, rows in deck.numeric.items():
+        if name.startswith("RV"):
+            out.append(record(name, [-2, 2, 1, len(rows)]))
+        out += [record(name, [len(r) + 1, *r] if name.startswith(("R", "UNITS")) else r) for r in rows]
+    for name, rows in deck.text.items():
+        out += [record(name, [4, *prefix]) + " " * 8 + text + "\n" for prefix, text in rows]
+    path.write_text("".join(out) + record("IEND", [0, 0, 0, 0]))
+
+
+def _text_records(deck, tmp_path):
+    from ada.fem.formats.sesam.results.sif_index import build_sif_index
+    from ada.fem.formats.sesam.results.sif_records import SifRecords
+
+    _write_text(deck, tmp_path / "text.SIF")
+    return SifRecords(tmp_path / "text.SIF", build_sif_index(tmp_path / "text.SIF"))
+
+
+@pytest.mark.parametrize("case", [None, 2, 7])
+@pytest.mark.parametrize("nodes", [None, {2, 4}, {99}])
+@pytest.mark.parametrize("name", ["RVNODDIS", "RVNODREA"])  # one the index of the text lists by case, one it does not
+def test_a_text_file_gives_the_records_a_sin_does_whatever_the_filters(tmp_path, name, nodes, case):
+    deck = _column(cases=3)
+    for n in (1, 2, 3):
+        for node in (1, 2, 4):
+            deck.react(node, 10 * n + node, case=n)
+        _move(deck, 2, n, 0, 0, case=n)  # a node of three components among nodes of six
+    # Case by case, as a solver writes them: the text's index has one stretch for each run of a case
+    deck.numeric["RVNODDIS"].sort(key=lambda r: r[:2])
+    filters = {"where_first_word": case, "where_second_word": nodes}
+    texts = _text_records(deck, tmp_path)
+    with open_sin(str(write_sin(deck, tmp_path / "deck.SIN"))) as sin:
+        theirs = sin.gather_ragged_records(name, **filters)
+    ours = texts.gather_ragged_records(name, **filters)
+    assert ours is not None
+    found = [r for r in deck.numeric[name] if case in (None, r[0]) and (nodes is None or r[1] in nodes)]
+    assert ours[0].tolist() == theirs[0].tolist() == [len(r) for r in found]
+    np.testing.assert_allclose(ours[1], theirs[1], rtol=1e-6)
+
+
+def test_a_table_of_a_text_file_that_is_not_kept_is_refused_not_missing(tmp_path):
+    deck = _column()
+    _spring(deck, 4, 1, {(3, 3): 1000})
+    texts = _text_records(deck, tmp_path)
+    assert texts.gather_ragged_records("BELLO2") is None  # not in the file
+    with pytest.raises(ValueError, match="GCOORD"):
+        texts.gather_ragged_records("GCOORD")
+    # Of the elements the springs to ground only
+    assert texts.gather_ragged_records("GELMNT1", where_second_word={4})[0].tolist() == [5]
+    for wanted in (None, {3, 4}):
+        with pytest.raises(ValueError, match="GELMNT1"):
+            texts.gather_ragged_records("GELMNT1", where_second_word=wanted)
+
+
+def test_a_text_result_gives_the_same_springs(tmp_path):
+    from ada.fem.formats.sesam.results.sif_stream import SifStreamReader
+
+    deck = _column(cases=2)
+    deck.gravity(0, 0, -G)
+    _spring(deck, 4, 1, {(3, 3): 1000, (5, 5): 10, (5, 3): 3})
+    _spring(deck, 5, 4, {(3, 3): 500}, matno=10)
+    _spring(deck, 6, 2, {(3, 3): 500}, matno=11)
+    deck.numeric["GELMNT1"][5][3] = 1  # ELTYAD
+    _move(deck, 1, 0, 0, -0.1, 0, 0.01, 0)
+    _move(deck, 4, 0, 0, -0.4, 0, 0, 0)
+    _drop(deck, 4, case=2)
+    whole = _statics(deck, tmp_path)
+    ours = whole.cases
+    _write_text(deck, tmp_path / "text.SIF")
+    with SifStreamReader(tmp_path / "text.SIF") as reader:
+        text = reader.try_statics(reader.read_mesh_geometry())
+    theirs = text.cases
+    assert _left(whole.left_out) == {"GSPR": 1} and text.left_out == whole.left_out
+    assert len(ours[0].spring_nodes) == 2 and _left(ours[1].left_out) == {"GSPR": 1}
+    for a, b in zip(ours, theirs):
+        np.testing.assert_array_equal(a.spring_nodes, b.spring_nodes)
+        np.testing.assert_allclose(a.spring_values, b.spring_values, rtol=1e-6)
+        assert a.left_out == b.left_out
 
 
 def test_a_mass_that_is_not_known_is_not_a_zero(tmp_path):

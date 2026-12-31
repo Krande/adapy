@@ -113,6 +113,9 @@ class Mesh(Protocol):
 
     positions: Any  # flat float buffer, length = 3 * num_vertices
     indices: Any  # flat int buffer,   length = 3 * num_triangles
+    # Optional, so read it with getattr(mesh, "normals", None): ``normals``, a flat float buffer as
+    # long as positions. Missing, None or empty where the kernel gives none
+    # (ada.cad.mesh.vertex_normals computes them).
 
 
 @dataclass(frozen=True)
@@ -299,7 +302,40 @@ class CadBackend(Protocol):
     def make_box(self, dx: float, dy: float, dz: float) -> ShapeHandle: ...
     def make_cylinder(self, radius: float, height: float) -> ShapeHandle: ...
     def make_sphere(self, radius: float) -> ShapeHandle: ...
-    def tessellate(self, shape: ShapeHandle, linear_deflection: float = -1.0) -> Mesh: ...
+    def tessellate(
+        self,
+        shape: ShapeHandle,
+        linear_deflection: float = -1.0,
+        *,
+        angular_deflection: float | None = None,
+        relative: bool = False,
+        quality: float = 1.0,
+        edges: bool = False,
+        parallel: bool = True,
+        empty_ok: bool = False,
+    ) -> Mesh:
+        """Mesh a shape of this backend into triangles.
+
+        ``linear_deflection``: the largest distance between mesh and surface, in the model's units.
+        0 or less asks for the backend's default density, which it takes from the shape's size.
+        ``angular_deflection``: the largest angle between neighbouring facets, in radians; None is the
+        backend's own.
+        ``relative``: ``linear_deflection`` is a fraction of the size of each edge, not a length.
+        ``quality``: factor on the deflections of the default density; above 1 is coarser.
+        ``edges``: also give the shape's edges, as ``edges`` of the mesh: a list of (n, 3) arrays.
+        ``parallel``: the kernel may use several threads. A hint: it does not change the mesh, and a
+        kernel without that choice ignores it.
+        ``empty_ok``: a shape with nothing to mesh gives an empty mesh. Otherwise that is up to the
+        kernel: adacpp raises RuntimeError at the default density, pythonocc gives an empty mesh.
+
+        Raises ValueError for ``angular_deflection`` or ``relative`` without a ``linear_deflection``
+        above 0, and for a ``quality`` other than 1 with one. Raises NotImplementedError for an option
+        the backend cannot honour: adacpp has no ``angular_deflection``, ``relative``, ``quality`` or
+        ``edges``; pythonocc has ``quality`` and ``edges`` only at its own default density, not at a
+        given one or at that of the ``occ_tess`` settings.
+        """
+        ...
+
     def tessellate_batch(self, shapes: "list[ShapeHandle]", linear_deflection: float = -1.0) -> "BatchMesh": ...
     def bbox(
         self, shape: ShapeHandle, optimal: bool = True, use_mesh: bool = False

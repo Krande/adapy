@@ -31,6 +31,8 @@ def arbitrary_profile_def(apd: geo_su.ArbitraryProfileDef, f: ifcopenshell.file)
         # Lines and arcs, an elliptical arc among them (a dished end's quarter ellipse):
         # an IfcCompositeCurve of trimmed curves, exact.
         outer_curve = composite_curve(apd.outer_curve, f)
+    elif isinstance(apd.outer_curve, geo_cu.PolyLine):
+        outer_curve = _closed_polyline(apd.outer_curve, f)
     else:
         raise NotImplementedError(f"Unsupported outer curve type: {type(apd.outer_curve)}")
 
@@ -42,6 +44,8 @@ def arbitrary_profile_def(apd: geo_su.ArbitraryProfileDef, f: ifcopenshell.file)
             inner_curves.append(circle_curve(ic, f))
         elif isinstance(ic, geo_cu.CompositeCurve):
             inner_curves.append(composite_curve(ic, f))
+        elif isinstance(ic, geo_cu.PolyLine):
+            inner_curves.append(_closed_polyline(ic, f))
         else:
             raise NotImplementedError(f"Unsupported inner curve type: {type(ic)}")
 
@@ -60,6 +64,14 @@ def arbitrary_profile_def(apd: geo_su.ArbitraryProfileDef, f: ifcopenshell.file)
         InnerCurves=inner_curves,
         ProfileName=apd.profile_name,
     )
+
+
+def _closed_polyline(curve: geo_cu.PolyLine, f: ifcopenshell.file) -> ifcopenshell.entity_instance:
+    """The polygon of a profile, in the plane of the profile, as an IfcPolyline that ends where it starts"""
+    points = [f.create_entity("IfcCartesianPoint", (float(p[0]), float(p[1]))) for p in curve.points]
+    if points[0].Coordinates == points[-1].Coordinates:
+        points.pop()
+    return f.create_entity("IfcPolyline", Points=[*points, points[0]])
 
 
 def bspline_surface_with_knots(

@@ -5,7 +5,8 @@
 
 Each job lists what can NOT change its answer (``Scope.ignored``), less what it reads in there all the same
 (``Scope.read``). Everything else runs it: a path no list knows, a diff that fails, a diff that is empty, and any
-change of the workflow, its actions or this script. A list may only name what the job's tests and builds do not
+change of the workflow, its actions or this script. For conda-package it also writes tests=<files> when nothing
+but tests of the package can matter to it: those run without building it. A list may only name what the job's tests and builds do not
 read; tests/test_workflow_scope_paths.py checks the lists against the tests.
 
 Entries ending in ``/`` are folders, the others are files; ``src/ada/*.py`` is every Python file below src/ada.
@@ -14,7 +15,9 @@ Standard library only: it runs on the runner's own Python. The checkout may be s
 
 from __future__ import annotations
 
+import ast
 import os
+import pathlib
 import re
 import subprocess
 import sys
@@ -87,6 +90,7 @@ JOBS = {
             "pixi.lock",
             "pixi.toml",
             "pyproject.toml",
+            "setup.py",
             "zensical.toml",
         ),
         read=("tests/core/assets/vectors/",),
@@ -109,6 +113,8 @@ JOBS = {
     ),
     # The packaged tests are tests/ less what the recipe ignores, beside files/ alone. Python sources run
     # nothing here: `test` runs the same tests on them, and new files of other kinds are what a package misses.
+    # When only tests are left, those run beside the files the recipe ships, and nothing is built
+    # (package_tests_alone).
     "conda-package": Scope(
         ignored=(
             *PROSE,
@@ -162,8 +168,13 @@ JOBS = {
     ),
 }
 
+#: A test file whose name can go through an environment variable and be split at blanks.
+TEST_FILE = re.compile(r"tests/(?:[A-Za-z0-9_-]+/)*test_[A-Za-z0-9_]+\.py")
+#: With more files than this, building the package takes no longer.
+MANY_TESTS = 200
+
 #: For macOS: what decides by its path, and what decides by a changed line that names the platform.
-MACOS_PATHS = re.compile(r"(pixi\.toml|pixi\.lock|pyproject\.toml)$|\.github/|scripts/packaging/")
+MACOS_PATHS = re.compile(r"(pixi\.toml|pixi\.lock|pyproject\.toml|setup\.py)$|\.github/|scripts/packaging/")
 MACOS_CODE = [f"{folder}/*.{ending}" for folder in ("src", "tests", "scripts") for ending in ("py", "sh")]
 MACOS_LINE = re.compile(rb"darwin|macos|osx|sys\.platform|platform\.system", re.IGNORECASE)
 
@@ -216,6 +227,62 @@ def changed_paths(base: str) -> list[str]:
     return [os.fsdecode(path) for path in out.split(b"\0") if path]
 
 
+class Change(NamedTuple):
+    status: str  #: git's letter: A(dded), M(odified), D(eleted), T(ype changed) ...
+    mode: str  #: of the new file; 100644 and 100755 are files, 120000 is a link
+    path: str
+
+
+def changes(base: str) -> list[Change]:
+    """The changed paths, with what happened to them. A renamed file is a deleted and an added one."""
+    fields = [os.fsdecode(field) for field in _git_diff("--raw", "-z", f"{base}...HEAD", "--").split(b"\0")]
+    found = []
+    for head, path in zip(fields[::2], fields[1::2]):
+        _, mode, _, _, status = head.split(" ")
+        found.append(Change(status, mode, path))
+    return found
+
+
+def _imports(source: str, modules: set[str]) -> bool:
+    """Does this code import one of the modules, by its last name?"""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = [getattr(node, "module", None) or "", *(alias.name for alias in node.names)]
+            if modules.intersection(part for name in names for part in name.split(".")):
+                return True
+    return False
+
+
+def imported_by_others(paths: list[str], root: pathlib.Path) -> bool:
+    """Is a changed test file also a helper of a test that didn't change?"""
+    modules = {pathlib.PurePosixPath(path).stem for path in paths}
+    for file in (root / "tests").rglob("*.py"):
+        if file.relative_to(root).as_posix() not in paths:
+            source = file.read_text(encoding="utf-8-sig")
+            if any(module in source for module in modules) and _imports(source, modules):
+                return True
+    return False
+
+
+def package_tests_alone(changed: list[Change], root: pathlib.Path) -> list[str]:
+    """The changed test files when they are all there is to run for the package, else nothing: build it.
+
+    What the job ignores anyway (Python sources, docs) does not count here either. Each other file must be a new or
+    modified test_*.py among the tests the package runs. A fixture, a conftest.py, a helper, a file that isn't Python,
+    and one that is gone can each break a test that did not change.
+    """
+    changed = [change for change in changed if matters("conda-package", change.path)]
+    paths = [change.path for change in changed]
+    for status, mode, path in changed:
+        if status not in ("A", "M") or not mode.startswith("100"):
+            return []
+        if not TEST_FILE.fullmatch(path):
+            return []
+    if len(paths) > MANY_TESTS or imported_by_others(paths, root):
+        return []
+    return paths
+
+
 def decide_macos(paths: list[str], diff: bytes) -> tuple[bool, str]:
     """macOS runners are scarce: only the environment, CI, packaging and code that names the platform."""
     if not paths:
@@ -238,6 +305,7 @@ def main(argv: list[str]) -> int:
     if job != "test-macos" and job not in JOBS:
         raise SystemExit(f"{job!r} has no list in {__file__}")
     base = os.environ.get("BASE_SHA", "")
+    tests: list[str] = []
     try:
         fetch_history(base)
         paths = changed_paths(base)
@@ -245,12 +313,18 @@ def main(argv: list[str]) -> int:
             run, why = decide_macos(paths, _git_diff("-U0", f"{base}...HEAD", "--", *MACOS_CODE))
         else:
             run, why = decide(job, paths)
-    except (OSError, subprocess.SubprocessError) as error:
+        if job == "conda-package" and run:
+            tests = package_tests_alone(changes(base), pathlib.Path.cwd())
+            if tests:
+                why = f"Only tests can matter to the package ({len(tests)} files): running those, without building it."
+    except (OSError, ValueError, SyntaxError, subprocess.SubprocessError) as error:
         # Not "nothing changed": without a list of files nobody knows.
         run, why = True, f"The changed files are not known ({error}): running."
     print(why)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write(f"run={'true' if run else 'false'}\n")
+        if tests:
+            output.write(f"tests={' '.join(tests)}\n")
     return 0
 
 

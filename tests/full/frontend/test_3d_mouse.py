@@ -3,10 +3,13 @@ lists over the Gamepad API; the page is given one whose cap is held twisted."""
 
 import asyncio
 import json
+from typing import NamedTuple
 
 import pytest
+from PIL import Image, ImageChops
 from playwright.async_api import async_playwright
 
+from ._live import ask
 from .test_render_backends import (
     NATIVE,
     _model,
@@ -18,9 +21,31 @@ from .test_render_backends import (
 )
 
 
-async def _view(page) -> bytes:
+class _View(NamedTuple):
+    """The view at one moment: its picture, and where the camera was once that was taken."""
+
+    picture: Image.Image
+    camera: str
+
+
+async def _view(page, local_viewer) -> _View:
     """The middle of the viewport, where the model is: clear of the toolbars and status chips."""
-    return (await _pixels(page)).crop((340, 150, 940, 650)).tobytes()
+    picture = (await _pixels(page)).crop((340, 150, 940, 650))
+    camera = (await asyncio.to_thread(ask, local_viewer, {"action": "get_state"}))["state"]["camera"]
+    return _View(picture, f"position {camera['eye']}, target {camera['target']}" if camera else "none")
+
+
+def _changed(a: _View, b: _View) -> int:
+    """How many pixels differ between the two pictures, by however little."""
+    bands = ImageChops.difference(a.picture, b.picture).split()
+    most = ImageChops.lighter(ImageChops.lighter(bands[0], bands[1]), bands[2])
+    return a.picture.width * a.picture.height - most.histogram()[0]
+
+
+def _told(a: _View, b: _View) -> str:
+    """The two views in a failure's words: the pictures alone do not say whether the camera moved."""
+    total = a.picture.width * a.picture.height
+    return f"{_changed(a, b)} of {total} pixels differ; the camera at the first picture: {a.camera}; at the second: {b.camera}"
 
 
 # A pad with the vendor's id and six axes, the last (the twist about the vertical) held half way; and
@@ -47,23 +72,30 @@ async def test_a_3d_mouse_turns_the_view_of_whichever_viewport_is_on_screen(loca
             await asyncio.to_thread(lambda: _model().show())
             await _until(page, lambda: _model_on_screen(page), "the model to be drawn")
             await _until_framed_and_steady(page)
-            still = await _view(page)
+            still = await _view(page, local_viewer)
             await page.wait_for_timeout(600)
-            assert await _view(page) == still, f"{backend}: the view moves with the cap at rest"
+            now = await _view(page, local_viewer)
+            assert _changed(still, now) == 0, f"{backend}: the view moves with the cap at rest: {_told(still, now)}"
 
             # twist the cap: the view turns, and keeps turning while it is held
             await page.evaluate("window.__pad.axes = [0, 0, 0, 0, 0, 0.5]; window.__pad.timestamp = performance.now()")
             await page.wait_for_timeout(700)
-            turned = await _view(page)
-            assert turned != still, f"{backend}: twisting the cap did not turn the view"
+            turned = await _view(page, local_viewer)
+            assert _changed(now, turned) > 0, f"{backend}: twisting the cap did not turn the view: {_told(now, turned)}"
             await page.wait_for_timeout(500)
-            assert await _view(page) != turned, f"{backend}: the view stopped while the cap was held"
+            later = await _view(page, local_viewer)
+            assert (
+                _changed(turned, later) > 0
+            ), f"{backend}: the view stopped while the cap was held: {_told(turned, later)}"
 
             # release it: the view comes to rest
             await page.evaluate("window.__pad.axes = [0, 0, 0, 0, 0, 0]; window.__pad.timestamp = performance.now()")
             await page.wait_for_timeout(1500)
-            rest = await _view(page)
+            rest = await _view(page, local_viewer)
             await page.wait_for_timeout(500)
-            assert await _view(page) == rest, f"{backend}: the view kept moving after the cap was released"
+            end = await _view(page, local_viewer)
+            assert (
+                _changed(rest, end) == 0
+            ), f"{backend}: the view kept moving after the cap was released: {_told(rest, end)}"
         finally:
             await browser.close()

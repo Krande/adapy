@@ -40,14 +40,14 @@ import {
   type UiShellSwitchNotice,
 } from "./uiShells";
 import {skippedPluginReason} from "./registry";
+import {CoreShellRootPart} from "@/layout/firstPictureParts";
+import {latePart, type LatePart} from "@/utils/latePart";
 
 /** Core's root for the shells that run under it, told which one to show. */
 export type CoreShellRootComponent = React.ComponentType<{ shellId: string }>;
 
 /** Where core's root comes from: the core shell's module, which the panel bodies load through too. */
 export type CoreShellRootLoader = () => Promise<{ default: CoreShellRootComponent }>;
-
-const loadCoreRoot: CoreShellRootLoader = () => import("@/app").then((m) => ({ default: m.CoreShellRoot }));
 
 /** The key the host mounts shell `id` under: one for every shell under core's root, so a switch between them keeps it. */
 export const CORE_ROOT_KEY = "core-root";
@@ -56,28 +56,35 @@ export function shellRootKey(id: string): string {
   return spec && switchesInPlace(spec) ? CORE_ROOT_KEY : `shell:${id}`;
 }
 
-/** A shell with a root of its own. */
-function loadOwnRoot(shell: UiShellSpec): Promise<{ default: React.ComponentType }> {
-  return shell.load!();
+const ownShells = new WeakMap<UiShellSpec, LatePart<object>>();
+
+/** A shell with a root of its own, one part for each registered spec. */
+export function ownShellPart(shell: UiShellSpec): LatePart<object> {
+  let part = ownShells.get(shell);
+  if (!part) {
+    part = latePart<object>(() => shell.load!());
+    ownShells.set(shell, part);
+  }
+  return part;
 }
 
-function lazyOwnShell(id: string, coreRoot: React.ComponentType<{ shellId: string }>): React.LazyExoticComponent<React.ComponentType> {
-  return React.lazy(async () => {
-    const shell = getUiShell(id);
-    if (!shell) throw new Error(`UI shell "${id}" is not registered`);
+function ownShell(id: string, coreRoot: React.ComponentType<{ shellId: string }>): React.ComponentType {
+  const shell = getUiShell(id);
+  const part = shell && ownShellPart(shell);
+  if (part?.isLoaded()) return part;
+  return React.lazy<React.ComponentType>(async () => {
+    if (!part) throw new Error(`UI shell "${id}" is not registered`);
     try {
-      return await loadOwnRoot(shell);
+      await part.load();
+      return { default: part };
     } catch (err) {
+      // Forgotten, so that the next switch to this shell calls its loader again.
+      if (ownShells.get(shell!) === part) ownShells.delete(shell!);
       console.error(`[plugins] UI shell "${id}" failed to load; falling back to core`, err);
       const Fallback = () => React.createElement(coreRoot, { shellId: CORE_UI_SHELL_ID });
       return { default: Fallback };
     }
   });
-}
-
-/** Core's root, loaded once; a composed shell's chunks load inside it, a failing one falls back to core there. */
-function lazyCoreRoot(load: CoreShellRootLoader): React.LazyExoticComponent<CoreShellRootComponent> {
-  return React.lazy(load);
 }
 
 interface FallbackState {
@@ -374,7 +381,7 @@ class ShellErrorBoundary extends React.Component<
   }
 }
 
-const UiShellHost: React.FC<{ coreRoot?: CoreShellRootLoader }> = ({ coreRoot = loadCoreRoot }) => {
+const UiShellHost: React.FC<{ coreRoot?: CoreShellRootLoader }> = ({ coreRoot }) => {
   // Re-rendered by an in-place switch; the id is the active shell's.
   useSyncExternalStore(subscribeActiveUiShell, activeUiShellVersion, activeUiShellVersion);
   const active = activeUiShell().id;
@@ -389,8 +396,9 @@ const UiShellHost: React.FC<{ coreRoot?: CoreShellRootLoader }> = ({ coreRoot = 
   const crashed = crashInfo !== null;
   const shellId = crashed ? CORE_UI_SHELL_ID : active;
   const key = crashed ? "fallback" : shellRootKey(shellId);
-  const CoreRoot = React.useMemo(() => lazyCoreRoot(coreRoot), [coreRoot]);
-  const OwnShell = React.useMemo(() => (key === CORE_ROOT_KEY || crashed ? null : lazyOwnShell(shellId, CoreRoot)), [key, shellId, crashed, CoreRoot]);
+  // Core's root, loaded once; a composed shell's chunks load inside it, a failing one falls back to core there.
+  const CoreRoot = React.useMemo<CoreShellRootComponent>(() => (coreRoot ? latePart(coreRoot) : CoreShellRootPart), [coreRoot]);
+  const OwnShell = React.useMemo(() => (key === CORE_ROOT_KEY || crashed ? null : ownShell(shellId, CoreRoot)), [key, shellId, crashed, CoreRoot]);
 
   // The record a PREVIOUS mount left in sessionStorage (a crash, then an ordinary reload -- F5,
   // the reload card, or the automatic reload after a failed chunk load -- rather than this host's

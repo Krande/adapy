@@ -49,7 +49,8 @@ export interface ResultMeshData {
     /** The vertices (xyz each) the model's box is measured over, when the mesh draws only some of what it
      *  stands for (faces made again without the nodes only beams use); `positions` when absent. */
     extent?: Float32Array;
-    /** The objects the mesh is made of, when they can be picked, selected and hidden. */
+    /** The objects the mesh is made of, when they can be picked, selected and hidden. The viewport then keeps
+     *  `positions` and `indices` themselves (it outlines the selected ones): they may not be changed afterwards. */
     objects?: ResultMeshObjects;
     /** Drawn as an annotation over the model instead of as part of it: unlit, never picked, and
      *  in front of the faces it lies on. What an overlay of lines or points is made of, and the
@@ -82,7 +83,7 @@ export interface ResultOverlayLook {
 }
 
 /** One mesh of a shown result. Each call replaces what the previous one of its kind set; the arrays
- *  handed in are read during the call and not kept, so a caller reuses its buffers across steps. */
+ *  handed in to it are read during the call and not kept, so a caller reuses its buffers across steps. */
 export interface ResultMeshLayer {
     /** Vertices of the mesh: every array below holds three floats for each. */
     readonly vertexCount: number;

@@ -6,7 +6,6 @@ import {runtime} from "@/runtime/config";
 import {CORE_PANEL_IDS, hide, reveal} from "@/layout/panelActions";
 import ShortcutsModal from "./options/ShortcutsModal";
 import {UiShellSwitcher} from "@/plugins";
-import LayoutPresetOptions from "./options/LayoutPresetOptions";
 import {BuildLine} from "./settings/BuildLine";
 import {SETTINGS_SECTIONS, type SettingsSectionId} from "./settings/settingsSections";
 import {settingsHost} from "./settings/settingsTab";
@@ -77,10 +76,7 @@ export function OptionsBody({sections: picked, hiddenSections, flat = false}: Op
             </Suspense>
         ) : null,
         interface: (
-            <>
-                <UiShellSwitcher/>
-                <LayoutPresetOptions/>
-            </>
+            <UiShellSwitcher/>
         ),
         settings: <SettingsButton/>,
         shortcuts: <ShortcutsModal/>,

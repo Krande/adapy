@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import math
 import numbers
 from enum import Enum
 from typing import Any
@@ -144,6 +145,24 @@ def rigid_and_scale(matrix) -> tuple[float, tuple] | None:
     if np.abs(m[:3, :3] @ m[:3, :3].T - np.eye(3)).max() > 1e-9:
         return None
     return scale, tuple(float(x) for x in m.ravel())
+
+
+def scale_apart(matrix: list[float] | None) -> tuple[float, list[float] | tuple | None]:
+    """A row-major flat 4x4 placement as ``(scale, rest)``: a uniform scale about the local origin, then what is left,
+    a rigid placement that may mirror. As it is, with 1.0, when it scales nothing or not alike in all directions.
+
+    Made for the matrices of the STEP readers. Those of adacpp have single precision, so a scale that is a short
+    decimal but for that, as the ratio of two units is, is taken for that decimal."""
+    if matrix is None:
+        return 1.0, None
+    axes = [(matrix[k], matrix[4 + k], matrix[8 + k]) for k in range(3)]
+    sizes = [math.sqrt(x * x + y * y + z * z) for x, y, z in axes]
+    scale = sum(sizes) / 3.0
+    if abs(scale - 1.0) < 1e-6 or max(abs(size - scale) for size in sizes) > 1e-6 * scale:
+        return 1.0, matrix
+    short = float(f"{scale:.5g}")
+    scale = short if abs(scale / short - 1.0) < 1e-7 else scale
+    return scale, tuple(v if k % 4 == 3 or k > 11 else v / scale for k, v in enumerate(matrix))
 
 
 def scale_geometry(geometry: Geometry, factor: float) -> Geometry:

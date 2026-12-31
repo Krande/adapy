@@ -6,9 +6,9 @@
 import React, {useEffect, useRef} from "react";
 
 import {PluginTopBarButtons} from "@/plugins/PluginSlots";
-import {listUiShells} from "@/plugins/uiShells";
 import {THEME_PRESETS} from "@/state/themeStore";
 
+import {listUiChoices} from "../uiChoices";
 import {MenuBar, openCommandPalette} from "../CommandPalette";
 import {useWorkspaceNames} from "../coreCommands";
 import {Mode, ModeGroup} from "../modes";
@@ -266,7 +266,7 @@ function DesktopModeSwitcher() {
 export function useDesktopMenus() {
   const {modes} = useShellMode();
   const workspaces = useWorkspaceNames();
-  return React.useMemo(() => desktopMenus({modes, workspaces, shells: listUiShells(), themes: THEMES}), [modes, workspaces]);
+  return React.useMemo(() => desktopMenus({modes, workspaces, shells: listUiChoices().map((c) => ({id: c.key})), themes: THEMES}), [modes, workspaces]);
 }
 
 const DesktopHeader: React.FC = () => {

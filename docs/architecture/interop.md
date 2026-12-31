@@ -107,6 +107,48 @@ to the B-rep writer, and the engine record of the conversion names the kind. A f
 sweeps is only searched for them by its text. The native IFC *reader* (`from_ifc(reader="native")`) does
 state such faces as flat ones; the default reader does not.
 
+### STEP export
+
+`Part.to_stp(path, writer=...)` (an `Assembly` is a `Part`) has three writers:
+
+| `writer` | How | Schema |
+|---|---|---|
+| `"occ"` (default) | The active CAD backend, adacpp or pythonocc, builds each object, and one document holds them all. | AP214, or AP242 with `schema="AP242"` |
+| `"stream"` | `cadit/step/write/ap242_stream` writes the B-rep text from the parametric geometry, one object at a time, so memory stays bounded. | AP242, or AP214 with `schema="AP214"` |
+| `"native"` | adacpp writes from NGEOM. All or nothing: it raises `NativeExportUnsupported` when an object cannot be written, or would be written as something else: an extrusion or a revolve in IFC's form, an open surface as a closed solid. | AP242 |
+
+`"occ"` and `"stream"` write swept, revolved and cut solids as solids with exact faces:
+
+- **Extrusions, revolves, swept disks and tapers** get planes, cylinders, cones, tori, spheres
+  and surfaces of revolution. So do sweeps along lines and arcs.
+- **Sweeps along any other path** (a B-spline, a clothoid, an alignment with a gradient) get
+  B-spline faces within 1e-5 of the profile's size from the exact surface
+  (`ada.geom.sweep_brep.SMOOTH_TOLERANCE`).
+- **Boolean operations** are carried out by the CAD backend and the result is written, not the
+  uncut solid. The `"stream"` writer needs a backend for this alone; without one it leaves such an
+  object out.
+
+With `"occ"`, sweeps are written from their own B-rep (`unbuilt_solids.SolidsFirst`) and not from
+the backend's loft, and an object the backend has no builder for is added to the same file by the
+kernel-free writer.
+
+**What is left out is named.** Both return a dict, and log a warning for each reason something is
+skipped:
+
+| Key | Holds |
+|---|---|
+| `emitted`, `skipped` | How many objects were written and left out. Always there. |
+| `reasons`, `skipped_names` | Each reason with its count, and the names of the objects left out. |
+| `faceted`, `faceted_names` | Solids written with flat faces, or lofted by the backend, where the source is curved. |
+| `shells`, `shell_names` | Objects written as faces that bound no solid. |
+
+The last three rows are there only when they have something to say. An error other than a missing
+builder stops the `"occ"` export, unless `Config().general_occ_silent_fail` is set: the object is
+then treated like one without a builder.
+
+`to_stp` of a single object (`beam.to_stp(path)`) writes the backend's shape of it and returns
+nothing.
+
 ### IFC round trip
 
 ```mermaid
@@ -157,3 +199,8 @@ Also present: `mesh_io/` (meshio bridge: `meshio_read_fem`, `meshio_to_fem`, sel
 `write_to_fem` merges a multi-part model into one part with
 `fem.concat.concatenate_fem_to_single_part` before writing, except for Abaqus, which writes
 assemblies natively. [FEA](fea.md) has the full analysis flow.
+
+A mesh turned into beams and plates can have its in-line elements merged into one beam (`fem/formats/concept_merge.py`).
+Elements are merged through a node only when both have the same section and material and the same offset there, and
+the offset runs on along both as along one member. The beam gets the offsets of its two ends, so it lies where its
+elements do; where the offset steps, bends or has a gap, the beam ends.

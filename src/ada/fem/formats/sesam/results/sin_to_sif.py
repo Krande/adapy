@@ -22,36 +22,44 @@ SIF schema additions land automatically in the SIN path too.
 from __future__ import annotations
 
 import pathlib
+from functools import lru_cache
 from io import StringIO
-from typing import Iterator, TextIO
+from typing import TextIO
 
 from ..write.write_utils import format_data
 from .sin_reader import SinFile, SuperElementSpec, open_sin
 
+#: What ``%16.8E`` makes of -0.0, and of no other float32: Sesam's zero has no sign.
+_NEGATIVE_ZERO = "-0.00000000E+00"
 
-def _format_record_line(name: str, data: tuple[float, ...]) -> Iterator[str]:
-    """Yield SIF text lines for one record, in Sesam's own fixed-column
+
+@lru_cache(maxsize=None)
+def _record_format(n: int) -> str:
+    """The ``%`` format of a record's ``n`` numbers: four a line, a continuation line indented by 8."""
+    return "\n        ".join("%16.8E" * min(4, n - i) for i in range(0, n, 4))
+
+
+def _format_record(name: str, data: tuple[float, ...]) -> str:
+    """The SIF text of one record of a SIN, its line ends included, in Sesam's own fixed-column
     layout: an 8-wide name/blank field followed by up to four 16-wide
     numeric fields (``A8 + 4x16``, DNV [89-7012]).
 
-    :func:`~.write.write_utils.format_data` is the writer's GeniE-exact
-    field formatter (2 leading spaces for a non-negative value, 1 for a
-    negative one, so every field is exactly 16 characters wide either
-    way). Formatting with a hard-coded ``"  {v:14.8E}"`` instead — the
-    previous code here — made a negative value 17 characters wide and
-    shifted every field after it by one column; Sesam readers that parse
-    fixed columns (Xtract included) then misread the rest of the record.
+    ``data`` are float32 numbers, as a SIN holds them (exponents of two digits), so ``%16.8E``
+    makes every field the 16 characters the writer's :func:`~.write.write_utils.format_data` does.
+    One ``%`` for the whole record: a call per number was most of the time of writing a deck of
+    millions of records.
 
     SIF text does not include the NFIELD prefix word (that's a SIN-only
     storage convention); :class:`SifReader` expects raw data values
     after the record keyword, so we emit only what :func:`iter_records`
     returns (data fields stripped of the NFIELD prefix).
     """
-    head_chunk = data[:4]
-    yield f"{name:<8s}" + "".join(format_data(v) for v in head_chunk)
-    for i in range(4, len(data), 4):
-        chunk = data[i : i + 4]
-        yield " " * 8 + "".join(format_data(v) for v in chunk)
+    numbers = _record_format(len(data)) % tuple(data)
+    if "N" in numbers:  # NAN, INF: laid out as format_data does
+        numbers = "\n        ".join("".join(map(format_data, data[i : i + 4])) for i in range(0, len(data), 4))
+    elif _NEGATIVE_ZERO in numbers:
+        numbers = numbers.replace(_NEGATIVE_ZERO, " " + _NEGATIVE_ZERO[1:])
+    return f"{name:<8s}{numbers}\n"
 
 
 def write_sif(sin: SinFile, out: TextIO) -> None:
@@ -87,8 +95,7 @@ def write_sif(sin: SinFile, out: TextIO) -> None:
             ) + tuple(float(d) for d in block.dims)
             out.write(f"{type_name:<8s} " + "".join(f" {v:14.8E}" for v in super_vals) + "\n")
         for record in sin.iter_records(type_name):
-            for line in _format_record_line(type_name, record):
-                out.write(line + "\n")
+            out.write(_format_record(type_name, record))
 
 
 def convert_sin_to_sif_text(sin_path: str | pathlib.Path, *, super_element: SuperElementSpec | None = None) -> str:

@@ -112,3 +112,17 @@ export const useSectionStore = create<SectionState>((set) => ({
     setCapColor: (capColor) => set({capColor}),
     clearAll: () => recorded("plane-clear", () => set({planes: [], activeId: null})),
 }));
+
+/** Where a section plane is WHILE its handle is dragged. */
+export interface SectionDrag {
+    id: string;
+    constant: number;
+}
+
+/** For a viewport that commits the plane to `useSectionStore` only when the handle is let go (the three.js one: a
+ *  change there rebuilds its cut faces). Null at any other time; the other viewport writes every move above. */
+export const useSectionDragStore = create<{drag: SectionDrag | null}>(() => ({drag: null}));
+
+export function setSectionDrag(drag: SectionDrag | null): void {
+    if (drag || useSectionDragStore.getState().drag) useSectionDragStore.setState({drag});
+}

@@ -15,9 +15,11 @@ import type {ImageLayer} from "./imageLayer";
 import type {ViewportBoxSelection} from "./boxSelection";
 import type {ViewportUndoState} from "./viewportState";
 import type {ViewportObjectColors} from "./objectColors";
+import type {SourceObjects} from "./sourceObjects";
 import type {ViewportObjectFade} from "./objectFade";
 import type {ViewportTransparentView} from "./transparentView";
 import type {ModelNodePoser} from "./modelPose";
+import type {ViewMeasurer} from "./viewMeasurer";
 import type {ApplyEffectsOptions, EffectsDescription, ViewportEffects} from "./viewportEffects";
 
 export type ViewportKind = "three" | "native";
@@ -195,6 +197,10 @@ export interface ViewportApi {
      *  Optional: a viewport without it exports nothing. */
     beginFrameCapture?: BeginFrameCapture;
 
+    /** For measuring what this viewport's frames cost (./viewMeasurer.ts), from the view as it is now. Its code is
+     *  loaded by the call. Optional: a viewport without it can't be measured. */
+    measurer?(): Promise<ViewMeasurer>;
+
     // The camera.
     /** Where the camera is and what it looks at, for input that moves it directly (a 3D mouse).
      *  `up` is the world's up axis, not the camera's own; null before there is a camera. */
@@ -298,6 +304,9 @@ export interface ViewportApi {
      *  what the three.js viewport's mesh of it holds (an equipment's port snaps to them). Null when
      *  the viewport cannot say. */
     objectVertices?(ref: ObjectRef): Float32Array | null;
+    /** The objects of the model loaded from `sourceName`: names, boxes and triangles (./sourceObjects.ts).
+     *  Null when no such model is on screen. Read now; ask again when the models change. */
+    sourceObjects?(sourceName: string): SourceObjects | null;
     /** Draw the model loaded from `sourceName` moved by `shift` in the world from where it was
      *  placed ([0, 0, 0] puts it back), and return its box as placed (min xyz, max xyz, without the
      *  shift); null when no such model is on screen. What shows a compiled model beside the cell
@@ -335,6 +344,18 @@ export function setActiveViewport(viewport: ViewportApi): () => void {
 export function onActiveViewportChange(listener: () => void): () => void {
     listeners.add(listener);
     return () => void listeners.delete(listener);
+}
+
+/** Resolves once a viewport is on screen, however long that takes: at once when one is. */
+export function whenViewportUp(): Promise<void> {
+    if (active) return Promise.resolve();
+    return new Promise((resolve) => {
+        const off = onActiveViewportChange(() => {
+            if (!active) return;
+            off();
+            resolve();
+        });
+    });
 }
 
 /** Called whenever the selection on screen may have changed: the viewport's selection did, or another

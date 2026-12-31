@@ -21,6 +21,7 @@ import {ShortcutsDialogHost, openShortcutsDialog} from "@/components/options/Sho
 import {useMeasureStore} from "@/state/measureStore";
 import {useFeedbackConfig} from "@/utils/feedback/draftStore";
 import MeasurePanel from "@/components/info_box_scene/MeasurePanel";
+import SectionMassPanel from "@/components/info_box_scene/SectionMassPanel";
 import {armMeasureTool, disarmMeasureTool} from "@/utils/measure/measureController";
 import {useObjectInfoStore} from "@/state/objectInfoStore";
 import {useSceneFrameStore} from "@/state/sceneFrameStore";
@@ -29,6 +30,7 @@ import {useTreeViewStore} from "@/state/treeViewStore";
 import {activeUiShellVersion, subscribeActiveUiShell} from "@/plugins/uiShells";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
 import {useIsMobile, useIsWide, useMediaQuery} from "@/utils/useIsMobile";
+import {loadedPart} from "@/utils/latePart";
 import {sectionAxis} from "@/utils/scene/sectionOffset";
 import {refsUnder} from "@/utils/tree_view/treeRefs";
 import {useSelectionCount, useSelectionToken} from "@/viewport/api/useViewportSelection";
@@ -53,6 +55,8 @@ import {getPanel} from "../../registry";
 import {PANEL_TOGGLE_ATTR} from "../../zoneKeys";
 import {bringBackPanel, hide, isPanelOpen, reveal, setPutAwayPanels} from "../../reveal";
 import {coreShortcutKeys} from "../../shortcuts";
+import {pickUiChoice} from "../../uiChoices";
+import {UiChoiceMark, UiPicker, UiPickerIcon, uiChoiceTitle, useUiChoices} from "../../UiPicker";
 import {viewerLayoutPersistence} from "../../viewerPersistence";
 import {CLASSIC_MENU_CLASS, ClassicColumn, ClassicFrame, type ClassicFrameSlots, TreeZone, classicPreset, useProceduralActive} from "../classic";
 import {useClassicContext} from "../classicPlace";
@@ -274,6 +278,16 @@ const RAIL_BUTTON =
   "hover:enabled:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:opacity-40";
 const RAIL_BUTTON_ON = `${ACCENT_BG} text-white`;
 
+/** A rail button's label, beside it on hover and focus. */
+const RailLabel = ({text}: {text: string}) => (
+  <span
+    role="presentation"
+    className="pointer-events-none absolute left-full top-1/2 z-50 ml-2 -translate-y-1/2 whitespace-nowrap rounded bg-gray-950/95 px-2 py-1 text-xs text-white opacity-0 shadow transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+  >
+    {text}
+  </span>
+);
+
 /** A rail button: its icon, its label and keys as the tooltip and the accessible name, and a label that shows on hover and focus. */
 function RailButton({e, view}: {e: MinimalElement; view: ElementView}) {
   const Icon = MINIMAL_ICONS[e.icon];
@@ -291,12 +305,7 @@ function RailButton({e, view}: {e: MinimalElement; view: ElementView}) {
       onClick={view.run}
     >
       <Icon />
-      <span
-        role="presentation"
-        className="pointer-events-none absolute left-full top-1/2 z-50 ml-2 -translate-y-1/2 whitespace-nowrap rounded bg-gray-950/95 px-2 py-1 text-xs text-white opacity-0 shadow transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
-      >
-        {title}
-      </span>
+      <RailLabel text={title} />
     </button>
   );
 }
@@ -418,6 +427,14 @@ function Rail() {
         </React.Fragment>
       ))}
       <div className="mt-auto flex flex-col items-center gap-1">
+        <UiPicker testId="minimal-ui-picker" className={(open) => `${RAIL_BUTTON} ${open ? `${RAIL_BUTTON_ON} ${ACCENT_BAR_LEFT}` : ""}`}>
+          {(label) => (
+            <>
+              <UiPickerIcon />
+              <RailLabel text={`User interface: ${label}`} />
+            </>
+          )}
+        </UiPicker>
         {foot.flatMap((x) => x.items).map(({e, v}) => (
           <RailButton key={e.id} e={e} view={v} />
         ))}
@@ -496,7 +513,31 @@ function TabBar() {
   );
 }
 
-/** The phone's "More": the rail's other tools, then help, as a list. */
+/** The interfaces to pick from, as rows of the phone's "More". */
+function UiRows() {
+  const {choices, active} = useUiChoices();
+  return (
+    <div role="group" aria-label="User interface" data-testid="minimal-ui-rows">
+      <div className="px-3 pt-1 text-xs opacity-60">User interface</div>
+      {choices.map((c) => (
+        <button
+          key={c.key}
+          type="button"
+          role="menuitemradio"
+          aria-checked={c.key === active}
+          className={MENU_ITEM}
+          title={uiChoiceTitle(c)}
+          onClick={() => pickUiChoice(c.key, "switcher")}
+        >
+          <UiChoiceMark active={c.key === active} />
+          <span>{c.label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The phone's "More": the rail's other tools, the interfaces, then help, as a list. */
 function MoreSheet() {
   const view = useElementView();
   const {setSheet} = useSheet();
@@ -529,6 +570,8 @@ function MoreSheet() {
           </button>
         );
       })}
+      <div role="separator" className="mx-2 my-1 h-px bg-white/15" />
+      <UiRows />
       <div role="separator" className="mx-2 my-1 h-px bg-white/15" />
       <HelpMenu onDone={() => setSheet(null)} className="" />
     </div>
@@ -581,7 +624,11 @@ function OpenSheet({phone}: {phone: boolean}) {
 function SectionSheet({phone}: {phone: boolean}) {
   return (
     <ToolSheet kind="section" title="Section" phone={phone}>
-      <SectionToolbar className="flex flex-wrap items-center gap-1 text-sm" />
+      {/* One width, whatever it says: the weights change with every step of a drag. */}
+      <div className={`flex flex-col gap-1 ${phone ? "w-full" : "w-[22.5rem] max-w-full"}`}>
+        <SectionToolbar className="flex flex-wrap items-center gap-1 text-sm" />
+        <SectionMassPanel />
+      </div>
     </ToolSheet>
   );
 }
@@ -1058,7 +1105,7 @@ export const minimalPreset: LayoutPreset = {
   ...classicPreset,
   label: "Minimal",
   description: "A calm layout: a tool rail, sheets over the canvas, a selection bar and state chips.",
-  frame: () => Promise.resolve({default: MinimalFrame}),
+  frame: loadedPart(MinimalFrame),
 };
 
 /** The Minimal UI through the layout host. */

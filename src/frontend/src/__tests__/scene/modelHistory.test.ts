@@ -12,6 +12,7 @@ import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
 import {createViewerRuntime, mountViewerRuntime} from "@/state/viewerRuntime";
 import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
+import {BUILT_IN_MODEL} from "@/utils/scene/builtInModel";
 import {bindModelHistory, type ModelHistoryDeps} from "@/utils/scene/modelHistory";
 import {modelViews} from "@/utils/scene/modelViews";
 import type {RecordedModel} from "@/utils/scene/sceneRecord";
@@ -93,6 +94,29 @@ test("loading a model is one step: undo removes it, redo loads it again", async 
     assert.ok(useModelState.getState().loadedSourceNames.has("models/a.glb"));
     assert.deepEqual(loads, ["models/a.glb"], "loaded again through the reload path");
     assert.equal(hist().past.length, 1, "the reload records nothing of its own");
+});
+
+for (const order of [[BUILT_IN_MODEL, "models/a.glb"], ["models/a.glb", BUILT_IN_MODEL]]) {
+    test(`the model built into the page is no step, a user's one is: ${order.join(", then ")}`, async () => {
+        const loaded = () => [...useModelState.getState().loadedSourceNames].sort();
+        for (const name of order) addModel(name);
+        assert.deepEqual(hist().past.map((e) => e.label), ["load a.glb"]);
+        undoViewerAction();
+        await settle();
+        assert.deepEqual(loaded(), [BUILT_IN_MODEL]);
+        assert.equal(undoViewerAction(), null, "nothing more to undo");
+        redoViewerAction();
+        await settle();
+        assert.deepEqual(loaded(), [BUILT_IN_MODEL, "models/a.glb"]);
+    });
+}
+
+test("the built-in model and a user's one listed in one change: only the user's is a step", async () => {
+    useModelState.setState({loadedSourceNames: new Set([BUILT_IN_MODEL, "models/a.glb"])});
+    assert.deepEqual(hist().past.map((e) => e.label), ["load a.glb"]);
+    undoViewerAction();
+    await settle();
+    assert.deepEqual([...useModelState.getState().loadedSourceNames], [BUILT_IN_MODEL]);
 });
 
 test("undoing a removal loads the model again with what was hidden and selected in it", async () => {

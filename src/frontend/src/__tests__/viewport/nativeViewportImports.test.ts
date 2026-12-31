@@ -5,23 +5,11 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {existsSync, readFileSync} from "node:fs";
 import {dirname, join, resolve} from "node:path";
+import {runtimeImports} from "./runtimeImports";
 
 const ROOT = process.cwd();
 const ENTRY = join(ROOT, "src/viewport/native/NativeViewport.tsx");
 const FORBIDDEN = /^three($|\/)/;
-
-/** Runtime import specifiers of a module: static imports and re-exports that are not type-only, and import(). */
-export function runtimeImports(source: string): string[] {
-    const out: string[] = [];
-    const statement = /^\s*(import|export)\s+(type\s+)?([^;]*?\s+from\s+)?["']([^"']+)["']/gm;
-    for (const m of source.matchAll(statement)) {
-        if (m[2]) continue; // import type / export type
-        if (m[1] === "export" && !m[3]) continue; // not a re-export
-        out.push(m[4]);
-    }
-    for (const m of source.matchAll(/\bimport\(\s*(?:\/\*[^*]*\*\/\s*)?["']([^"']+)["']\s*\)/g)) out.push(m[1]);
-    return out;
-}
 
 function resolveModule(from: string, specifier: string): string | null {
     const base = specifier.startsWith("@/") ? join(ROOT, "src", specifier.slice(2)) : specifier.startsWith(".") ? resolve(dirname(from), specifier) : null;
@@ -30,6 +18,14 @@ function resolveModule(from: string, specifier: string): string | null {
         if (existsSync(candidate) && /\.(ts|tsx)$/.test(candidate)) return candidate;
     }
     return null;
+}
+
+/** `runtimeImports` of a file, read once: the walks below share most of their modules. */
+const importsByFile = new Map<string, string[]>();
+function importsOf(file: string): string[] {
+    let imports = importsByFile.get(file);
+    if (!imports) importsByFile.set(file, (imports = runtimeImports(readFileSync(file, "utf-8"), file)));
+    return imports;
 }
 
 /** Walk the runtime import graph from `entry`; fail on the first three.js import. Returns the module count. */
@@ -43,7 +39,7 @@ function walkFreeOfThree(entry: string): number {
     };
     while (queue.length) {
         const file = queue.pop()!;
-        for (const specifier of runtimeImports(readFileSync(file, "utf-8"))) {
+        for (const specifier of importsOf(file)) {
             assert.ok(!FORBIDDEN.test(specifier), `${chain(file)} imports "${specifier}"`);
             const next = resolveModule(file, specifier);
             if (next && !seen.has(next)) {
@@ -185,17 +181,3 @@ for (const module of ["utils/gizmo/transformKeys.ts", "utils/gizmo/boxPose.ts", 
         walkFreeOfThree(join(ROOT, "src", module));
     });
 }
-
-test("the walk sees what a build would bundle", () => {
-    const imports = runtimeImports(`
-        import * as THREE from "three";
-        import type {Scene} from "three";
-        import {a} from "./a";
-        export {b} from "./b";
-        export type {C} from "./c";
-        export const d = 1;
-        const lazy = () => import("./lazy");
-        const ignored = () => import(/* @vite-ignore */ "./ignored");
-    `);
-    assert.deepEqual(imports.sort(), ["./a", "./b", "./ignored", "./lazy", "three"]);
-});

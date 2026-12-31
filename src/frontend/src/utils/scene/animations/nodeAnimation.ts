@@ -11,6 +11,7 @@ import * as THREE from "three";
 
 import {useModelState} from "@/state/modelState";
 import {requestRender} from "@/state/perfStore";
+import {noteRestPlaces} from "@/viewport/api/threeRestPlaces";
 import {notifyModelAnimationChange, type ModelAnimation} from "@/viewport/api/viewportApi";
 
 interface AnimatedModel {
@@ -90,6 +91,7 @@ export function registerNodeAnimation(root: THREE.Object3D, clips: readonly THRE
         duration = Math.max(duration, moving.duration);
     }
     if (!actions.length) return false;
+    noteRestPlaces(root);
     models.push({root, mixer, actions, duration});
     rebuild();
     return true;

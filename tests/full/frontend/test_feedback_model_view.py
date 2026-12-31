@@ -25,6 +25,7 @@ from .test_render_backends import (
     STORED,
     _command,
     _count,
+    _is_background,
     _is_model,
     _pixels,
     _steady,
@@ -137,7 +138,9 @@ async def _drawn(page, size: dict, backend: str):
         # (a page that has only started shows neither, whichever engine it will draw with)
         if await page.evaluate("document.documentElement.dataset.nativeViewport") != NATIVE_STATE[backend]:
             return False
-        return _count((await _pixels(page)).crop(box), _is_model) > 5000
+        image = (await _pixels(page)).crop(box)
+        # Against the viewport's background: the blank page before the viewer has started is as light as a model.
+        return _count(image, _is_model) > 5000 and _count(image, _is_background) > 5000
 
     await _until(page, model, "the model on the screen", 60)
     return (await _steady(page, box)).crop(box)

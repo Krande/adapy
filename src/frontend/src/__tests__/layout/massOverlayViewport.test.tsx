@@ -25,6 +25,9 @@ function recordingViewport(kind: "three" | "native") {
   const viewport = {
     kind,
     modelBounds: () => null,
+    selectionCount: () => 0,
+    selectionToken: () => null,
+    onSelectionChange: () => () => {},
     overlays: () => ({
       addPoints: (p: OverlayPoints) => points.push(p),
       addLines: (l: OverlayLines) => lines.push(l),
