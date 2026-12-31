@@ -91,6 +91,8 @@ export interface LoadModelSource {
      * blob route.
      */
     published?: boolean;
+    /** A stored model of a bulk load: its bytes may have been downloaded ahead of its turn (modelPrefetch.ts). */
+    prefetched?: boolean;
     /** Aborted, a stored blob's load ends before its next read starts, with the signal's reason. */
     signal?: AbortSignal;
 }
@@ -249,7 +251,7 @@ async function loadStoredBlob(
 ): Promise<THREE.Group | undefined> {
     const {scope, glbKey} = source.bytes;
     return await readStoredModel(
-        {scope, key: glbKey, published: source.published},
+        {scope, key: glbKey, published: source.published, prefetched: source.prefetched},
         async (from) => {
             if (from.transport === "held") {
                 const objectUrl = URL.createObjectURL(new Blob([from.bytes as BlobPart], {type: "model/gltf-binary"}));
