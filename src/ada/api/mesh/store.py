@@ -18,6 +18,7 @@ invalidated on the relevant edit.
 
 from __future__ import annotations
 
+import copy
 import weakref
 from typing import TYPE_CHECKING, Iterable
 
@@ -285,7 +286,7 @@ class MeshArrays:
                 blk.formulations = forms
             for i, e in enumerate(elems):
                 if getattr(e, "eccentricity", None) is not None:
-                    blk.ecc[i] = e.eccentricity
+                    blk.ecc[i] = store._ecc_on_rows(e.eccentricity)
                 if getattr(e, "hinge_prop", None) is not None:
                     blk.hinge[i] = e.hinge_prop
         return store
@@ -321,6 +322,7 @@ class MeshArrays:
         for blk in self.blocks.values():
             blk.conn = old2new[blk.conn].astype(np.int32)
             blk._eid2row = None
+        self._move_ecc_rows(old2new)
         self._id2idx = None
         self._bbox = None
         self._adjacency = None
@@ -330,6 +332,30 @@ class MeshArrays:
         # The side-table follows its rows (a removed row's refs go with it). Clearing it dropped every set, spring and
         # mass from ``Node.refs`` of the nodes that stayed, so after a merge a node a spring alone holds looked free.
         self._extra_refs = {int(old2new[r]): lst for r, lst in self._extra_refs.items() if r < keep.size and keep[r]}
+
+    def _ecc_on_rows(self, ecc):
+        """A copy of an element object's eccentricity with its ends on this store's nodes: on the
+        node objects it came with, it would keep their ids when this store is renumbered."""
+        from ada.fem.elements import EccPoint
+
+        new = copy.copy(ecc)
+        for attr in ("end1", "end2"):
+            end = getattr(ecc, attr)
+            if end is not None and end.node is not None and self.has_node(end.node.id):
+                setattr(new, attr, EccPoint(self.node_proxy_by_id(end.node.id), end.ecc_vector))
+        return new
+
+    def _move_ecc_rows(self, old2new: np.ndarray) -> None:
+        """The eccentricity ends hold node rows (``EccPoint``), so they move as ``conn`` does."""
+        moved: set[int] = set()  # one eccentricity can be on several elements
+        for blk in self.blocks.values():
+            for ecc in blk.ecc.values():
+                for end in (ecc.end1, ecc.end2):
+                    if end is None or end._store is not self or id(end) in moved:
+                        continue
+                    moved.add(id(end))
+                    if 0 <= end._node_row < old2new.size:
+                        end._node_row = int(old2new[end._node_row])
 
     def conn_changed(self) -> None:
         """Signal that a block's connectivity was edited (invalidates adjacency)."""

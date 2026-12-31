@@ -37,7 +37,7 @@ import pathlib
 from typing import TextIO
 
 from .sin_reader import SinFile, SuperElementSpec, open_sin
-from .sin_to_sif import _format_record_line
+from .sin_to_sif import _format_record
 
 #: Record-name prefixes the Results Interface File adds on top of the input
 #: deck. Everything else in a SIN is the input deck itself.
@@ -129,8 +129,7 @@ def _write_text_records(sin: SinFile, name: str, out: TextIO) -> None:
             # SIN storage convention does not apply to DATE), and NRECS is
             # the real number of lines written, not hard-coded to one.
             head = (type_, subtype, float(len(lines)), float(_DATE_LINE_WIDTH))
-            for line in _format_record_line(name, head):
-                out.write(line + "\n")
+            out.write(_format_record(name, head))
             for text_line in lines:
                 # Verbatim: each line already carries its own leading 8 blanks (see
                 # `_date_lines`), so indenting here again would double it.
@@ -140,16 +139,14 @@ def _write_text_records(sin: SinFile, name: str, out: TextIO) -> None:
             # No text payload decoded — emit the numeric fields as-is rather
             # than invent an empty name line the reader would mis-consume.
             row = (float(len(prefix) + 1), *prefix)
-            for line in _format_record_line(name, row):
-                out.write(line + "\n")
+            out.write(_format_record(name, row))
             continue
         # TD*: NFIELD ID CODNAM CODTXT + name (+ comment lines). CODNAM
         # re-derived for the emitted name; comments are dropped, so
         # CODTXT says none.
         codnam = 100.0 + float(len(text))
         head = (4.0, float(prefix[0]), codnam, 0.0)
-        for line in _format_record_line(name, head):
-            out.write(line + "\n")
+        out.write(_format_record(name, head))
         out.write(f"        {text}\n")
 
 
@@ -188,7 +185,7 @@ def write_fem(sin: SinFile, out: TextIO, omit: frozenset[str] = frozenset()) -> 
     has no card for). Returns ``{type: records}`` for those the SIN holds.
     """
 
-    omitted = {n: sin.get_count(n) for n in sin.type_blocks if n in omit}
+    omitted = {n: int((b.pointer_table > 0).sum()) for n, b in sin.type_blocks.items() if n in omit}
     names = [n for n in sin.type_blocks if not is_result_record(n) and n not in omit]
     ordered = [n for n in _HEADER_TYPES if n in names]
     ordered += [n for n in names if n not in _HEADER_TYPES]
@@ -209,8 +206,7 @@ def write_fem(sin: SinFile, out: TextIO, omit: frozenset[str] = frozenset()) -> 
         for record in _consistent_records(name, sin.iter_records(name)):
             if nfield_first:
                 record = (float(len(record) + 1), *record)
-            for line in _format_record_line(name, record):
-                out.write(line + "\n")
+            out.write(_format_record(name, record))
 
     # The input file's terminator. Not a type block in the SIN (NORSAM has its
     # own control records), so it is emitted rather than copied. Fixed Sesam
@@ -240,19 +236,25 @@ def export_fem_from_sin(
     return out
 
 
+def _write_deck(sin_path, deck: pathlib.Path, super_element, omit: frozenset[str]) -> dict[str, int]:
+    """:func:`write_fem` to a file. A function of its own so that the SIN's pointer tables, 8 bytes
+    a record, are gone when it returns, and not held while the deck is read."""
+    with open_sin(sin_path, super_element=super_element) as sin, open(deck, "w", encoding="ascii", newline="\n") as f:
+        return write_fem(sin, f, omit=omit)
+
+
 def read_deck_from_sin(sin_path: str | pathlib.Path, workdir: str | pathlib.Path, fem_name: str, *, super_element=None):
     """The input deck of ``sin_path`` read as an adapy Assembly, through a deck in ``workdir``.
 
-    The deck leaves out the records the reader has no card for (``read.stream.UNREAD_CARDS``):
-    on a loaded SESTRA file that is nine tenths of it, which would be formatted, written and
+    The deck leaves out the load records the reader has no card for (``read.stream.UNREAD_CARDS``):
+    on a loaded SESTRA file that can be nine tenths of it, which would be formatted, written and
     re-parsed only to be dropped. Their counts go to the reader, so the report still names them.
     """
     from ada.fem.formats.sesam.read.reader import read_fem
     from ada.fem.formats.sesam.read.stream import UNREAD_CARDS
 
     deck = pathlib.Path(workdir) / "deck.FEM"
-    with open_sin(sin_path, super_element=super_element) as sin, open(deck, "w", encoding="ascii", newline="\n") as f:
-        unread = write_fem(sin, f, omit=UNREAD_CARDS)
+    unread = _write_deck(sin_path, deck, super_element, UNREAD_CARDS)
     return read_fem(deck, fem_name, unread=unread)
 
 
