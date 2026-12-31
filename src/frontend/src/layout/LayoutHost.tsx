@@ -16,6 +16,8 @@
 import React, {Suspense, createContext, useContext, useLayoutEffect, useMemo, useSyncExternalStore} from "react";
 import type {StoreApi} from "zustand/vanilla";
 
+import {latePart, type LatePart} from "@/utils/latePart";
+
 import {createLayoutController} from "./controller";
 import type {LayoutPreset} from "./layout";
 import {layoutStore, type LayoutStoreState} from "./layoutStore";
@@ -81,6 +83,19 @@ export function lazyPanelBody(panel: RegisteredPanel, which: "body" | "content" 
   return lazy;
 }
 
+const panelParts = new Map<string, LatePart<PanelProps>>();
+
+/** A panel's body (or `content`) as a late part: drawn at once when it was loaded before. */
+function panelPart(panel: RegisteredPanel, which: "body" | "content"): LatePart<PanelProps> {
+  const key = `${which}:${panel.id}`;
+  let part = panelParts.get(key);
+  if (!part) {
+    part = latePart(which === "content" && panel.content ? panel.content : panel.body);
+    panelParts.set(key, part);
+  }
+  return part;
+}
+
 /**
  * A panel's component: the one the preset provides synchronously (no Suspense,
  * so first paint matches a statically imported panel), else its lazy body inside
@@ -109,11 +124,11 @@ export function PanelMount({
     const C = provided;
     return <C {...props} />;
   }
-  const Lazy = lazyPanelBody(panel, which);
-  if (outerSuspense) return <Lazy {...props} />;
+  const Body = panelPart(panel, which);
+  if (outerSuspense) return <Body {...props} />;
   return (
     <Suspense fallback={fallback}>
-      <Lazy {...props} />
+      <Body {...props} />
     </Suspense>
   );
 }
@@ -144,7 +159,7 @@ export function LayoutHost({preset, env, store = layoutStore, context}: LayoutHo
     return () => setPanelController(null);
   }, [preset, store, context]);
 
-  const Frame = useMemo(() => (preset.frame ? React.lazy(preset.frame) : null), [preset]);
+  const Frame = useMemo(() => (preset.frame ? latePart(preset.frame) : null), [preset]);
   const value = useMemo(() => ({preset, env}), [preset, env]);
   if (!Frame) return null;
   return (

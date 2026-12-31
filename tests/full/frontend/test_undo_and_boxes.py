@@ -2,19 +2,28 @@
 three.js one and the three.js-free one answer the same commands and keys through one history."""
 
 import asyncio
+import base64
 
 import pytest
 from playwright.async_api import async_playwright
 
+import ada
+
 from .test_render_backends import (
+    BASE_LOOK,
     CENTRE,
+    CHROMIUM_ARGS,
+    HAS_ADAPTER,
     NATIVE,
+    NATIVE_STATE,
+    VIEWPORT,
     _box_edges,
     _click,
     _command,
     _count,
     _is_model,
     _is_selected,
+    _model,
     _model_on_screen,
     _open_viewer,
     _pixels,
@@ -35,9 +44,9 @@ def _same(a: tuple[int, int], b: tuple[int, int]) -> bool:
     return all(abs(x - y) <= 0.05 * max(x, y) + 30 for x, y in zip(a, b))
 
 
-async def _edit_command(page, label: str) -> None:
-    """Run the Edit menu's command called exactly `label` from the palette (other commands share the
-    word, so the row is clicked rather than the first match taken)."""
+async def _edit_row(page, label: str):
+    """The palette, open, at the Edit menu's command called exactly `label` (other commands share the
+    word): its row, to be clicked or looked at."""
     await page.keyboard.press("Control+k")
     await page.wait_for_timeout(300)
     await page.keyboard.type(label)
@@ -46,6 +55,12 @@ async def _edit_command(page, label: str) -> None:
     row = rows.filter(has=page.get_by_text("Edit", exact=True))
     listed = await page.get_by_role("option").all_inner_texts()
     assert await row.count() == 1, f"the palette lists {listed} for {label!r}"
+    return row
+
+
+async def _edit_command(page, label: str) -> None:
+    """Run the Edit menu's command called exactly `label` from the palette."""
+    row = await _edit_row(page, label)
     assert (
         await row.get_attribute("aria-disabled") != "true"
     ), f"{label} is offered disabled: {await row.get_attribute('title')}"
@@ -223,3 +238,78 @@ async def test_a_kept_selection_box_is_over_the_same_object_on_the_other_viewpor
             ), f"{second}: the box from {first} selects {boxed} pixels, the object {one}"
         finally:
             await browser.close()
+
+
+# Files dropped on the page, as a browser hands them over.
+DROP = """([name, base64]) => {
+    const files = new DataTransfer();
+    files.items.add(new File([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], name));
+    window.dispatchEvent(new DragEvent("drop", {dataTransfer: files, bubbles: true, cancelable: true}));
+}"""
+
+
+def _glb(model: ada.Assembly, path) -> str:
+    model.to_gltf(path)
+    return base64.b64encode(path.read_bytes()).decode()
+
+
+def _is_red(px) -> bool:
+    return px[0] > 100 and px[1] < 0.4 * px[0] and px[2] < 0.4 * px[0]
+
+
+@pytest.mark.parametrize("backend", ["three", NATIVE])
+async def test_the_model_built_into_the_page_is_no_step_to_undo(backend, tmp_path):
+    """A static page with its model built in: opening it leaves nothing to undo, and Ctrl+Z leaves the
+    model on screen. A model the user adds to it is a step, whose undo takes that one alone."""
+    from ada.comms.web.serve import start_serving
+
+    red = ada.Assembly("b") / (ada.Part("red") / ada.PrimBox("red box", (0.2, 0.2, 0.1), (1.2, 1.2, 1.5), color="red"))
+    added = _glb(red, tmp_path / "red.glb")
+    server, _ = start_serving(web_port=0, non_blocking=True, embed_base64_glb=_glb(_model(), tmp_path / "model.glb"))
+    try:
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(headless=True, args=CHROMIUM_ARGS)
+            try:
+                page = await browser.new_page(viewport=VIEWPORT)
+                await page.add_init_script(BASE_LOOK)
+                await page.goto(f"http://localhost:{server.server_address[1]}/?renderer={backend}", timeout=30000)
+                if backend == NATIVE and not await page.evaluate(HAS_ADAPTER):
+                    pytest.skip("this Chromium offers no WebGPU adapter")
+                await _until_framed_and_steady(page)
+                state = await page.evaluate("document.documentElement.dataset.nativeViewport")
+                assert state == NATIVE_STATE[backend]
+
+                async def nothing_to_undo(when: str) -> None:
+                    row = await _edit_row(page, "Undo")
+                    assert await row.get_attribute("aria-disabled") == "true", f"{backend}: {when}, Undo is offered"
+                    await page.keyboard.press("Escape")
+                    await page.wait_for_timeout(500)
+
+                async def undo_by_key() -> None:
+                    await page.mouse.move(*CENTRE)
+                    await page.keyboard.press("Control+z")
+                    await page.wait_for_timeout(1500)
+
+                await nothing_to_undo("after opening")
+                await undo_by_key()
+                assert await _model_on_screen(page), f"{backend}: Ctrl+Z after opening took the page's model away"
+
+                async def red_pixels() -> int:
+                    return _count(await _pixels(page), _is_red)
+
+                before = await red_pixels()
+                await page.evaluate(DROP, ["red.glb", added])
+
+                async def added_too() -> bool:
+                    return await red_pixels() > before + 3000
+
+                await _until(page, added_too, "the added model to be drawn")
+                await undo_by_key()
+                assert await red_pixels() < before + 300, f"{backend}: the added model is still drawn after its undo"
+                assert await _model_on_screen(page), f"{backend}: the undo took the page's model away too"
+                await nothing_to_undo("with the added model undone")
+            finally:
+                await browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()

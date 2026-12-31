@@ -1,6 +1,7 @@
 import React from "react";
-import {usePerfStore, requestRender} from "@/state/perfStore";
+import {usePerfStore, requestRender, useViewBackend} from "@/state/perfStore";
 import {LoadingScreenSelect} from "./EdgeLodControls";
+import MeasureViews from "./MeasureViews";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useViewMetricsStore} from "@/state/viewMetricsStore";
 import {useWebGpuAdapter} from "@/viewport/adacpp/rendererModule";
@@ -63,7 +64,7 @@ const AdapterLine: React.FC = () => {
 
 /** Renderer backend switch + live state of the adacpp WebGPU viewport. */
 const RendererBackendOptions: React.FC = () => {
-    const renderBackend = usePerfStore((s) => s.renderBackend);
+    const renderBackend = useViewBackend();
     const setRenderBackend = usePerfStore((s) => s.setRenderBackend);
     const native = useNativeViewport();
     // A result shown through result layers is not a model handed over as bytes: it is named here.
@@ -143,6 +144,7 @@ const PerformanceOptions: React.FC = () => {
             <hr className="border-gray-600 my-1"/>
 
             <RendererBackendOptions/>
+            <MeasureViews/>
 
             <hr className="border-gray-600 my-1"/>
 

@@ -8,6 +8,7 @@ import {rangeTriangles} from "@/utils/glb/rangeTriangles";
 import type {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 import {idHierarchyOf, isBatched, sourceSpaceRoot} from "@/utils/scene/meshLookup";
 import type {ObjectMesh, SourceObjects} from "./sourceObjects";
+import {restPlaces} from "./threeRestPlaces";
 
 /** The objects of the model loaded as `sourceName`; null when no such model is in the scene. */
 export function threeSourceObjects(sourceName: string): SourceObjects | null {
@@ -19,7 +20,8 @@ export function threeSourceObjects(sourceName: string): SourceObjects | null {
     const names = idHierarchyOf(group);
     const nameOf = (id: string): string | null => names?.[id]?.[0] ?? null;
     // The wrapper the loader registers stands at the origin, unless its model is drawn beside its place.
-    const wrapped = sourceSpaceRoot(group) !== group;
+    const root = sourceSpaceRoot(group);
+    const wrapped = root !== group;
     const moved = (): THREE.Vector3Tuple => (wrapped ? [group.position.x, group.position.y, group.position.z] : [0, 0, 0]);
     return {
         model: meshes[0].unique_key,
@@ -28,8 +30,12 @@ export function threeSourceObjects(sourceName: string): SourceObjects | null {
             const [dx, dy, dz] = moved();
             const shift = [dx, dy, dz, dx, dy, dz];
             const boxes = new Map<string, Float64Array>();
+            const rest = restPlaces(root);
+            if (rest) root.updateWorldMatrix(true, false);
             for (const mesh of meshes) {
-                const rb = rangeBounds(mesh);
+                // A part that moves: where it rests, whatever moment is shown.
+                const still = rest?.get(mesh);
+                const rb = still ? rangeBounds(mesh, still.clone().premultiply(root.matrixWorld)) : rangeBounds(mesh);
                 if (!rb) continue;
                 for (let r = 0; r < rb.ids.length; r++) {
                     const at = r * 6;
@@ -48,6 +54,7 @@ export function threeSourceObjects(sourceName: string): SourceObjects | null {
             for (const [id, box] of boxes) visit(id, nameOf(id) ?? id, box);
         },
         triangles(id) {
+            if (restPlaces(root)) return null;
             const shift = moved();
             const own = meshes.filter((mesh) => mesh.drawRanges?.has(id));
             const quick = own.length === 1 ? plainRange(own[0], id, shift) : null;

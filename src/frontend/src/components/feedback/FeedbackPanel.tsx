@@ -9,6 +9,8 @@ import {keepFeedbackDraft} from "@/utils/feedback/draftKeeper";
 import {isEmptyDraft, useFeedbackConfig, useFeedbackDraft, type DraftKeeping} from "@/utils/feedback/draftStore";
 import {attachmentsProblem, base64Bytes, DEFAULT_LIMITS, missingFeedbackFields} from "@/utils/feedback/feedbackModel";
 import {startRecording, useRecording} from "@/utils/feedback/recording";
+import {startWindowCapture} from "@/utils/feedback/windowCapture";
+import {canCaptureWindow, setWindowCaptureState, windowCaptureState} from "@/utils/feedback/windowCaptureState";
 import {failureSentence, type RequestFailure} from "@/utils/feedback/sendFailure";
 import {isSending, resetSend, sendFeedback, traceText, useFeedbackSend} from "@/utils/feedback/sendFeedback";
 import {traceSummary} from "@/utils/feedback/traceBuilder";
@@ -88,11 +90,13 @@ const FeedbackPanel: React.FC<{onClose: () => void; tab?: FeedbackTab; category?
     const send = useFeedbackSend((s) => s.state);
     const recording = useRecording().active;
     const [tab, setTab] = useState<FeedbackTab>(initialTab ?? "send");
-    const [markup, setMarkup] = useState<string | null>(null);
+    // A picture of the window was taken while the panel stood aside: straight to drawing on it.
+    const [markup, setMarkup] = useState<string | null>(() => windowCaptureState().picture);
+    const [markupName, setMarkupName] = useState(() => (windowCaptureState().picture ? "window.png" : "view.png"));
     const [strokes, setStrokes] = useState<readonly Stroke[]>([]);
     const [touched, setTouched] = useState(false);
     const [withScreen, setWithScreen] = useState(false);
-    const [problems, setProblems] = useState<readonly string[]>([]);
+    const [problems, setProblems] = useState<readonly string[]>(() => [windowCaptureState().problem].filter((p) => p !== null));
     const [dragDepth, setDragDepth] = useState(0);
     const [trailSteps] = useState(() => captureTrail().length);
     const root = useRef<HTMLDivElement>(null);
@@ -119,6 +123,8 @@ const FeedbackPanel: React.FC<{onClose: () => void; tab?: FeedbackTab; category?
         keepFeedbackDraft();
         void load();
     }, [load]);
+    // Taken over above.
+    useEffect(() => setWindowCaptureState({picture: null, problem: null}), []);
     useEffect(() => {
         if (category && !isSending()) useFeedbackDraft.getState().set({category});
     }, [category]);
@@ -187,14 +193,21 @@ const FeedbackPanel: React.FC<{onClose: () => void; tab?: FeedbackTab; category?
     const onCapture = () =>
         void captureScreenshot().then((url) => {
             if (isSending()) return;
-            if (!url) return setProblems([activeViewport() ? "The 3D view could not be captured. Paste or add a screenshot of your own instead." : "There is no 3D view to capture."]);
+            if (!url) return setProblems([activeViewport() ? "The 3D view could not be captured. Paste or add a screenshot of your own instead." : `There is no 3D view to capture.${canCaptureWindow() ? " Capture window takes a picture of everything else." : ""}`]);
             if (useFeedbackDraft.getState().images.length >= limits.images) return setProblems([`At most ${limits.images} images.`]);
             setProblems([]);
             setStrokes([]);
+            setMarkupName("view.png");
             setMarkup(url);
         });
+    const onCaptureWindow = async () => {
+        if (useFeedbackDraft.getState().images.length >= limits.images) return setProblems([`At most ${limits.images} images.`]);
+        const why = await startWindowCapture(() => openCoreDialog({kind: "feedback", tab: "send"}));
+        if (why) setProblems([why]);
+        else closeCoreDialog();
+    };
     const attachPicture = () => {
-        const why = addCapture(editor.current?.picture() ?? markup!, limits);
+        const why = addCapture(editor.current?.picture() ?? markup!, limits, markupName);
         setProblems(why ? [why] : []);
         if (!why) setMarkup(null);
     };
@@ -393,6 +406,7 @@ const FeedbackPanel: React.FC<{onClose: () => void; tab?: FeedbackTab; category?
                 onChange={draft.set}
                 onAddFiles={addFiles}
                 onCapture={onCapture}
+                onCaptureWindow={canCaptureWindow() ? () => void onCaptureWindow() : undefined}
                 onRemoveImage={(i) => {
                     draft.set({images: draft.images.filter((_, j) => j !== i)});
                     setProblems([]);

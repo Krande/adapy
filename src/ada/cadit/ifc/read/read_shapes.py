@@ -20,7 +20,14 @@ if TYPE_CHECKING:
     from ada.cadit.ifc.store import IfcStore
 
 
+#: The classes read as a Wall, or as a shape of all their solids
+WALL_CLASSES = ("IfcWall", "IfcWallStandardCase")
+
+
 def import_ifc_shape(product: ifcopenshell.entity_instance, name, ifc_store: IfcStore, force_geom: bool = False):
+    """The generic ``Shape`` of a product, with its own body, placement and colour.
+
+    ``force_geom`` reads the body also where ``ifc.import_shape_geom`` is off."""
     logger.info(f'importing Shape "{name}"')
 
     color = get_product_color(product, ifc_store.f)
@@ -136,27 +143,7 @@ def _read_shape_geometry(product: ifcopenshell.entity_instance, color, ifc_store
         if blob_rec is not None:
             return None, None, blob_rec
 
-    try:
-        geometries = get_product_definitions(product)
-    except NotImplementedError as e:
-        logger.debug(f"native IFC geom reader unsupported for {product.is_a()}; using kernel fallback ({e})")
-        geometries = []
-
-    if len(geometries) > 1:
-        # A product with several Body items (e.g. multiple IfcMappedItem instances) needs ALL of
-        # them — one Shape carries one geometry, so taking geometries[0] would silently drop the
-        # rest. When they're all instances of one shared mapping source, fold them into a single
-        # mesh-instanced Geometry (renders natively); otherwise keep the kernel fallback (the OCC
-        # kernel builds every item into one compound).
-        from ada.cadit.ifc.read.geom.geom_reader import mapped_instance_group
-
-        folded = mapped_instance_group(product)
-        if folded is not None:
-            geometries = [folded]
-        else:
-            logger.debug(f"product {product.is_a()} has {len(geometries)} Body geometries; kernel fallback")
-            geometries = []
-
+    geometries = python_geometries(product)
     if geometries:
         geometry = geometries[0]
         # A boolean result (e.g. IfcBooleanClippingResult) already comes back as a Geometry
@@ -187,6 +174,61 @@ def _read_shape_geometry(product: ifcopenshell.entity_instance, color, ifc_store
     if occ_body is None:
         logger.warning(f"No geometry could be produced for product {product}")
     return None, occ_body, None
+
+
+def python_geometries(product: ifcopenshell.entity_instance) -> list:
+    """The body of a product as the Python reader makes it, without its openings, or nothing where it makes none that
+    stands for all of the body: the native stream or the IFC kernel then makes it, and cuts the openings out itself."""
+    try:
+        geometries = get_product_definitions(product)
+    except NotImplementedError as e:
+        logger.debug(f"native IFC geom reader unsupported for {product.is_a()}; using kernel fallback ({e})")
+        geometries = []
+
+    if len(geometries) > 1:
+        # A product with several Body items (e.g. multiple IfcMappedItem instances) needs ALL of
+        # them — one Shape carries one geometry, so taking geometries[0] would silently drop the
+        # rest. When they're all instances of one shared mapping source, fold them into a single
+        # mesh-instanced Geometry (renders natively); otherwise keep the kernel fallback (the OCC
+        # kernel builds every item into one compound).
+        from ada.cadit.ifc.read.geom.geom_reader import mapped_instance_group
+
+        folded = mapped_instance_group(product)
+        if folded is None and product.is_a() in WALL_CLASSES:
+            # One body of the solids of a wall, not left to the IFC kernel, which not every environment has
+            folded = _union(geometries, product)
+        if folded is not None:
+            geometries = [folded]
+        else:
+            logger.debug(f"product {product.is_a()} has {len(geometries)} Body geometries; kernel fallback")
+            geometries = []
+    return geometries
+
+
+def reads_as_union(product: ifcopenshell.entity_instance) -> bool:
+    """Whether all solids of a product are read as one body, their union, so that what they share is in it once"""
+    if product.is_a() not in WALL_CLASSES:
+        return False
+    geometries = python_geometries(product)
+    return bool(geometries) and not getattr(geometries[0], "transforms", None)
+
+
+def _union(geometries: list, product) -> Geometry | None:
+    """Several parametric solids as one body, each kept as it is stated: the first, and the others united with it. None
+    where one of them is anything else, or is carried by a transform of its own."""
+    from typing import get_args
+
+    from ada.geom.booleans import BooleanOperation, BoolOpEnum
+    from ada.geom.solids import SOLID_GEOM_TYPES, AdvancedBrep, FacetedBrep
+
+    solids = [g if isinstance(g, Geometry) else Geometry(product.GlobalId, g) for g in geometries]
+    parametric = tuple(t for t in get_args(SOLID_GEOM_TYPES) if t not in (AdvancedBrep, FacetedBrep))
+    if any(not isinstance(s.geometry, parametric) or s.transforms for s in solids):
+        return None
+    logger.info(f'the {len(solids)} solids of "{product.Name or product.GlobalId}" are read as one body, their union')
+    first, *others = solids
+    first.bool_operations = [*first.bool_operations, *(BooleanOperation(s, BoolOpEnum.UNION) for s in others)]
+    return first
 
 
 def _native_geom_blob(product: ifcopenshell.entity_instance, ifc_store: IfcStore):

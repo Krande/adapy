@@ -123,6 +123,7 @@ export function createNativeViewportApi(scene: NativeScene): ViewportApi {
                 },
             };
         },
+        measurer: () => import("./nativeMeasurer").then((m) => m.createNativeMeasurer(scene)),
         hideSelected: () => scene.hideSelected(),
         hideOthers: () => scene.hideOthers(),
         showAll: () => scene.showAll(),

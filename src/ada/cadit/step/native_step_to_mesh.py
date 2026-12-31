@@ -52,11 +52,11 @@ def native_step_to_mesh(
 
     from ada.cadit.step.native_step_to_glb import (
         _refuse_conversion_based_length_unit,
-        _refuse_implied_knots,
+        _refuse_misread,
     )
 
     _refuse_conversion_based_length_unit(step_path)
-    _refuse_implied_knots(step_path)
+    _refuse_misread(step_path)
 
     fmt = fmt.lower().lstrip(".")
     if fmt not in ("stl", "obj"):

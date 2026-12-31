@@ -315,6 +315,7 @@ test("a tool holds the scene's clicks, measures with them and gives them back", 
         assert.ok(m, "a distance was measured");
         closeVec(m.points[0].model, [0, 0, 0], 1e-4);
         closeVec(m.points[1].model, [1, 1, 0], 1e-4);
+        assert.deepEqual(m.points.map((p) => p.modelKey), [ref.model, ref.model], "which model it was made on");
         assert.equal(summarise(m).value, "1.414 m");
         assert.equal(selections(), 0, "the selection was not touched");
         // Switching the tool off gives the clicks back.
@@ -367,7 +368,8 @@ test("a distance is drawn as its points, its line, its three components and a la
 
 /** A GLB of one node (translated by `t`) drawing two objects of a merged mesh: a unit quad (two
  *  triangles) for "plate" and one triangle for "tri", named by adapy's draw ranges. */
-function tinyGlb(t: Vec3): Uint8Array {
+function tinyGlb(t: Vec3, {again, colours}: {again?: Vec3; colours?: boolean} = {}): Uint8Array {
+    const nodes = again ? [t, again] : [t];
     const positions = new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 5, 5, 5, 6, 5, 5, 5, 6, 5]);
     const indices = new Uint32Array([0, 1, 2, 0, 2, 3, 4, 5, 6]);
     const bin = new Uint8Array(positions.byteLength + indices.byteLength);
@@ -376,9 +378,10 @@ function tinyGlb(t: Vec3): Uint8Array {
     const json = {
         asset: {version: "2.0"},
         scene: 0,
-        scenes: [{nodes: [0], extras: {draw_ranges_merged: {plate: [0, 6], tri: [6, 3]}}}],
-        nodes: [{name: "merged", mesh: 0, translation: [...t]}],
-        meshes: [{primitives: [{attributes: {POSITION: 0}, indices: 1, mode: 4}]}],
+        scenes: [{nodes: nodes.map((_, i) => i), extras: Object.fromEntries(nodes.map((_, i) => [`draw_ranges_n${i}`, {plate: [0, 6], tri: [6, 3]}]))}],
+        nodes: nodes.map((translation, i) => ({name: `n${i}`, mesh: 0, translation: [...translation]})),
+        // An extension of no concern to the triangles: read number by number.
+        meshes: [{primitives: [{attributes: {POSITION: 0}, indices: 1, mode: 4, ...(colours ? {extensions: {KHR_materials_variants: {}}} : {})}]}],
         accessors: [
             {bufferView: 0, componentType: 5126, count: 7, type: "VEC3"},
             {bufferView: 1, componentType: 5125, count: 9, type: "SCALAR"},
@@ -423,6 +426,24 @@ test("an object's triangles are read out of the GLB, placed by its node and the 
     const edges = computeEdgeArrays(plate.positions, plate.indices, [[0, plate.indices.length]], Math.cos(Math.PI / 6)).positions;
     assert.equal(edges.length / 6, 4, "the shared diagonal is no feature edge");
     assert.equal(featureGraph(edges).corners.length / 3, 4);
+});
+
+test("the quick way to read an object's triangles and the one for any layout give the same, whole and node by node", () => {
+    const at: Vec3 = [100, 0, 0], again: Vec3 = [0, 0, 7], offset: Vec3 = [-100, 1, 0.1];
+    for (const id of ["plate", "tri", "nothing"]) {
+        for (const twice of [undefined, again]) {
+            const quick = glbObjectReader(tinyGlb(at, {again: twice})), any = glbObjectReader(tinyGlb(at, {again: twice, colours: true}));
+            assert.deepEqual(quick.triangles(id, offset), any.triangles(id, offset));
+            assert.deepEqual(quick.trianglesByNode(id, offset), any.trianglesByNode(id, offset));
+        }
+    }
+    // Placed twice: one mesh of both, and each apart with the node that places it, for one that moves on its own.
+    const reader = glbObjectReader(tinyGlb(at, {again}));
+    const both = reader.triangles("tri")!, apart = reader.trianglesByNode("tri");
+    assert.deepEqual(Array.from(both.indices), [0, 1, 2, 3, 4, 5]);
+    assert.deepEqual(apart.map((p) => p.nodes), [[0], [1]]);
+    assert.deepEqual(Array.from(both.positions), apart.flatMap((p) => Array.from(p.positions)));
+    closeVec(Array.from(apart[1].positions.subarray(0, 3)), [5, 5, 12]);
 });
 
 test("an object's vertices are read out of the GLB in the file's order, each once, placed as its triangles are", () => {

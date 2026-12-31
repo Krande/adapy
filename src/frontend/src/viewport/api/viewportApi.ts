@@ -19,6 +19,7 @@ import type {SourceObjects} from "./sourceObjects";
 import type {ViewportObjectFade} from "./objectFade";
 import type {ViewportTransparentView} from "./transparentView";
 import type {ModelNodePoser} from "./modelPose";
+import type {ViewMeasurer} from "./viewMeasurer";
 import type {ApplyEffectsOptions, EffectsDescription, ViewportEffects} from "./viewportEffects";
 
 export type ViewportKind = "three" | "native";
@@ -196,6 +197,10 @@ export interface ViewportApi {
      *  Optional: a viewport without it exports nothing. */
     beginFrameCapture?: BeginFrameCapture;
 
+    /** For measuring what this viewport's frames cost (./viewMeasurer.ts), from the view as it is now. Its code is
+     *  loaded by the call. Optional: a viewport without it can't be measured. */
+    measurer?(): Promise<ViewMeasurer>;
+
     // The camera.
     /** Where the camera is and what it looks at, for input that moves it directly (a 3D mouse).
      *  `up` is the world's up axis, not the camera's own; null before there is a camera. */
@@ -339,6 +344,18 @@ export function setActiveViewport(viewport: ViewportApi): () => void {
 export function onActiveViewportChange(listener: () => void): () => void {
     listeners.add(listener);
     return () => void listeners.delete(listener);
+}
+
+/** Resolves once a viewport is on screen, however long that takes: at once when one is. */
+export function whenViewportUp(): Promise<void> {
+    if (active) return Promise.resolve();
+    return new Promise((resolve) => {
+        const off = onActiveViewportChange(() => {
+            if (!active) return;
+            off();
+            resolve();
+        });
+    });
 }
 
 /** Called whenever the selection on screen may have changed: the viewport's selection did, or another

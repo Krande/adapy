@@ -11,8 +11,11 @@ native can be preferred without risking a hard conversion failure or lost geomet
 
 from __future__ import annotations
 
+import copy
+import functools
 import pathlib
 import re
+import tempfile
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Iterator
 
@@ -88,7 +91,7 @@ UNREAD_KINDS = frozenset(
 )
 #: The solids with a hole, a pocket, a slot, a chamfer, ...: some thirty types of ``modified_solid``.
 _UNREAD_PATTERN = rb"SOLID_WITH_(?!EXCESSIVE|WRONG)[A-Z_]+"  # those two are findings of a quality check
-#: No root: it places another representation, with all that is in it, once more. Neither reader does.
+#: No root: it places another representation, with all that is in it, once more. The native reader does not.
 _MAPPED_ITEM = "MAPPED_ITEM"
 #: No root either: a set of meshes, of which the pure-Python reader reads some kinds as roots of their own.
 MESH_SET = "TESSELLATED_GEOMETRIC_SET"
@@ -268,6 +271,32 @@ class RootCensus(dict):
     #: reads each as a root, but are no body beside what holds them.
     in_meshes: dict[str, int]
 
+    #: The file, for what is looked up only when it is asked for.
+    path: str | pathlib.Path | None = None
+
+    #: Whether the contexts of the file name more than one unit for plane angles, as :class:`_AngleUnits` sees them.
+    may_mix_angles: bool = False
+
+    @functools.cached_property
+    def _survey(self):
+        """What takes a second pass over the file; None when it cannot be read."""
+        from ada.cadit.step.read.stream_reader import survey_representations
+
+        try:
+            return None if self.path is None else survey_representations(self.path)
+        except (OSError, ValueError):
+            return None
+
+    @property
+    def mapped_bodies(self) -> int:
+        """How many of the MAPPED_ITEMs place a body. All of them when that cannot be looked up."""
+        return self._survey.mapped_bodies if self.mapped_items and self._survey else self.mapped_items
+
+    @property
+    def angle_units(self) -> int:
+        """In how many different units for plane angles the bodies are, where any has such an angle."""
+        return len(self._survey.angle_units) if self.may_mix_angles and self._survey else 1
+
     def __init__(
         self,
         counts=(),
@@ -298,6 +327,40 @@ class RootCensus(dict):
 
 _ID_BYTES = frozenset(b"0123456789")
 _SPACE_BYTES = frozenset(b" \t\r\n")
+
+
+class _AngleUnits:
+    """The units for plane angles that the contexts of a file name, found chunk by chunk."""
+
+    _CONTEXT = b"GLOBAL_UNIT_ASSIGNED_CONTEXT"
+    _UNIT = b"PLANE_ANGLE_UNIT"
+    _LISTED = re.compile(rb"GLOBAL_UNIT_ASSIGNED_CONTEXT\s*\(\s*\(([^()]*)\)")
+    _NAMED = re.compile(rb"\s*#(\d+)\s*=[^;]*?(?:CONVERSION_BASED_UNIT\s*\(\s*('[^']*')|SI_UNIT)")
+
+    def __init__(self):
+        self._used: set[bytes] = set()  # the ids in the contexts
+        self._units: dict[bytes, bytes] = {}  # id -> name
+        self._unclear = False
+
+    def look(self, data: bytes, begin: int, limit: int) -> None:
+        """At what starts in ``data[begin:limit]``."""
+        for name in (self._CONTEXT, self._UNIT):
+            at = begin - 1
+            while 0 <= (at := data.find(name, at + 1)) < limit:
+                if name is self._CONTEXT:
+                    if m := self._LISTED.match(data, at):
+                        self._used.update(_ANY_REF.findall(m[1]))
+                    else:
+                        self._unclear = True
+                elif m := self._NAMED.match(data, data.rfind(b";", 0, at) + 1):
+                    self._units[m[1]] = (m[2] or b"").upper()
+                else:
+                    self._unclear = True
+
+    def may_differ(self) -> bool:
+        return self._unclear or len({self._units[ref] for ref in self._used & self._units.keys()}) > 1
+
+
 _REF = re.compile(rb"\s*#(\d+)\s*\Z")
 _ANY_REF = re.compile(rb"#(\d+)")
 _STRING = re.compile(rb"'[^']*'")
@@ -393,6 +456,7 @@ def step_root_census(src_path: str | pathlib.Path) -> RootCensus | None:
     implied_knots = None
     odd_strings = False
     quoted = _Quoted(src_path)
+    angle_units = _AngleUnits()
     offset = 0  # of ``data`` in the file
     carry = b""
     first = True
@@ -411,6 +475,7 @@ def step_root_census(src_path: str | pathlib.Path) -> RootCensus | None:
                 if implied_knots is None:
                     implied_knots = _implied_knots_entity(data, begin, limit, quoted, offset)
                 odd_strings = odd_strings or _has_odd_strings(data, limit)
+                angle_units.look(data, begin, limit)
                 for m in regex.finditer(data):
                     if not begin <= m.start() < limit:
                         continue
@@ -465,7 +530,7 @@ def step_root_census(src_path: str | pathlib.Path) -> RootCensus | None:
             used = sum(1 for sid in kind_ids if sid in inside)
             operands += used
             counts[kind] -= used
-    return RootCensus(
+    census = RootCensus(
         {kind: n for kind, n in counts.items() if n},
         statements=statements,
         operands=operands,
@@ -478,6 +543,9 @@ def step_root_census(src_path: str | pathlib.Path) -> RootCensus | None:
         unread_mesh_sets=unread_mesh_sets,
         in_meshes=in_meshes,
     )
+    census.path = src_path
+    census.may_mix_angles = angle_units.may_differ()
+    return census
 
 
 _last_census: tuple | None = None
@@ -569,11 +637,49 @@ def implied_knots_in(census: dict[str, int] | None) -> str | None:
     return getattr(census, "implied_knots", None)
 
 
+def misread_by_native(census: dict[str, int] | None) -> str | None:
+    """What the native reader takes from the file without an error, and wrongly, in words for a log line."""
+    if entity := implied_knots_in(census):
+        return f"B-splines whose knots are implied ({entity})"
+    if (n := getattr(census, "angle_units", 1)) > 1:  # it takes one for the whole file
+        return f"plane angles in {n} units"
+    return None
+
+
+#: The root that is a surface body, open or closed.
+SURFACE_MODEL = "SHELL_BASED_SURFACE_MODEL"
+
+
+def surfaces_python_tells(census: dict[str, int] | None) -> int:
+    """How many surface models a file has that the pure-Python reader tells from solids: the native one gives the
+    faces of either alike. 0 for a file it stops at."""
+    census = census or {}
+    return 0 if _python_stops_at(census) else census.get(SURFACE_MODEL, 0)
+
+
+def python_loses_none(census: dict[str, int] | None) -> bool:
+    """Whether the pure-Python reader takes every kind of root in ``census`` that the native one takes."""
+    return not any((census or {}).get(kind) for kind in NATIVE_ROOT_KINDS - _python_root_kinds())
+
+
+def mapped_need_python(census: dict[str, int] | None) -> int:
+    """How many mapped items of a file place a body, which only the pure-Python reader puts there. 0 where that reader
+    would lose a body the native one reads, or stop."""
+    n = getattr(census, "mapped_items", 0)
+    return census.mapped_bodies if n and python_loses_none(census) and not _python_stops_at(census) else 0
+
+
+def _python_stops_at(census: dict[str, int]) -> bool:
+    return bool(in_csg_and_unread(census) or census.get("TESSELLATED_SOLID") or census.get("TESSELLATED_SHELL"))
+
+
 def what_native_cannot_read(census: dict[str, int] | None) -> str | None:
     """What in the file calls for the pure-Python reader, in words for a log line; None when nothing does."""
     what = [f"{n} {kind}" for kind, n in roots_native_cannot_read(census).items()]
-    if entity := implied_knots_in(census):
-        what.append(f"B-splines whose knots are implied ({entity})")
+    if misread := misread_by_native(census):
+        what.append(misread)
+    if n := mapped_need_python(census):
+        what.append(f"what {n} {_MAPPED_ITEM} place")
     return ", ".join(what) or None
 
 
@@ -728,8 +834,8 @@ def _what_is_mapped(n: int) -> str:
 def report_python_losses(src_path: str | pathlib.Path, census: dict[str, int] | None = None) -> dict[str, int]:
     """Say which roots of the file the pure-Python reader has no builder for: one WARNING with the kinds and counts,
     and a finding per kind in the conversion report when one is being collected. For every route that gives a file
-    to that reader. Returns the counts by kind; ``census`` is taken here unless the caller has it. MAPPED_ITEMs are
-    reported and not returned: whether one places a solid is not known here."""
+    to that reader. Returns the counts by kind; ``census`` is taken here unless the caller has it. The reader itself
+    says which MAPPED_ITEMs it could not follow."""
     census = file_census(src_path) if census is None else census
     python = _python_root_kinds()
     lost = {kind: n for kind, n in sorted((census or {}).items()) if kind not in python and n}
@@ -739,17 +845,14 @@ def report_python_losses(src_path: str | pathlib.Path, census: dict[str, int] | 
                 lost[kind] = left
             if census.unread_mesh_sets:
                 lost[MESH_SET] = census.unread_mesh_sets
-    mapped_items = getattr(census, "mapped_items", 0)
-    parts = []
-    if lost:
-        kinds = ", ".join(f"{n} {kind}" for kind, n in lost.items())
-        parts.append(f"{sum(lost.values())} of the roots, of kinds it does not read: {kinds}")
-    if mapped_items:
-        parts.append(_what_is_mapped(mapped_items))
-    if not parts:
+    if not lost:
         return lost
     logger.warning(
-        "pure-Python STEP reader leaves out of %s %s; they are missing from the result", src_path, "; and ".join(parts)
+        "pure-Python STEP reader leaves out of %s %d of the roots, of kinds it does not read: %s; they are missing "
+        "from the result",
+        src_path,
+        sum(lost.values()),
+        ", ".join(f"{n} {kind}" for kind, n in lost.items()),
     )
     from ada.fem.formats import conversion_report
 
@@ -758,8 +861,6 @@ def report_python_losses(src_path: str | pathlib.Path, census: dict[str, int] | 
         stage, subject = "python step reader", str(src_path)
         for kind, n in lost.items():
             report.omitted(stage, kind, subject, "the pure-Python reader does not read this kind of root", count=n)
-        if mapped_items:
-            report.omitted(stage, _MAPPED_ITEM, subject, _NOT_PLACED, count=mapped_items)
     return lost
 
 
@@ -798,7 +899,48 @@ def _python_solids(src_path, given_up: dict[str, int] | None = None) -> Iterator
     report_unresolved(src_path, given_up, not_taken, read)
 
 
-def read_solids(src_path: str | pathlib.Path) -> Iterator[Geometry]:
+#: What stands for a surface model in a copy for the native reader: as long, and no entity it knows.
+_MASKED = b"SHELL_BASED_SURFACE_M0DEL"
+_SURFACE_STATEMENT = re.compile(rb"(=\s*)" + SURFACE_MODEL.encode("ascii") + rb"(?=\s*\()")
+
+
+def _mask_surfaces(src_path: str | pathlib.Path, masked: pathlib.Path) -> int:
+    """Copy a STEP file to ``masked`` with its surface models made unknown to every reader; how many those are."""
+    n, left = 0, b""
+    with open(src_path, "rb") as fh, open(masked, "wb") as out:
+        while new := fh.read(_CENSUS_CHUNK):
+            data, more = _SURFACE_STATEMENT.subn(rb"\1" + _MASKED, left + new)
+            n += more
+            keep = max(len(data) - _CENSUS_OVERLAP, 0)  # a statement may be cut at the end
+            out.write(data[:keep])
+            left = data[keep:]
+        out.write(left)
+    return n
+
+
+def _surfaces(src_path: str | pathlib.Path, n: int) -> Iterator[Geometry]:
+    """The ``n`` surface models alone, by the pure-Python reader, which says of each shell whether it is open. It is
+    much slower than the native one, so it gets nothing else to read."""
+    from ada.cadit.step.read.stream_reader import read_roots_of_kinds
+
+    read = 0
+    for read, geom in enumerate(read_roots_of_kinds(src_path, {SURFACE_MODEL}), 1):
+        yield geom
+    report_unresolved(src_path, {SURFACE_MODEL: n}, {}, read)
+
+
+def _solids_then_surfaces(src_path: str | pathlib.Path, census: RootCensus) -> Iterator[Geometry]:
+    """The solids by the native reader, then the surface models by the pure-Python one."""
+    with tempfile.TemporaryDirectory(prefix="ada-step-solids-") as folder:
+        masked = pathlib.Path(folder) / pathlib.Path(src_path).name
+        if _mask_surfaces(src_path, masked) == census.statements.get(SURFACE_MODEL):
+            yield from _native_or_python(src_path, census, masked)
+            return
+    # One is written inside a string, or in a way the census reads and the copy does not have.
+    yield from _python_solids(src_path)
+
+
+def read_solids(src_path: str | pathlib.Path, *, tell_surfaces: bool = False) -> Iterator[Geometry]:
     """Yield one ``ada.geom.Geometry`` per solid. Uses the native reader when it
     decodes cleanly and reads every kind of root the file holds; otherwise the
     pure-Python reader reads the file.
@@ -810,28 +952,49 @@ def read_solids(src_path: str | pathlib.Path) -> Iterator[Geometry]:
     yields nothing gets the same second try. What the native reader passes over *while*
     streaming is known only at the end, when the solids before it have been handed on: it is
     counted and logged at WARNING there (and recorded in the conversion report), as a
-    generator cannot take back what it yielded."""
+    generator cannot take back what it yielded.
+
+    ``tell_surfaces`` is for a writer that states a solid and a surface each as what it is: the surface models of a
+    file are then read by the pure-Python reader (:func:`surfaces_python_tells`), after the solids."""
     if not native_available():
         yield from _python_solids(src_path)
         return
 
     census = file_census(src_path)
-    if unread := what_native_cannot_read(census):
+    unread = what_native_cannot_read(census)
+    if unread:
         logger.info(
             "native STEP reader does not read %s in %s; using the pure-Python reader for the file",
             unread,
             src_path,
         )
         yield from _python_solids(src_path)
-        return
+    elif tell_surfaces and (n := surfaces_python_tells(census)):
+        logger.info("the pure-Python STEP reader reads the %d %s of %s", n, SURFACE_MODEL, src_path)
+        if n < sum(census.values()):
+            yield from _solids_then_surfaces(src_path, census)
+        else:
+            yield from _python_solids(src_path)
+    else:
+        yield from _native_or_python(src_path, census)
 
+
+def _native_or_python(
+    src_path: str | pathlib.Path, census: RootCensus | None, masked: pathlib.Path | None = None
+) -> Iterator[Geometry]:
+    """The solids by the native reader, or all by the pure-Python one when the native one gives nothing.
+    ``masked`` is a copy without the surface models for the native one: those come after the solids then."""
     from ada.cadit.step.read.native_reader import (
         NativeReadStats,
         native_stream_read_step,
     )
 
+    of_native = census
+    if masked is not None:
+        of_native = copy.copy(census)
+        del of_native[SURFACE_MODEL]
     stats = NativeReadStats()
-    gen = native_stream_read_step(src_path, stats, report=False)
+    gen = native_stream_read_step(masked or src_path, stats, report=False)
     # Probe the first solid: native decode failures show up here for files whose
     # geometry the hydrate path can't handle (the failing record kinds recur, so a
     # file that decodes its first solid reliably decodes the rest).
@@ -841,7 +1004,7 @@ def read_solids(src_path: str | pathlib.Path) -> Iterator[Geometry]:
         # Nothing came out of the native reader. Whatever it passed over, the pure-Python
         # reader gets the file (as ``Part.read_step_file`` does): it builds the roots or raises.
         report_native_losses(
-            src_path, stats, census, action="reading the file with the pure-Python reader", python_next=True
+            src_path, stats, of_native, action="reading the file with the pure-Python reader", python_next=True
         )
         yield from _python_solids(src_path, census)
         return
@@ -858,4 +1021,6 @@ def read_solids(src_path: str | pathlib.Path) -> Iterator[Geometry]:
         # fails loudly rather than silently truncating (rare — first-solid probe
         # catches the common case).
         raise NgeomDecodeError(f"native STEP reader failed mid-stream: {exc}") from exc
-    report_native_losses(src_path, stats, census, mapped_items=True)
+    report_native_losses(src_path, stats, of_native, mapped_items=True)
+    if masked is not None:
+        yield from _surfaces(src_path, census[SURFACE_MODEL])

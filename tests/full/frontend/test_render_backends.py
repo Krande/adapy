@@ -922,8 +922,8 @@ async def test_fea_element_fields_and_result_points(local_viewer, backend, fem_f
 
             # result points: a marker each, which the panel's switch takes away and brings back
             await _select_field(page, "sesam.resultpoints.g_stress")
-            # (counted over the model only: the panel's own switch changes too)
-            model = (420, 200, 1000, 700)
+            # (counted over the model only: the panel's own switch changes too, and it ends at 527)
+            model = (530, 200, 1000, 700)
             with_markers = (await _pixels(page)).crop(model).tobytes()
             markers = page.get_by_label("Result points")
             await markers.uncheck()
@@ -956,6 +956,65 @@ def _point_on_result(image: Image.Image) -> tuple[int, int]:
     mx = sorted(x for x, _ in coloured)[len(coloured) // 2]
     my = sorted(y for _, y in coloured)[len(coloured) // 2]
     return min(coloured, key=lambda p: (p[0] - mx) ** 2 + (p[1] - my) ** 2)
+
+
+def _is_ring(px) -> bool:  # the selection's outline, white: nothing else over a painted result is
+    return min(px) > 235
+
+
+def _box_of(image: Image.Image, predicate) -> tuple[int, int, int, int] | None:
+    px = image.load()
+    found = [(x, y) for y in range(image.height) for x in range(image.width) if predicate(px[x, y])]
+    if not found:
+        return None
+    xs, ys = [x for x, _ in found], [y for _, y in found]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+@pytest.mark.parametrize("backend", ["three", NATIVE])
+async def test_a_selected_element_of_a_result_is_outlined_where_it_is_drawn(local_viewer, backend, fem_files):
+    """The ring lies right around the selected element, and goes with it when the deformation is scaled up."""
+    result_file = fem_files / "cantilever/sesam/static/shell/STATIC_SHELL_CANTILEVER_SESAMR1.SIF"
+    model = (530, 200, 1000, 700)  # clear of the panels and the legend
+    async with async_playwright() as playwright:
+        browser, page, state = await _open_viewer(playwright, local_viewer, backend)
+        try:
+            await _show_result(page, local_viewer, result_file)
+            untouched = await _steady(page, model)
+            assert _count(untouched.crop(model), _is_ring) == 0
+            x, y = _point_on_result(untouched)
+
+            async def ringed():
+                await _click(page, x, y)
+                return _count((await _pixels(page)).crop(model), _is_ring) > 40
+
+            async def assert_around():
+                image = (await _steady(page, model)).crop(model)
+                ring = _box_of(image, _is_ring)
+                # (the three.js viewport hardly fills an element of a painted result: only its ring is compared)
+                if backend == NATIVE:
+                    fill = _box_of(image, _is_selected)
+                    assert ring and fill, f"outlined at {ring}, drawn at {fill}"
+                    gaps = (fill[0] - ring[0], fill[1] - ring[1], ring[2] - fill[2], ring[3] - fill[3])
+                    # two pixels wide, and blended at its rim
+                    assert all(1 <= gap <= 5 for gap in gaps), f"outlined at {ring}, drawn at {fill}"
+                return ring
+
+            await _until(page, ringed, f"{backend}: the selected element to be outlined")
+            undeformed = await assert_around()
+
+            scale = page.get_by_label("Deformation scale").first
+            await scale.fill("60")
+            await scale.press("Enter")
+
+            async def moved():
+                return _box_of((await _pixels(page)).crop(model), _is_ring) not in (None, undeformed)
+
+            await _until(page, moved, f"{backend}: the outline to go with the deformed element", seconds=30)
+            await assert_around()
+            await _assert_drawing_with(page, backend, state)
+        finally:
+            await browser.close()
 
 
 @pytest.mark.xfail(

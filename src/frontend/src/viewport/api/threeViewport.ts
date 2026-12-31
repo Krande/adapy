@@ -295,6 +295,7 @@ export function createThreeViewport(h: ThreeViewportHandles): ViewportApi {
         saveScreenshot: (fileName) => void import("@/utils/takeScreenshot").then((m) => m.takeScreenshot(fileName)),
         // An export's frames, rendered with a copy of the camera at the export's size (./threeFrameCapture.ts).
         beginFrameCapture: beginThreeFrameCapture,
+        measurer: () => import("./threeMeasurer").then((m) => m.createThreeMeasurer(h)),
         modelBounds: threeModelBounds,
         onModelBoundsChange: (listener) => {
             let before = threeModelBounds();

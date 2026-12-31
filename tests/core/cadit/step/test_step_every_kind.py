@@ -157,7 +157,8 @@ def test_a_file_with_one_of_each_kind_gives_a_result(tmp_path, monkeypatch, caps
     source = box_file(tmp_path / "a.stp", more, items=items)
     record, written, omitted = _convert(source, monkeypatch, capsys, over)
     assert written >= 1 + (kind in _solid_source.NATIVE_ROOT_KINDS and name not in _NATIVE_MAKES_NOTHING_OF)
-    assert written + sum(omitted.values()) == (3 if beside else 2), (record, omitted)
+    bodies = 1 + (kind != "MAPPED_ITEM" or "MAPPED_ITEM" in omitted) + bool(beside)  # that one places nothing
+    assert written + sum(omitted.values()) == bodies, (record, omitted)
     if omitted and record["engine"].startswith("adacpp"):
         # A solid the native reader makes nothing of is counted, but not which one it is.
         kinds = {kind}

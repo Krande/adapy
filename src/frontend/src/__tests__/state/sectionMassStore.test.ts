@@ -350,3 +350,52 @@ test("switched off while it is still loading, nothing starts; off and on again, 
     frame();
     assert.ok(store().result);
 });
+
+/** The weights over a plane at Z `at` of one object of 100 kg, "bar", as `box` and `options` have it drawn. */
+async function barAt(kind: "three" | "native", at: number, box: [V3, V3], cog: V3, options: Parameters<typeof showModel>[5], before = () => {}) {
+    const {viewport} = showModel(kind, "model.glb", [boxObject("1", "bar", ...box)], [0, 0, 0], [0, 0, 0], options);
+    const metadataByName = new Map<string, unknown>([["bar", {type: "Beam", mass: 100, cog}]]);
+    useLineageStore.setState({entries: new Map([["g", {assemblyGuid: "g", cad: {fileName: "model.glb", metadataByName}, fea: []}]])} as never);
+    withdraw = setActiveViewport(viewport);
+    before();
+    plane([0, 0, 1], at);
+    await switchOn();
+    frame();
+    const {result, failed} = store();
+    assert.equal(failed, null);
+    store().setEnabled(false);
+    withdraw();
+    return result!.sides;
+}
+
+test("a part that moves counts where it rests, whatever moment is shown, and is said to be split roughly, on both viewports", async () => {
+    const {activeViewport} = await import("@/viewport/api/viewportApi");
+    for (const kind of ["three", "native"] as const) {
+        for (const t of [0, 0.5, 1]) {
+            const s = await barAt(kind, 2, [[0, 0, 0], [1, 1, 6]], [0.5, 0.5, 3], {moves: true}, () => {
+                const animation = activeViewport()!.modelAnimation();
+                assert.ok(animation, `${kind}: the part moves`);
+                animation.showTime(t);
+            });
+            near(s.below.totalMass, 100 / 3);
+            near(s.above.totalMass, 200 / 3);
+            assert.ok(Math.abs(s.below.totalCog![2] - 1) < 1e-6 && Math.abs(s.above.totalCog![2] - 4) < 1e-6);
+            assert.deepEqual([s.cut, s.rough, s.whole], [1, 1, 0], `${kind} at ${t} s`);
+        }
+    }
+});
+
+test("an object placed twice is split by both of its bodies, on both viewports", async () => {
+    // From 0 to 2 and from 10 to 12: a plane at 1 has a quarter of it below.
+    for (const kind of ["three", "native"] as const) {
+        const s = await barAt(kind, 1, [[0, 0, 0], [1, 1, 2]], [0.5, 0.5, 6], {again: [0, 0, 10]});
+        near(s.below.totalMass, 25);
+        near(s.above.totalMass, 75);
+        near(s.below.totalCog![2], 0.5);
+        near(s.above.totalCog![2], (1.5 * 25 + 11 * 50) / 75);
+        assert.deepEqual([s.cut, s.rough, s.whole], [1, 0, 0], kind);
+        const between = await barAt(kind, 5, [[0, 0, 0], [1, 1, 2]], [0.5, 0.5, 6], {again: [0, 0, 10]});
+        near(between.below.totalMass, 50);
+        near(between.above.totalMass, 50);
+    }
+});

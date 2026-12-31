@@ -5,6 +5,7 @@
 import React, {Suspense} from "react";
 
 import {useRecording} from "@/utils/feedback/recordingState";
+import {useWindowCapture} from "@/utils/feedback/windowCaptureState";
 
 import {closeCoreDialog, useCoreDialog, type CoreDialogRequest} from "./coreDialogs";
 
@@ -12,6 +13,7 @@ const AboutDialog = React.lazy(() => import("@/components/ui/AboutDialog"));
 const ReportIssueDialog = React.lazy(() => import("@/components/ui/ReportIssueDialog"));
 const FeedbackPanel = React.lazy(() => import("@/components/feedback/FeedbackPanel"));
 const RecordingIndicator = React.lazy(() => import("@/components/feedback/RecordingIndicator").then((m) => ({default: m.RecordingIndicator})));
+const WindowCaptureBar = React.lazy(() => import("@/components/feedback/WindowCaptureBar").then((m) => ({default: m.WindowCaptureBar})));
 const ExportDialog = React.lazy(() => import("@/components/export/ExportDialog"));
 const ObjectColourDialog = React.lazy(() => import("@/components/ui/ObjectColourDialog"));
 
@@ -20,12 +22,15 @@ const ObjectColourDialog = React.lazy(() => import("@/components/ui/ObjectColour
 export const CoreDialogsHost: React.FC<{only?: readonly CoreDialogRequest["kind"][]}> = ({only}) => {
     const open = useCoreDialog();
     const recording = useRecording().active;
-    // The Feedback panel's recording bar stays while the panel is closed for the user to act.
-    const bar = recording ? (
-        <Suspense fallback={null}>
-            <RecordingIndicator />
-        </Suspense>
-    ) : null;
+    const capturing = useWindowCapture().active;
+    // The Feedback panel's bars (recording, a picture of the window) stay while the panel is closed for the user to act.
+    const bar =
+        recording || capturing ? (
+            <Suspense fallback={null}>
+                {recording && <RecordingIndicator />}
+                {capturing && <WindowCaptureBar />}
+            </Suspense>
+        ) : null;
     if (!open || (only && !only.includes(open.kind))) return bar;
     return (
         <Suspense fallback={null}>

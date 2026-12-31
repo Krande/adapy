@@ -39,6 +39,9 @@ export interface ViewerOpsPayload {
 // can remove them. Keyed by the THREE node added to the scene.
 const _overlayGroups: THREE.Object3D[] = [];
 
+/** What the names of those nodes start with. */
+export const DIFF_OVERLAY = "__diff_overlay__:";
+
 function _eachBatchedMesh(fn: (m: CustomBatchedMesh) => void): void {
     getViewerRuntime().scene.current?.traverse((obj) => {
         if (obj instanceof CustomBatchedMesh) fn(obj);
@@ -68,7 +71,7 @@ async function _addOverlay(op: ViewerOp, scope: ScopeUrl): Promise<void> {
     try {
         const gltf = await loadGLTF(url);
         const group = gltf.scene;
-        group.name = `__diff_overlay__:${op.label ?? op.blob_key}`;
+        group.name = `${DIFF_OVERLAY}${op.label ?? op.blob_key}`;
         // Loaded models are placed in the scene frame (state/sceneFrameStore); the diff overlay
         // joins it, so it lands over the model it compares against, not at the raw build origin.
         // It is drawn over that content and holds no frame of its own.

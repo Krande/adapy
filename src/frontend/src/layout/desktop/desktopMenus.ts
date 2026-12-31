@@ -24,7 +24,7 @@ export interface DesktopMenuInputs {
   modes: readonly { id: string }[];
   /** The saved workspaces (`listWorkspaces()`). */
   workspaces: readonly string[];
-  /** The registered UI shells (`listUiShells()`). */
+  /** The user interfaces to pick from, by the keys of `listUiChoices()`. */
   shells: readonly { id: string }[];
   /** The panel theme presets (`THEME_PRESETS`). */
   themes: readonly string[];

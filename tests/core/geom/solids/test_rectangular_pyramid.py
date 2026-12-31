@@ -1,6 +1,5 @@
 import ifcopenshell
 
-from ada.cad import active_backend
 from ada.cadit.ifc.read.geom.solids import ifc_rectangular_pyramid
 from ada.cadit.ifc.write.geom.solids import (
     rectangular_pyramid as write_rectangular_pyramid,
@@ -17,9 +16,9 @@ def _pyramid() -> geo_so.RectangularPyramid:
     return geo_so.RectangularPyramid(position=pos, x_length=2.0, y_length=3.0, z_length=4.0)
 
 
-def test_rectangular_pyramid_occ_build():
-    occ_shape = active_backend().build(Geometry("pyr", _pyramid()))
-    assert active_backend().shape_type(occ_shape) in ("solid", "shell", "compound")
+def test_rectangular_pyramid_build(backend):
+    shape = backend.build(Geometry("pyr", _pyramid()))
+    assert backend.shape_type(shape) in ("solid", "shell", "compound")
 
 
 def test_rectangular_pyramid_ifc_roundtrip():

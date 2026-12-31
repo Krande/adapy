@@ -456,10 +456,25 @@ jobs:
           working-directory: src/frontend
           run: npm test
 
-        - name: Typecheck frontend
+        # The viewer and the two embeds (embed/, embed-webgpu/), whose entries tsconfig.json leaves out. At
+        # the same time, as each one checks most of src/ again: with 4 processors the embeds add about
+        # 20 s to the viewer's 55 s, where one after the other they add 50 s. xargs runs all three, and fails
+        # when one does.
+        - name: Typecheck frontend and embeds
           if: steps.scope.outputs.run != 'false'
           working-directory: src/frontend
-          run: npx tsc --noEmit -p tsconfig.json
+          run: >-
+            printf '%s\n' tsconfig.json tsconfig.embed.json tsconfig.embed-webgpu.json
+            | xargs -P 3 -I{} npx tsc --noEmit -p {}
+
+        # dist-embed/index.js, which ada.visit.rendering.chromium_offscreen_utils renders with; about 25 s.
+        # It has its own entry and stubs, so the viewer's build says nothing about it. It reads src/ and
+        # the frontend's configs, so it has something to do when this job has. The WebGPU embed is not built
+        # here: it needs adacpp's renderer, which the docs image builds.
+        - name: Build the three.js embed
+          if: steps.scope.outputs.run != 'false'
+          working-directory: src/frontend
+          run: npm run build:embed
 
     # The browser converts in Pyodide with the ada-cpp WASM wheel; the worker converts natively. Until
     # this job nothing on a pull request ran a conversion under Pyodide at all (the pyodide-test
@@ -611,6 +626,22 @@ jobs:
           if: steps.scope.outputs.run != 'false'
           uses: ./.github/actions/viewer-bundle
 
+        # When only tests are left of what can matter here, the fault to find is a test that reads a file the
+        # package doesn't ship. So the changed tests run beside the files the recipe ships, with its requirements,
+        # its Python and its options, against ada installed from this change, and no package is built. Without the
+        # list of tests, the package is built below.
+        - uses: prefix-dev/setup-pixi@v0.11.3
+          if: steps.scope.outputs.run != 'false' && steps.scope.outputs.tests != ''
+          with:
+            pixi-version: v0.84.2
+            run-install: false
+
+        - name: Run the changed tests against what the package ships
+          if: steps.scope.outputs.run != 'false' && steps.scope.outputs.tests != ''
+          env:
+            FEEDSTOCK_TESTS: ${{ steps.scope.outputs.tests }}
+          run: scripts/packaging/feedstock_build.sh "$RUNNER_TEMP/feedstock-build"
+
         # The feedstock's OWN build-locally.py, not rattler-build on this runner: conda-forge's
         # image (linux-anvil), its mounts, and its layout -- the packaged tests run inside the
         # feedstock's git checkout, as on conda-forge. The bare-runner build ran them outside any
@@ -618,7 +649,7 @@ jobs:
         # (conda-forge/ada-py-feedstock#221). scripts/packaging/feedstock_build.sh says why in full, and is
         # the same command to run locally.
         - name: Build and test the package the way conda-forge does
-          if: steps.scope.outputs.run != 'false'
+          if: steps.scope.outputs.run != 'false' && steps.scope.outputs.tests == ''
           run: scripts/packaging/feedstock_build.sh "$RUNNER_TEMP/feedstock-build"
 
     # Build the viewer image and start the server inside it. Nothing else in this workflow can catch

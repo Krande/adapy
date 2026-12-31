@@ -20,6 +20,7 @@ from .test_render_backends import (
     CHROMIUM_ARGS,
     HAS_ADAPTER,
     NATIVE,
+    NATIVE_STATE,
     VIEWPORT,
     _assert_drawing_with,
     _click,
@@ -569,12 +570,24 @@ async def test_a_draco_compressed_model_loads_from_the_bundle_alone(backend):
                     if not has_adapter:
                         pytest.skip("this Chromium offers no WebGPU adapter")
 
+                elsewhere: list[str] = []
+
                 async def open_page(url: str):
                     page = await browser.new_page(viewport=VIEWPORT)
+                    page.on(
+                        "request",
+                        lambda r: (
+                            None
+                            if r.url.startswith(("http://localhost", "blob:", "data:"))
+                            else elsewhere.append(r.url)
+                        ),
+                    )
                     await watch_page(page)
                     await page.add_init_script(BASE_LOOK)
                     await page.goto(url, timeout=30000)
+                    # The viewport of this leg, and up: the blank page before it differs from any picture of it.
                     await _until(page, lambda: _viewport_ready(page, 300000), "the viewport")
+                    await _assert_drawing_with(page, backend, NATIVE_STATE[backend])
                     return page
 
                 # the viewport with nothing in it, for what the cube changes
@@ -583,17 +596,7 @@ async def test_a_draco_compressed_model_loads_from_the_bundle_alone(backend):
                 before = np.asarray(await _pixels(empty)).astype(np.int32)
                 await empty.close()
 
-                elsewhere: list[str] = []
-                page = await browser.new_page(viewport=VIEWPORT)
-                page.on(
-                    "request",
-                    lambda r: (
-                        None if r.url.startswith(("http://localhost", "blob:", "data:")) else elsewhere.append(r.url)
-                    ),
-                )
-                await watch_page(page)
-                await page.add_init_script(BASE_LOOK)
-                await page.goto(cube_url, timeout=30000)
+                page = await open_page(cube_url)
 
                 async def drawn():
                     now = np.asarray(await _pixels(page)).astype(np.int32)
@@ -602,6 +605,7 @@ async def test_a_draco_compressed_model_loads_from_the_bundle_alone(backend):
                     return int(changed.sum()) > 5000
 
                 await _until(page, drawn, f"{backend}: the Draco-compressed cube to be drawn")
+                await _assert_drawing_with(page, backend, NATIVE_STATE[backend])
                 assert not elsewhere, f"the page fetched from outside the bundle: {elsewhere}"
             finally:
                 await browser.close()

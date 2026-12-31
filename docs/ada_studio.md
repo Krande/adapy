@@ -380,6 +380,10 @@ perspective or orthographic setting as the free view. A time history in the Simu
   undo step.
 - **Plugins:** UI shells, panels and URL handlers on the frontend side, and plugin backends,
   artefact contributors and job kinds on the worker side.
+- **Comparing the renderers:** **Options > Performance > Measure both views** measures what the open
+  model costs to draw with three.js and with WebGPU on your own machine, then puts your view back.
+  [Measuring both renderers](architecture/threejs_free_viewport.md#measuring-both-renderers) says
+  what is measured and when it ends early.
 - **Administration:** users, projects, storage, workers, scheduled audits of conversions,
   and the issue bot that turns failures into tracked issues.
 - **Reporting an issue:** **Help > Report an issue** asks what happened, what you expected and

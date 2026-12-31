@@ -8,6 +8,7 @@ import {loadedSourceGroups} from "@/state/modelState";
 import {setSceneOffset} from "@/state/sceneFrameStore";
 import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 import {getViewerRuntime} from "@/state/viewerRuntime";
+import {registerNodeAnimation} from "@/utils/scene/animations/nodeAnimation";
 import {addThreeModelBox} from "@/utils/scene/threeModelBox";
 import type {ViewportApi} from "@/viewport/api/viewportApi";
 import type {NativeScene as Scene} from "@/viewport/native/nativeScene";
@@ -70,15 +71,26 @@ function merged(objects: readonly MeshObject[], node: V3): Merged {
     return {node, positions: Float32Array.from(positions), indices: Uint32Array.from(indices), ranges, hierarchy};
 }
 
-function glbOf(m: Merged): Uint8Array {
+export interface ShowOptions {
+    /** The nodes have an animation: at its end (1 s) everything is drawn 100 higher. */
+    moves?: boolean;
+    /** Every object is drawn again, by a node of its own, this far from the first one. */
+    again?: V3;
+}
+
+/** The translations of the nodes that draw the model's mesh. */
+const nodesOf = (m: Merged, {again}: ShowOptions): V3[] => (again ? [m.node, [m.node[0] + again[0], m.node[1] + again[1], m.node[2] + again[2]]] : [m.node]);
+
+function glbOf(m: Merged, options: ShowOptions): Uint8Array {
+    const nodes = nodesOf(m, options);
     const bin = new Uint8Array(m.positions.byteLength + m.indices.byteLength);
     bin.set(new Uint8Array(m.positions.buffer), 0);
     bin.set(new Uint8Array(m.indices.buffer), m.positions.byteLength);
     let text = JSON.stringify({
         asset: {version: "2.0"},
         scene: 0,
-        scenes: [{nodes: [0], extras: {draw_ranges_node0: m.ranges, id_hierarchy: m.hierarchy}}],
-        nodes: [{name: "node0", mesh: 0, translation: m.node}],
+        scenes: [{nodes: nodes.map((_, i) => i), extras: {...Object.fromEntries(nodes.map((_, i) => [`draw_ranges_node${i}`, m.ranges])), id_hierarchy: m.hierarchy}}],
+        nodes: nodes.map((translation, i) => ({name: `node${i}`, mesh: 0, translation})),
         meshes: [{primitives: [{attributes: {POSITION: 0}, indices: 1, mode: 4}]}],
         accessors: [
             {bufferView: 0, componentType: 5126, count: m.positions.length / 3, type: "VEC3"},
@@ -113,21 +125,25 @@ export interface ShownModel {
 export const MODEL_KEY = "model-key";
 
 /** The model loaded as `sourceName` on the viewport of `kind`, at `offset` from its own coordinates. */
-export function showModel(kind: "three" | "native", sourceName: string, objects: readonly MeshObject[], offset: V3, node: V3 = [0, 0, 0]): ShownModel {
+export function showModel(kind: "three" | "native", sourceName: string, objects: readonly MeshObject[], offset: V3, node: V3 = [0, 0, 0], options: ShowOptions = {}): ShownModel {
     setSceneOffset(offset);
-    return kind === "three" ? showThree(sourceName, merged(objects, node), offset) : showNative(sourceName, objects, merged(objects, node), offset);
+    return kind === "three" ? showThree(sourceName, merged(objects, node), offset, options) : showNative(sourceName, objects, merged(objects, node), offset, options);
 }
 
-function showThree(sourceName: string, m: Merged, offset: V3): ShownModel {
+function showThree(sourceName: string, m: Merged, offset: V3, options: ShowOptions): ShownModel {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.BufferAttribute(m.positions, 3));
     geometry.setIndex(new THREE.BufferAttribute(m.indices, 1));
-    const mesh = new CustomBatchedMesh(geometry, new THREE.MeshBasicMaterial(), new Map(Object.entries(m.ranges)), MODEL_KEY, true, null);
-    mesh.position.set(...m.node);
     const gltfScene = new THREE.Group();
     gltfScene.userData = {__sourceSpaceRoot: true, id_hierarchy: m.hierarchy};
     gltfScene.position.set(...offset);
-    gltfScene.add(mesh);
+    const nodes = nodesOf(m, options);
+    nodes.forEach((at, i) => {
+        const mesh = new CustomBatchedMesh(geometry, new THREE.MeshBasicMaterial(), new Map(Object.entries(m.ranges)), MODEL_KEY, true, null);
+        mesh.name = `node${i}`;
+        mesh.position.set(...at);
+        gltfScene.add(mesh);
+    });
     const group = new THREE.Group();
     group.add(gltfScene);
     const scene = new THREE.Scene();
@@ -136,20 +152,26 @@ function showThree(sourceName: string, m: Merged, offset: V3): ShownModel {
     getViewerRuntime().scene.current = scene;
     scene.updateMatrixWorld(true);
     addThreeModelBox(group);
+    if (options.moves) {
+        const tracks = nodes.map((at, i) => new THREE.VectorKeyframeTrack(`node${i}.position`, [0, 1], [...at, at[0], at[1], at[2] + 100]));
+        registerNodeAnimation(gltfScene, [new THREE.AnimationClip("up", 1, tracks)]);
+    }
     const viewport = createThreeViewport({scene, camera: new THREE.PerspectiveCamera(), controls: {} as never});
     return {viewport, model: MODEL_KEY, shift: (by) => void group.position.set(...by)};
 }
 
-function showNative(sourceName: string, objects: readonly MeshObject[], m: Merged, offset: V3): ShownModel {
+function showNative(sourceName: string, objects: readonly MeshObject[], m: Merged, offset: V3, options: ShowOptions): ShownModel {
     loadedSourceGroups.delete(sourceName);
     const heap = new ArrayBuffer(1 << 20);
     const module = {_malloc: () => 1024, _free: () => {}, HEAPU8: new Uint8Array(heap), HEAPU32: new Uint32Array(heap), HEAPF32: new Float32Array(heap)};
     const boxOf = (o: MeshObject): number[] => {
         const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
         o.positions.forEach((v, i) => {
-            const at = v + offset[i % 3];
-            b[i % 3] = Math.min(b[i % 3], at);
-            b[(i % 3) + 3] = Math.max(b[(i % 3) + 3], at);
+            for (const by of [0, options.again?.[i % 3] ?? 0]) {
+                const at = v + by + offset[i % 3];
+                b[i % 3] = Math.min(b[i % 3], at);
+                b[(i % 3) + 3] = Math.max(b[(i % 3) + 3], at);
+            }
         });
         return b;
     };
@@ -158,7 +180,8 @@ function showNative(sourceName: string, objects: readonly MeshObject[], m: Merge
     const own = {
         loadGlb: () => ({
             bounds: [0, 0, 0, 1, 1, 1], extras: "", adaExtData: "", featureEdges: 0, nodeObjects: false,
-            geometries: [{geometry: 1, instance: 1, topology: 0, vertexCount: 3, vertexColors: false, featureEdges: false, segmentObjects: Int32Array.from(objects, (_, i) => i + 1)}],
+            ...(options.moves ? {animationSet: 0, animations: [{name: "up", duration: 1}], animatedNodes: Int32Array.from([0])} : {}),
+            geometries: [{geometry: 1, instance: 1, topology: 0, vertexCount: 3, vertexColors: false, featureEdges: false, segmentObjects: Int32Array.from(objects, (_, i) => i + 1), node: 0}],
             objects: {
                 count: n + 1, ids: ["level", ...objects.map((o) => o.id)], names: ["level", ...objects.map((o) => o.name)],
                 parents: Int32Array.from([-1, ...objects.map(() => 0)]), bounds: Float32Array.from([...boxOf(objects[0]), ...objects.flatMap(boxOf)]),
@@ -168,7 +191,7 @@ function showNative(sourceName: string, objects: readonly MeshObject[], m: Merge
         }),
         cameraPose: () => ({eye: [-5, 5, 5], target: [0, 0, 0], up: [0, 0, 1], fov: 60, orthographic: false, orthoHeight: 0, azimuth: 0, elevation: 0, roll: 0, distance: 1}),
         cameraUpdate: () => false,
-        instanceMatrix: () => new Float32Array(16),
+        instanceMatrix: () => Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
     };
     const renderer = new Proxy(own, {get: (target, name) => (target as Record<string | symbol, unknown>)[name] ?? (() => undefined)});
     const input = {addEventListener: () => {}, removeEventListener: () => {}, setPointerCapture: () => {}};
@@ -176,7 +199,7 @@ function showNative(sourceName: string, objects: readonly MeshObject[], m: Merge
     const device = {lost: new Promise(() => {}), destroy: () => {}};
     const Ctor = NativeScene as unknown as new (...args: unknown[]) => Scene;
     const scene = new Ctor({clientWidth: 800, clientHeight: 600}, input, canvas, module, renderer, device);
-    scene.load(glbOf(m), MODEL_KEY, {sourceName});
+    scene.load(glbOf(m, options), MODEL_KEY, {sourceName});
     setSceneOffset(offset); // the scene is placed by it
     const viewport = createNativeViewportApi(scene);
     return {viewport, model: MODEL_KEY, shift: (by) => void viewport.shiftSource!(sourceName, by)};

@@ -190,6 +190,8 @@ class NextRoute(NamedTuple):
     lacks: Collection[str] = ()
     #: Would lose these, which the native writer writes.
     loses: Collection[str] = ()
+    #: Writes a body at each place a MAPPED_ITEM gives it, which adacpp up to 0.63.1 does at none.
+    maps: bool = False
 
 
 def worth_another_route(
@@ -204,7 +206,7 @@ def worth_another_route(
 
     ``census`` is that of the STEP file that was converted, None for another source: what the Python route does not
     write is known only for STEP. It has no form for the kinds that neither reader takes, nor for a set of meshes, nor
-    for what a MAPPED_ITEM places once more, nor for the kinds in ``route.lacks``.
+    for the kinds in ``route.lacks``, nor, unless ``route.maps``, for what a MAPPED_ITEM places once more.
     A type that is not known counts as a body it may write.
     It gives nothing at all of a file with a CSG_SOLID around an unread primitive, a TESSELLATED_SOLID or a
     TESSELLATED_SHELL: the reader raises at the faces of a mesh, and the CAD kernel's may end the process.
@@ -212,6 +214,7 @@ def worth_another_route(
     ``source`` is opened only for the types that may be a body or may not. What cannot be looked up is one."""
     from ada.cadit.step.write._solid_source import in_csg_and_unread, is_unread
 
+    mapped = missing.get(_MAPPED, 0)
     if census is not None:
         if in_csg_and_unread(census) or any(census.get(kind) for kind in _LINKED):
             return {}
@@ -221,6 +224,8 @@ def worth_another_route(
             if not all(k in (_MAPPED, MESH_SET) or k in route.lacks or is_unread(k) for k in kind.split(" or "))
         }
     bodies = bodies_of(missing, source)
+    if route.maps and (n := min(mapped, getattr(census, "mapped_bodies", 0))):
+        bodies[_MAPPED] = n
     lost_in_turn = sum((census or {}).get(kind, 0) for kind in route.loses)
     return bodies if sum(bodies.values()) > lost_in_turn else {}
 
@@ -323,8 +328,10 @@ def as_skipped(stats: dict, source: str | pathlib.Path, census: dict[str, int] |
         missing[_MAPPED] = not_read(stats).get(_MAPPED, 0)
     if not (bodies := bodies_of(missing, source)):
         return {}
+    from ada.cadit.step._native_audit import bodies_out
+
     skipped = sum(bodies.values())
-    return {"skipped": skipped, "total": stats.get("solids_out", 0) + skipped, "reasons": bodies}
+    return {"skipped": skipped, "total": bodies_out(stats) + skipped, "reasons": bodies}
 
 
 def _why_left_out(kind: str) -> str:
@@ -339,6 +346,17 @@ def _why_left_out(kind: str) -> str:
     if is_unread(kind):
         return "no reader takes this kind of solid or surface"
     return "the native writer does not write this"
+
+
+def report_surfaces_as_solids(stage: str, label: str, source, kind: str, n: int) -> None:
+    """Say that a result has solids for ``n`` surface models (``kind``) of its source, in one WARNING and
+    in the conversion report when one is being collected."""
+    from ada.fem.formats import conversion_report
+
+    why = "a surface model, written as a closed solid"
+    logger.warning("%s: %d %s of %s: %s", label, n, kind, source, why)
+    if conversion_report.is_collecting():
+        conversion_report.current().approximated(stage, kind, str(source), why, count=n)
 
 
 def report(

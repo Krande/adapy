@@ -56,7 +56,7 @@ def native_step_to_ifc(
     """
     import adacpp
 
-    from ada.cadit.step.native_step_to_glb import _refuse_implied_knots
+    from ada.cadit.step.native_step_to_glb import _refuse_misread
     from ada.cadit.step.read.native_names import with_plain_strings
     from ada.cadit.step.write._solid_source import (
         RootCensus,
@@ -64,7 +64,7 @@ def native_step_to_ifc(
         file_census,
     )
 
-    _refuse_implied_knots(step_path)
+    _refuse_misread(step_path)
 
     if deflection is None or angular_deg is None:
         from ada.cad.registry import stream_tess_defaults
