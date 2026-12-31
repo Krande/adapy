@@ -5,7 +5,7 @@ import {TransformControls} from "three/examples/jsm/controls/TransformControls";
 import {useViewerRefs} from "@/state/AdaViewerContext";
 import {getViewerRuntime} from "@/state/viewerRuntime";
 import {requestRender} from "@/state/perfStore";
-import {useSectionStore} from "@/state/sectionStore";
+import {setSectionDrag, useSectionStore} from "@/state/sectionStore";
 import {useModelState} from "@/state/modelState";
 import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 import {gpuMeshPicker} from "@/utils/mesh_select/GpuMeshPicker";
@@ -93,6 +93,7 @@ function init(
                     const n = new THREE.Vector3(...sp.normal);
                     useSectionStore.getState().setConstant(id, -n.dot(handle.position));
                 }
+                setSectionDrag(null);
             }
             requestRender();
         });
@@ -204,6 +205,7 @@ function init(
             // Live update without a store write (no rebuild mid-drag).
             const n = new THREE.Vector3(...sp.normal);
             plane.constant = -n.dot(handle.position);
+            setSectionDrag({id, constant: plane.constant});
             if (caps) for (const cap of caps) orientCapToPlane(cap, plane);
             if (visual) orientPlaneVisual(visual, plane, modelCenter);
             requestRender();
@@ -304,6 +306,7 @@ function init(
             // Nothing on screen: the planes stay set for what comes next, with nothing drawn for them.
             if (!b) {
                 gizmo.detach();
+                setSectionDrag(null);
                 gizmo.enabled = false;
                 gizmoHelper.visible = false;
                 requestRender();
@@ -398,6 +401,7 @@ function init(
         });
 
         return () => {
+            setSectionDrag(null);
             unsubSection();
             unsubModel();
             gizmo.detach();

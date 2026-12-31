@@ -10,6 +10,8 @@
 // precision, as that reader places them, before they become 32-bit. Triangles only; a compressed
 // primitive (Draco, meshopt) is skipped. No three.js in this module.
 
+import {rangeTriangles} from "./rangeTriangles";
+
 export interface ObjectTriangles {
     /** xyz per vertex, in the world (only the vertices the triangles use). */
     positions: Float32Array;
@@ -38,6 +40,8 @@ const CHUNK_JSON = 0x4e4f534a;
 const CHUNK_BIN = 0x004e4942;
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 const DRAW_RANGES = "draw_ranges_";
+/** glTF is; typed arrays over its bytes read true only where the machine is too. */
+const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
 interface Accessor {
     bufferView?: number;
@@ -119,7 +123,6 @@ interface Part {
 interface ReadPart {
     pos: (i: number, c: number) => number;
     matrix: number[];
-    nodes: readonly number[];
     corners: number[];
 }
 
@@ -184,6 +187,41 @@ export function glbObjectReader(bytes: Uint8Array): GlbObjectReader {
         return (parts = found);
     };
 
+    /** A primitive's positions and indices as plain arrays over the file's bytes, kept once made: reading an
+     *  object from them is several times quicker than number by number. Null when they are not laid out
+     *  for that (interleaved, off their alignment, another type); `reader` takes those. */
+    const flat = new Map<Primitive, {positions: Float32Array; indices: Uint32Array | Uint16Array} | null>();
+    const flatOf = (primitive: Primitive): {positions: Float32Array; indices: Uint32Array | Uint16Array} | null => {
+        const had = flat.get(primitive);
+        if (had !== undefined) return had;
+        const array = (at: number | undefined, type: string): Float32Array | Uint32Array | Uint16Array | null => {
+            const accessor = at === undefined ? undefined : doc.accessors?.[at];
+            if (!accessor || accessor.type !== type || accessor.bufferView === undefined || accessor.sparse || !bin) return null;
+            const bufferView = doc.bufferViews?.[accessor.bufferView];
+            const Kind = {5126: Float32Array, 5125: Uint32Array, 5123: Uint16Array}[accessor.componentType];
+            if (!bufferView || bufferView.buffer !== 0 || !Kind) return null;
+            const components = type === "VEC3" ? 3 : 1;
+            if (bufferView.byteStride && bufferView.byteStride !== components * Kind.BYTES_PER_ELEMENT) return null;
+            const start = bin.byteOffset + (bufferView.byteOffset ?? 0) + (accessor.byteOffset ?? 0);
+            const length = accessor.count * components;
+            if (start % Kind.BYTES_PER_ELEMENT || start + length * Kind.BYTES_PER_ELEMENT > bin.byteOffset + bin.byteLength) return null;
+            return new Kind(bin.buffer as ArrayBuffer, start, length);
+        };
+        const positions = array(primitive.attributes?.POSITION, "VEC3"), indices = array(primitive.indices, "SCALAR");
+        const made = positions instanceof Float32Array && indices && !(indices instanceof Float32Array) ? {positions, indices} : null;
+        flat.set(primitive, made);
+        return made;
+    };
+
+    /** The triangles of one part, read from `flatOf`: the same numbers as the other way gives. Null when that cannot. */
+    const flatTriangles = ({primitive, matrix: m, start, count}: Part, offset: readonly [number, number, number]): ObjectTriangles | null => {
+        if (!LITTLE_ENDIAN) return null;
+        if ((primitive.mode ?? 4) !== 4 || primitive.extensions) return null;
+        const arrays = flatOf(primitive);
+        if (!arrays) return null;
+        return rangeTriangles(arrays.positions, arrays.indices, start, count < 0 ? Infinity : count, m, offset);
+    };
+
     /** An accessor's element `i`, component `c`, as a number. */
     const reader = (accessorIndex: number): ((i: number, c: number) => number) | null => {
         const accessor = doc.accessors?.[accessorIndex];
@@ -205,11 +243,13 @@ export function glbObjectReader(bytes: Uint8Array): GlbObjectReader {
         }
     };
 
-    /** Each readable part of object `id`: its vertex reader, where the node places it, and the
+    const partsOf = (id: string): readonly Part[] => index().get(id) ?? [];
+
+    /** Each of `parts` that can be read: its vertex reader, where the node places it, and the
      *  corners of each of its triangles (indices into the primitive's vertices), in order. */
-    const partsOf = (id: string): ReadPart[] => {
+    const readable = (parts: readonly Part[]): ReadPart[] => {
         const out: ReadPart[] = [];
-        for (const {primitive, matrix, nodes, start, count} of index().get(id) ?? []) {
+        for (const {primitive, matrix, start, count} of parts) {
             if ((primitive.mode ?? 4) !== 4) continue;
             if (Object.keys(primitive.extensions ?? {}).some((e) => /draco|meshopt/i.test(e))) continue;
             const posAccessor = primitive.attributes?.POSITION;
@@ -227,7 +267,7 @@ export function glbObjectReader(bytes: Uint8Array): GlbObjectReader {
                 if (a >= posCount || b >= posCount || c >= posCount) continue;
                 corners.push(a, b, c);
             }
-            out.push({pos, matrix, nodes, corners});
+            out.push({pos, matrix, corners});
         }
         return out;
     };
@@ -242,10 +282,14 @@ export function glbObjectReader(bytes: Uint8Array): GlbObjectReader {
         );
     };
 
-    const trianglesOf = (parts: readonly ReadPart[], offset: readonly [number, number, number]): ObjectTriangles | null => {
+    /** The triangles of `parts` as one mesh, where the FILE has them: what an animation or a pose does to a node
+     *  since is in neither way of reading. One part is nearly always read the quick way, the rest number by number. */
+    const trianglesOf = (parts: readonly Part[], offset: readonly [number, number, number]): ObjectTriangles | null => {
+        const quick = parts.length === 1 ? flatTriangles(parts[0], offset) : null;
+        if (quick) return quick;
         const positions: number[] = [];
         const indices: number[] = [];
-        for (const {pos, matrix, corners} of parts) {
+        for (const {pos, matrix, corners} of readable(parts)) {
             // Only the vertices the range uses, each placed once.
             const remap = new Map<number, number>();
             for (const v of corners) {
@@ -265,7 +309,7 @@ export function glbObjectReader(bytes: Uint8Array): GlbObjectReader {
     return {
         triangles: (id, offset = [0, 0, 0]) => trianglesOf(partsOf(id), offset),
         trianglesByNode(id, offset = [0, 0, 0]) {
-            const byNode = new Map<number, ReadPart[]>();
+            const byNode = new Map<number, Part[]>();
             for (const part of partsOf(id)) {
                 const list = byNode.get(part.nodes[0]);
                 if (list) list.push(part);
@@ -280,7 +324,7 @@ export function glbObjectReader(bytes: Uint8Array): GlbObjectReader {
         },
         vertices(id, offset = [0, 0, 0]) {
             const positions: number[] = [];
-            for (const {pos, matrix, corners} of partsOf(id)) {
+            for (const {pos, matrix, corners} of readable(partsOf(id))) {
                 const used = Array.from(new Set(corners)).sort((a, b) => a - b);
                 for (const v of used) place(positions, pos, matrix, v, offset);
             }

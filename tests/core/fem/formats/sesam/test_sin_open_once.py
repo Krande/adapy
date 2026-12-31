@@ -10,6 +10,7 @@ file was fetched.
 from __future__ import annotations
 
 import pathlib
+import sys
 
 import pytest
 
@@ -179,3 +180,14 @@ def test_a_damaged_index_is_scanned_past(deck, ada_warnings):
         assert not from_index
         assert sin_metadata(sin) == read_sin_metadata(deck)
     assert any("SIN record index not used (KeyError" in line for line in ada_warnings)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc/self/smaps")
+def test_an_open_file_keeps_the_systems_read_ahead(deck):
+    """Opening reads the head of every record, so nearly every page: without read-ahead
+    ("rr" among the mapping's flags) each page is a read of its own."""
+    with sin_reader.open_sin(str(deck)):
+        smaps = pathlib.Path("/proc/self/smaps").read_text().splitlines()
+    start = next(i for i, line in enumerate(smaps) if line.endswith(str(deck)))
+    flags = next(line for line in smaps[start:] if line.startswith("VmFlags:"))
+    assert "rr" not in flags.split()
