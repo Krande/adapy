@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # `pixi run wbuild` rebuilds the bundle and rewrites this. Only main's release workflow commits the two.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 1b4ff483ef987d4fc4c4bbc1cb0617cc1ce0daa47d22e2c689f1cb1966d97b3c
-bundle-sha256 d06eac92b6e765ab33c85b6943f53f945ffd5d50f7082885af0edcb80f61aeae
+inputs-sha256 eefaf4e06477c8c8203a2bf4c9950f1908169c233875c0ae550b484d1e79afd3
+bundle-sha256 0ded60e4fa6f17258e6c62e5bf2a8f00eb1e77e52fb4be6f271d177e983f96d4
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.63.1
 pin:ADACPP_RENDER_REF ae49f6f82989185f0f2c8213cf124db9557eabed
 src/frontend/ascii-scripts.mjs 8361661986a644c9f83ad270f76c598df0875a0f
@@ -1459,7 +1459,7 @@ src/frontend/src/utils/measure/measureMath.ts ba4a77230148d52d831385240107958f2b
 src/frontend/src/utils/measure/measurements.ts 7c2c15b7a45303d9e835ce89d6b7b5d21df4968d
 src/frontend/src/utils/measure/snap.ts e93aebe257ecc0bdf59d0780d89f176f3b9656dd
 src/frontend/src/utils/measure/threeMeasure.ts 2c536b0ae16db775df280e870066f8300dbab104
-src/frontend/src/utils/mesh_select/CustomBatchedMesh.ts 19fcac0ac80c21314c47d6a3345061b6bb3fef50
+src/frontend/src/utils/mesh_select/CustomBatchedMesh.ts 05212b68843346762258efddeb09d93512e65b76
 src/frontend/src/utils/mesh_select/EdgeShaderHelper.ts 7f48afb2509c8e6e0a53e9b25c5aff26d72c07d2
 src/frontend/src/utils/mesh_select/GpuMeshPicker.ts d15820a1651c4849680f1616270edf3c75806ada
 src/frontend/src/utils/mesh_select/GpuPointPicker.ts 2e09a80f2a4376ff0076b14cb2e0bf8874d4fb95
@@ -1569,13 +1569,13 @@ src/frontend/src/utils/scene/colorBy.ts ccb23065e50970b6f33972642c4d79eebab44071
 src/frontend/src/utils/scene/connectionOverlay.ts c1462a6d4e16535211139af2af3c0c126dd646b7
 src/frontend/src/utils/scene/connectionWeldMarks.ts 431b5fc7858ba74705a8d20b2c2f97c8ee959aaf
 src/frontend/src/utils/scene/connectionWeldTint.ts f96ba6f6c4a7bd530cc79e52c6596a7eb5ccac64
-src/frontend/src/utils/scene/convert_to_custom_batch_mesh.ts b0e88c1e0a395a3e7242474b215235fe9ecf366d
+src/frontend/src/utils/scene/convert_to_custom_batch_mesh.ts 7bf86e7d66503e9ad6df401615a3e30386e23776
 src/frontend/src/utils/scene/crossModelSelect.ts 23d9490453a5f3b63e67ae6093756603451cf4ca
 src/frontend/src/utils/scene/defaultBlackColor.ts 26fe7d616d948a81b99a5ba910f73e3139432e16
 src/frontend/src/utils/scene/directStoreProbe.ts c423e1c523af2bb7906db15417f0703e52258381
 src/frontend/src/utils/scene/dispose_object.ts 0760138f81a0ad7a448ee5c81c653eb7395655e1
 src/frontend/src/utils/scene/drawnMass.ts d691e84c842eda66fe2675375c451515a99f502a
-src/frontend/src/utils/scene/ensureIndexed.ts 9aac9b6de997e2f8547c35d5fe0caebdcd391778
+src/frontend/src/utils/scene/ensureIndexed.ts f357449c0b768116091dda053d18f382df9494e5
 src/frontend/src/utils/scene/fea/animationExport/exportAnimation.ts af76c6f9494d7e990ca935e6abffcd1e37d7c38b
 src/frontend/src/utils/scene/fea/animationExport/frameLoop.ts 7e515484ad2372904ea75fd681398120b6b6c9ef
 src/frontend/src/utils/scene/fea/animationExport/framePlan.ts de105200fbc196e7ede996f579cc0aa0a59c79e5
@@ -1772,6 +1772,7 @@ src/frontend/src/utils/scene/threeObjectFade.ts 4d967069f4bdf16d771dd4a8e10133ff
 src/frontend/src/utils/scene/threeViewportState.ts 677507fbeebb136c2a900ade95b1839f7db47cf5
 src/frontend/src/utils/scene/topologyTransparentView.ts b1eaff6ed85e64c6f64224102f12a7d290dbf834
 src/frontend/src/utils/scene/updatePointSizes.ts 03fea5981020d8142368fef90d2bc4631deb0ced
+src/frontend/src/utils/scene/vertexNormals.ts 5e95d1622c59a26049c65cc4a21d87a94011e6a3
 src/frontend/src/utils/scene/viewerHistory.ts bf6192832f9ecfbced659e54754e59495bfabf26
 src/frontend/src/utils/scene/viewerHistoryBindings.ts abfb2d364cfbc9a1932c144217b76087d1066c99
 src/frontend/src/utils/scene/visibility.ts 45bc929275d47e931f45382815b261e95b8f1ff1
