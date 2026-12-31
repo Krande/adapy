@@ -34,6 +34,7 @@ import {createThreeImageLayer} from "./threeImages";
 import {beginThreeFrameCapture} from "./threeFrameCapture";
 import {sceneNodeAnimation} from "@/utils/scene/animations/nodeAnimation";
 import {threeModelNodes} from "./threeModelPose";
+import {threeSourceObjects} from "./threeSourceObjects";
 import {frameBox} from "@/components/viewer/sceneHelpers/cameraFit";
 import {rangeBounds} from "@/utils/bboxSelection/rangeBounds";
 import {ancestorChain, buildTreeIndices, type TreeIndices} from "@/utils/tree_view/treeGraph";
@@ -503,6 +504,7 @@ export function createThreeViewport(h: ThreeViewportHandles): ViewportApi {
                 threeMeasure = m;
                 return m.threeSurfaceAt(x, y);
             }),
+        sourceObjects: threeSourceObjects,
         featureEdges: (ref) => threeMeasure?.threeFeatureEdges(ref) ?? null,
     };
 }

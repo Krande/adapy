@@ -33,7 +33,7 @@ function fakeCadEntry(assemblyGuid: string, metadataByName: Map<string, unknown>
 }
 
 function fakeViewport(): ViewportApi {
-    return {modelBounds: () => null} as unknown as ViewportApi;
+    return {modelBounds: () => null, onSelectionChange: () => () => {}} as unknown as ViewportApi;
 }
 
 /** Records what the marker drew, without three.js or a real viewport. */

@@ -24,7 +24,7 @@
 // No three.js in this module or in anything it imports.
 
 import {requestRender} from "@/state/perfStore";
-import type {BillboardLayer} from "./billboards";
+import type {BillboardImage, BillboardLayer} from "./billboards";
 import type {ImageLayer} from "./imageLayer";
 import type {ObjectMarks} from "./objectColors";
 import type {ObjectFade} from "./objectFade";
@@ -445,3 +445,35 @@ export function lostOnReload(): boolean {
 
 /** The manager as one object: what modules import. */
 export const sceneOverlays = {register, removeOwner, removeWhere, clear, sourcesChanged, followLoadedSources, list, lostOnReload};
+
+// Here, beside the layers it is for: every overlay with a label has this module already.
+const LABEL_LINE_PX = 64; // canvas pixels for the one text line
+
+/** A line of text on a dark rounded plate: a label for an object. */
+export function textLabelImage(text: string): BillboardImage {
+  return {
+    key: `text-label:${text}`,
+    draw: () => {
+      const h = LABEL_LINE_PX;
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d")!;
+      const font = `bold ${Math.round(h * 0.6)}px sans-serif`;
+      ctx.font = font;
+      canvas.width = Math.max(h, Math.ceil(ctx.measureText(text).width + h * 0.5));
+      canvas.height = h;
+      ctx.beginPath();
+      ctx.roundRect(1, 1, canvas.width - 2, h - 2, h * 0.25);
+      ctx.fillStyle = "#0f172a";
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "#fbbf24";
+      ctx.stroke();
+      ctx.font = font; // sizing the canvas reset it
+      ctx.fillStyle = "#fde68a";
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "center";
+      ctx.fillText(text, canvas.width / 2, h / 2 + 2);
+      return canvas;
+    },
+  };
+}
