@@ -1600,8 +1600,48 @@ class AdacppBackend:
     def make_sphere(self, radius: float) -> ShapeHandle:
         return self._cad.make_sphere(radius)
 
-    def tessellate(self, shape: ShapeHandle, linear_deflection: float = -1.0) -> Mesh:
+    def tessellate(
+        self,
+        shape: ShapeHandle,
+        linear_deflection: float = -1.0,
+        *,
+        angular_deflection: float | None = None,
+        relative: bool = False,
+        quality: float = 1.0,
+        edges: bool = False,
+        parallel: bool = True,
+        empty_ok: bool = False,
+    ) -> Mesh:
+        from ada.cad.mesh import check_density_options, empty_triangle_mesh
+
+        check_density_options(linear_deflection, angular_deflection, relative, quality)
+        asked = {
+            "angular_deflection": angular_deflection is not None,
+            "relative": relative,
+            "quality": quality != 1.0,
+            "edges": edges,
+        }
+        if refused := [name for name, given in asked.items() if given]:
+            raise NotImplementedError(
+                f"adacpp.cad.tessellate has no {', '.join(refused)}; "
+                "set linear_deflection alone, or use ADAPY_CAD_BACKEND=occ"
+            )
+        if empty_ok and not self._has_meshable_extent(shape):
+            return empty_triangle_mesh()
         return self._cad.tessellate(shape, linear_deflection)
+
+    def _has_meshable_extent(self, shape: ShapeHandle) -> bool:
+        """False when ``shape`` has nothing to triangulate: no geometry, or no extent."""
+        try:
+            # optimal=False: we only need "does it have non-zero extent", not a tight
+            # box. AddOptimal samples every BSpline/B-rep face (~ms each) — on a model
+            # with thousands of curved faces that empty-probe alone dominated the
+            # conversion (e.g. a hull skin: ~29s of bbox just to confirm non-empty).
+            xmin, ymin, zmin, xmax, ymax, zmax = self.bbox(shape, optimal=False)
+        except Exception:  # noqa: BLE001 - "empty bounding box (shape has no geometry)" etc.
+            return False
+        diag2 = (xmax - xmin) ** 2 + (ymax - ymin) ** 2 + (zmax - zmin) ** 2
+        return diag2 > 1e-18  # ~1 nm extent floor
 
     def tessellate_batch(self, shapes: "list[ShapeHandle]", linear_deflection: float = -1.0) -> "BatchMesh":
         # Native single-call batch when the loaded ada-cpp build provides it
