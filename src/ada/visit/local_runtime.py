@@ -38,6 +38,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
@@ -237,6 +238,11 @@ class LocalViewer:
 # ── finding or starting one ───────────────────────────────────────────────
 
 
+def _serves_builtin_viewer(environ: Mapping[str, str]) -> bool:
+    """Whether a server started with ``environ`` serves the viewer shipped in ada-py."""
+    return not environ.get("ADA_VIEWER_STATIC_PATH") and not _desktop()._uses_installed_bundle(environ)
+
+
 def server_environment(port: int, token: str, environ: dict[str, str] | None = None) -> dict[str, str]:
     """The environment a show() starts the local viewer with."""
     import secrets
@@ -262,7 +268,7 @@ def server_environment(port: int, token: str, environ: dict[str, str] | None = N
     paths = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
     if ada_root not in paths:
         env["PYTHONPATH"] = os.pathsep.join([ada_root, *paths])
-    if not env.get("ADA_VIEWER_STATIC_PATH") and not d._uses_installed_bundle(env):
+    if _serves_builtin_viewer(env):
         zip_path = d.bundled_zip()
         if zip_path is None:
             raise LocalViewerError("no bundled viewer (ada/visit/rendering/resources/index.zip) in this adapy")
@@ -299,6 +305,10 @@ def connect(port: int | None = None, start: bool = True, timeout: float = HEALTH
 
     ``port``: as ``ada desktop --port`` (default ``$ADA_DESKTOP_PORT``, else this user's port)."""
     d = _desktop()
+    if start and _serves_builtin_viewer(os.environ) and (zip_path := d.bundled_zip()) is not None:
+        from ada.visit.rendering.viewer_age import warn_if_older
+
+        warn_if_older(zip_path)
     token = d.local_access_token()
     candidates = d.local_viewer_ports(port)
     requested = candidates[0]

@@ -10,6 +10,7 @@ import trimesh
 from ada.config import logger
 from ada.visit.colors import Color
 from ada.visit.rendering.render_backend import SqLiteBackend
+from ada.visit.rendering.viewer_age import warn_if_older
 from ada.visit.utils import in_notebook
 
 if TYPE_CHECKING:
@@ -87,6 +88,7 @@ class RendererReact:
         if in_notebook():
             return self.get_notebook_renderer_widget()
         else:
+            warn_if_older(self.viewer_zip)
             html_path = self.local_html_path if render_backend is None else self._backend_launcher(render_backend)
             url = html_path.resolve().as_uri()  # Converts to 'file:///...' format
             # open html file in browser
@@ -161,6 +163,7 @@ class RendererReact:
         show still serving) gives way to a free one."""
         from ada.comms.web.serve import start_serving
 
+        warn_if_older(self.viewer_zip)
         kwargs = dict(
             embed_trimesh_scene=embed_trimesh_scene,
             embed_base64_glb=embed_base64_glb,
@@ -188,6 +191,7 @@ class RendererReact:
 
         from IPython import display
 
+        warn_if_older(self.viewer_zip)
         html_content = self.get_html_with_injected_data(embed_trimesh_scene, embed_base64_glb=embed_base64_glb)
 
         # Escape and embed the HTML in the srcdoc of the iframe
