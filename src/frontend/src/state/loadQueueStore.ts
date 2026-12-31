@@ -4,6 +4,7 @@ import {load_fea_with_defaults} from "@/utils/scene/handlers/load_fea_streaming"
 import {canLoadIntoSceneLegacy, isStreamingFEAResult} from "@/utils/scene/fileKinds";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import {isFeaObjectKey} from "@/services/simulations/feaObject";
+import type {StoredFilesLoad} from "@/utils/scene/loadStoredFiles";
 import {isUserCancel} from "@/services/compute/browserJobs";
 
 // Sequential scene-load queue. overlay_file_in_scene shares loader
@@ -19,6 +20,8 @@ export interface LoadTask {
     name: string;
     /** Memory-bounded streaming STEP→GLB path (row menu action). */
     streamer?: boolean;
+    /** Many files as one bulk load (utils/scene/loadStoredFiles.ts); `name` then only names the load. */
+    bulk?: StoredFilesLoad;
 }
 
 interface LoadQueueState {
@@ -30,23 +33,41 @@ interface LoadQueueState {
     clearError: (name: string) => void;
 }
 
+/** `task` without one of its files; a task that does not bring it is the same object. */
+function withoutFile(task: LoadTask, name: string): LoadTask {
+    if (!task.bulk?.names.includes(name)) return task;
+    return {...task, bulk: {...task.bulk, names: task.bulk.names.filter((n) => n !== name)}};
+}
+
 export const useLoadQueueStore = create<LoadQueueState>((set, get) => ({
     current: null,
     queued: [],
     errors: [],
     enqueue: (task) => {
         const s = get();
-        if (s.current?.name === task.name) return;
-        if (s.queued.some((t) => t.name === task.name)) return;
+        const pending = s.current ? [s.current, ...s.queued] : s.queued;
+        if (task.bulk) {
+            // Only what no load waits for yet: a folder inside one already queued, two selections that overlap.
+            const names = task.bulk.names.filter((n) => !pending.some((t) => t.name === n || t.bulk?.names.includes(n)));
+            if (!names.length) return;
+            // The name only names the load: another one of the same name is still a load of its own.
+            let name = task.name;
+            for (let i = 2; pending.some((t) => t.name === name); i++) name = `${task.name} (${i})`;
+            task = {...task, name, bulk: {...task.bulk, names}};
+        } else if (pending.some((t) => t.name === task.name || t.bulk?.names.includes(task.name))) return;
         set({
             queued: [...s.queued, task],
             // Re-queuing a previously failed load clears its stale error.
-            errors: s.errors.filter((e) => e.name !== task.name),
+            errors: s.errors.filter((e) => e.name !== task.name && !task.bulk?.names.includes(e.name)),
         });
         void runNext();
     },
     removeQueued: (name) =>
-        set((s) => ({queued: s.queued.filter((t) => t.name !== name)})),
+        set((s) => ({
+            // One file of a bulk load, waiting or running: the load goes on without it.
+            queued: s.queued.filter((t) => t.name !== name).map((t) => withoutFile(t, name)),
+            current: s.current && withoutFile(s.current, name),
+        })),
     clearError: (name) =>
         set((s) => ({errors: s.errors.filter((e) => e.name !== name)})),
 }));
@@ -70,7 +91,15 @@ async function runNext(): Promise<void> {
     if (!next) return;
     store.setState((s) => ({current: next, queued: s.queued.slice(1)}));
     try {
-        if (next.streamer) {
+        if (next.bulk) {
+            const {loadStoredFiles} = await import("@/utils/scene/loadStoredFiles");
+            await loadStoredFiles(
+                next.bulk,
+                (name, message) =>
+                    store.setState((s) => ({errors: [...s.errors.filter((e) => e.name !== name), {name, message}]})),
+                (name) => store.getState().current?.bulk?.names.includes(name) ?? false,
+            );
+        } else if (next.streamer) {
             await overlay_file_in_scene(next.name, undefined, {streamer: true});
         } else if (isStreamingFEAResult(next.name)) {
             // Streaming-FEA replaces the whole scene (replace_model) —
