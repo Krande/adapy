@@ -60,8 +60,6 @@ class ByteSource(Protocol):
 
     def release(self, lo: int, hi: int) -> None: ...
 
-    def advise_random(self) -> None: ...
-
     def close(self) -> None: ...
 
 
@@ -74,7 +72,12 @@ class MmapSource:
     to the access the reader used before the abstraction, so there is no
     performance cost on the mmap path. Also accepts plain ``bytes`` /
     ``bytearray`` (used by unit tests and small in-memory buffers), in
-    which case ``release`` / ``advise_random`` are no-ops.
+    which case ``release`` is a no-op.
+
+    The mapping keeps the system's read-ahead. Opening a SIN reads the head of every
+    record, so nearly every page of the file is touched, mostly in order, however few
+    cases are read after it: with ``MADV_RANDOM`` each 4 KiB page was a read of its own,
+    and opening a 1.7 GB file that wasn't in the page cache took 12.5 s, not 1.4 s.
     """
 
     def __init__(self, buf):
@@ -138,14 +141,6 @@ class MmapSource:
                 buf.madvise(mmap.MADV_DONTNEED, aligned_start, length)
         except (AttributeError, OSError, ValueError):
             pass
-
-    def advise_random(self) -> None:
-        buf = self._buf
-        if isinstance(buf, mmap.mmap):
-            try:
-                buf.madvise(mmap.MADV_RANDOM)
-            except (AttributeError, OSError):
-                pass
 
     def close(self) -> None:
         buf = self._buf
@@ -422,9 +417,6 @@ class PagedByteSource:
 
     def release(self, lo: int, hi: int) -> None:
         # The LRU already bounds resident bytes; explicit release is a no-op.
-        pass
-
-    def advise_random(self) -> None:
         pass
 
 

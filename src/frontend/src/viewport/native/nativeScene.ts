@@ -33,6 +33,8 @@ import {FADE_COLOR} from "@/viewport/api/objectFade";
 import {type Box6, type Vec3} from "@/viewport/api/sceneFrame";
 import {placeInSceneFrame, sceneOffset, useSceneFrameStore} from "@/state/sceneFrameStore";
 import {glbObjectReader, type GlbObjectReader, type NodeTriangles} from "@/utils/glb/glbObjectTriangles";
+import type {SourceObjects} from "@/viewport/api/sourceObjects";
+import {nativeSourceObjects} from "./nativeSourceObjects";
 import {computeEdgeArrays} from "@/utils/mesh_select/edgeCore";
 import {boundingSphere, clipRangeFor, DEFAULT_VIEW, framePose, namedViewPose, ORTHO_FIT_BOX_MARGIN, ORTHO_FIT_MARGIN, orthoFramePose, selectionFramePose} from "@/viewport/api/cameraFrame";
 import {followProjection} from "@/state/projectionStore";
@@ -1785,6 +1787,15 @@ export class NativeScene {
         const model = at?.model;
         if (!at || !model?.file || model.animations || model.pose) return null;
         return this.objectReader(model)?.vertices(model.table.ids[at.index], this.offset) ?? null;
+    }
+
+    /** The objects of the model loaded from `sourceName` (./nativeSourceObjects.ts); their triangles are
+     *  missing in the cases `objectVertices` is. */
+    sourceObjects(sourceName: string): SourceObjects | null {
+        const model = [...this.models.values()].find((m) => m.sourceName === sourceName);
+        if (!model) return null;
+        const still = !!model.file && !model.animations && !model.pose;
+        return nativeSourceObjects(model.key, model.table, (id) => (still ? (this.objectReader(model)?.triangles(id, this.offset) ?? null) : null));
     }
 
     // The selection outline (nativeSelectionOutline.ts): a WebGPU canvas over this one, drawn after

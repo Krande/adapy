@@ -223,3 +223,49 @@ def test_convert_page_offers_fem_for_a_sin():
 
     assert "fem" in supported_targets_for("models/deck.sin")
     assert "fem" in supported_targets_for("models/DECK.SIN")
+
+
+def _loaded_sin(path):
+    """One beam element with a load of each kind the reader only counts, two of the first."""
+    from ada.fem.formats.sesam.results.sin_writer import SinDeck, write_sin
+
+    deck = SinDeck()
+    for i, x in ((1, 0.0), (2, 2.0)):
+        deck.add("GNODE", [i, i, 6, 123456])
+        deck.add("GCOORD", [i, x, 0, 0])
+    deck.add("GELMNT1", [1, 1, 15, 0, 1, 2])
+    deck.add("GELREF1", [1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1])
+    deck.add("GUNIVEC", [1, 0, 0, 1])
+    deck.add("GPIPE", [1, 0.18, 0.2, 0.01, 1, 1])
+    deck.add("MISOSEL", [1, 2.1e11, 0.3, 7850, 0, 0, 1, 3.55e8])
+    deck.add_text("TDMATER", 1, "S355")
+    deck.add_text("TDSECT", 1, "PIPE")
+    for value in (100.0, 200.0):
+        deck.add("BELOAD1", [1, 1, 0, 0, 1, 0, 0, 1, 0, 0, value, 0, 0, value, 0, 0])
+    deck.add("BGRAV", [1, 0, 0, 0, 0, 0, -9.81])
+    deck.add("BNACCLO", [1, 1, 0, 0, 2, 6, 1, 0, 0, 0, 0, 0])
+    deck.add("BNLOAD", [1, 1, 0, 0, 2, 6, 10, 0, 0, 0, 0, 0])
+    return write_sin(deck, path)
+
+
+def test_a_sin_read_as_a_model_names_the_loads_it_leaves_out_of_the_deck(tmp_path):
+    """The records the reader only counts aren't written to the deck it reads; the model and the report are those
+    of the whole deck."""
+    from ada.cadit.load import load_source
+    from ada.fem.formats import conversion_report
+
+    sin = _loaded_sin(tmp_path / "loaded.SIN")
+    nameless = tmp_path / "upload"  # as a worker's copy may be
+    nameless.write_bytes(sin.read_bytes())
+    deck = tmp_path / "loaded.FEM"
+    deck.write_text(export_fem_text(sin), encoding="ascii")
+
+    seen = []
+    for path, ext in ((deck, ".fem"), (sin, None), (nameless, ".sin")):
+        with conversion_report.collect() as report:
+            model = load_source(path, ext)
+        (part,) = [p for p in model.get_all_parts_in_assembly() if len(p.fem.elements)]
+        loads = {f.keyword: f.count for f in report.of_kind(conversion_report.OMITTED)}
+        seen.append((part.name, [e.id for e in part.fem.elements], [s.name for s in part.sections], loads))
+    assert seen[0] == seen[1] == seen[2]
+    assert seen[0][-1] == {"BELOAD1": 2, "BGRAV": 1, "BNACCLO": 1, "BNLOAD": 1}

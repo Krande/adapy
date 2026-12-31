@@ -30,7 +30,26 @@ conflict in them.
   main before it tags a release, so the tag holds the viewer of its sources. That takes 4 to 5 minutes, else
   seconds. If the build or a check fails, or main's frontend changed while it ran, there is no commit, no tag
   and no release: the run is red, and "Re-run all jobs" does it again.
+- A merge labelled `release-skip` is the exception: no release follows, so nothing is built or committed.
+  Git can't store only what changed in a zip, so each version costs its full 2 to 3 MB. The next release
+  builds from main's tip and so makes up for everything skipped before it. Without a clear answer (no or
+  several pull requests for the push, another release label or none, an error) the bundle is brought up to
+  date. If the label is changed to a release after the workflow read it, the push of that release is refused
+  while the bundle is out of date; "Re-run all jobs" then builds it and releases.
 - `release-on-new-tag.yaml` checks the stamp of the tag once more before it publishes.
+
+After a skipped merge that changed the frontend, `check` on main lists the inputs that moved since the bundle
+was built, and fails; a manual start of the publishing workflow there fails with it. That is no fault to
+repair. Whoever uses such a viewer is told:
+
+- In a checkout `show()` compares the bundle's stamp with `src/frontend` and logs one warning per process
+  (`ada/visit/rendering/viewer_age.py`). It names `pixi run -e frontend wbuild`.
+- A package built from such a tree (`pip install` of a checkout or a git URL, an sdist and the wheel built from
+  it) gets the note `index.zip.outdated` beside the viewer from `setup.py`, and `show()` logs a warning with
+  it. The build itself never fails for it.
+
+A viewer that fits, as in every release, gives neither. A bundle its stamp doesn't describe, because it was
+built with another command or replaced on purpose, has an unknown age and gives none either.
 
 So a pull request, Dependabot's and the adacpp bump's too, needs no rebuild. Its checkout has main's viewer,
 which is older than its own `src/frontend`, until you run `pixi run -e frontend wbuild`. Don't commit the
