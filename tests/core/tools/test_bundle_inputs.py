@@ -391,3 +391,79 @@ def test_this_repos_input_set_excludes_tests_and_includes_the_registry(bi):
     assert "src/frontend/package.json" in names
     assert "pin:ADACPP_RENDER_REF" in names
     assert not any("/__tests__/" in n or ".test." in n for n in names)
+
+
+# --- the comparison without git ----------------------------------------------------------------------
+
+BUNDLE = "src/ada/visit/rendering/resources/index.zip"
+
+
+def _change(repo: pathlib.Path, what: str) -> None:
+    if what == "source":
+        _put(repo, "src/frontend/src/App.tsx", "export const A = 2;\n")
+    elif what == "removed":
+        (repo / "src/frontend/src/index.html").unlink()
+    elif what == "pin":
+        _put(repo, "deploy/Dockerfile.viewer", _DOCKERFILE.replace("abc123", "def456"))
+    elif what == "dependency":
+        text = (repo / "src/frontend/package.json").read_text()
+        _put(repo, "src/frontend/package.json", text.replace("^1", "^2"))
+    elif what == "version":
+        text = (repo / "src/frontend/package.json").read_text()
+        _put(repo, "src/frontend/package.json", text.replace("1.0.0", "1.0.1"))
+    elif what == "line endings":
+        _put(repo, "src/frontend/src/App.tsx", "export const A = 1;\r\n")
+    elif what == "test":
+        _put(repo, "src/frontend/src/util.test.ts", "another test\n")
+
+
+@pytest.mark.parametrize("git", ["with git", "without git", "inside another repository"])
+@pytest.mark.parametrize(
+    "what, moved",
+    [
+        ("nothing", []),
+        ("source", ["src/frontend/src/App.tsx"]),
+        ("removed", ["src/frontend/src/index.html"]),
+        ("pin", ["pin:ADACPP_RENDER_REF"]),
+        ("dependency", ["src/frontend/package.json"]),
+        ("version", []),
+        ("line endings", []),
+        ("test", []),
+    ],
+)
+def test_what_moved_since_the_build_is_found_without_git(bi, repo, what, moved, git):
+    assert bi.write(repo) == 0
+    if git != "with git":
+        (repo / ".git").rename(repo.parent / "was.git")
+    if git == "inside another repository":
+        subprocess.run(["git", "init", "-q", str(repo.parent)], check=True)
+    _change(repo, what)
+    assert bi.moved_since_built(repo) == moved
+
+
+@pytest.mark.parametrize("stamp", ["missing", "of another bundle"])
+def test_a_bundle_without_its_own_stamp_is_not_called_old(bi, repo, stamp):
+    assert bi.write(repo) == 0
+    if stamp == "missing":
+        (repo / bi.STAMP).unlink()
+    else:
+        _put(repo, BUNDLE, "built with another command")
+    _change(repo, "source")
+    assert bi.moved_since_built(repo) == []
+
+
+def test_sources_without_the_pins_are_an_error_the_callers_can_catch(bi, repo):
+    assert bi.write(repo) == 0
+    _put(repo, "deploy/Dockerfile.viewer", "")
+    with pytest.raises(ValueError, match="ADACPP_BASE_IMAGE"):
+        bi.moved_since_built(repo)
+
+
+def test_this_repos_bundle_gets_one_answer_from_both_comparisons(bi):
+    if not (_REPO / ".git").exists() or not (_REPO / BUNDLE).is_file():
+        pytest.skip("not a git checkout with a viewer")
+    stamped = bi.parse((_REPO / bi.STAMP).read_text(encoding="utf-8"))
+    if stamped[1] != bi.bundle_digest(_REPO):
+        pytest.skip("the viewer in this checkout has no stamp of its own")
+    now = bi.collect(_REPO)
+    assert sorted(bi.moved_since_built(_REPO)) == sorted(k for k, v in stamped[2].items() if now.get(k) != v)

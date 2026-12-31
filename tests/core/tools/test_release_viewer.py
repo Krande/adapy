@@ -5,12 +5,16 @@ Runs scripts/packaging/release_viewer.py against a bare repository in place of t
 
 from __future__ import annotations
 
+import http.server
+import importlib.util
 import io
+import json
 import pathlib
 import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 
 import pytest
 
@@ -275,3 +279,207 @@ def test_nothing_is_pushed_from_another_branch_or_a_changed_checkout(tmp_path, g
     _git(root, "stash", "-q")
     _git(root, "checkout", "-q", "-b", "topic")
     assert _run(root, tmp_path / "none", "--push").returncode != 0
+
+
+# --- does a push need a viewer? ----------------------------------------------------------------------
+
+
+class _Api(http.server.BaseHTTPRequestHandler):
+    """GitHub's answers, from this machine: ``server.pulls`` by commit, or ``server.fault``."""
+
+    def do_GET(self):
+        self.server.asked.append((self.path, self.headers["Authorization"]))
+        fault = self.server.fault
+        if isinstance(fault, int):
+            self.send_error(fault)
+            return
+        sha = self.path.split("/commits/")[1].split("/pulls")[0]
+        body = fault if fault is not None else json.dumps(self.server.pulls.get(sha, []))
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def api(tmp_path, monkeypatch):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Api)
+    server.pulls, server.fault, server.asked = {}, None, []
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setenv("GITHUB_API_URL", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/name")
+    monkeypatch.setenv("GITHUB_TOKEN", "t0ken")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    yield server
+    server.shutdown()
+    server.server_close()
+    thread.join()
+
+
+def _pull(sha: str, *labels: str, **other) -> dict:
+    """A merged pull request as the API lists it."""
+    return {
+        "number": 7,
+        "merged_at": "2020-01-01T00:00:00Z",
+        "merge_commit_sha": sha,
+        "labels": [{"name": label} for label in labels],
+        **other,
+    }
+
+
+def _decide(root: pathlib.Path, monkeypatch, event: dict, *args: str) -> dict[str, str]:
+    """The outputs of the step that decides."""
+    spec = importlib.util.spec_from_file_location("release_viewer", _PACKAGING / "release_viewer.py")
+    release_viewer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(release_viewer)
+    monkeypatch.setattr(release_viewer, "LOOKUP_DELAY_S", 0)
+    files = root.parent / "event.json", root.parent / "output"
+    files[0].write_text(json.dumps(event))
+    files[1].unlink(missing_ok=True)
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(files[0]))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(files[1]))
+    assert release_viewer.main(["--root", str(root), "decide", *args]) == 0
+    return dict(line.split("=") for line in files[1].read_text().splitlines())
+
+
+SKIPPED = {"skip": "true", "build": "false"}
+BUILT = {"skip": "false", "build": "true"}
+
+
+@pytest.mark.parametrize(
+    "labels, expected",
+    [
+        (["release-skip"], SKIPPED),
+        (["dependencies", "release-skip"], SKIPPED),
+        ([], BUILT),
+        (["dependencies"], BUILT),
+        (["release-auto"], BUILT),
+        (["release-patch"], BUILT),
+        (["release-minor"], BUILT),
+        (["release-major"], BUILT),
+        (["release-other"], BUILT),
+        (["Release-Skip"], BUILT),
+        (["release-skip", "release-patch"], BUILT),
+        (["release-skip", "release-auto"], BUILT),
+    ],
+)
+def test_only_release_skip_leaves_main_with_the_viewer_it_has(
+    tmp_path, github, others, api, monkeypatch, labels, expected
+):
+    _merge(others, APP, "export const A = 2;\n")
+    sha = _main(github)
+    api.pulls[sha] = [_pull(sha, *labels)]
+    assert _decide(_checkout(tmp_path, github), monkeypatch, {"after": sha}) == expected
+    assert api.asked == [(f"/repos/owner/name/commits/{sha}/pulls?per_page=100", "Bearer t0ken")]
+
+
+@pytest.mark.parametrize("case", ["none", "open", "of another commit", "two", "one of two"])
+def test_the_pull_request_must_be_the_one_that_was_merged(tmp_path, github, others, api, monkeypatch, case):
+    _merge(others, APP, "export const A = 2;\n")
+    sha = _main(github)
+    skip = _pull(sha, "release-skip")
+    api.pulls[sha] = {
+        "none": [],
+        "open": [{**skip, "merged_at": None}],
+        "of another commit": [{**skip, "merge_commit_sha": "0" * 40}],
+        "two": [skip, {**skip, "number": 8}],
+        # An open one that holds the commit too is no second one.
+        "one of two": [{**skip, "merged_at": None, "number": 8}, skip],
+    }[case]
+    expected = SKIPPED if case == "one of two" else BUILT
+    assert _decide(_checkout(tmp_path, github), monkeypatch, {"after": sha}) == expected
+    # GitHub may link the two a moment later.
+    assert len(api.asked) == (1 if case in ("two", "one of two") else 3)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [403, 404, 500, "", "<html>", "null", "{}", '{"message": "no"}', "[1]", '[{"merged_at": 1}]', "gone", "label"],
+)
+def test_without_a_clear_answer_main_gets_its_viewer(tmp_path, github, others, api, monkeypatch, capsys, fault):
+    _merge(others, APP, "export const A = 2;\n")
+    sha = _main(github)
+    api.fault = fault
+    if fault == "gone":
+        monkeypatch.setenv("GITHUB_API_URL", "http://127.0.0.1:1")
+    elif fault == "label":
+        api.fault = json.dumps([_pull(sha, labels=None)])
+    assert _decide(_checkout(tmp_path, github), monkeypatch, {"after": sha}) == BUILT
+    if fault in (403, "gone", "label"):
+        assert "::warning::" in capsys.readouterr().out
+
+
+def test_an_up_to_date_viewer_is_not_built_again(tmp_path, github, others, api, monkeypatch):
+    _merge(others, "README.md", "no viewer change\n")
+    sha = _main(github)
+    root = _checkout(tmp_path, github)
+    for label, skip in (("release-patch", "false"), ("release-skip", "true")):
+        api.pulls[sha] = [_pull(sha, label)]
+        assert _decide(root, monkeypatch, {"after": sha}) == {"skip": skip, "build": "false"}
+
+
+def test_a_manual_start_and_a_trial_ask_nobody(tmp_path, github, others, api, monkeypatch):
+    root = _checkout(tmp_path, github)
+    # A trial builds even an up-to-date viewer, whatever its event says.
+    assert _decide(root, monkeypatch, {"after": "1" * 40, "pull_request": {}}, "--trial") == BUILT
+    assert _decide(root, monkeypatch, {"inputs": {"dry_run": False}}) == {"skip": "false", "build": "false"}
+    _merge(others, APP, "export const A = 2;\n")
+    _git(root, "pull", "-q")
+    assert _decide(root, monkeypatch, {"inputs": {"dry_run": False}}) == BUILT
+    assert api.asked == []
+
+
+def test_the_next_release_brings_the_viewer_of_everything_skipped_before(tmp_path, github, others, api, monkeypatch):
+    """The two jobs of three merges, as the workflow runs them."""
+    commits = []
+    for number, label in enumerate(("release-skip", "release-skip", "release-patch"), start=2):
+        _merge(others, "README.md" if label == "release-patch" else APP, f"export const A = {number};\n")
+        sha = _main(github)
+        api.pulls[sha] = [_pull(sha, label)]
+        run = tmp_path / f"run{number}"
+        run.mkdir()
+        root = _checkout(run, github)
+        outputs = _decide(root, monkeypatch, {"after": sha})
+        artifact = _build(run, github) if outputs["build"] == "true" else run / "none"
+        if outputs["skip"] != "true":
+            result = _run(root, artifact, "--push")
+            assert result.returncode == 0, result.stderr
+        commits.append(_git(github, "rev-list", "--count", "--author=adapy-bundle-bot", "main"))
+
+    assert commits == ["0", "0", "1"]
+    assert _inputs(root, "check", "--built") == 0
+    assert _git(root, "rev-parse", "HEAD") == _main(github)
+    assert (root / BUNDLE).read_text() == "viewer of export const A = 3;\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a git hook in sh")
+@pytest.mark.parametrize("stale", [True, False])
+def test_a_release_after_a_skipped_push_goes_out_only_with_its_viewer(tmp_path, github, others, stale):
+    """The label was changed after the viewer job read it, so deputy makes a release."""
+    if stale:
+        _merge(others, APP, "export const A = 2;\n")
+    before = _main(github)
+    root = _checkout(tmp_path, github)
+    script = root / "scripts/packaging/release_viewer.py"
+    subprocess.run([sys.executable, str(script), "guard"], check=True)
+
+    # What semantic-release does: a commit, a tag, and two pushes by url.
+    _put(root, "pyproject.toml", 'version = "1.0.1"\n')
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "1.0.1")
+    _git(root, "tag", "v1.0.1")
+    pushes = [
+        subprocess.run(["git", "-C", str(root), "push", str(github), *what], capture_output=True, text=True)
+        for what in (["main"], ["tag", "v1.0.1"])
+    ]
+
+    if stale:
+        assert all(push.returncode != 0 and "Re-run all jobs" in push.stderr for push in pushes)
+        assert _main(github) == before and _git(github, "tag") == ""
+    else:
+        assert all(push.returncode == 0 for push in pushes), pushes
+        assert _main(github) == _git(github, "rev-parse", "v1.0.1") != before

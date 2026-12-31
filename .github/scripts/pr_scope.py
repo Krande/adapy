@@ -90,6 +90,7 @@ JOBS = {
             "pixi.lock",
             "pixi.toml",
             "pyproject.toml",
+            "setup.py",
             "zensical.toml",
         ),
         read=("tests/core/assets/vectors/",),
@@ -173,7 +174,7 @@ TEST_FILE = re.compile(r"tests/(?:[A-Za-z0-9_-]+/)*test_[A-Za-z0-9_]+\.py")
 MANY_TESTS = 200
 
 #: For macOS: what decides by its path, and what decides by a changed line that names the platform.
-MACOS_PATHS = re.compile(r"(pixi\.toml|pixi\.lock|pyproject\.toml)$|\.github/|scripts/packaging/")
+MACOS_PATHS = re.compile(r"(pixi\.toml|pixi\.lock|pyproject\.toml|setup\.py)$|\.github/|scripts/packaging/")
 MACOS_CODE = [f"{folder}/*.{ending}" for folder in ("src", "tests", "scripts") for ending in ("py", "sh")]
 MACOS_LINE = re.compile(rb"darwin|macos|osx|sys\.platform|platform\.system", re.IGNORECASE)
 
