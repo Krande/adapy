@@ -12,6 +12,7 @@ import {
     type UtilityKwarg,
     type UtilitySpec,
 } from "@/state/sceneInfoStore";
+import {hasNoStoredSource, noStoredSourceNote} from "@/utils/groups/localSources";
 import {storeAskingName} from "@/services/anotherName";
 import {applyViewerOps, clearViewerOps} from "@/utils/scene/apply_viewer_ops";
 import {flipToCompared, unflip, isFlipped} from "@/utils/scene/flip_geometry";
@@ -274,6 +275,10 @@ const UtilitiesSection = () => {
         const sourceKey = useModelState.getState().loadedSourceName;
         if (!sourceKey) {
             setLastResult({summary: {error: "No model loaded in the scene."}});
+            return;
+        }
+        if (hasNoStoredSource(sourceKey)) {
+            setLastResult({summary: {error: noStoredSourceNote(sourceKey, "used")}});
             return;
         }
         setRunning(true);

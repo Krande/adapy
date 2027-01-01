@@ -6,7 +6,7 @@ import {create} from "zustand";
 import {feedbackApi, type FeedbackCategory, type FeedbackConfig} from "@/services/api/feedback";
 import {runtime} from "@/runtime/config";
 
-import type {ModelChoice} from "./modelChoice";
+import type {ModelChoice, ModelRef} from "./modelChoice";
 import type {TraceDoc} from "./traceBuilder";
 
 export interface DraftImage {
@@ -30,6 +30,9 @@ export interface DraftData {
     recordingNote: string | null;
     /** What the user changed of the models it refers to; null: it follows what is open. */
     about: ModelChoice | null;
+    /** Those of its models to share with the admins (`./shareChoice`). None in a new draft, whatever the last
+     *  one had. */
+    shared: readonly ModelRef[];
 }
 
 /** Where the draft is safe: not known yet, in this browser, or only in this page's memory. */
@@ -59,6 +62,7 @@ export const EMPTY_DRAFT: DraftData = {
     video: null,
     recordingNote: null,
     about: null,
+    shared: [],
 };
 
 export const DRAFT_KEYS = Object.keys(EMPTY_DRAFT) as (keyof DraftData)[];
