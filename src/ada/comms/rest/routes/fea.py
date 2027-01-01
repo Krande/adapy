@@ -70,11 +70,13 @@ from ..fea_case_upload import (
     validate_case_overlay,
 )
 from ..job_transport import JobRequest
+from ..replacing import may_write
 from ..scope import Scope
 from ..storage import StreamResult
 from .deps import (
     DIRECT_UPLOAD_THRESHOLD_BYTES,
     RestContext,
+    optional_pool,
     pending_upload_detail,
     rest_context,
     scope_from_path,
@@ -115,11 +117,29 @@ async def _store_bake_file(
 
     try:
         if name in ("fea.manifest.json", INDEX_NAME):
-            await store_result(ctx.storage, scope_obj, source, key, made_from, put)
-        else:
-            await put()
+            return await store_result(ctx.storage, scope_obj, source, key, made_from, put)
+        return await put()
     except SourceReplaced as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+def _may_write_bake(request: Request, ctx: RestContext, user: User, scope_obj: Scope, source: str, name: str = ""):
+    """:func:`~..replacing.may_write` for the files of a source's bake. A bake is one thing, its manifest: one
+    that is served as current is replaced by an administrator or whoever stored it, any other by anybody.
+    ``name``: the one file that is written; the stamp follows its manifest, so one that is older, or not
+    there, may be written by whoever may write the manifest, also where uploaders are not known."""
+    manifest_key = fea_artefact_manifest_key_for(source)
+
+    async def current() -> bool:
+        if name == "fea.stamp.json":
+            stamp, manifest = [
+                await ctx.storage.head(scope_obj, k) for k in (fea_artefact_stamp_key_for(source), manifest_key)
+            ]
+            if not fea_stamp_is_current(stamp, manifest):
+                return False
+        return bool((await bake_cache_state(ctx, scope_obj, source))["valid"])
+
+    return may_write(ctx.storage, optional_pool(request), user, scope_obj, manifest_key, current=current)
 
 
 @router.post("/scopes/{scope}/fea/artefacts")
@@ -193,9 +213,12 @@ async def api_scope_fea_artefacts_upload(
     tail = {"fea.manifest.json": 1, "fea.stamp.json": 2}
     entries.sort(key=lambda n: tail.get(posixpath.basename(n), 0))
     try:
-        for n in entries:
-            await _store_bake_file(ctx, scope_obj, source, made_from, posixpath.basename(n), zf.read(n))
-            written += 1
+        async with _may_write_bake(request, ctx, user, scope_obj, source) as write:
+            for n in entries:
+                stored = await _store_bake_file(ctx, scope_obj, source, made_from, n, zf.read(n))
+                if n == "fea.manifest.json":
+                    await write.stored(stored)
+                written += 1
     except HTTPException:
         raise
     except Exception as exc:
@@ -275,7 +298,10 @@ async def api_scope_fea_artefact_upload_one(
 
     prefix = fea_artefact_prefix_for(source)
     try:
-        await _store_bake_file(ctx, scope_obj, source, made_from, base, data)
+        async with _may_write_bake(request, ctx, user, scope_obj, source, base) as write:
+            stored = await _store_bake_file(ctx, scope_obj, source, made_from, base, data)
+            if base == "fea.manifest.json":
+                await write.stored(stored)
     except HTTPException:
         raise
     except Exception as exc:
