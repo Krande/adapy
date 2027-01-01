@@ -10,7 +10,7 @@ import {CORE_PANEL_IDS} from "../../corePanelIds";
 import type {LayoutDoc} from "../../layout";
 import type {PanelId} from "../../panel";
 import {restorePanel} from "../../reducers";
-import {isPanelOpen, type PutAwayPanels} from "../../reveal";
+import {isPanelOpen, isPanelToggledOn, type PutAwayPanels} from "../../reveal";
 import {requestFloatFocus} from "../../zoneFocus";
 import {classicDoc, shownPlace, updateClassic, useClassicDoc, useCustomisablePanels} from "../classicPlace";
 import {useIsMobile, useIsNarrow} from "@/utils/useIsMobile";
@@ -49,3 +49,10 @@ export const putAwayPanels: PutAwayPanels = {
     updateClassic((d) => restorePanel(d, id));
   },
 };
+
+/** Before showing `id` from a button that goes away with the press: a window takes the focus from the
+ *  button that opened it, and here there is none left. Nothing where it shows elsewhere or already does. */
+export function focusNextWindow(id: PanelId): void {
+  if (isPanelToggledOn(id)) return;
+  if (shownPlace(classicDoc(), id, customisablePanels(), mediaMatches(NARROW_QUERY)) === "float") requestFloatFocus(id);
+}

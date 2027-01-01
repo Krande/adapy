@@ -9,6 +9,7 @@ from ada.api.nodes import Node
 from ada.api.transforms import Placement
 from ada.config import Config, logger
 from ada.core.curve_utils import (
+    POINT_TOLERANCE,
     area_and_centroid_of_segments,
     build_polycurve,
     calc_2darc_start_end_from_lines_radius,
@@ -221,7 +222,7 @@ class CurveOpen2d:
         origin: Iterable | Point = None,
         normal: Iterable | Direction = None,
         xdir: Iterable | Direction = None,
-        tol=1e-3,
+        tol=POINT_TOLERANCE,
         parent=None,
         orientation: Placement = None,
     ):
@@ -263,7 +264,7 @@ class CurveOpen2d:
         return points
 
     @classmethod
-    def from_3d_points(cls, points, tol=1e-3, xdir=None, parent=None, flip_n=False):
+    def from_3d_points(cls, points, tol=POINT_TOLERANCE, xdir=None, parent=None, flip_n=False):
         points3d = np.array([p[:3] for p in points])
         place = Placement.from_co_linear_points(points3d, xdir=xdir, flip_n=flip_n)
         points2d = place.transform_global_points_to_local(points3d)
@@ -282,7 +283,7 @@ class CurveOpen2d:
         place = self.orientation
         return local_2_global_points(points2d, place.origin, place.xdir, place.zdir)
 
-    def _points_to_segments(self, local_points2d, tol=1e-3):
+    def _points_to_segments(self, local_points2d, tol=POINT_TOLERANCE):
         debug_name = self._parent.name if self._parent is not None else "PolyCurveDebugging"
 
         seg_list2d = build_polycurve(local_points2d, tol, Config().general_debug, debug_name)
@@ -447,7 +448,7 @@ class CurvePoly2d(CurveOpen2d):
         origin: Iterable | Point = None,
         normal: Iterable | Direction = None,
         xdir: Iterable | Direction = None,
-        tol=1e-3,
+        tol=POINT_TOLERANCE,
         parent=None,
         orientation: Placement = None,
     ):

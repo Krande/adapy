@@ -199,6 +199,31 @@ async def test_the_minimal_layouts_own_sheets_take_turns_with_a_panels(local_vie
 
 
 @pytest.mark.parametrize("backend", WAYS)
+async def test_a_long_storage_panel_takes_turns_with_the_sheets(local_viewer, backend):
+    async with _viewer(local_viewer, "minimal", backend) as page:
+        for i in range(30):  # a list that reaches the sheets' place
+            await asyncio.to_thread(local_viewer.put, f"model_{i:02d}.glb", _animated_glb())
+        section, scene = page.get_by_test_id("minimal-sheet-section"), _scene(page)
+        storage, files = page.locator('[data-column-slot="core:storage"]'), page.get_by_test_id("minimal-tool-open")
+        await page.get_by_test_id("minimal-tool-section").tap()
+        await _command(page, "Storage")
+        await _alone(page, storage, away=section)
+        await page.keyboard.press("Escape")
+        assert await section.count() == 1, "Escape does not close a sheet that is not on screen"
+
+        await _command(page, "Scene info")
+        await _alone(page, scene, away=storage)
+        reached = "document.elementFromPoint(60, 300).closest('[data-testid=minimal-sheets]') === null"
+        assert await page.evaluate(reached), "a press where the panel was reaches the view"
+        assert await files.get_attribute("aria-pressed") == "false"
+        await _command(page, "Scene info")
+        await _alone(page, storage, away=section)
+        await files.tap()
+        await storage.wait_for(state="hidden")
+        await _alone(page, section)
+
+
+@pytest.mark.parametrize("backend", WAYS)
 async def test_the_playback_bar_is_not_drawn_over_a_sheet_and_plays_on(local_viewer, backend):
     async with _viewer(local_viewer, "classic", backend) as page:
         await add_model(local_viewer, "moving", _animated_glb())

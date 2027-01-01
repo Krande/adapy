@@ -7,7 +7,11 @@ import {unload_any_source} from "@/utils/scene/handlers/unload_any_source";
 import {alertDialog, confirmDialog, errorText} from "@/plugins/dialogs";
 import {isFeaObjectKey} from "@/services/simulations/feaObject";
 import type {useStorageMutations} from "../useStorageMutations";
+import {useLoadQueueStore} from "@/state/loadQueueStore";
+import type {UpAxis} from "@/utils/glb/glbUpAxis";
+import {setStoredUpAxis} from "@/utils/storage/storedUpAxis";
 import {basenameOf, dirnameOf} from "./helpers";
+import {loadTasksFor} from "./bulkTargets";
 import type {FolderPicker} from "./useUploads";
 
 // Single-file / single-folder mutations: move, rename, delete, create folder,
@@ -137,6 +141,35 @@ export function useFileOps(p: {
             opBusyRef.current = false;
             setOpNote(null);
         }
+    };
+
+    // Files asked about in the "Which way is up" dialog.
+    const [upAxisKeys, setUpAxisKeys] = useState<string[] | null>(null);
+    const onUpAxisPicked = async (keys: string[], up: UpAxis) => {
+        setUpAxisKeys(null);
+        if (opBusyRef.current) return;
+        opBusyRef.current = true;
+        const failed: string[] = [];
+        const reopen: string[] = [];
+        try {
+            for (const [i, key] of keys.entries()) {
+                setOpNote(`Setting which way is up: ${i + 1}/${keys.length}…`);
+                try {
+                    if (!await setStoredUpAxis(scopeKey, key, up)) continue;
+                    if (!loadedSourceNames.has(key)) continue;
+                    await unload_any_source(key);
+                    reopen.push(key);
+                } catch (e) {
+                    failed.push(`${key}: ${errorText(e)}`);
+                }
+            }
+            // What was on screen comes back as the file is now.
+            for (const t of loadTasksFor(reopen, scopeKey)) useLoadQueueStore.getState().enqueue(t);
+        } finally {
+            opBusyRef.current = false;
+            setOpNote(null);
+        }
+        if (failed.length) void alertDialog({title: failed.length === 1 ? "One file was not changed" : `${failed.length} files were not changed`, body: failed, tone: "danger"});
     };
 
     const onMoveFolderInto = (folderPath: string) => {
@@ -278,6 +311,9 @@ export function useFileOps(p: {
         alertError,
         opNote,
         moveKeysWithProgress,
+        upAxisKeys,
+        setUpAxisKeys,
+        onUpAxisPicked,
         onMoveSingleToFolder,
         runFolderMove,
         onMoveFolderInto,

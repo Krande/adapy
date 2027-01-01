@@ -1,6 +1,41 @@
 # CHANGELOG
 
 
+## v0.218.0 (2027-01-01)
+
+### Bug Fixes
+
+- **ifc**: Read angle and asymmetric I profiles and keep unequal flanges
+  ([#848](https://github.com/Krande/adapy/pull/848),
+  [`20ef531`](https://github.com/Krande/adapy/commit/20ef531b7110be78be253498eae8889a5775fda0))
+
+- **ifc**: Read IFC files a third faster, and write Code_Aster decks faster, with the same results
+  ([#864](https://github.com/Krande/adapy/pull/864),
+  [`5416045`](https://github.com/Krande/adapy/commit/54160451ec4e46c04a300608eb9b5625e7973269))
+
+### Chores
+
+- Rebuild the viewer bundle
+  ([`9a538aa`](https://github.com/Krande/adapy/commit/9a538aa85b46ad64dda2e5605a1e233aefe94257))
+
+### Features
+
+- **viewer**: Choose edge smoothing in the WebGPU view: off, when still or always
+  ([#833](https://github.com/Krande/adapy/pull/833),
+  [`6674c0a`](https://github.com/Krande/adapy/commit/6674c0abe495a36e4a7bc92a21f695edd9fedef4))
+
+- **viewer**: One Storage button in the Minimal layout
+  ([#851](https://github.com/Krande/adapy/pull/851),
+  [`0d537d3`](https://github.com/Krande/adapy/commit/0d537d33124c6e9ad641a138e4d320437996f8b8))
+
+- **viewer**: Say which way is up in a stored GLB ([#868](https://github.com/Krande/adapy/pull/868),
+  [`e99a175`](https://github.com/Krande/adapy/commit/e99a1751ef61247143a9d8f156ee87d594ee9576))
+
+- **viewer**: The Minimal layout's opening card can be closed
+  ([#850](https://github.com/Krande/adapy/pull/850),
+  [`1453dac`](https://github.com/Krande/adapy/commit/1453dac407967631b3d84a9e315b79dd7405def3))
+
+
 ## v0.217.0 (2026-12-31)
 
 ### Bug Fixes
