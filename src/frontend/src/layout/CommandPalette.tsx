@@ -26,7 +26,7 @@ import {installShortcutDispatcher} from "./shortcutDispatch";
 import {bindCoreShortcuts, coreShortcutKeys} from "./shortcuts";
 import {isPanelToggledOn, toggle} from "./reveal";
 import {shellModesVersion, subscribeShellModes} from "./shellModes";
-import {useMenuEscape} from "@/components/common/menuEscape";
+import {useDialogFocus, useMenuEscape} from "@/components/common/menuEscape";
 
 // ---------------------------------------------------------------------------
 // Open / closed, as a tiny external store: a header button, a key and a menu all open it.
@@ -148,7 +148,8 @@ function CommandPalette({onClose}: {onClose(): void}) {
   /** Enter on a command that cannot run: its reason flashes on the status line instead of nothing happening. */
   const [refused, setRefused] = useState(0);
   const input = useRef<HTMLInputElement>(null);
-  useEffect(() => input.current?.focus(), []);
+  const card = useRef<HTMLDivElement>(null);
+  useDialogFocus(card, input);
   const hits = useMemo(
     () =>
       all
@@ -180,6 +181,7 @@ function CommandPalette({onClose}: {onClose(): void}) {
     <OverlayPortal>
       <div className="fixed inset-0 z-[90] flex items-start justify-center bg-black/50 p-4 pt-[12vh]" onClick={onClose}>
         <div
+          ref={card}
           role="dialog"
           aria-modal="true"
           aria-label="Command palette"

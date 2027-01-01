@@ -59,9 +59,6 @@ function replacePanelInGrid(node: GridNode, from: string, to: string): GridNode 
   return {...node, children: node.children.map((c) => replacePanelInGrid(c, from, to))};
 }
 
-/** The core dialogs a command of the palette (or the top bar's Feedback button) opens in every layout, menus or not. */
-export const PALETTE_DIALOGS = ["object-colour", "feedback", "report-issue"] as const;
-
 /** Who holds the FEA model undeformed for a mode that shows no deformation. */
 const MODE_DEFORMATION_OWNER = "shell-mode";
 
@@ -450,10 +447,11 @@ export default function ComposedLayout({spec, children}: {spec: UiShellSpec | nu
       {/* Core's rail's customise dialog (Window -> Customise tool rail…, the rail's own button). */}
       {spec && tools && <ToolRailCustomiseHost shell={spec.id} config={tools} />}
 
-      {/* The shortcuts dialog, for a menu's "Keyboard shortcuts" (`core:shortcuts`). */}
-      {spec && <ShortcutsDialogHost />}
-      {/* Help -> About and File -> Export (`core:about`, `core:export-*`). */}
-      {spec ? <CoreDialogsHost /> : <CoreDialogsHost only={PALETTE_DIALOGS} />}
+      {/* Every dialog a core command opens, here and nowhere else: each layout (Classic, Minimal, a shell's)
+          is drawn inside this one, and the palette offers the commands in all of them. A host of a layout's
+          own would draw the dialog twice. */}
+      <ShortcutsDialogHost />
+      <CoreDialogsHost />
     </div>
   );
 }
