@@ -33,6 +33,14 @@ export async function lostBySwitch(viewport: ViewportApi, measurer: ViewMeasurer
     return null;
 }
 
+/** Why a copy shared with a report, if one is open, could not be loaded again, or null. */
+export async function whyCopiesLost(): Promise<string | null> {
+    const copies = loadedModelJournal().entries.filter((e) => e.sharedCopy);
+    if (!copies.length) return null;
+    const {whyCopiesUnreadable} = await import("@/utils/feedback/sharedCopy");
+    return await whyCopiesUnreadable(copies);
+}
+
 /** Why the models on screen would not all come back as they are in another viewport, or null. */
 export async function whyNotHandedOver(viewport: ViewportApi, measurer: ViewMeasurer): Promise<string | null> {
     const lost = await lostBySwitch(viewport, measurer);
@@ -41,5 +49,7 @@ export async function whyNotHandedOver(viewport: ViewportApi, measurer: ViewMeas
     const listed = new Set(entries.map((e) => e.sourceName));
     if (![...useModelState.getState().loadedSourceNames].every((n) => listed.has(n))) return "not every open model can be handed over to it";
     // A model that can't be read again must not leave the screen.
-    return (await modelsReadableAgain(entries)) ? null : "an open model can't be read again";
+    const lostCopy = await whyCopiesLost();
+    if (lostCopy) return lostCopy;
+    return (await modelsReadableAgain(entries.filter((e) => !e.sharedCopy))) ? null : "an open model can't be read again";
 }
