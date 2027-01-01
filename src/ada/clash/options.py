@@ -15,7 +15,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
-__all__ = ["ClashOptions"]
+__all__ = ["CHECK_RULES", "ClashOptions"]
+
+#: The version of the rules a check is computed by, and a part of what a stored result is kept under. Raise it when
+#: the same source and options give other joints or ids than before: every result stored until then is no longer
+#: found, and its model is checked again when it is next asked for.
+CHECK_RULES = 2
 
 
 @dataclass(frozen=True)
@@ -62,8 +67,8 @@ class ClashOptions:
             "root": self.root,
             "include_plate_joints": self.include_plate_joints,
         }
-        # Each written only when set, so a default check keeps the options token -- and with it
-        # the derived key of every result cached before these fields existed.
+        # Each written only when set, so that a field added later leaves the options token -- and with
+        # it the derived key -- of every check that does not use it as it was.
         if self.passes is not None:
             out["passes"] = list(self.passes)
         if self.checker is not None:

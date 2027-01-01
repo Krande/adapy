@@ -29,26 +29,22 @@ from ada.api.connections.spec import (
     RegisteredConnection,
     all_registered,
 )
+from ada.api.member_frames import MemberFrames
 from ada.clash.result import ApplicableSpec
 
 __all__ = ["applicable_specs", "bindings_for_spec", "detail_pairs"]
 
 
-def _axis_dir(member):
-    """A member's axis, or None for something that has no single axis (a plate)."""
-    xvec = getattr(member, "xvec", None)
-    return xvec
-
-
-def _angle_between(a, b) -> float | None:
-    """Degrees between two members' axes, or None when one of them has no axis.
+def _angle_between(a, b, frames: MemberFrames | None = None) -> float | None:
+    """Degrees between two members' axes in the world, or None when one of them has no axis.
 
     None is a real answer (a plate has no single axis) and is NOT the same as an error: an
     exception here would mean an angle that could not be computed for a member that has one, and
     swallowing that would make every angle-constrained spec silently stop matching -- which is
     exactly what an earlier version of this function did.
     """
-    da, db = _axis_dir(a), _axis_dir(b)
+    frames = frames or MemberFrames()
+    da, db = frames.xvec(a), frames.xvec(b)
     if da is None or db is None:
         return None
     import math
@@ -58,14 +54,14 @@ def _angle_between(a, b) -> float | None:
     return math.degrees(angle_between(da, db))
 
 
-def _angle_ok(binding: Mapping[MemberRole, Any], crit: MemberCriteria) -> bool:
+def _angle_ok(binding: Mapping[MemberRole, Any], crit: MemberCriteria, frames: MemberFrames) -> bool:
     if not (crit.angle_to_role and crit.angle_range):
         return True
     a = binding.get(crit.role)
     b = binding.get(crit.angle_to_role)
     if a is None or b is None:
         return False
-    angle = _angle_between(a, b)
+    angle = _angle_between(a, b, frames)
     if angle is None:
         return False
     return crit.angle_range.contains(angle)
@@ -97,8 +93,11 @@ def bindings_for_spec(
     members: Sequence[Any],
     *,
     landing: Any | None = None,
+    frames: MemberFrames | None = None,
 ) -> list[dict[MemberRole, Any]]:
-    """Every way this spec's roles bind to these members, criteria satisfied."""
+    """Every way this spec's roles bind to these members, criteria satisfied. ``frames`` keeps the members'
+    placements resolved over many joints of one model."""
+    frames = frames or MemberFrames()
     role_criteria = spec.roles
     if not role_criteria or len(members) < len(role_criteria):
         return []
@@ -126,19 +125,19 @@ def bindings_for_spec(
 
     def backtrack(index: int, binding: dict[MemberRole, Any]) -> None:
         if index == len(role_criteria):
-            if all(_angle_ok(binding, c) and _pred_ok(binding, c) for c in role_criteria):
+            if all(_angle_ok(binding, c, frames) and _pred_ok(binding, c) for c in role_criteria):
                 out.append(dict(binding))
             return
         crit = role_criteria[index]
         for candidate in members:
             if any(candidate is bound for bound in binding.values()):
                 continue
-            if not crit.matches_single(candidate):
+            if not crit.matches_single(candidate, frames):
                 continue
             if not _role_side_ok(crit, candidate, honour_landing):
                 continue
             binding[crit.role] = candidate
-            if _angle_ok(binding, crit) and _pred_ok(binding, crit):
+            if _angle_ok(binding, crit, frames) and _pred_ok(binding, crit):
                 backtrack(index + 1, binding)
             binding.pop(crit.role, None)
 
@@ -152,6 +151,7 @@ def applicable_specs(
     landing: Any | None = None,
     capability_of: Callable[[RegisteredConnection], str | None] | None = None,
     registered: Iterable[RegisteredConnection] | None = None,
+    frames: MemberFrames | None = None,
 ) -> tuple[ApplicableSpec, ...]:
     """The specs that could detail this joint, highest priority first.
 
@@ -159,9 +159,10 @@ def applicable_specs(
     the live worker heartbeat, which this module must not reach for: it is pure so the same
     matching can be driven in a test with no cluster at all.
     """
+    frames = frames or MemberFrames()
     matches: list[ApplicableSpec] = []
     for reg in registered if registered is not None else all_registered():
-        if not bindings_for_spec(reg.spec, members, landing=landing):
+        if not bindings_for_spec(reg.spec, members, landing=landing, frames=frames):
             continue
         matches.append(
             ApplicableSpec(

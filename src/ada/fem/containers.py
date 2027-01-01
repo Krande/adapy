@@ -232,84 +232,52 @@ class FemElements:
         return self._by_types
 
     def calc_cog(self) -> COG:
-        """Calculate COG of your FEM model based on element mass distributed to element and nodes.
+        """Mass, volume and centre of gravity of the elements, by element mass.
 
-        Vectorised by (FemSection, node-count) so the rotation matrix
-        + material density + thickness are reused across every element
-        in a section, and area + centroid are computed with a single
-        shoelace+mean over an (M, K, 3) array per (section,
-        node-count) bucket. The pre-fix per-element loop reallocated
-        the rotation cache hit, built a fresh (K, 3) numpy array,
-        ran an individual matmul, and called ``poly_area`` 50 k+
-        times — that loop dominated the FEM → GLB hot path
-        (``_build_sim_stats`` cost on large meshes was ~160 s of a
-        210 s convert before batching).
+        A shell element has the area and centroid of its own corners in space (:mod:`ada.fem.shapes.face_area`, which
+        says what that means for a warped quadrilateral and for curved edges), whatever its section's axes are. A kind
+        of shell element with no corners known is left out, and recorded as omitted in the conversion report.
+
+        Shells are worked out a whole (section, element type) group at a time: one element after the other takes
+        minutes on a large mesh.
         """
         from itertools import chain
 
-        from ada.core.vector_transforms import rotation_matrix_csys_rotate
         from ada.core.vector_utils import vector_length
-
-        global_csys = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0)]
-        rot_cache: dict[int, np.ndarray] = {}
-
-        def _section_rot(fem_sec) -> np.ndarray:
-            key = id(fem_sec)
-            rm = rot_cache.get(key)
-            if rm is None:
-                rm = rotation_matrix_csys_rotate(
-                    global_csys,
-                    [fem_sec.local_x, fem_sec.local_y],
-                )
-                rot_cache[key] = rm
-            return rm
+        from ada.fem.formats import conversion_report
+        from ada.fem.shapes.face_area import face_area
+        from ada.fem.shapes.shells import shell_edges
 
         def _node_coord(n):
             return n.p if isinstance(n, Node) else n
 
-        # ── shells: batched per (section_id, node_count). Different
-        # node counts inside one section (TRI3 + QUAD4 mixed) get
-        # separate buckets so the stacked array stays rectangular.
-        sh_buckets: dict[tuple[int, int], tuple] = {}
+        sh_groups: dict[tuple, list] = {}
         for el in self.shell:
-            key = (id(el.fem_sec), len(el.nodes))
-            bucket = sh_buckets.get(key)
-            if bucket is None:
-                sh_buckets[key] = ([el], el.fem_sec)
-            else:
-                bucket[0].append(el)
+            sh_groups.setdefault((id(el.fem_sec), el.type), []).append(el)
 
         sh_mass = 0.0
         sh_vol = 0.0
         sh_mcog = np.zeros(3, dtype=float)
-        for (sec_id, nc), (elems, fem_sec) in sh_buckets.items():
-            rot = _section_rot(fem_sec)
-            t = float(fem_sec.thickness)
-            rho = float(fem_sec.material.model.rho)
-            # (M, nc, 3) stack of node coordinates.
-            nodes_p = np.array(
-                [[_node_coord(n) for n in el.nodes] for el in elems],
-                dtype=float,
-            )
-            # global → local: subtract per-element origin, then matmul
-            # by the shared rotation. Shape: (M, nc, 3) @ (3, 3).T
-            # broadcasts cleanly because numpy treats the last two
-            # axes as the matrix dims.
-            origin = nodes_p[:, 0:1, :]  # (M, 1, 3) — broadcasts
-            ln = (nodes_p - origin) @ rot.T  # (M, nc, 3)
-            x = ln[:, :, 0]
-            y = ln[:, :, 1]
-            # Shoelace on stacked polygons: identical to poly_area
-            # but in a single vectorised pass over M elements.
-            x_next = np.roll(x, -1, axis=1)
-            y_next = np.roll(y, -1, axis=1)
-            area = 0.5 * np.abs(np.sum(x * y_next - x_next * y, axis=1))  # (M,)
-            vol = t * area
-            mass = vol * rho
-            center = nodes_p.mean(axis=1)  # (M, 3)
+        for (_, el_type), elems in sh_groups.items():
+            edges = shell_edges.get(el_type)
+            if edges is None:
+                conversion_report.current().omitted(
+                    "mass and centre of gravity",
+                    el_type.value,
+                    f"element {elems[0].id}",
+                    "a shell element type whose area is not known: its mass is not counted",
+                    count=len(elems),
+                )
+                continue
+            fem_sec = elems[0].fem_sec
+            corners = len(edges)  # listed first in every shell type
+            coords = np.concatenate([_node_coord(n) for el in elems for n in el.nodes[:corners]], dtype=float)
+            area, center = face_area(coords.reshape(-1, corners, 3))
+            vol = float(fem_sec.thickness) * area
+            mass = vol * float(fem_sec.material.model.rho)
             sh_mass += float(mass.sum())
             sh_vol += float(vol.sum())
-            sh_mcog += (mass[:, None] * center).sum(axis=0)
+            sh_mcog += mass @ center
 
         # Line + mass elements are usually a small fraction of the
         # total so per-element Python is fine; keep them as-is.

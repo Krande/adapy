@@ -70,6 +70,7 @@ LENGTH_FIELDS = frozenset(
         "flange_edge_radius",
         "web_edge_radius",
         "fit_tolerance",
+        "precision",
         # alignment curves (IFC4x3): lengths / length-valued spiral constants
         "clothoid_constant",
         "cosine_term",

@@ -255,3 +255,13 @@ def test_the_native_members_are_the_full_readers_members(written):
         else:
             assert n.t == pytest.approx(f.t)
             np.testing.assert_allclose(np.asarray(n.poly.points3d), np.asarray(f.poly.points3d), atol=1e-12)
+
+
+def test_members_with_the_same_name_are_all_kept():
+    """A part returns the member it holds for a second of the same name, which lost that one without a word."""
+    records = [_beam_record(guid=f"0000000000000000000C0{i}") for i in range(3)] + [_beam_record(name="other")]
+    part = members_to_part(records)
+    members = list(part.get_all_physical_objects())
+    assert sorted(m.name for m in members) == ["b1", "b1", "b1", "other"]
+    assert len({m.guid for m in members}) == 4
+    assert len(part.beams) == 2
