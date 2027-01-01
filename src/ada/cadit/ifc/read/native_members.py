@@ -280,9 +280,8 @@ def _place_for(member: dict, sec):
 
     from .section_place import (
         CENTRED,
-        offset_of_outline,
+        place_of_outline,
         place_of_section,
-        profile_measures,
         report_left_out,
     )
 
@@ -294,7 +293,7 @@ def _place_for(member: dict, sec):
         if by_adapy:
             return CENTRED
         voids = [c for c in map(_geo_curve, member.get("inner_curves") or ()) if c is not None]
-        return CENTRED.moved(*offset_of_outline(sec, *profile_measures(curve, voids)))
+        return place_of_outline(sec, curve, voids)
     ptype = (member.get("profile_type") or "").upper()
     params = member.get("profile_params") or {}
     if by_adapy and not params:
@@ -391,6 +390,7 @@ def _beam_from(member: dict, mat=None, places: dict | None = None):
     import numpy as np
 
     from ada import Beam
+    from ada.sections.categories import BaseTypes
 
     name = _member_name(member)
     sec = _section_for(member)
@@ -406,7 +406,11 @@ def _beam_from(member: dict, mat=None, places: dict | None = None):
         length = float(np.linalg.norm(axis))
         if length < 1e-9:
             return None  # a zero-length member is not one; it would divide by zero downstream
-        return Beam(name, p1, p2, sec, mat=mat, up=_beam_up(member, axis / length), guid=guid)
+        up = _beam_up(member, axis / length)
+        if up is not None and sec.type == BaseTypes.TPROFILE and member.get("outer_curve"):
+            # a T with its flange below its web is read as one with it on top, turned
+            up = up * _place_in(member, sec, places)[0].cos
+        return Beam(name, p1, p2, sec, mat=mat, up=up, guid=guid)
 
     from ada.api.transforms import Placement
     from ada.cadit.ifc.read.section_place import CENTRED, beam_line
