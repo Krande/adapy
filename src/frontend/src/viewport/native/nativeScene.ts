@@ -344,6 +344,9 @@ export class NativeScene {
     // (state/sceneFrameStore), shared with the three.js viewport, the loaders and every readout.
     /** The renderer stopped (device lost, a failed frame): the caller falls back. */
     onFailure: ((reason: string) => void) | null = null;
+    /** The graphics card stopped while this scene was drawn with it; after `onFailure`. Not called for a device
+     *  the page let go of itself. */
+    onDeviceLost: (() => void) | null = null;
     /** Why it stopped, kept for a caller that attaches `onFailure` after the fact: a device can be lost
      *  before the first frame. */
     failure: string | null = null;
@@ -480,7 +483,10 @@ export class NativeScene {
         resize.observe(container);
         this.cleanups.push(() => resize.disconnect());
         void device.lost.then((info) => {
-            if (!this.disposed) this.fail(`WebGPU device lost: ${info.message}`);
+            if (this.disposed) return;
+            const running = !this.failure && info.reason !== "destroyed";
+            this.fail(`WebGPU device lost: ${info.message}`);
+            if (running) this.onDeviceLost?.();
         });
         this.addGrid();
         // The "Ground grid" toggle (state/groundGridStore).

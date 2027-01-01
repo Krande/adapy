@@ -1,5 +1,7 @@
 import {create} from "zustand";
 
+import {showNotice} from "@/state/noticeToast";
+
 /**
  * Undo / redo for viewer operations -- hide, show, isolate, show all, and selection changes
  * (Ctrl+Z / Ctrl+Y).
@@ -12,6 +14,10 @@ import {create} from "zustand";
  *
  * Entries hold ids and set diffs, never geometry: hiding thousands of ranges costs one array of
  * those ids.
+ *
+ * A step that fails (a model that does not load again) is told to the user and is no step taken: its
+ * entry stays where it was, to be tried again. When it fails the same way again it is left out, so that one
+ * that can never succeed (its file is gone) does not keep the steps beyond it out of reach.
  */
 
 export interface ViewerHistoryEntry {
@@ -34,15 +40,16 @@ interface ViewerHistoryState {
     applying: boolean;
     /** The async undo / redo running now, or null. */
     pending: Promise<void> | null;
-    /** The label of the last entry undone or redone, and which way -- for a brief hint. */
+    /** The label of the last entry undone or redone, and which way -- for a brief hint. An async one
+     *  is named once it is done, a failed one not at all. */
     lastApplied: {readonly direction: "undo" | "redo"; readonly label: string; readonly at: number} | null;
     /** Add a new action. Ignored while applying; clears what could be redone. */
     record: (entry: ViewerHistoryEntry) => void;
-    /** Undo the latest action; returns it, or null when there is nothing to undo or one is still
-     *  being applied. */
+    /** Undo the latest action; returns it, or null when there is nothing to undo, one is still
+     *  being applied, or it failed at once. */
     undo: () => ViewerHistoryEntry | null;
-    /** Redo the latest undone action; returns it, or null when there is nothing to redo or one is
-     *  still being applied. */
+    /** Redo the latest undone action; returns it, or null when there is nothing to redo, one is
+     *  still being applied, or it failed at once. */
     redo: () => ViewerHistoryEntry | null;
     /** Forget everything: the scene the entries point at is gone or replaced. */
     reset: () => void;
@@ -50,37 +57,80 @@ interface ViewerHistoryState {
 
 const isPromise = (v: unknown): v is Promise<void> => !!v && typeof (v as Promise<void>).then === "function";
 
+type Direction = "undo" | "redo";
+
+/** What the user is told of a step that failed the first time. */
+function failedText(direction: Direction, label: string): string {
+    return `Could not ${direction}: ${label}. You can try ${direction === "undo" ? "Undo" : "Redo"} again.`;
+}
+
+/** What the user is told of a step that failed again and was left out; `more`: there are steps beyond it. */
+function skippedText(direction: Direction, label: string, more: boolean): string {
+    const next = direction === "undo" ? "Undo goes on with the earlier steps" : "Redo goes on with the later steps";
+    return `Could not ${direction} again, so this step was skipped: ${label}. ${more ? next : `There is nothing more to ${direction}`}.`;
+}
+
 export const useViewerHistoryStore = create<ViewerHistoryState>()((set, get) => {
-    const apply = (direction: "undo" | "redo"): ViewerHistoryEntry | null => {
+    /** Counts the resets: a step that began before one has no place in the history after it. */
+    let resets = 0;
+    /** The step that failed last, per direction, while no step has succeeded since. */
+    const failedOnce: Partial<Record<Direction, ViewerHistoryEntry>> = {};
+    const forgetFailures = () => {
+        delete failedOnce.undo;
+        delete failedOnce.redo;
+    };
+    const apply = (direction: Direction): ViewerHistoryEntry | null => {
         const s = get();
         if (s.applying) return null;
         const from = direction === "undo" ? s.past : s.future;
         const entry = from[from.length - 1];
         if (!entry) return null;
+        const resetsBefore = resets;
+        const forgotten = () => resets !== resetsBefore;
+        /** What the store holds besides the stacks after the step succeeded. */
+        const applied = (): Partial<ViewerHistoryState> => {
+            if (forgotten()) return {};
+            forgetFailures();
+            return {lastApplied: {direction, label: entry.label, at: Date.now()}};
+        };
+        /** What the store holds after the step failed: the stacks as they were before it, without it when it
+         *  had failed before. */
+        const failed = (e: unknown): Partial<ViewerHistoryState> => {
+            console.warn(`viewer history: ${direction} "${entry.label}" failed`, e);
+            if (forgotten()) return {};
+            if (failedOnce[direction] !== entry) {
+                failedOnce[direction] = entry;
+                showNotice(failedText(direction, entry.label), {stay: true});
+                return {past: s.past, future: s.future};
+            }
+            delete failedOnce[direction];
+            const rest = from.slice(0, -1);
+            showNotice(skippedText(direction, entry.label, rest.length > 0), {stay: true});
+            return direction === "undo" ? {past: rest, future: s.future} : {past: s.past, future: rest};
+        };
         set({applying: true});
         let result: void | Promise<void> = undefined;
         try {
             result = direction === "undo" ? entry.undo() : entry.redo();
-        } finally {
-            // The stacks move at once, an async step included: what is on screen is the history.
-            const now = get();
-            const rest = (direction === "undo" ? now.past : now.future).slice(0, -1);
-            const other = [...(direction === "undo" ? now.future : now.past), entry].slice(-VIEWER_HISTORY_LIMIT);
-            const pending = isPromise(result)
-                ? result
-                      .catch((e) => console.warn(`viewer history: ${direction} "${entry.label}" failed`, e))
-                      .finally(() => {
-                          if (get().pending === pending) set({applying: false, pending: null});
-                      })
-                : null;
-            set({
-                applying: pending !== null,
-                pending,
-                past: direction === "undo" ? rest : other,
-                future: direction === "undo" ? other : rest,
-                lastApplied: {direction, label: entry.label, at: Date.now()},
-            });
+        } catch (e) {
+            set({applying: false, ...failed(e)});
+            return null;
         }
+        // The stacks move at once, an async step included: what is on screen is the history.
+        const moved = () => {
+            const other = [...(direction === "undo" ? s.future : s.past), entry].slice(-VIEWER_HISTORY_LIMIT);
+            return direction === "undo" ? {past: from.slice(0, -1), future: other} : {past: other, future: from.slice(0, -1)};
+        };
+        const stacks = forgotten() ? {} : moved();
+        if (!isPromise(result)) {
+            set({applying: false, ...stacks, ...applied()});
+            return entry;
+        }
+        const pending = result.then(
+            () => set({applying: false, pending: null, ...applied()}),
+            (e: unknown) => set({applying: false, pending: null, ...failed(e)}),
+        );
+        set({pending, ...stacks});
         return entry;
     };
     return {
@@ -95,7 +145,11 @@ export const useViewerHistoryStore = create<ViewerHistoryState>()((set, get) => 
         },
         undo: () => apply("undo"),
         redo: () => apply("redo"),
-        reset: () => set({past: [], future: [], lastApplied: null}),
+        reset: () => {
+            resets += 1;
+            forgetFailures();
+            set({past: [], future: [], lastApplied: null});
+        },
     };
 });
 
@@ -171,9 +225,12 @@ const FIXED_LABELS: Partial<Record<ViewerActionKind, string>> = {
     "topo-view": "change the cell view",
 };
 
+/** A loaded model as a person knows it: its file's name, without the folders. */
+export const describeModel = (sourceName: string): string => sourceName.split("/").pop() || sourceName;
+
 /** The label of a model add / remove entry. */
 export function describeModelChange(kind: "add" | "remove", names: readonly string[]): string {
-    const what = names.length === 1 ? names[0].split("/").pop() || names[0] : `${names.length} models`;
+    const what = names.length === 1 ? describeModel(names[0]) : `${names.length} models`;
     return `${kind === "add" ? "load" : "remove"} ${what}`;
 }
 

@@ -20,6 +20,12 @@ export type MaterialMode = "standard" | "lambert";
 // (`renderBackendFromUrl`).
 export type RenderBackend = "three" | "adacpp-native";
 
+/** What the two are called wherever the user reads of them. */
+export const RENDER_BACKEND_NAMES: Record<RenderBackend, string> = {
+    three: "three.js (WebGL)",
+    "adacpp-native": "adacpp WebGPU",
+};
+
 export type NativeMsaa = "off" | "still" | "always";
 
 /** The choices of `nativeMsaa` as every place that offers them words them. */

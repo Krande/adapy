@@ -11,6 +11,7 @@
 // and again after its build.
 import {useTreeViewStore} from "../treeViewStore";
 import {TreeNodeData} from "@/components/tree_view/CustomNode";
+import {tellObjectsNotListed} from "@/utils/scene/objectsNotListed";
 import {labelRoots, topLevelName} from "@/utils/tree_view/rootLabels";
 
 // Synthetic container holding one root per loaded model. Its children are the
@@ -50,7 +51,7 @@ async function buildAndAdd(
         // Numbered from the ids of every model added before it.
         treeData = await build(useTreeViewStore.getState().max_id + 1);
     } catch (err: unknown) {
-        console.error("Failed to build tree hierarchy", err);
+        tellObjectsNotListed(err);
         return;
     }
     if (!treeData) return;

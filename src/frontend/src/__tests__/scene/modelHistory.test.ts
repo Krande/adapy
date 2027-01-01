@@ -7,6 +7,7 @@ import * as THREE from "three";
 
 import {useBBoxSelectionStore} from "@/state/bboxSelectionStore";
 import {loadedSourceGroups, useModelState} from "@/state/modelState";
+import {useNoticeToastStore} from "@/state/noticeToast";
 import {useSectionStore} from "@/state/sectionStore";
 import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
@@ -52,6 +53,10 @@ const settle = async () => {
 };
 
 let reloadable = true;
+/** Names that do not load now. */
+const offline = new Set<string>();
+/** Putting back what was hidden and selected fails now. */
+let viewFails = false;
 const loads: string[] = [];
 const deps: ModelHistoryDeps = {
     describe: (name) => (reloadable ? ({kind: "file", name} as RecordedModel) : null),
@@ -59,6 +64,7 @@ const deps: ModelHistoryDeps = {
         await new Promise((r) => setTimeout(r, 5));
         const name = (m as {name: string}).name;
         loads.push(name);
+        if (offline.has(name)) return false;
         addModel(name);
         return true;
     },
@@ -67,6 +73,10 @@ const deps: ModelHistoryDeps = {
         group?.removeFromParent();
     },
     ...modelViews,
+    applyView: async (name, view) => {
+        if (viewFails) throw new Error("no view");
+        await modelViews.applyView(name, view);
+    },
     shouldRecord: () => true,
 };
 bindModelHistory(deps);
@@ -79,6 +89,9 @@ beforeEach(() => {
     useBBoxSelectionStore.setState({boxes: [], activeId: null, menu: null});
     useSectionStore.setState({planes: [], activeId: null});
     reloadable = true;
+    offline.clear();
+    viewFails = false;
+    useNoticeToastStore.getState().dismiss();
     loads.length = 0;
     hist().reset();
 });
@@ -196,4 +209,93 @@ test("section planes: add, move and remove are steps", () => {
     assert.equal(st().planes[0].constant, -0);
     undoViewerAction();
     assert.equal(st().planes.length, 0);
+});
+
+const notice = () => useNoticeToastStore.getState().message;
+const inScene = () => [...useModelState.getState().loadedSourceNames].sort();
+
+test("undoing a removal whose model does not load says so, and can be tried again", async () => {
+    addModel("models/a.glb");
+    recordViewerAction("select", () => useSelectedObjectStore.getState().addBatchofMeshes([[meshOf("models/a.glb"), "e0"]]));
+    hideSelectedRanges();
+    deps.unload("models/a.glb");
+    offline.add("models/a.glb");
+    undoViewerAction();
+    await settle();
+    assert.equal(notice(), "Could not undo: remove a.glb. You can try Undo again.");
+    assert.equal(hist().past.at(-1)?.label, "remove a.glb");
+    assert.equal(hist().future.length, 0);
+
+    offline.clear();
+    undoViewerAction();
+    await settle();
+    assert.deepEqual(inScene(), ["models/a.glb"]);
+    assert.deepEqual([...meshOf("models/a.glb").getHiddenRanges()], ["e0"], "as it was left");
+});
+
+test("of several models, those that loaded are not loaded again by the next try", async () => {
+    const names = ["a.glb", "b.glb", "c.glb"];
+    names.forEach(addModel);
+    const groups = names.map((n) => loadedSourceGroups.get(n)!);
+    useModelState.getState().clearLoadedSources();
+    groups.forEach((group) => group.removeFromParent());
+    assert.equal(hist().past.at(-1)?.label, "remove 3 models");
+    offline.add("b.glb");
+    undoViewerAction();
+    await settle();
+    assert.deepEqual(inScene(), ["a.glb", "c.glb"], "one that fails does not keep the others away");
+    offline.clear();
+    loads.length = 0;
+    undoViewerAction();
+    await settle();
+    assert.deepEqual([inScene(), loads], [names, ["b.glb"]]);
+});
+
+test("a model that came back without what was hidden in it gets that by the next try", async () => {
+    addModel("a.glb");
+    recordViewerAction("select", () => useSelectedObjectStore.getState().addBatchofMeshes([[meshOf("a.glb"), "e0"]]));
+    hideSelectedRanges();
+    deps.unload("a.glb");
+    viewFails = true;
+    undoViewerAction();
+    await settle();
+    assert.equal(hist().past.at(-1)?.label, "remove a.glb");
+    viewFails = false;
+    undoViewerAction();
+    await settle();
+    assert.deepEqual([...meshOf("a.glb").getHiddenRanges()], ["e0"]);
+    assert.deepEqual(loads, ["a.glb"]);
+});
+
+test("a removal that fails half-way still knows the models it removed", async () => {
+    useModelState.setState({loadedSourceNames: new Set(["a.glb", "b.glb"])});
+    const {unload} = deps;
+    deps.unload = (name) => {
+        if (name === "b.glb") throw new Error("busy");
+        return unload(name);
+    };
+    undoViewerAction();
+    await settle();
+    deps.unload = unload;
+    assert.deepEqual([inScene(), hist().past.length], [["b.glb"], 1]);
+    // Only what is in the scene can be described.
+    const {describe} = deps;
+    deps.describe = (name) => (inScene().includes(name) ? describe(name) : null);
+    undoViewerAction();
+    await settle();
+    redoViewerAction();
+    await settle();
+    deps.describe = describe;
+    assert.deepEqual(inScene(), ["a.glb", "b.glb"]);
+});
+
+test("a model that can't be loaded again from where it came is named, and holds no other step up", async () => {
+    reloadable = false;
+    addModel("dropped.glb");
+    undoViewerAction();
+    await settle();
+    redoViewerAction();
+    await settle();
+    assert.equal(notice(), "dropped.glb cannot be loaded again from here. Open its file again.");
+    assert.equal(hist().future.length, 0);
 });
