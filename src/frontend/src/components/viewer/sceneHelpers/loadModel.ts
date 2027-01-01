@@ -16,12 +16,13 @@
 import * as THREE from "three";
 
 import {noteDerivedShown} from "@/services/conversion/localDerived";
-import {useModelState} from "@/state/modelState";
+import {loadedSourceGroups, useModelState} from "@/state/modelState";
 import {pinSceneFrame, sceneOffset} from "@/state/sceneFrameStore";
 import {duringSceneReplace} from "@/state/sceneReplace";
 import {beginLoadMetrics} from "@/utils/scene/loadMetrics";
 import {readStoredModel} from "@/utils/scene/storedBlob";
 import {disposeObject3D} from "@/utils/scene/dispose_object";
+import {noteSharedCopy, shownSource} from "@/utils/groups/localSources";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import {useStatsStore} from "@/state/statsStore";
 import type {SourceUpAxis} from "@/utils/scene/sourceUpAxis";
@@ -91,6 +92,8 @@ export interface LoadModelSource {
      * blob route.
      */
     published?: boolean;
+    /** A copy shared with a report: no file of any scope one can browse, whatever is stored under its name. */
+    sharedCopy?: boolean;
     /** A stored model of a bulk load: its bytes may have been downloaded ahead of its turn (modelPrefetch.ts). */
     prefetched?: boolean;
     /** Aborted, a stored blob's load ends before its next read starts, with the signal's reason. */
@@ -421,6 +424,10 @@ async function loadAndRegisterInFrame(source: LoadModelSource, ticket?: LoadTick
     } finally {
         if (objectUrl) URL.revokeObjectURL(objectUrl);
     }
+    // A model that joins those on screen under a name that is listed: another source of that name leaves for it (below).
+    const replaced = sourceName && !treatAsReplace && useModelState.getState().loadedSourceNames.has(sourceName)
+        ? {drop: (await import("@/utils/scene/handlers/unload_source_from_scene")).drop_replaced_source, source: shownSource(sourceName), group: loadedSourceGroups.get(sourceName) ?? null}
+        : null;
     // The loader itself (a GLTF parse, a slow native-viewport show) is where a load is most likely
     // to cross into its own timeout: re-checked once more, after it returns, before this group
     // reaches the scene's registry at all. `setupModelLoaderAsync`/`replace_model` already added
@@ -433,6 +440,7 @@ async function loadAndRegisterInFrame(source: LoadModelSource, ticket?: LoadTick
         disposeObject3D(group);
         return abandon();
     }
+    if (sourceName) noteSharedCopy(sourceName, source.sharedCopy === true);
     // Remembered so that a switch to the other viewport can load the same models there.
     recordModelLoad(source);
 
@@ -455,6 +463,7 @@ async function loadAndRegisterInFrame(source: LoadModelSource, ticket?: LoadTick
         // loads what is listed.)
         else if (!group && sourceName && (native || isNativeViewportActive())) ms.registerLoadedSourceName(sourceName);
     });
+    if (replaced && sourceName && shownSource(sourceName) !== replaced.source) replaced.drop(sourceName, replaced.group);
     // Whoever places this model's nodes places them in the model that is here now.
     refreshModelPoses();
     // A model opened directly lands opaque; give it the current Topology view (a no-op in Default).

@@ -22,14 +22,16 @@ looked for" are different answers, and only one of them is a reason to trust the
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 from ada.api.connections.spec import RegisteredConnection
+from ada.api.member_frames import MemberFrames
+from ada.base.units import Units
 from ada.clash import convex_contact, native_joints
 from ada.clash.builtin_names import CORE_PASS_NAMES  # noqa: F401 - re-exported
 from ada.clash.classify import describe_member, type_key_for, type_label_for
+from ada.clash.joint_ids import JointIds, joint_ids
 from ada.clash.match import _angle_between, applicable_specs
 from ada.clash.options import ClashOptions
 from ada.clash.passes import (
@@ -49,7 +51,7 @@ from ada.clash.result import (
 )
 from ada.config import logger
 
-__all__ = ["ClashOptions", "identify_joints", "run_clash_check"]
+__all__ = ["ClashOptions", "identify_joints", "ids_of", "run_clash_check"]
 
 
 @dataclass
@@ -273,7 +275,7 @@ def _plate_beam_pass(part, options: ClashOptions, *, beams, plates) -> list[_Fou
             out.append(
                 _Found(
                     members=[plate, beam],
-                    centre=_centre_of(plate.poly.origin),
+                    centre=_centre_of(index.frames.point(plate, plate.poly.origin)),
                     landing=beam,
                     origin="plate-beam",
                 )
@@ -285,13 +287,15 @@ def _plate_plate_pass(part, options: ClashOptions, *, beams, plates) -> list[_Fo
     """Plates meeting edge-on or mid-span. Reaches the CAD backend for distances."""
     if not plates or not options.include_plate_joints:
         return []
+    from ada.api.member_frames import MemberFrames
     from ada.core.clash_check import find_edge_connected_perpendicular_plates
 
     # PlateConnections has no `.edges` -- it carries two dicts, `edge_connected` and
     # `mid_span_connected`, each `Plate -> [Plate, ...]` and each recorded from BOTH sides of a
     # pair (`test_plate_checking.py` pins this). Dedup by the unordered pair, or every touching
     # pair would be reported twice.
-    connections = find_edge_connected_perpendicular_plates(plates)
+    frames = MemberFrames()
+    connections = find_edge_connected_perpendicular_plates(plates, frames)
     seen: set[frozenset] = set()
     out = []
     for mapping in (connections.edge_connected, connections.mid_span_connected):
@@ -304,7 +308,7 @@ def _plate_plate_pass(part, options: ClashOptions, *, beams, plates) -> list[_Fo
                 out.append(
                     _Found(
                         members=[pl1, pl2],
-                        centre=_centre_of(pl1.poly.origin),
+                        centre=_centre_of(frames.point(pl1, pl1.poly.origin)),
                         landing=None,
                         origin="plate-plate",
                     )
@@ -372,7 +376,7 @@ def _plate_passes(part, beams, plates, outcome: IdentifyOutcome) -> None:
                 outcome.joints.append(
                     _Found(
                         members=[plate, beam],
-                        centre=_centre_of(plate.poly.origin),
+                        centre=_centre_of(index.frames.point(plate, plate.poly.origin)),
                         landing=beam,
                         origin="plate-beam",
                     )
@@ -382,13 +386,15 @@ def _plate_passes(part, beams, plates, outcome: IdentifyOutcome) -> None:
         outcome.warnings.append(f"plate-to-beam pass failed: {exc}")
 
     try:
+        from ada.api.member_frames import MemberFrames
         from ada.core.clash_check import find_edge_connected_perpendicular_plates
 
         # PlateConnections has no `.edges` -- it carries two dicts, `edge_connected` and
         # `mid_span_connected`, each `Plate -> [Plate, ...]` and each recorded from BOTH sides
         # of a pair (`test_plate_checking.py` pins this). Dedup by the unordered pair, or every
         # touching pair would be reported twice.
-        connections = find_edge_connected_perpendicular_plates(plates)
+        frames = MemberFrames()
+        connections = find_edge_connected_perpendicular_plates(plates, frames)
         seen: set[frozenset] = set()
         for mapping in (connections.edge_connected, connections.mid_span_connected):
             for pl1, others in mapping.items():
@@ -400,7 +406,7 @@ def _plate_passes(part, beams, plates, outcome: IdentifyOutcome) -> None:
                     outcome.joints.append(
                         _Found(
                             members=[pl1, pl2],
-                            centre=_centre_of(pl1.poly.origin),
+                            centre=_centre_of(frames.point(pl1, pl1.poly.origin)),
                             landing=None,
                             origin="plate-plate",
                         )
@@ -408,6 +414,15 @@ def _plate_passes(part, beams, plates, outcome: IdentifyOutcome) -> None:
     except Exception as exc:  # noqa: BLE001
         logger.exception("clash: the plate-to-plate pass failed")
         outcome.warnings.append(f"plate-to-plate pass failed: {exc}")
+
+
+def ids_of(model, found: Sequence[_Found]) -> JointIds:
+    """The ids of ``found``, every contact :func:`identify_joints` gave for ``model``
+    (``ada.clash.joint_ids``): what the check stamps and what a detail job finds a joint by."""
+    return joint_ids(
+        ((f.origin, (str(getattr(m, "name", "") or "") for m in f.members), f.centre) for f in found),
+        mm_per_unit=Units.get_scale_factor(model.units, Units.MM),
+    )
 
 
 def run_clash_check(
@@ -421,8 +436,9 @@ def run_clash_check(
 ) -> ClashResult:
     """Identify, classify, match and group -- the whole check, as one document.
 
-    The joint ids are deterministic for a given (source, options): a hash of the contact's member
-    names and its origin pass. That is what lets a ``clash_detail`` job re-derive exactly the
+    The joint ids are deterministic for a given (source, options) -- a hash of the contact's member
+    names and its origin pass, and of its place where several joints share those
+    (``ada.clash.joint_ids``). That is what lets a ``clash_detail`` job re-derive exactly the
     joints a user selected from a CACHED result, without the ids having to be stored anywhere
     between the two calls.
     """
@@ -430,12 +446,10 @@ def run_clash_check(
     outcome = identify_joints(model, options)
 
     joints: list[JointRecord] = []
-    for found in outcome.joints:
-        described = _with_roles(found, [describe_member(m) for m in found.members])
-        angle = _angle_between(found.members[0], found.members[1]) if len(found.members) >= 2 else None
-        ident = hashlib.sha256(
-            "|".join([found.origin, *sorted(m.name for m in described)]).encode("utf-8")
-        ).hexdigest()[:12]
+    frames = MemberFrames()
+    for found, ident in zip(outcome.joints, ids_of(model, outcome.joints).ids):
+        described = _with_roles(found, [describe_member(m, frames) for m in found.members])
+        angle = _angle_between(found.members[0], found.members[1], frames) if len(found.members) >= 2 else None
         joints.append(
             JointRecord(
                 id=ident,
@@ -445,7 +459,9 @@ def run_clash_check(
                 members=tuple(described),
                 type_key=type_key_for(described, angle),
                 type_label=type_label_for(described, angle),
-                applicable=applicable_specs(found.members, landing=found.landing, capability_of=capability_of),
+                applicable=applicable_specs(
+                    found.members, landing=found.landing, capability_of=capability_of, frames=frames
+                ),
             )
         )
 

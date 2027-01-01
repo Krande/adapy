@@ -6,7 +6,7 @@ import {create} from "zustand";
 import {feedbackApi, type FeedbackCategory, type FeedbackConfig} from "@/services/api/feedback";
 import {runtime} from "@/runtime/config";
 
-import type {ModelChoice} from "./modelChoice";
+import type {ModelChoice, ModelRef} from "./modelChoice";
 import type {TraceDoc} from "./traceBuilder";
 
 export interface DraftImage {
@@ -30,6 +30,9 @@ export interface DraftData {
     recordingNote: string | null;
     /** What the user changed of the models it refers to; null: it follows what is open. */
     about: ModelChoice | null;
+    /** Those of its models to share with the admins (`./shareChoice`). None in a new draft, whatever the last
+     *  one had. */
+    shared: readonly ModelRef[];
 }
 
 /** Where the draft is safe: not known yet, in this browser, or only in this page's memory. */
@@ -43,8 +46,8 @@ export interface FeedbackDraftState extends DraftData {
     resets: number;
     keeping: DraftKeeping;
     set: (patch: Partial<DraftData>) => void;
-    /** Empty the draft. `keep`: what stays (a recording that was not sent). */
-    reset: (keep?: Partial<DraftData>) => void;
+    /** Empty the draft. */
+    reset: () => void;
 }
 
 export const EMPTY_DRAFT: DraftData = {
@@ -59,6 +62,7 @@ export const EMPTY_DRAFT: DraftData = {
     video: null,
     recordingNote: null,
     about: null,
+    shared: [],
 };
 
 export const DRAFT_KEYS = Object.keys(EMPTY_DRAFT) as (keyof DraftData)[];
@@ -72,7 +76,7 @@ export const createDraftStore = () =>
         resets: 0,
         keeping: "pending",
         set: (patch) => set((s) => ({...patch, changed: {...s.changed, ...changedBy(patch)}})),
-        reset: (keep = {}) => set((s) => ({...EMPTY_DRAFT, ...keep, changed: changedBy(keep), resets: s.resets + 1, keeping: "pending"})),
+        reset: () => set((s) => ({...EMPTY_DRAFT, changed: {}, resets: s.resets + 1, keeping: "pending"})),
     }));
 
 export const useFeedbackDraft = createDraftStore();

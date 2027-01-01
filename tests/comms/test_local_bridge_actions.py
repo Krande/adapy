@@ -202,3 +202,56 @@ def test_the_solve_actions_default_folder_is_a_name_not_a_path():
     assert PARAMS_SCHEMA["properties"]["output_dir"]["format"] == "local-dir"
     assert _folder_name("../../etc") == "_.._etc"
     assert "/" not in _folder_name("a/b\\c") and _folder_name("..") == "fea_run" and _folder_name(None) == "fea_run"
+
+
+@pytest.fixture
+def studio():
+    """A studio answering ``(method, path)`` with ``(status, body)``, on a port of its own."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    routes: dict[tuple[str, str], tuple[int, bytes]] = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):  # quiet
+            pass
+
+        def _handle(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            status, body = routes.get((self.command, self.path), (404, b"{}"))
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_POST = do_PUT = _handle
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}", routes
+    httpd.shutdown()
+    httpd.server_close()
+
+
+@pytest.mark.parametrize("refused_at", ["upload-url", "upload-complete", "blobs"])
+def test_an_upload_to_another_users_file_says_why_and_where_the_file_is(studio, tmp_path, refused_at):
+    pytest.importorskip("ada_cli._http")  # not beside the packaged tests
+    url, routes = studio
+    local = tmp_path / "part.bin"
+    local.write_bytes(b"abc")
+    refusal = 409, b'{"detail": "part.bin is stored already. Store it under another name.", "code": "file_not_yours"}'
+    presign, complete = ("POST", "/api/scopes/shared/upload-url"), ("POST", "/api/scopes/shared/upload-complete")
+    routes[presign] = 200, f'{{"url": "{url}/put"}}'.encode()
+    routes[("PUT", "/put")] = 200, b""
+    if refused_at == "blobs":
+        routes[presign] = 503, b"{}"
+        routes[("PUT", "/api/scopes/shared/blobs/part.bin")] = refusal
+    else:
+        routes[presign if refused_at == "upload-url" else complete] = refusal
+
+    ctx = actions_mod.ActionContext(request_id="r", studio_url=url, _emit=lambda e: None)
+    with pytest.raises(ActionError) as told:
+        ctx.studio_upload_file("shared", "part.bin", local)
+    assert "(409): part.bin is stored already. Store it under another name." in str(told.value)
+    assert str(told.value).endswith(f"The file is still at {local}.")
+    assert local.read_bytes() == b"abc"

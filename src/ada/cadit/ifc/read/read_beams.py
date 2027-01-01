@@ -20,7 +20,7 @@ from .geom.solids import revolved_solid_frame
 from .read_beam_section import import_section_from_ifc, place_in_profile
 from .read_materials import read_material
 from .reader_utils import get_associated_material, get_beam_body, get_ifc_body
-from .section_place import CENTRED, beam_line, node_line_shift
+from .section_place import CENTRED, HALF_TURN, beam_line, node_line_shift
 
 if TYPE_CHECKING:
     from ada.cadit.ifc.store import IfcStore
@@ -76,9 +76,10 @@ def import_ifc_beam(ifc_elem, name, ifc_store: IfcStore) -> Beam:
     # is unreliable: a swept beam's axis is an IfcIndexedPolyCurve, not an IfcPolyline.)
     body_type = body_solid.is_a()
     if body_type == "IfcFixedReferenceSweptAreaSolid":
-        if _place_in(ifc_store, body_solid.SweptArea, sec)[0] != CENTRED:
+        place = _place_in(ifc_store, body_solid.SweptArea, sec)[0]
+        if place not in (CENTRED, HALF_TURN):
             raise ValueError("a swept beam cannot state where its profile is")
-        beam = import_polyline_beam(ifc_elem, axis, name, sec, mat, ifc_store)
+        beam = import_polyline_beam(ifc_elem, axis, name, sec, mat, ifc_store, upside_down=place == HALF_TURN)
     else:
         # IfcExtrudedAreaSolid (straight) or IfcExtrudedAreaSolidTapered (→ BeamTapered)
         beam = import_straight_beam(ifc_elem, axis, name, sec, mat, ifc_store, body_solid)
@@ -177,7 +178,8 @@ def import_straight_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore, bo
         from ada import BeamTapered
 
         end_sec = import_section_from_ifc(body_solid.EndSweptArea, units=ifc_store.assembly.units)
-        if place != CENTRED or _place_in(ifc_store, body_solid.EndSweptArea, end_sec)[0] != CENTRED:
+        end_place = _place_in(ifc_store, body_solid.EndSweptArea, end_sec)[0]
+        if place not in (CENTRED, HALF_TURN) or end_place != place:
             raise ValueError("a tapered beam cannot state where its profiles are")
         if sec.type == BaseTypes.ANGULAR:
             raise ValueError("a tapered beam has no solid with an angle")
@@ -349,9 +351,10 @@ def _warn_where_axis_differs(name, axis, arc: _Arc) -> None:
         )
 
 
-def import_polyline_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore) -> Beam:
+def import_polyline_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore, upside_down: bool = False) -> Beam:
     """A beam swept along a multi-point polyline directrix (IfcFixedReferenceSweptAreaSolid) →
-    BeamSweep. The Axis polyline is the sweep curve (written from beam.curve)."""
+    BeamSweep. The Axis polyline is the sweep curve (written from beam.curve). ``upside_down``: its section is turned by
+    half a turn in the profile of the body."""
     from ada import BeamSweep
     from ada.api.curves import CurvePoly2d
 
@@ -384,11 +387,12 @@ def import_polyline_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore) ->
             t0 = sample_directrix(curve)[1][0]
             up = np.cross(t0, np.asarray(fixed_ref.DirectionRatios, dtype=float))
             if float(np.linalg.norm(up)) > 1e-9:
-                up_kw = dict(up=tuple(float(c) for c in up / np.linalg.norm(up)))
+                up = (-up if upside_down else up) / np.linalg.norm(up)
+                up_kw = dict(up=tuple(float(c) for c in up))
     else:
         curve = CurvePoly2d.from_3d_points(coords)
 
-    return BeamSweep(
+    beam = BeamSweep(
         name,
         curve=curve,
         sec=sec,
@@ -398,3 +402,6 @@ def import_polyline_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore) ->
         units=ifc_store.assembly.units,
         **up_kw,
     )
+    if upside_down and not up_kw:
+        beam.up = Direction(*(-np.asarray(beam.up, dtype=float)))
+    return beam

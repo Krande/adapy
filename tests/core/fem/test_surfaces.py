@@ -41,7 +41,8 @@ def build_box_model(geom_repr: str | GeomRepr, use_hex_quad):
 
 @pytest.mark.parametrize(
     "geom_repr, use_hex_quad, n_members",
-    [("solid", False, 8), ("solid", True, 4), ("shell", False, 24), ("shell", True, 16)],
+    # a 1 x 1 m side at 0.5 m: four squares, or eight triangles, each in the surface once
+    [("solid", False, 8), ("solid", True, 4), ("shell", False, 8), ("shell", True, 4)],
     ids=["solid-tet", "solid-hex", "shell-tri", "shell-quad"],
 )
 def test_surface_box(geom_repr, use_hex_quad, n_members):

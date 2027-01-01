@@ -1,5 +1,5 @@
 import React from "react";
-import {usePerfStore, requestRender, useViewBackend} from "@/state/perfStore";
+import {RENDER_BACKEND_NAMES, usePerfStore, requestRender, useViewBackend} from "@/state/perfStore";
 import {LoadingScreenSelect} from "./EdgeLodControls";
 import MeasureViews from "./MeasureViews";
 import {useOptionsStore} from "@/state/optionsStore";
@@ -81,8 +81,7 @@ const RendererBackendOptions: React.FC = () => {
                 }}
                 className="bg-gray-700 text-white text-xs rounded-sm px-2 py-1 w-full"
             >
-                <option value="three">three.js (WebGL)</option>
-                <option value="adacpp-native">adacpp WebGPU</option>
+                {Object.entries(RENDER_BACKEND_NAMES).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
             </select>
             {renderBackend === "adacpp-native" && (
                 <div className="text-xs text-gray-400 space-y-1">

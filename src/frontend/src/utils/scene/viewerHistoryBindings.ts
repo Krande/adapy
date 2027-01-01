@@ -20,7 +20,7 @@ import {useScopeStore} from "@/state/scopeStore";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
 import {bindModelHistory} from "@/utils/scene/modelHistory";
 import {modelViews} from "@/utils/scene/modelViews";
-import {describeLoadedModel, reloadRecordedModel, sceneRestoreRunning} from "@/utils/scene/sceneRestore";
+import {describeStoredModel, reloadRecordedModel, sceneRestoreRunning} from "@/utils/scene/sceneRestore";
 
 let bound = 0;
 let unbindAll: (() => void) | null = null;
@@ -37,7 +37,7 @@ export function bindViewerHistoryReset(): () => void {
             if (a?.kind !== b?.kind || a?.id !== b?.id) reset();
         });
         const offModels = bindModelHistory({
-            describe: describeLoadedModel,
+            describe: describeStoredModel,
             load: reloadRecordedModel,
             unload: async (name) => {
                 const {unload_any_source} = await import("@/utils/scene/handlers/unload_any_source");

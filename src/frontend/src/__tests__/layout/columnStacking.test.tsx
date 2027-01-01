@@ -90,10 +90,10 @@ test("a closed panel gives its room back: its slot is empty and not drawn", () =
 test("the classic column puts every panel it draws in a slot: core's, and the plugins' region", () => {
   const classic = read("layout/presets/classic.tsx");
   // Core's panels at home in the column.
-  assert.match(classic, /<ColumnSlot panelId=\{p\.id\}>\s*<ColumnPanel\b/);
+  assert.match(classic, /<ColumnSlot panelId=\{p\.id\} away=\{away\}>\s*<ColumnPanel\b/);
   assert.equal((classic.match(/<ColumnPanel\b/g) ?? []).length, 1, "no column panel drawn outside a slot");
   // The plugins' `top-panel` region: each of its panels, framed or not.
-  assert.match(classic, /<PluginPanelRegion[\s\S]*?region="top-panel"[\s\S]*?slot=\{\(slot, node\) => <ColumnSlot panelId=\{slot\.id\}>\{node\}<\/ColumnSlot>\}/);
+  assert.match(classic, /<PluginPanelRegion[\s\S]*?region="top-panel"[\s\S]*?slot=\{\(slot, node\) => <ColumnSlot panelId=\{slot\.id\} away=\{away\}>\{node\}<\/ColumnSlot>\}/);
   const region = read("plugins/PluginSlots.tsx");
   assert.match(region, /if \(slot\) return <React\.Fragment key=\{panel\.id\}>\{slot\(panel, drawn\)\}<\/React\.Fragment>/);
 });

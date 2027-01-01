@@ -61,6 +61,20 @@ def _a_fresh_local_job_queue(monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _no_uploads_under_way(monkeypatch):
+    """Each test gets its own empty registry of uploads under way (``pending_uploads``).
+
+    The registry is module-level and an entry lasts an hour, so an upload a test leaves unfinished
+    would otherwise answer 409 to a later test that converts a file of the same name.
+    """
+    try:
+        from ada.comms.rest import pending_uploads
+    except ImportError:  # a test env without the REST stack
+        return
+    monkeypatch.setattr(pending_uploads, "_REGISTRY", {})
+
+
 @pytest.fixture
 def inline_local_jobs(monkeypatch):
     """Worker jobs of a queue-less server run on a thread of this process (``local_jobs.ENV_INLINE``),
@@ -111,3 +125,23 @@ def site(tmp_path, running_client):
     from .report_share_site import running_site
 
     yield from running_site(tmp_path, running_client)
+
+
+@pytest.fixture
+def plain(tmp_path, running_client, monkeypatch):
+    """A server without a database, for the uploads of several users (``upload_site.Uploads``)."""
+    from .upload_site import sign_addresses, started
+
+    sign_addresses(monkeypatch)
+    return started(tmp_path, running_client, "").as_("first")
+
+
+@pytest.fixture(params=["shared", "project"])
+def ruled(request, tmp_path, running_client, monkeypatch):
+    """The same with a database, in each kind of scope that several people write to."""
+    from .upload_site import POSTGRES_URL, ruled_site, sign_addresses
+
+    if not POSTGRES_URL:
+        pytest.skip("ADA_TEST_POSTGRES_URL not set")
+    sign_addresses(monkeypatch)
+    yield from ruled_site(tmp_path, running_client, request.param)

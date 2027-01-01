@@ -31,6 +31,7 @@ import {activeUiShellVersion, subscribeActiveUiShell} from "@/plugins/uiShells";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
 import {useIsMobile, useIsWide, useMediaQuery} from "@/utils/useIsMobile";
 import {loadedPart} from "@/utils/latePart";
+import {usePanelsBehindPhoneSheet, usePhoneSheet} from "@/utils/usePhoneSheet";
 import {sectionAxis} from "@/utils/scene/sectionOffset";
 import {refsUnder} from "@/utils/tree_view/treeRefs";
 import {useSelectionCount, useSelectionToken} from "@/viewport/api/useViewportSelection";
@@ -50,6 +51,7 @@ import {layoutStore} from "../../layoutStore";
 import {SectionToolbar} from "../../ModeToolbars";
 import type {PanelEnv, RegisteredPanel} from "../../panel";
 import type {PanelState} from "../../panelStates";
+import {bringPhoneSheetForward} from "../../phoneSheets";
 import {getPanel} from "../../registry";
 import {PANEL_TOGGLE_ATTR} from "../../zoneKeys";
 import {bringBackPanel, hide, isPanelOpen, reveal, setPutAwayPanels} from "../../reveal";
@@ -76,8 +78,8 @@ import {EmptyCard} from "./EmptyCard";
 import {useEmptyCardStore} from "./emptyCardStore";
 import {ScopePill, ScopeRow} from "./ScopePicker";
 import {OpenChoices, useServerOpen} from "./OpenChoices";
-import {PropertiesPanel} from "./PropertiesPanel";
-import {putAwayPanels, usePutAway} from "./putAway";
+import {PropertiesPanel, useObjectInfoHere} from "./PropertiesPanel";
+import {focusNextWindow, putAwayPanels, usePutAway} from "./putAway";
 import {isTyping} from "./escape";
 import {useRailStore} from "./railStore";
 import {layoutChoiceApplies} from "./served";
@@ -90,12 +92,31 @@ import {layoutChoiceApplies} from "./served";
 type LocalSheet = "section" | "measure" | "help" | "more" | "touch-help" | "open" | null;
 
 interface SheetCtl {
+  /** The one on screen. */
   sheet: LocalSheet;
+  /** The one open: on a phone it may be put away behind a panel's sheet (`../../phoneSheets`), still mounted. */
+  openSheet: LocalSheet;
+  /** Open it, in front; null closes the one open. */
   setSheet: (s: LocalSheet) => void;
 }
 
-const SheetContext = React.createContext<SheetCtl>({sheet: null, setSheet: () => {}});
+const SheetContext = React.createContext<SheetCtl>({sheet: null, openSheet: null, setSheet: () => {}});
 const useSheet = () => React.useContext(SheetContext);
+
+/** What the preset's own sheet is called among a phone's sheets. */
+const phoneSheetId = (kind: string) => `minimal:${kind}`;
+
+/** The preset's own sheet: which is open, and which is on screen. */
+function useSheetCtl(): SheetCtl {
+  const [openSheet, setOpenSheet] = React.useState<LocalSheet>(null);
+  const isBehind = usePanelsBehindPhoneSheet();
+  const sheet = openSheet && isBehind(phoneSheetId(openSheet)) ? null : openSheet;
+  const setSheet = React.useCallback((s: LocalSheet) => {
+    if (s) bringPhoneSheetForward(phoneSheetId(s));
+    setOpenSheet(s);
+  }, []);
+  return React.useMemo(() => ({sheet, openSheet, setSheet}), [sheet, openSheet, setSheet]);
+}
 
 /** The rail's elements that open a column panel or a sheet: one of them is open at a time. */
 const SHEET_PANELS = MINIMAL_ELEMENTS.filter((e) => e.panelId && e.panelId !== CORE_PANEL_IDS.tree && e.panelId !== CORE_PANEL_IDS.settings).map(
@@ -157,6 +178,8 @@ interface ElementView {
   title?: string;
   /** It opens and closes a sheet: its pressed state is announced. */
   toggles?: boolean;
+  /** The panel it is the button of, where the element itself names none (Open, for Storage). */
+  panelId?: string;
 }
 
 /** Open, where it offers a project, online storage and a file: named for what it holds (a button
@@ -184,7 +207,9 @@ function useElementView(): (e: MinimalElement) => ElementView {
       const p = panels.get(e.panelId);
       const s = states.get(e.panelId);
       if (!p || !s) return {omitted: true, disabled: true, reason: null, active: false, run: () => {}};
-      const omitted = e.group === "server" ? toolbarPresence(p, s, env) !== "shown" : false;
+      // Open leads to Storage where it offers its choices: no second button for it.
+      const byOpen = serverOpen && p.id === CORE_PANEL_IDS.storage;
+      const omitted = byOpen || (e.group === "server" ? toolbarPresence(p, s, env) !== "shown" : false);
       return {
         omitted,
         disabled: !s.available,
@@ -224,9 +249,12 @@ function useElementView(): (e: MinimalElement) => ElementView {
         },
       };
     }
-    // Open, where the server lists scopes: its three ways, in a sheet.
+    // Open, where the server lists scopes: its three ways, in a sheet. It is the Storage panel's
+    // button too: on while that is on screen, and a press then closes it.
     if (e.id === "open" && serverOpen) {
-      const active = sheet === "open";
+      const storage = CORE_PANEL_IDS.storage;
+      const storageOpen = states.get(storage)?.open === true;
+      const active = sheet === "open" || storageOpen;
       return {
         omitted: false,
         disabled: false,
@@ -236,8 +264,11 @@ function useElementView(): (e: MinimalElement) => ElementView {
         short: OPEN_CHOICES_SHORT,
         title: openChoicesTitle(),
         toggles: true,
+        panelId: storage,
         run: () => {
-          if (active) return setSheet(null);
+          if (storageOpen) void hide(storage);
+          // A sheet put away behind it stays open, and is back on screen.
+          if (active) return sheet ? setSheet(null) : undefined;
           closeOtherSheets(null, setSheet);
           setSheet("open");
         },
@@ -293,12 +324,13 @@ const RailLabel = ({text}: {text: string}) => (
 function RailButton({e, view}: {e: MinimalElement; view: ElementView}) {
   const Icon = MINIMAL_ICONS[e.icon];
   const title = view.title ?? elementTitle(e, keysOf(e));
+  const panelId = e.panelId ?? view.panelId;
   return (
     <button
       type="button"
       className={`${RAIL_BUTTON} ${view.active ? `${RAIL_BUTTON_ON} ${ACCENT_BAR_LEFT}` : ""}`}
       data-testid={`minimal-tool-${e.id}`}
-      {...(e.panelId ? {[PANEL_TOGGLE_ATTR]: e.panelId} : {})}
+      {...(panelId ? {[PANEL_TOGGLE_ATTR]: panelId} : {})}
       aria-label={view.label ?? e.label}
       aria-pressed={e.panelId || e.sheet || view.toggles ? view.active : undefined}
       title={view.reason ? `${title}: ${view.reason}` : title}
@@ -482,6 +514,7 @@ function TabBar() {
             type="button"
             className={`${TAB} ${v.active ? TAB_ON : ""}`}
             data-testid={`minimal-tool-${e.id}`}
+            {...(v.panelId ? {[PANEL_TOGGLE_ATTR]: v.panelId} : {})}
             aria-label={v.label ?? e.label}
             title={v.title}
             aria-pressed={e.panelId || e.sheet || v.toggles ? v.active : undefined}
@@ -538,14 +571,18 @@ function UiRows() {
   );
 }
 
+/** A phone's sheet behind the one in front: unseen and out of reach, and mounted, so nothing in it ends. */
+const PUT_AWAY: React.CSSProperties = {visibility: "hidden"};
+
 /** The phone's "More": the rail's other tools, the interfaces, then help, as a list. */
 function MoreSheet() {
   const view = useElementView();
   const {setSheet} = useSheet();
   const {env} = useLayout();
   const {more} = phoneTabs();
+  const {away} = usePhoneSheet(phoneSheetId("more"), true);
   return (
-    <div className={`${CARD} absolute inset-x-0 bottom-0 z-30 max-h-[70%] overflow-y-auto rounded-b-none p-1`} role="menu" aria-label="More tools" data-testid="minimal-more">
+    <div style={away ? PUT_AWAY : undefined} className={`${CARD} absolute inset-x-0 bottom-0 z-30 max-h-[70%] overflow-y-auto rounded-b-none p-1`} role="menu" aria-label="More tools" data-testid="minimal-more">
       <ScopeRow restMode={env.restMode === true} onPicked={() => setSheet(null)} />
       {more.map((e) => {
         if (e.sheet === "help") return null;
@@ -586,8 +623,10 @@ function MoreSheet() {
 /** One of the preset's own sheets: next to the rail, or a bottom sheet on a phone. */
 function ToolSheet({kind, title, closeLabel, phone, children}: {kind: string; title: string; closeLabel?: string; phone: boolean; children: React.ReactNode}) {
   const {setSheet} = useSheet();
+  const {away} = usePhoneSheet(phoneSheetId(kind), phone);
   return (
     <div
+      style={away ? PUT_AWAY : undefined}
       className={`${CARD} ${phone ? "absolute inset-x-0 bottom-0 z-30 max-h-[70%] overflow-y-auto rounded-b-none" : "pointer-events-auto mx-2 w-fit max-w-[calc(100vw-4rem)]"} flex flex-col gap-1 p-2`}
       role="dialog"
       aria-label={title}
@@ -607,6 +646,7 @@ function ToolSheet({kind, title, closeLabel, phone, children}: {kind: string; ti
 /** Show the Storage panel, as the only sheet. */
 function openStorageSheet(setSheet: (s: LocalSheet) => void): void {
   closeOtherSheets(CORE_PANEL_IDS.storage, setSheet);
+  focusNextWindow(CORE_PANEL_IDS.storage);
   void reveal(CORE_PANEL_IDS.storage);
 }
 
@@ -654,6 +694,17 @@ function MeasureSheet({phone}: {phone: boolean}) {
 
 /** Drawn by `PropertiesPanel`, not by the classic column. */
 const OWN_FRAME = [CORE_PANEL_IDS.objectInfo];
+const STORAGE = [CORE_PANEL_IDS.storage];
+
+/** The Storage panel is a card under the scope, as tall as its list: on a phone it reaches the bottom,
+ *  so it takes turns with the sheets. What of the column is put away for it. */
+function usePhoneStorageAway(phone: boolean): readonly string[] | undefined {
+  const {env} = useLayout();
+  const panel = getPanel(CORE_PANEL_IDS.storage);
+  const state = usePanelStates(panel ? [panel] : [], env).get(CORE_PANEL_IDS.storage);
+  const {away} = usePhoneSheet(CORE_PANEL_IDS.storage, phone && !!state?.open && state.available);
+  return away ? STORAGE : undefined;
+}
 
 /** Where the sheets are: a box over the canvas's top-left, right of the tree drawer when it is open. */
 function Sheets() {
@@ -676,7 +727,7 @@ function Sheets() {
         {sheet === "measure" && !phone && <MeasureSheet phone={false} />}
         {sheet === "open" && !phone && <OpenSheet phone={false} />}
         {!phone && <PropertiesPanel phone={false} escape={sheet === null} />}
-        <ClassicColumn proceduralActive={proceduralActive} except={OWN_FRAME} />
+        <ClassicColumn proceduralActive={proceduralActive} except={OWN_FRAME} away={usePhoneStorageAway(phone)} />
       </div>
     </div>
   );
@@ -917,6 +968,7 @@ function SelectionBar() {
     <div
       role="toolbar"
       aria-label="Selection"
+      data-view-bottom-overlay=""
       data-testid="minimal-selection-bar"
       className={`${CARD} absolute left-1/2 z-[6] flex -translate-x-1/2 items-center gap-0.5 p-1 ${phone ? "bottom-[108px] max-w-[calc(100%-1rem)]" : "bottom-3 max-w-[calc(100%-26rem)]"}`}
     >
@@ -1007,19 +1059,30 @@ function TouchHelp() {
   );
 }
 
+/** The phone's Object info sheet, as one of the phone's sheets. */
+function PhoneProperties() {
+  const {sheet} = useSheet();
+  const {away} = usePhoneSheet(CORE_PANEL_IDS.objectInfo, useObjectInfoHere(true));
+  return (
+    <div className="contents" style={away ? PUT_AWAY : undefined}>
+      <PropertiesPanel phone escape={sheet === null && !away} />
+    </div>
+  );
+}
+
 function OverCanvas() {
   const phone = useIsMobile();
-  const {sheet} = useSheet();
+  const {sheet, openSheet} = useSheet();
   return (
     <>
       <EmptyState />
       <Chips />
       <SelectionBar />
-      {phone && <PropertiesPanel phone escape={sheet === null} />}
-      {phone && sheet === "section" && <SectionSheet phone />}
-      {phone && sheet === "measure" && <MeasureSheet phone />}
-      {phone && sheet === "open" && <OpenSheet phone />}
-      {phone && sheet === "more" && <MoreSheet />}
+      {phone && <PhoneProperties />}
+      {phone && openSheet === "section" && <SectionSheet phone />}
+      {phone && openSheet === "measure" && <MeasureSheet phone />}
+      {phone && openSheet === "open" && <OpenSheet phone />}
+      {phone && openSheet === "more" && <MoreSheet />}
       {sheet === "touch-help" && <TouchHelp />}
     </>
   );
@@ -1063,8 +1126,8 @@ export function MinimalFrame() {
     setPropertiesOpenByDefault(true);
     return () => setPropertiesOpenByDefault(false);
   }, [own]);
-  const [sheet, setSheet] = React.useState<LocalSheet>(null);
-  const ctl = React.useMemo(() => ({sheet, setSheet}), [sheet]);
+  const ctl = useSheetCtl();
+  const {sheet, setSheet} = ctl;
   useMinimalKeys(own, sheet, setSheet);
   // The menus among them: Escape closes the menu and does not reach the builder or a measurement.
   useMenuEscape(own && (sheet === "help" || sheet === "more" || sheet === "touch-help"), () => setSheet(null));

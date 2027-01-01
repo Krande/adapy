@@ -24,11 +24,14 @@ class BeamConnectionProps:
         self._hinge_prop = None
 
     def calc_con_points(self, point_tol=_gen_point_tol) -> list[Point]:
+        """The points between the beam's ends where joints are, in the beam's own frame."""
+        from ada.api.transforms import to_local_points
         from ada.core.vector_utils import sort_points_by_dist
 
         a = self._beam.n1.p
         b = self._beam.n2.p
-        points = [tuple(con.centre) for con in self.connected_to]
+        # A joint's centre is a world point, the nodes are in the beam's own frame.
+        points = [tuple(to_local_points(self._beam, con.centre)) for con in self.connected_to]
 
         def is_mem_eccentric(mem, centre):
             is_ecc = False
@@ -106,6 +109,13 @@ class BeamConnectionProps:
         if value.end2 is not None:
             value.end2.concept_node = self._beam.n2
         self._hinge_prop = value
+
+
+def member_type_of_axis(xvec: Iterable[float]) -> str:
+    """``Column`` (upright), ``Girder`` (level) or ``Brace`` (anything else) for a member along ``xvec``."""
+    if is_parallel(xvec, [0.0, 0.0, 1.0], tol=1e-1):
+        return "Column"
+    return "Girder" if xvec[2] == 0.0 else "Brace"
 
 
 def is_on_beam(beam: Beam, point: Node) -> bool:

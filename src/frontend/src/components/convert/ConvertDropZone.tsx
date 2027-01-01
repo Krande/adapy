@@ -39,12 +39,12 @@ const ConvertDropZone: React.FC = () => {
             setUploading(file.name);
             setProgress(0);
             try {
-                await uploadFile(file, {
+                const sourceKey = await uploadFile(file, {
                     autoConvert: false,
                     scope: scopeUrlPart(current),
                     onProgress: (loaded, total) => setProgress(total > 0 ? loaded / total : 0),
                 });
-                addRow({sourceKey: file.name, sizeBytes: file.size, addedAt: Date.now(), target: null});
+                addRow({sourceKey, sizeBytes: file.size, addedAt: Date.now(), target: null});
             } catch (e) {
                 failures.push(`${file.name}: ${(e as Error).message || "upload failed"}`);
             }

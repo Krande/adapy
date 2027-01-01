@@ -73,6 +73,7 @@ export const MINIMAL_ELEMENTS: readonly MinimalElement[] = [
   // Measure arms the Distance tool and opens the measuring options as a small sheet (not the Scene panel).
   {id: "measure", label: "Measure", sheet: "measure", icon: "measure", group: "tools", shortcut: C.measure},
   {id: "show-all", label: "Show all", commandId: C.showAll, icon: "show-all", group: "visibility", shortcut: C.showAll},
+  // Not drawn where Open offers its choices (online storage is one of them).
   {id: "storage", label: "Storage", panelId: P.storage, icon: "storage", group: "server"},
   {id: "simulations", label: "Simulation runs", panelId: P.simulations, icon: "simulations", group: "server"},
   {id: "settings", label: "Settings", panelId: P.settings, icon: "settings", group: "system"},

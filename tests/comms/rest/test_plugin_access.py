@@ -5,12 +5,15 @@ its jobs where it is off."""
 from __future__ import annotations
 
 import contextlib
+import gzip
+import json
 import os
 import pathlib
 import re
 import tempfile
 import time
 import uuid
+from types import SimpleNamespace
 
 os.environ.setdefault("ADA_VIEWER_STORAGE_KIND", "local")
 os.environ.setdefault("ADA_VIEWER_LOCAL_PATH", tempfile.mkdtemp(prefix="ada-test-plugin-access-"))
@@ -20,9 +23,11 @@ from fastapi import HTTPException  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from ada import plugins  # noqa: E402
+from ada.comms.rest import auth as auth_module  # noqa: E402
 from ada.comms.rest import db as dbm  # noqa: E402
 from ada.comms.rest import plugin_access as pa  # noqa: E402
 from ada.comms.rest.app import create_app  # noqa: E402
+from ada.comms.rest.auth import User  # noqa: E402
 from ada.comms.rest.config import (  # noqa: E402
     AuthConfig,
     LocalConfig,
@@ -30,12 +35,15 @@ from ada.comms.rest.config import (  # noqa: E402
     Settings,
 )
 from ada.comms.rest.routes import plugin_access as routes  # noqa: E402
+from ada.comms.rest.routes.storage import DAMAGED_RUN_HEADER  # noqa: E402
+from ada.comms.rest.storage import Storage  # noqa: E402
 from ada.simulation import (  # noqa: E402
     declare_access_gate,
     register_simulation_provider,
     simulation_provider_specs,
     unregister_simulation_provider,
 )
+from ada.simulation.runs import new_run_record  # noqa: E402
 from ada.simulation.testing import FakeSimulationProvider  # noqa: E402
 
 POSTGRES_URL = os.environ.get("ADA_TEST_POSTGRES_URL", "").strip()
@@ -949,3 +957,138 @@ async def test_the_advertisements_migration_applies_and_the_store_round_trips():
             assert await store.delete_advertised_gate(pool, kind="simulation_providers", ident=ident) is False
         finally:
             await pool.execute("DELETE FROM plugin_gate_advertisements WHERE ident = $1", ident)
+
+
+# --- a run whose record can't be read -------------------------------------------------------------
+
+
+MEMBER = User(sub="member", email="m@test.invalid", display_name="M", groups=frozenset(), is_admin=False)
+RID = "0" * 31 + "1"
+
+
+@pytest.fixture(params=["shared", "user:me", "project:00000000-0000-4000-8000-000000000001"])
+def run_files(gated, request, monkeypatch, tmp_path):
+    """The files of a run of the ungated provider, in a scope a member can open, and that member."""
+    who = {"user": MEMBER}
+    gated.app.dependency_overrides[auth_module.current_user] = lambda: who["user"]
+
+    async def is_member(pool, project_id, sub):
+        return True
+
+    monkeypatch.setattr(dbm, "is_project_member", is_member)
+
+    def directory() -> pathlib.Path:
+        kind, _, ident = request.param.partition(":")
+        where = {"shared": "shared", "user": f"users/{who['user'].sub}", "project": f"projects/{ident}"}[kind]
+        return tmp_path / "store" / where / "_simulations" / RID
+
+    def put(record: bytes | None) -> None:
+        for user in (MEMBER, User.local_dev()):
+            who["user"] = user
+            run = directory()
+            (run / "artefacts").mkdir(parents=True, exist_ok=True)
+            (run / "artefacts" / "a.bin").write_bytes(b"0123456789")
+            if record is not None:
+                (run / "run.json").write_bytes(record)
+
+    def get(user=MEMBER, **kw):
+        who["user"] = user
+        return gated.get(f"/api/scopes/{request.param}/blobs/_simulations/{RID}/artefacts/a.bin", **kw)
+
+    def url(user=MEMBER):
+        who["user"] = user
+        return gated.post(
+            f"/api/scopes/{request.param}/download-url", json={"key": f"_simulations/{RID}/artefacts/a.bin"}
+        )
+
+    return SimpleNamespace(put=put, get=get, url=url, client=gated, directory=directory)
+
+
+def _record() -> bytes:
+    provider = {"id": "plain-sim", "domain": "robotics", "engine": "fake", "version": "1"}
+    started_by = {"id": "starter-1", "display": "Starter"}
+    return json.dumps(
+        new_run_record(run_id=RID, provider=provider, parameters={}, inputs=[], started_by=started_by)
+    ).encode()
+
+
+DAMAGED = {
+    "empty": b"",
+    "cut short": _record()[:-9],
+    "not a record": b"[]",
+    "no provider": json.dumps({**json.loads(_record()), "provider": None}).encode(),
+    "compressed and cut short": gzip.compress(_record())[:-20],
+    "compressed and spoilt": gzip.compress(_record())[:12] + b"\xff" * 40,
+}
+
+
+def _presigning(monkeypatch) -> None:
+    async def presigned(self, scope, key, **kw):
+        return "https://store.test/" + key
+
+    monkeypatch.setattr(Storage, "supports_presigned_uploads", property(lambda self: True))
+    monkeypatch.setattr(Storage, "presigned_get_url", presigned)
+
+
+def test_a_file_of_a_run_with_a_record_opens(run_files, monkeypatch):
+    _presigning(monkeypatch)
+    run_files.put(_record())
+    for user in (MEMBER, User.local_dev()):
+        r = run_files.get(user)
+        assert r.status_code == 200 and r.content == b"0123456789"
+        assert DAMAGED_RUN_HEADER not in r.headers
+        r = run_files.url(user)
+        assert r.status_code == 200 and "warning" not in r.json()
+
+
+@pytest.mark.parametrize("record", DAMAGED.values(), ids=DAMAGED)
+def test_a_damaged_record_opens_the_runs_files_to_administrators_only(run_files, monkeypatch, record):
+    _presigning(monkeypatch)
+    run_files.put(record)
+    for r in (run_files.get(), run_files.get(headers={"Range": "bytes=1-2"}), run_files.url()):
+        assert r.status_code == 403, r.text
+        assert "run is damaged" in r.json()["detail"] and "administrator" in r.json()["detail"]
+        assert not any(name in r.text for name in ("starter-1", "Starter", "plain-sim", RID, MEMBER.sub))
+    admin = User.local_dev()
+    whole, part, url = run_files.get(admin), run_files.get(admin, headers={"Range": "bytes=1-2"}), run_files.url(admin)
+    assert (whole.status_code, whole.content) == (200, b"0123456789")
+    assert (part.status_code, part.content) == (206, b"12")
+    assert "damaged" in whole.headers[DAMAGED_RUN_HEADER] and "damaged" in part.headers[DAMAGED_RUN_HEADER]
+    assert url.status_code == 200 and "damaged" in url.json()["warning"]
+    # Also where the file itself is not there.
+    (run_files.directory() / "artefacts" / "a.bin").unlink()
+    gone = run_files.get(admin)
+    assert gone.status_code == 404 and "damaged" in gone.headers[DAMAGED_RUN_HEADER]
+
+
+@pytest.mark.parametrize("user", [MEMBER, User.local_dev()], ids=["member", "administrator"])
+def test_a_storage_that_does_not_answer_for_the_record_is_a_server_error(run_files, monkeypatch, user):
+    _presigning(monkeypatch)
+    run_files.put(_record())
+    get_bytes = Storage.get_bytes
+
+    async def silent(self, scope, key):
+        if key.endswith("run.json"):
+            raise ConnectionError("store.internal:3900 did not answer")
+        return await get_bytes(self, scope, key)
+
+    monkeypatch.setattr(Storage, "get_bytes", silent)
+    for r in (run_files.get(user), run_files.url(user)):
+        assert r.status_code == 503, r.text
+        assert "storage" in r.json()["detail"] and "store.internal" not in r.text
+
+
+def test_a_file_with_no_run_record_is_served_as_any_file_of_the_scope(run_files):
+    run_files.put(None)
+    r = run_files.get()
+    assert r.status_code == 200 and DAMAGED_RUN_HEADER not in r.headers
+
+
+def test_what_is_left_of_a_deleted_run_is_not_found(run_files):
+    run_files.put(None)
+    for user in (MEMBER, User.local_dev()):
+        run_files.get(user)  # the scope of this user
+        marker = run_files.directory().parent / "_deleted" / RID
+        marker.parent.mkdir(exist_ok=True)
+        marker.write_bytes(b"{}")
+        assert run_files.get(user).status_code == 404

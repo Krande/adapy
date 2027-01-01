@@ -1,5 +1,6 @@
 """A feedback item carries the open model and the view, and an admin opens both again from it: on a desktop
-window and on a phone's, on each render engine. The server is the real one (`_feedback_server.py`)."""
+window and on a phone's, on each render engine. A recording goes with a question too, and the admin finds it.
+The server is the real one (`_feedback_server.py`)."""
 
 import contextlib
 import json
@@ -37,6 +38,17 @@ FILE = "plates/panel-a.glb"
 ACTION_TIMEOUT_MS = 30000
 ORTHOGRAPHIC = "JSON.parse(localStorage.getItem('ada:camera-projection') || '{}').state?.orthographic ?? null"
 
+# A screen to share without the browser's picker: a canvas that keeps changing.
+SCREEN = """() => {
+    navigator.mediaDevices.getDisplayMedia = async () => {
+        const canvas = Object.assign(document.createElement("canvas"), {width: 320, height: 200});
+        const ctx = canvas.getContext("2d");
+        let n = 0;
+        setInterval(() => { ctx.fillStyle = `hsl(${(n += 20)}, 80%, 50%)`; ctx.fillRect(0, 0, 320, 200); }, 50);
+        return canvas.captureStream(15);
+    };
+}"""
+
 
 class _Server:
     def __init__(self, base: str):
@@ -49,6 +61,11 @@ class _Server:
         with urllib.request.urlopen(req, timeout=30) as r:
             return json.loads(r.read() or b"null")
 
+    def asset(self, report_id: str, name: str) -> bytes:
+        url = f"{self.base}/api/feedback/{report_id}/assets/{name}"
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"Cookie": "who=admin"}), timeout=30) as r:
+            return r.read()
+
     def newest_report(self) -> dict:
         found = self.ask("admin/issue-reports", "admin")
         return self.ask(f"admin/issue-reports/{found['reports'][0]['id']}", "admin")
@@ -56,6 +73,13 @@ class _Server:
 
 @pytest.fixture
 def server(tmp_path, monkeypatch):
+    with running_server("_feedback_server.py", tmp_path, monkeypatch) as running:
+        yield running
+
+
+@contextlib.contextmanager
+def running_server(script_name: str, tmp_path, monkeypatch):
+    """The viewer server the script beside this file starts, with a home of its own."""
     python = server_python()
     if python is None:
         why = f"no Python with the viewer server's stack: set ${ENV_SERVER_PYTHON}"
@@ -70,7 +94,7 @@ def server(tmp_path, monkeypatch):
     # Two users, told apart by a cookie, in place of the one user of a local viewer and their token.
     env.pop("ADA_VIEWER_LOCAL_ACCESS_TOKEN")
     log_path = tmp_path / "server.log"
-    script = pathlib.Path(__file__).with_name("_feedback_server.py")
+    script = pathlib.Path(__file__).with_name(script_name)
     with open(log_path, "wb") as log:
         proc = subprocess.Popen(
             [python, str(script)], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT
@@ -243,3 +267,49 @@ async def test_an_admin_gets_back_to_the_model_and_view_of_a_feedback_item(serve
         await browser.close()
 
     _assert_same_view(view, server.newest_report()["model"]["view"])
+
+
+async def test_a_recording_goes_with_a_question_and_an_admin_opens_it(server):
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(headless=True, args=CHROMIUM_ARGS)
+
+        async with _browser_of(browser, server, "member", DESKTOP, "three") as page:
+            await page.evaluate(SCREEN)
+            await page.click("[data-feedback-button]")
+            await page.locator("[data-field=category] label", has_text="Question").click()
+            await page.fill("[data-field=summary]", "How is the grid hidden?")
+            await page.fill("[data-field=what_happened]", "The recording shows the grid.")
+            await page.get_by_label("Record my screen too").check()
+            await page.click("[data-feedback-record]")
+            bar = page.locator("[data-feedback-recording-bar]")
+            await bar.wait_for()
+            assert await page.locator("[data-feedback-form]").count() == 0, "the form covers what is recorded"
+            await page.wait_for_timeout(2500)  # the recorder gives a piece a second
+            await bar.get_by_role("button", name="Stop").click()
+            recorded = page.locator("[data-feedback-recording]")
+            await recorded.wait_for()
+            assert "+ screen video" in await recorded.inner_text()
+            await page.get_by_role("button", name="Send", exact=True).click()
+            await page.wait_for_selector("[data-feedback-sent]")
+            await page.get_by_role("button", name="Send more").click()
+            await page.wait_for_selector("[data-feedback-form]")
+            assert await recorded.count() == 0, "the sent recording is still in the draft"
+
+        report = server.newest_report()
+        assert report["category"] == "question"
+        assert set(report["assets"]) == {"trace.json", "recording.webm"}
+        assert json.loads(server.asset(report["id"], "trace.json"))["format"] == "ada.viewer/feedback-trace@1"
+        assert server.asset(report["id"], "recording.webm").startswith(b"\x1a\x45\xdf\xa3")
+
+        async with _browser_of(browser, server, "admin", DESKTOP, "three") as page:
+            await page.click("[data-feedback-button]")
+            await page.click("[data-feedback-tab=log]")
+            await page.get_by_role("checkbox").check()  # everyone's
+            row = page.locator("[data-feedback-log] li", has_text="How is the grid hidden?")
+            assert "Question" in await row.inner_text()
+            for name in ("trace.json", "recording.webm"):
+                async with page.expect_response(lambda r, n=name: r.url.endswith(f"/assets/{n}")) as got:
+                    await row.get_by_role("button", name=name).click()
+                assert (await got.value).ok
+            assert await row.locator("[data-asset-problem]").count() == 0
+        await browser.close()

@@ -29,6 +29,13 @@ export class CachedModels {
         });
     }
 
+    /** Let model `key` go, whose rows were not listed (asked by its `work`). Not one that is listed, or that
+     *  another `add` is caching again. */
+    forget(key: string): void {
+        if ((this.adding.get(key) ?? 0) > 1 || rootKeys(useTreeViewStore.getState().treeData).has(key)) return;
+        if (this.cached.delete(key)) this.remove(key);
+    }
+
     /** Cache model `key` and list it (`work`). */
     async add(key: string, work: () => Promise<void>): Promise<void> {
         this.cached.add(key);

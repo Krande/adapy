@@ -6,7 +6,7 @@ from ada.config import logger
 from ada.core.utils import Counter, NewLine, roundoff
 from ada.fem import Bc, FemSet, Mass
 
-from .write_elements import beam_str, shell_str
+from .write_elements import beam_str, second_half_ids, shell_str
 from .write_profiles import sections_str
 
 
@@ -27,18 +27,19 @@ def to_fem(assembly: Assembly, name, analysis_dir=None, metadata=None, model_dat
     head = """ HEAD\n\n\n"""
     eccen = []
     nonstrus = []
+    second_ids = second_half_ids(part.fem)
 
     with open(os.path.join(analysis_dir, r"ufo_bulk.fem"), "w") as d:
         d.write(head)
         d.write(nodal_str(part.fem) + "\n")
-        d.write(beam_str(part.fem, eccen) + "\n")
+        d.write(beam_str(part.fem, eccen, second_ids) + "\n")
         d.write(shell_str(part) + "\n")
         d.write(eccent_str(eccen) + "\n")
         d.write(sections_str(part.fem) + "\n")
         d.write(materials_str(part) + "\n")
         d.write(mass_str(part.fem) + "\n")
         _warn_dropped_springs(part.fem)
-        d.write(create_usfos_set_str(part.fem, nonstrus) + "\n")
+        d.write(create_usfos_set_str(part.fem, nonstrus, second_ids) + "\n")
 
     control_file = metadata.get("control_file", None)
     if control_file is not None:
@@ -62,8 +63,11 @@ def _warn_dropped_springs(fem: FEM) -> None:
         )
 
 
-def create_usfos_set_str(fem: FEM, nonstrus):
-    """USFOS documentation `GroupDef <https://usfos.no/manuals/usfos/users/documents/Usfos_UM_06.pdf#page=119>`_"""
+def create_usfos_set_str(fem: FEM, nonstrus, second_ids: dict[int, int]):
+    """USFOS documentation `GroupDef <https://usfos.no/manuals/usfos/users/documents/Usfos_UM_06.pdf#page=119>`_
+
+    A three-node beam is two in the deck (``second_ids``: :func:`.write_elements.second_half_ids`): a group of elements
+    holding it holds both."""
 
     gr_ids = Counter(1)
 
@@ -79,7 +83,10 @@ def create_usfos_set_str(fem: FEM, nonstrus):
             nonstrus.append(gid)
 
         nline = NewLine(10)
-        mem_str = " ".join([f"{x.id}{next(nline)}" for x in elset.members])
+        ids = [x.id for x in elset.members]
+        if second_ids and elset.type == "elset":
+            ids = [i for el_id in ids for i in (el_id, second_ids.get(el_id)) if i is not None]
+        mem_str = " ".join([f"{i}{next(nline)}" for i in ids])
         if elset.type == "elset":
             return f" Name  Group         {gid}  {elset.name}\n GroupDef            {gid}  Elem\n {mem_str}\n\n"
         else:
