@@ -29,6 +29,7 @@ export function addOrientationGizmo(
     anchorMarginY: isNarrow ? 20 : 8,
   });
 
+  gizmo.setAttribute("data-view-bottom-overlay", "");
   container.appendChild(gizmo);
 
   return gizmo;
