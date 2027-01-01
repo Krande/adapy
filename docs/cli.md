@@ -361,6 +361,13 @@ as `ada view` does.
     nothing at all could be compared the command says why and exits `1` without
     opening the viewer, or `2` when neither file has any of the `--fields`.
 
+    A value that is missing (NaN) in both is equal. One that is missing in only
+    one of the two cannot be compared: its field counts as differing, a second
+    table gives the number of such values and the first place for each field,
+    step, component and side, and the command exits `1` after showing the rest.
+    A place is a node, or an element and its point (integration point or corner).
+    Infinities are equal when they are the same.
+
 ```bash
 ada results stats run.SIN
 ada results compare base.SIN other.SIN

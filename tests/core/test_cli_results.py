@@ -218,8 +218,8 @@ def test_results_compare_on_different_meshes_is_a_usage_error(example_files, sho
     assert shown == []
 
 
-def _two_results(monkeypatch, tmp_path, base_steps, other_steps) -> list[str]:
-    """Two result files whose reader gives one field ``U`` at these steps, 1 in base and 2 in other."""
+def _two_results(monkeypatch, tmp_path, base_steps, other_steps, base_value=1.0, other_value=2.0) -> list[str]:
+    """Two result files whose reader gives one field ``U`` at these steps, with one value in each."""
     import numpy as np
 
     from ada.api import cli as cli_module
@@ -227,11 +227,14 @@ def _two_results(monkeypatch, tmp_path, base_steps, other_steps) -> list[str]:
     from ada.fem.results.field_data import NodalFieldData
 
     results = {}
-    for name, steps, value in (("base", base_steps, 1.0), ("other", other_steps, 2.0)):
+    for name, steps, value in (("base", base_steps, base_value), ("other", other_steps, other_value)):
         path = tmp_path / f"{name}.frd"
         path.write_text(name)
         mesh = Mesh(elements=[], nodes=FemNodes(coords=np.zeros((1, 3)), identifiers=np.array([1])))
-        fields = [NodalFieldData("U", s, ["X"], np.array([[1.0, value]])) for s in steps]
+        fields = [
+            NodalFieldData("U", s, ["X"], np.array([[1.0, v]]))
+            for s, v in zip(steps, np.broadcast_to(value, len(steps)))
+        ]
         results[str(path)] = FEAResult(name, "test", fields, mesh)
     monkeypatch.setattr(cli_module, "_load_results", lambda path, super_element=None: results[str(path)])
     return list(results)
@@ -258,6 +261,55 @@ def test_results_compare_fails_when_nothing_was_compared(monkeypatch, tmp_path, 
     assert "steps only in other: 2, not compared: 0.3, 0.6" in captured.out
     assert "nothing was compared" in captured.err
     assert shown == []
+
+
+@pytest.mark.parametrize("other_steps,other_value", [([1], float("nan")), ([1, 2], [1.0, float("nan")])])
+def test_results_compare_fails_for_a_value_only_one_side_has(
+    monkeypatch, tmp_path, shown, capsys, other_steps, other_value
+):
+    files = _two_results(monkeypatch, tmp_path, other_steps, other_steps, other_value=other_value)
+
+    assert ada_cli.main.main(["results", "compare", *files]) == 1
+    captured = capsys.readouterr()
+    assert "differing=1" in captured.out
+    assert "one-sided values: 1 only in base, 0 only in other" in captured.out
+    # What could be compared is shown; without any of it there is nothing to show.
+    assert len(shown) == len(other_steps) - 1
+    assert ("1 only in base" if shown else "nothing was compared") in captured.err
+
+
+@pytest.mark.parametrize("beside_values,code", [(False, 1), (True, 0)])
+@pytest.mark.parametrize("in_chunks", [False, True])
+def test_results_compare_of_a_field_without_rows(monkeypatch, tmp_path, shown, capsys, beside_values, code, in_chunks):
+    import numpy as np
+
+    from ada.api import cli as cli_module
+    from ada.fem.results.field_data import NodalFieldData
+
+    files = _two_results(monkeypatch, tmp_path, [1] * beside_values, [1] * beside_values, other_value=1.0)
+    for path in files:
+        cli_module._load_results(path).results.append(NodalFieldData("E", 1, ["X"], np.empty((0, 2))))
+    if in_chunks:
+
+        class Chunks:
+            def __init__(self, result):
+                self.header, self.steps = result, [1]
+
+            def iter_chunks(self):
+                yield (1, 0), self.header.results
+
+            def close(self):
+                pass
+
+        load = cli_module._load_results
+        monkeypatch.setattr(cli_module, "_open_result_chunks", lambda path, super_element=None: Chunks(load(path)))
+
+    assert ada_cli.main.main(["results", "compare", *files]) == code
+    captured = capsys.readouterr()
+    assert f"compared={int(beside_values)}, differing=0, unmatched=1" in captured.out
+    assert "no shared rows:   1 field/step(s): E" in captured.out
+    assert ("nothing was compared: no rows in either" in captured.err) == (not beside_values)
+    assert len(shown) == int(beside_values)
 
 
 def test_results_compare_of_a_field_neither_has_is_a_usage_error(monkeypatch, tmp_path, shown, capsys):

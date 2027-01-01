@@ -242,12 +242,22 @@ class MedReader:
                         result = self._load_nodal_field_data(step_index, step_name, med_data, ts, components)
                         results.append(result)
                     else:  # Gauss points (ELGA) or DG (ELNO) data
-                        result = self._load_element_field_data(step_index, step_name, med_data[supp], ts, components)
+                        result = self._load_element_field_data(
+                            step_index, step_name, med_data[supp], ts, components, supp.split(".")[-1]
+                        )
                         results.append(result)
 
         return results
 
-    def _load_element_field_data(self, i, name, med_data, step, components) -> ElementFieldData:
+    def _cell_labels(self, med_cell_type: str, n_cells: int) -> np.ndarray:
+        """The ids of the first ``n_cells`` cells of a MED cell type, numbered as :meth:`get_elements` does."""
+        cells = self._load_mesh()["MAI"][med_cell_type]
+        if "NUM" in cells:
+            return cells["NUM"][()][:n_cells]
+        return np.arange(n_cells)
+
+    def _load_element_field_data(self, i, name, med_data, step, components, med_cell_type) -> ElementFieldData:
+        from ada.fem.formats.code_aster.common import med_to_ada_type
         from ada.fem.results.common import ElementFieldData
 
         profile = med_data.attrs["PFL"]
@@ -280,7 +290,15 @@ class MedReader:
             eig_freq = step
             step = i
 
-        return ElementFieldData(name, step, components, values, eigen_freq=eig_freq)
+        return ElementFieldData(
+            name,
+            step,
+            components,
+            values,
+            eigen_freq=eig_freq,
+            elem_type=med_to_ada_type(med_cell_type),
+            elem_labels=self._cell_labels(med_cell_type, len(values)),
+        )
 
     def _load_nodal_field_data(self, i, name, med_data, step, components) -> NodalFieldData:
         from ada.fem.results.common import NodalFieldData, NodalFieldType

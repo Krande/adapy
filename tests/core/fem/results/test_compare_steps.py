@@ -7,12 +7,9 @@ import numpy as np
 import pytest
 
 from ada.fem.results.artefacts import FEAResultStreamAdapter
-from ada.fem.results.common import FEAResult, FemNodes, Mesh
-from ada.fem.results.compare import _pair_steps, compare_result_streams, compare_results
-from ada.fem.results.field_data import NodalFieldData
+from ada.fem.results.compare import _pair_steps, compare_result_streams
 
-NODES = np.arange(1.0, 4.0)
-
+from .comparing import NODES, Chunks, compare_every_way, make_result, node_field
 
 WHOLE_STEPS = [
     "Comparison: other='b' minus base='a'",
@@ -30,64 +27,12 @@ WHOLE_STEPS = [
 ]
 
 
-def _field(step, value, name="U", nodes=NODES):
-    """Node 1 holds 0, node 2 ``value`` and node 3 twice that."""
-    return NodalFieldData(name, step, ["X"], np.column_stack((nodes, value * np.arange(3.0))))
-
-
-def _result(name, fields, step_names=None):
-    mesh = Mesh(elements=[], nodes=FemNodes(coords=np.zeros((3, 3)), identifiers=np.arange(1, 4)))
-    return FEAResult(name, "test", list(fields), mesh, step_name_map=step_names)
-
-
-class _Chunks:
-    """A result as one chunk for each field; ``steps`` is left out, as a reader may."""
-
-    def __init__(self, result):
-        self.header = _result(result.name, [], result.step_name_map)
-        self._fields = sorted(result.results, key=lambda f: f.step)
-
-    def iter_chunks(self):
-        for rank, f in enumerate(self._fields):
-            yield (f.step, rank), [f]
-
-
-class _ChunksWithSteps(_Chunks):
-    """The same, read once only: its ``steps`` say what the pairing needs."""
-
-    def __init__(self, result):
-        super().__init__(result)
-        self.steps = result.get_steps()
-        self.reads = 0
-
-    def iter_chunks(self):
-        self.reads += 1
-        assert self.reads == 1
-        yield from super().iter_chunks()
-
-
-def _compare(base, other, fields=None):
-    """The comparison, after checking that every way of making it gives the same one."""
-    whole = compare_results(base, other, fields=fields)
-    for chunks in (_Chunks, _ChunksWithSteps):
-        streamed = compare_result_streams(chunks(base), chunks(other), fields=fields, keep_difference=True)
-        assert repr(streamed) == repr(whole)
-        assert streamed.stats(max_rows=None) == whole.stats(max_rows=None)
-        for attr in ("step_map", "only_in_base", "only_in_other", "steps_only_in_base", "steps_only_in_other"):
-            assert getattr(streamed, attr) == getattr(whole, attr), attr
-        kept, formed = (
-            sorted((f.step, f.name, f.values.tolist()) for f in c.to_fea_result().results) for c in (streamed, whole)
-        )
-        assert kept == formed
-    return whole
-
-
 @pytest.mark.parametrize("steps", [[0.25, 0.5, 0.75], [0, 0.25, 0.5], [0.0, 0.5, 1.0, 1.5], [1, 2, 3]])
 def test_every_step_is_compared_with_its_own(steps):
-    base = _result("a", [_field(s, 10.0) for s in steps])
+    base = make_result("a", [node_field(s, 10.0) for s in steps])
     # Node 3 differs by 2 * 1, 2 * 2, ... from one step to the next.
-    other = _result("b", [_field(s, 10.0 + i) for i, s in enumerate(steps, start=1)])
-    comparison = _compare(base, other)
+    other = make_result("b", [node_field(s, 10.0 + i) for i, s in enumerate(steps, start=1)])
+    comparison = compare_every_way(base, other)
 
     assert [(d.step, d.other_step, d.num_points) for d in comparison.diffs] == [(s, s, 3) for s in steps]
     assert [d.max_abs_diff.tolist() for d in comparison.diffs] == [[2.0 * i] for i in range(1, len(steps) + 1)]
@@ -97,7 +42,7 @@ def test_every_step_is_compared_with_its_own(steps):
 
 def test_equal_results_at_times_are_compared_and_equal():
     steps = [0.25, 0.5, 0.75]
-    comparison = _compare(*(_result(n, [_field(s, 1.0) for s in steps]) for n in "ab"))
+    comparison = compare_every_way(*(make_result(n, [node_field(s, 1.0) for s in steps]) for n in "ab"))
 
     assert len(comparison.diffs) == 3
     assert all(d.is_identical for d in comparison.diffs)
@@ -105,8 +50,8 @@ def test_equal_results_at_times_are_compared_and_equal():
 
 
 def test_a_result_compared_with_itself_keeps_its_times():
-    result = _result("a", [_field(s, 1.0) for s in (0.25, 0.5)])
-    comparison = compare_result_streams(_Chunks(result))
+    result = make_result("a", [node_field(s, 1.0) for s in (0.25, 0.5)])
+    comparison = compare_result_streams(Chunks(result))
 
     assert repr(comparison) == repr(result.compare(result))
     assert [d.step for d in comparison.diffs] == [0.25, 0.5]
@@ -114,7 +59,9 @@ def test_a_result_compared_with_itself_keeps_its_times():
 
 def test_a_time_is_shown_as_one():
     times = [0.25, 0.1 + 0.1 + 0.1]
-    comparison = _compare(*(_result(n, [_field(s, v) for s in times]) for n, v in (("a", 1.0), ("b", 2.0))))
+    comparison = compare_every_way(
+        *(make_result(n, [node_field(s, v) for s in times]) for n, v in (("a", 1.0), ("b", 2.0)))
+    )
 
     assert "step 0.25 X" in repr(comparison)
     rows = comparison.stats().splitlines()
@@ -123,7 +70,7 @@ def test_a_time_is_shown_as_one():
 
 
 def test_the_difference_has_the_times_of_base():
-    a, b = (_result(n, [_field(s, v) for s in (0.0, 0.25, 0.5)]) for n, v in (("a", 1.0), ("b", 1.5)))
+    a, b = (make_result(n, [node_field(s, v) for s in (0.0, 0.25, 0.5)]) for n, v in (("a", 1.0), ("b", 1.5)))
     diff = a.compare(b).to_fea_result()
 
     assert [(f.step, f.values[2, 1]) for f in diff.results] == [(0.0, 1.0), (0.25, 1.0), (0.5, 1.0)]
@@ -133,9 +80,9 @@ def test_the_difference_has_the_times_of_base():
 
 def test_whole_steps_are_shown_as_numbers_and_load_cases_by_name():
     names = {1: "LC1", 2: "LC2"}
-    a, b = (_result(n, [_field(s, v) for s in (1, 2)], names) for n, v in (("a", 1.0), ("b", 1.5)))
+    a, b = (make_result(n, [node_field(s, v) for s in (1, 2)], names) for n, v in (("a", 1.0), ("b", 1.5)))
 
-    for comparison in (a.compare(b), compare_result_streams(_Chunks(a), _Chunks(b))):
+    for comparison in (a.compare(b), compare_result_streams(Chunks(a), Chunks(b))):
         assert repr(comparison) == (
             "FEAResultComparison(base='a', other='b', steps=2, compared=2, differing=2, unmatched=0, "
             "largest: U step 1 X |diff|=1 (rel 33.33%))"
@@ -156,9 +103,9 @@ def test_whole_steps_are_shown_as_numbers_and_load_cases_by_name():
 )
 def test_one_time_with_other_last_digits_is_one_step(base, other):
     assert base != other
-    a, b = _result("a", [_field(s, 1.0) for s in base]), _result("b", [_field(s, 1.5) for s in other])
+    a, b = make_result("a", [node_field(s, 1.0) for s in base]), make_result("b", [node_field(s, 1.5) for s in other])
     for x, y, x_steps, y_steps in ((a, b, base, other), (b, a, other, base)):
-        comparison = _compare(x, y)
+        comparison = compare_every_way(x, y)
         assert comparison.step_map == dict(zip(x_steps, y_steps))
         assert [(d.step, d.other_step) for d in comparison.diffs] == list(zip(x_steps, y_steps))
         assert (comparison.steps_only_in_base, comparison.steps_only_in_other) == ([], [])
@@ -185,8 +132,8 @@ def test_whole_numbers_are_the_same_step_only_when_equal():
 
 
 def test_a_given_step_map_finds_times_and_keeps_to_the_steps_it_names():
-    a = _result("a", [_field(s, 1.0) for s in (0.1, 0.2, 0.1 + 0.1 + 0.1)])
-    b = _result("b", [_field(s, 1.5) for s in (1, 2, 3)])
+    a = make_result("a", [node_field(s, 1.0) for s in (0.1, 0.2, 0.1 + 0.1 + 0.1)])
+    b = make_result("b", [node_field(s, 1.5) for s in (1, 2, 3)])
     comparison = a.compare(b, step_map={0.3: 2})
 
     assert [(d.step, d.other_step) for d in comparison.diffs] == [(0.1 + 0.1 + 0.1, 2)]
@@ -203,7 +150,9 @@ def test_a_given_step_map_finds_times_and_keeps_to_the_steps_it_names():
     [([0.25, 0.5], [0.5, 0.75], "0.25", "0.75"), ([1, 2, 3], [1, 2, 4], "3", "4")],
 )
 def test_a_step_only_one_side_has_is_listed_there(base, other, only_base, only_other):
-    comparison = _compare(_result("a", [_field(s, 1.0) for s in base]), _result("b", [_field(s, 1.0) for s in other]))
+    comparison = compare_every_way(
+        make_result("a", [node_field(s, 1.0) for s in base]), make_result("b", [node_field(s, 1.0) for s in other])
+    )
 
     assert comparison.steps_only_in_base == [float(only_base)]
     assert comparison.steps_only_in_other == [float(only_other)]
@@ -214,9 +163,9 @@ def test_a_step_only_one_side_has_is_listed_there(base, other, only_base, only_o
 
 def test_a_field_only_one_side_has_at_a_time_is_listed_with_it():
     other_time = float(np.float32(0.3))
-    a = _result("a", [_field(0.3, 1.0), _field(0.3, 1.0, name="V")])
-    b = _result("b", [_field(other_time, 1.0), _field(other_time, 1.0, name="W")])
-    comparison = _compare(a, b)
+    a = make_result("a", [node_field(0.3, 1.0), node_field(0.3, 1.0, name="V")])
+    b = make_result("b", [node_field(other_time, 1.0), node_field(other_time, 1.0, name="W")])
+    comparison = compare_every_way(a, b)
 
     assert comparison.only_in_base == [("V", 0.3, "")]
     assert comparison.only_in_other == [("W", other_time, "")]
@@ -225,15 +174,15 @@ def test_a_field_only_one_side_has_at_a_time_is_listed_with_it():
 @pytest.mark.parametrize(
     "other,fields,reason",
     [
-        ([_field(0.5, 1.0)], None, "no step of base is paired with a step of other"),
+        ([node_field(0.5, 1.0)], None, "no step of base is paired with a step of other"),
         ([], None, "no step of base is paired with a step of other"),
-        ([_field(0.25, 1.0, name="V")], None, "no field is in both at the steps they share"),
-        ([_field(0.25, 1.0)], ["V"], "no field is in both at the steps they share"),
-        ([_field(0.25, 1.0, nodes=NODES + 10)], None, "no row (node or element id) of a field is in both"),
+        ([node_field(0.25, 1.0, name="V")], None, "no field is in both at the steps they share"),
+        ([node_field(0.25, 1.0)], ["V"], "no field is in both at the steps they share"),
+        ([node_field(0.25, 1.0, nodes=NODES + 10)], None, "no row (node or element id) of a field is in both"),
     ],
 )
 def test_nothing_compared_is_not_reported_as_no_difference(other, fields, reason):
-    comparison = _compare(_result("a", [_field(0.25, 1.0)]), _result("b", other), fields)
+    comparison = compare_every_way(make_result("a", [node_field(0.25, 1.0)]), make_result("b", other), fields)
 
     assert comparison.why_nothing_compared() == reason
     assert f"NOTHING COMPARED: {reason}" in repr(comparison)
@@ -242,8 +191,8 @@ def test_nothing_compared_is_not_reported_as_no_difference(other, fields, reason
 
 
 def test_a_field_name_in_neither_result_is_named():
-    a, b = (_result(n, [_field(0.25, 1.0)]) for n in "ab")
-    comparison = _compare(a, b, ["U", "typo"])
+    a, b = (make_result(n, [node_field(0.25, 1.0)]) for n in "ab")
+    comparison = compare_every_way(a, b, ["U", "typo"])
 
     assert comparison.fields_not_found == ["typo"]
     assert "  in neither:       typo" in comparison.stats().splitlines()

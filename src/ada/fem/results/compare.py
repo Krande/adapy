@@ -7,6 +7,9 @@ files need not list them in the same order.
 A step is a load case, a mode or an increment (a whole number) or a time (any number), and is
 paired by its value: see :func:`_pair_steps` for two files that write one time with different
 last digits. What has no counterpart is listed in the comparison, never dropped.
+
+NaN is "no value here". Where both results have none they are equal; a value that only one of
+them has cannot be compared, and its field counts as differing. Equal infinities are equal.
 """
 
 from __future__ import annotations
@@ -20,12 +23,12 @@ from typing import TYPE_CHECKING, Iterable, Iterator, Protocol
 import numpy as np
 
 from ada.fem.results import sin_native
-from ada.fem.results.field_data import ElementFieldData, NodalFieldData
+from ada.fem.results.field_data import ElementFieldData, NodalFieldData, step_key
 
 if TYPE_CHECKING:
     from ada.fem.results.common import FEAResult, Mesh
 
-FieldKey = tuple[str, float, str]  # (name, step as _step_key has it, element type)
+FieldKey = tuple[str, float, str]  # (name, step as step_key has it, element type)
 
 # Sesam stores results as float32, so two runs of the same case can differ in the last bits
 # (~1e-7 relative). Differences below this are reported as noise, not as differences.
@@ -35,6 +38,18 @@ DEFAULT_RTOL = 1e-5
 # or double, as 3 * 0.1 or as 0.1 added up three times. See _pair_steps.
 STEP_RTOL = 1e-6
 STEP_GAP_FRACTION = 0.1
+
+
+@dataclass
+class ValueGaps:
+    """Where the values of a field's shared rows are not plain numbers in both results, per component."""
+
+    in_both: np.ndarray  # number of values both have, infinities included
+    only_in_base: np.ndarray  # number of values only base has (NaN in other)
+    only_in_other: np.ndarray
+    only_in_base_at: list[tuple]  # the first row that has one, as FieldDiff.max_diff_at; () for none
+    only_in_other_at: list[tuple]
+    max_abs_finite: np.ndarray | None  # the largest finite magnitude in either; None without an infinity
 
 
 @dataclass
@@ -52,11 +67,33 @@ class FieldDiff:
     max_abs_other: np.ndarray  # per component, max |other|
     max_abs_diff: np.ndarray  # per component, max |other - base|
     max_diff_at: list[tuple]  # per component, the row key (node id / (elem id, int point)) of max_abs_diff
+    #: Set when a value of the shared rows is infinite, or NaN in one result only; else None.
+    gaps: ValueGaps | None = None
+
+    @property
+    def num_only_in_base(self) -> int:
+        """Values of the shared rows that only base has: NaN in other."""
+        return 0 if self.gaps is None else int(self.gaps.only_in_base.sum())
+
+    @property
+    def num_only_in_other(self) -> int:
+        return 0 if self.gaps is None else int(self.gaps.only_in_other.sum())
+
+    @property
+    def is_compared(self) -> bool:
+        """Whether anything was compared: there is a shared row, and not every value is in one result only.
+        A field without a row in either result was not."""
+        if self.num_points == 0:
+            return False
+        return not (self.num_only_in_base + self.num_only_in_other) or bool(self.gaps.in_both.any())
 
     @property
     def rel_diff(self) -> np.ndarray:
-        """Per component, ``max |other - base|`` relative to the larger of the two fields' max magnitudes."""
-        ref = np.fmax(self.max_abs_base, self.max_abs_other)
+        """Per component, ``max |other - base|`` relative to the larger of the two fields' max (finite)
+        magnitudes; infinite where an infinity is in one of them only."""
+        ref = None if self.gaps is None else self.gaps.max_abs_finite
+        if ref is None:
+            ref = np.fmax(self.max_abs_base, self.max_abs_other)
         with np.errstate(invalid="ignore", divide="ignore"):
             return np.where(ref > 0, self.max_abs_diff / ref, np.where(self.max_abs_diff > 0, np.inf, 0.0))
 
@@ -68,7 +105,13 @@ class FieldDiff:
 
     @property
     def is_identical(self) -> bool:
-        return self.num_unmatched == 0 and bool(np.all(np.nan_to_num(self.max_abs_diff) == 0))
+        if not self.is_compared or self.num_unmatched or self.num_only_in_base or self.num_only_in_other:
+            return False
+        return bool(np.all(np.nan_to_num(self.max_abs_diff) == 0))
+
+    def exceeds(self, rtol: float) -> bool:
+        """Whether a value in both differs by more than ``rtol`` (relative)."""
+        return self.is_compared and not self.is_identical and float(self.rel_diff[self.worst_component]) > rtol
 
 
 @dataclass
@@ -90,57 +133,73 @@ class FEAResultComparison:
     #: Field names that were asked for and are in neither result.
     fields_not_found: list[str] = field(default_factory=list)
 
-    def without_shared_rows(self) -> list[FieldDiff]:
-        """The fields both have whose rows (node or element ids) are all different: no value of them was compared."""
-        return [d for d in self.diffs if d.num_points == 0 and d.num_unmatched > 0]
+    def not_compared(self) -> list[FieldDiff]:
+        """The fields both have of which no value was compared: no row (node or element id) is in both,
+        also when neither has any, or every value is missing (NaN) in one of the two."""
+        return [d for d in self.diffs if not d.is_compared]
+
+    def num_one_sided_values(self) -> tuple[int, int]:
+        """How many values only base has, and only other: NaN in the one, a value in the other."""
+        return sum(d.num_only_in_base for d in self.diffs), sum(d.num_only_in_other for d in self.diffs)
 
     def why_nothing_compared(self) -> str:
         """Why not a single value of the two results was compared, or ``""`` when some were.
 
         Without one, no difference was found because none was looked for."""
-        if any(d.num_points for d in self.diffs):
+        if any(d.is_compared for d in self.diffs):
             return ""
         if not self.step_map:
             return "no step of base is paired with a step of other"
         if not self.diffs:
             return "no field is in both at the steps they share"
-        return "no row (node or element id) of a field is in both"
+        if any(d.num_points for d in self.diffs):
+            return "no value is in both: where one has a value, the other has none (NaN)"
+        if any(d.num_unmatched for d in self.diffs):
+            return "no row (node or element id) of a field is in both"
+        return "no rows in either"
 
     def differing(self, rtol: float = DEFAULT_RTOL) -> list[FieldDiff]:
-        """The compared fields whose largest relative difference exceeds ``rtol``, worst first."""
-        out = [d for d in self.diffs if not d.is_identical and float(d.rel_diff[d.worst_component]) > rtol]
-        return sorted(out, key=lambda d: -float(np.nan_to_num(d.rel_diff[d.worst_component], posinf=np.inf)))
+        """The fields whose largest relative difference exceeds ``rtol``, worst first, then those that
+        have a value only one result has (NaN in the other) and no such difference."""
+        out = [d for d in self.diffs if d.exceeds(rtol)]
+        out.sort(key=lambda d: -float(np.nan_to_num(d.rel_diff[d.worst_component], posinf=np.inf)))
+        return out + [d for d in self.diffs if (d.num_only_in_base or d.num_only_in_other) and not d.exceeds(rtol)]
 
     def __repr__(self):
         differing = self.differing()
         worst = ""
-        if differing:
+        if differing and differing[0].exceeds(DEFAULT_RTOL):
             d = differing[0]
             c = d.worst_component
             worst = (
                 f", largest: {d.name} step {_step_text(d.step)} {d.components[c]} "
                 f"|diff|={d.max_abs_diff[c]:.4g} (rel {d.rel_diff[c]:.2%})"
             )
-        no_rows = len(self.without_shared_rows())
+        not_compared = len(self.not_compared())
         missing = ""
         if self.steps_only_in_base or self.steps_only_in_other:
             missing = (
                 f", steps only in base={len(self.steps_only_in_base)}, "
                 f"steps only in other={len(self.steps_only_in_other)}"
             )
+        in_base, in_other = self.num_one_sided_values()
+        if in_base or in_other:
+            missing += f", values only in base={in_base}, values only in other={in_other}"
         nothing = self.why_nothing_compared()
         if nothing:
             missing += f", NOTHING COMPARED: {nothing}"
         return (
             f"FEAResultComparison(base={self.base.name!r}, other={self.other.name!r}, "
-            f"steps={len(self.step_map)}, compared={len(self.diffs) - no_rows}, differing={len(differing)}, "
-            f"unmatched={len(self.only_in_base) + len(self.only_in_other) + no_rows}{missing}{worst})"
+            f"steps={len(self.step_map)}, compared={len(self.diffs) - not_compared}, differing={len(differing)}, "
+            f"unmatched={len(self.only_in_base) + len(self.only_in_other) + not_compared}{missing}{worst})"
         )
 
     def stats(self, rtol: float = DEFAULT_RTOL, max_rows: int | None = 50) -> str:
-        """A table of the fields that differ by more than ``rtol`` (relative), worst first.
+        """A table of the fields that differ by more than ``rtol`` (relative), worst first, and one of the
+        values that only one of the two has (NaN in the other).
 
-        One row per field and step, reporting its worst component. ``max_rows=None`` lists all.
+        The first has one row per field and step, reporting its worst component, the second one per
+        field, step, component and side. ``max_rows=None`` lists all of both.
         """
         base_names = self.base.step_name_map or {}
         other_names = self.other.step_name_map or {}
@@ -164,52 +223,65 @@ class FEAResultComparison:
                 listed = ", ".join(_step_label(s, names) for s in steps)
                 lines.append(f"  {f'steps only in {side}:':<21}{len(steps)}, not compared: {listed}")
         differing = self.differing(rtol)
-        no_rows = self.without_shared_rows()
-        num_compared = len(self.diffs) - len(no_rows)
+        not_compared = self.not_compared()
+        num_compared = len(self.diffs) - len(not_compared)
         num_identical = sum(d.is_identical for d in self.diffs)
         lines.append(f"  fields compared:  {num_compared}")
         lines.append(f"  identical:        {num_identical}")
-        lines.append(f"  within rtol:      {num_compared - num_identical - len(differing)} (rel <= {rtol:g})")
+        num_within = num_compared - num_identical - sum(d.is_compared for d in differing)
+        lines.append(f"  within rtol:      {num_within} (rel <= {rtol:g})")
         lines.append(f"  differing:        {len(differing)}")
+        in_base, in_other = self.num_one_sided_values()
+        if in_base or in_other:
+            lines.append(f"  one-sided values: {in_base} only in base, {in_other} only in other (NaN in the other one)")
         if self.only_in_base:
             lines.append(f"  only in base:     {_summarise_keys(self.only_in_base)}")
         if self.only_in_other:
             lines.append(f"  only in other:    {_summarise_keys(self.only_in_other)}")
-        if no_rows:
-            keys = [(d.name, d.step, d.elem_type) for d in no_rows]
-            lines.append(f"  no shared rows:   {_summarise_keys(keys)}")
+        for label, without in (
+            ("no shared rows:", [d for d in not_compared if not d.num_points]),
+            ("no shared values:", [d for d in not_compared if d.num_points]),
+        ):
+            if without:
+                lines.append(f"  {label:<18}{_summarise_keys([(d.name, d.step, d.elem_type) for d in without])}")
         if self.fields_not_found:
             lines.append(f"  in neither:       {', '.join(self.fields_not_found)}")
-        if not differing:
-            return "\n".join(lines)
 
-        lines.append("")
-        rows = [("field", "step", "elem type", "component", "max|base|", "max|other|", "max|diff|", "rel", "at")]
-        shown = differing if max_rows is None else differing[:max_rows]
-        for d in shown:
+        rows = []
+        for d in differing:
+            if not d.exceeds(rtol):
+                continue
             c = d.worst_component
-            step = _step_text(d.step)
-            if d.step != d.other_step:
-                step += f"<->{_step_text(d.other_step)}"
-            at = d.max_diff_at[c]
             rows.append(
                 (
                     d.name,
-                    step,
+                    _steps_text(d),
                     d.elem_type,
                     d.components[c],
                     f"{d.max_abs_base[c]:.4g}",
                     f"{d.max_abs_other[c]:.4g}",
                     f"{d.max_abs_diff[c]:.4g}",
                     f"{d.rel_diff[c]:.2%}",
-                    ",".join(str(x) for x in at) if at else "",
+                    _place_text(d.max_diff_at[c]),
                 )
             )
-        widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
-        for row in rows:
-            lines.append("  " + "  ".join(c.ljust(w) for c, w in zip(row, widths)).rstrip())
-        if len(shown) < len(differing):
-            lines.append(f"  ... {len(differing) - len(shown)} more (stats(max_rows=None) lists all)")
+        header = ("field", "step", "elem type", "component", "max|base|", "max|other|", "max|diff|", "rel", "at")
+        lines += _table(header, rows, max_rows)
+
+        rows = []
+        for d in differing:
+            if d.gaps is None:
+                continue
+            for c, component in enumerate(d.components):
+                for side, counts, places in (
+                    ("base", d.gaps.only_in_base, d.gaps.only_in_base_at),
+                    ("other", d.gaps.only_in_other, d.gaps.only_in_other_at),
+                ):
+                    if counts[c]:
+                        place = _place_text(places[c])
+                        rows.append((d.name, _steps_text(d), d.elem_type, component, side, str(counts[c]), place))
+        header = ("field", "step", "elem type", "component", "only in", "values", "first at")
+        lines += _table(header, rows, max_rows)
         return "\n".join(lines)
 
     def to_fea_result(self) -> FEAResult:
@@ -221,7 +293,7 @@ class FEAResultComparison:
         stored, derived ones included: a von Mises difference is the change in von Mises.
 
         Steps carry the base's numbering and names. Rows present in only one result are
-        left out. The model-property fields (``props.*``: material, section, thickness)
+        left out, and a value only one has is NaN ("no value"). The model-property fields (``props.*``: material, section, thickness)
         are the base's own, not differenced -- a difference of two material ids means
         nothing, and the meshes are the same -- so the difference can still be coloured
         by section or material. The deck's sets and case names come along too.
@@ -236,8 +308,7 @@ class FEAResultComparison:
                 continue
             base_field = base_fields[(d.name, d.step, d.elem_type)]
             other_field = other_fields[(d.name, d.other_step, d.elem_type)]
-            keys, diff = _aligned_diff(base_field, other_field)[:2]
-            results.append(_difference_field(base_field, keys, diff))
+            results.append(_difference_field(base_field, _aligned_diff(base_field, other_field)))
         results += [f for f in self.base.results if _is_property_field(f.name)]
         return self._difference_result(results)
 
@@ -283,18 +354,18 @@ def compare_results(
     """Compare ``other`` against ``base``. See :meth:`FEAResult.compare`."""
     _check_meshes(base, other, check_mesh)
 
-    base_steps = {_step_key(s): s for s in base.get_steps()}
-    other_steps = {_step_key(s): s for s in other.get_steps()}
+    base_steps = {step_key(s): s for s in base.get_steps()}
+    other_steps = {step_key(s): s for s in other.get_steps()}
     if step_map is None:
         pairs = _pair_steps(base_steps, other_steps)
     else:
         # A step is given as it is written in a table or added up by the caller: found like any other.
         in_base, in_other = _pair_steps(step_map, base_steps), _pair_steps(step_map.values(), other_steps)
-        missing = [s for s in step_map if _step_key(s) not in in_base]
-        missing += [s for s in step_map.values() if _step_key(s) not in in_other]
+        missing = [s for s in step_map if step_key(s) not in in_base]
+        missing += [s for s in step_map.values() if step_key(s) not in in_other]
         if missing:
             raise ValueError(f"step_map refers to steps that do not exist: {missing}")
-        pairs = {in_base[_step_key(b)]: in_other[_step_key(o)] for b, o in step_map.items()}
+        pairs = {in_base[step_key(b)]: in_other[step_key(o)] for b, o in step_map.items()}
 
     base_fields = _group_fields(base.results, fields)
     other_fields = _group_fields(other.results, fields)
@@ -322,15 +393,30 @@ def compare_results(
     return comparison
 
 
-def _step_key(step) -> float:
-    """``step`` as the keys of a comparison have it: its value, as an int when it is a whole number."""
-    whole = int(step)
-    return whole if whole == step else float(step)
-
-
 def _step_text(step) -> str:
     """``step`` as it is shown: a time without the digits that only its binary form has."""
-    return str(step) if isinstance(_step_key(step), int) else f"{float(step):.12g}"
+    return str(step) if isinstance(step_key(step), int) else f"{float(step):.12g}"
+
+
+def _steps_text(d: FieldDiff) -> str:
+    step = _step_text(d.step)
+    return step if d.step == d.other_step else f"{step}<->{_step_text(d.other_step)}"
+
+
+def _place_text(at: tuple) -> str:
+    return ",".join(str(x) for x in at)
+
+
+def _table(header: tuple, rows: list[tuple], max_rows: int | None) -> list[str]:
+    """The lines of a table after an empty one, its first ``max_rows`` rows; none without rows."""
+    if not rows:
+        return []
+    shown = [header, *(rows if max_rows is None else rows[:max_rows])]
+    widths = [max(len(row[i]) for row in shown) for i in range(len(header))]
+    lines = ["", *("  " + "  ".join(c.ljust(w) for c, w in zip(row, widths)).rstrip() for row in shown)]
+    if len(shown) - 1 < len(rows):
+        lines.append(f"  ... {len(rows) - len(shown) + 1} more (stats(max_rows=None) lists all)")
+    return lines
 
 
 def _step_label(step, names: dict) -> str:
@@ -348,7 +434,7 @@ def _pair_steps(base_steps: Iterable, other_steps: Iterable) -> dict[float, floa
     however close together a result writes them: a step then has at most one counterpart, and pairs
     are in the same order in both. Any other step is left unpaired.
     """
-    base, other = (sorted({_step_key(s) for s in steps}) for steps in (base_steps, other_steps))
+    base, other = (sorted({step_key(s) for s in steps}) for steps in (base_steps, other_steps))
 
     def gap(steps: list, i: int) -> float:
         return min((abs(steps[j] - steps[i]) for j in (i - 1, i + 1) if 0 <= j < len(steps)), default=math.inf)
@@ -463,7 +549,7 @@ class _StreamComparison:
             yield (self._base_step(key[0]), *key[1:]), chunk
 
     def _base_step(self, other_step) -> float:
-        key = _step_key(other_step)
+        key = step_key(other_step)
         return self.to_base.get(key, key)
 
     def add(self, step: float, base_chunk: list, other_chunk: list) -> None:
@@ -471,7 +557,7 @@ class _StreamComparison:
             self._settle()
         self.step = step
         for f in base_chunk:
-            self.base_steps.setdefault(_step_key(f.step), f.step)
+            self.base_steps.setdefault(step_key(f.step), f.step)
         for f in other_chunk:
             self.other_steps.setdefault(self._base_step(f.step), f.step)
         if self.keep_difference:
@@ -495,12 +581,12 @@ class _StreamComparison:
         aligned = _aligned_diff(base_field, other_field, with_diff=self.keep_difference)
         self.diffs.append(_field_diff(base_field, other_field, aligned))
         if self.keep_difference and not _is_property_field(base_field.name):
-            self.difference_fields.append(_difference_field(base_field, aligned[0], aligned[1]))
+            self.difference_fields.append(_difference_field(base_field, aligned))
 
     def _settle(self) -> None:
         """Fields left unpaired once their step is past are in one result only."""
         self.only_in_base += list(self.pending_base)
-        self.only_in_other += [(k[0], _step_key(f.step), k[2]) for k, f in self.pending_other.items()]
+        self.only_in_other += [(k[0], step_key(f.step), k[2]) for k, f in self.pending_other.items()]
         self.pending_base.clear()
         self.pending_other.clear()
 
@@ -512,7 +598,7 @@ class _StreamComparison:
         comparison.only_in_other = [k for k in self.only_in_other if self._base_step(k[1]) in step_map]
         comparison.steps_only_in_base = sorted(s for s in self.base_steps if s not in self.other_steps)
         comparison.steps_only_in_other = sorted(
-            _step_key(step) for key, step in self.other_steps.items() if key not in self.base_steps
+            step_key(step) for key, step in self.other_steps.items() if key not in self.base_steps
         )
         comparison.fields_not_found = _not_found(self.names, self.found)
         if self.keep_difference:
@@ -633,9 +719,11 @@ def _group_fields(results, names: list[str] | None = None) -> dict[FieldKey, Nod
     for f in results:
         if names is not None and f.name not in names:
             continue
-        grouped.setdefault((f.name, _step_key(f.step), _elem_type_str(f)), []).append(f)
+        grouped.setdefault((f.name, step_key(f.step), _elem_type_str(f)), []).append(f)
     out = {}
     for key, parts in grouped.items():
+        if len(parts) > 1:
+            parts = [p if getattr(p, "elem_labels", None) is None else _with_keyed_rows(p) for p in parts]
         if len(parts) == 1 or len({np.shape(p.values)[1] for p in parts}) != 1:
             out[key] = parts[0]
         else:
@@ -647,6 +735,15 @@ def _num_key_cols(f) -> int:
     return len(getattr(f, "COLS", ["id"]))
 
 
+def _rows(f) -> np.ndarray:
+    """The values of ``f`` as rows of key columns, then components, whichever way the field holds them."""
+    return np.asarray(f.keyed_rows() if isinstance(f, ElementFieldData) else f.values, dtype=float)
+
+
+def _with_keyed_rows(f: ElementFieldData) -> ElementFieldData:
+    return dataclasses.replace(f, values=f.keyed_rows(), elem_labels=None)
+
+
 def _row_keys(values: np.ndarray, num_key_cols: int) -> np.ndarray:
     """One int64 key per row from its key columns (node id, or element id + integration point)."""
     keys = np.asarray(values[:, 0], dtype=np.int64)
@@ -656,21 +753,61 @@ def _row_keys(values: np.ndarray, num_key_cols: int) -> np.ndarray:
 
 
 def _aligned_diff(base_field, other_field, with_diff: bool = True):
-    """``(key columns, other - base, base values, other values, num unmatched)`` over the shared rows.
+    """``(key columns, other - base, base values, other values, num unmatched, gaps)`` over the shared rows.
     Without ``with_diff`` the difference is None (:func:`_field_diff` forms only what it needs)."""
     n_keys = _num_key_cols(base_field)
-    a, b = np.asarray(base_field.values, dtype=float), np.asarray(other_field.values, dtype=float)
-    if a.shape == b.shape and np.array_equal(a[:, :n_keys], b[:, :n_keys]):
-        a_vals, b_vals, keys, unmatched = a[:, n_keys:], b[:, n_keys:], a[:, :n_keys], 0
-    else:
+    a, b = _rows(base_field), _rows(other_field)
+    unmatched = 0
+    if a.shape != b.shape or not np.array_equal(a[:, :n_keys], b[:, :n_keys]):
         ka, kb = _row_keys(a, n_keys), _row_keys(b, n_keys)
         _, ia, ib = np.intersect1d(ka, kb, assume_unique=False, return_indices=True)
         ia, ib = np.sort(ia), ib[np.argsort(ia)]
-        a_vals, b_vals, keys = a[ia, n_keys:], b[ib, n_keys:], a[ia, :n_keys]
         unmatched = len(a) + len(b) - 2 * len(ia)
-    n_comp = min(a_vals.shape[1], b_vals.shape[1])
-    a_vals, b_vals = a_vals[:, :n_comp], b_vals[:, :n_comp]
-    return keys, (b_vals - a_vals) if with_diff else None, a_vals, b_vals, unmatched
+        a, b = a[ia], b[ib]
+    n_cols = min(a.shape[1], b.shape[1])
+    a_vals, b_vals, keys = a[:, n_keys:n_cols], b[:, n_keys:n_cols], a[:, :n_keys]
+    diff = None
+    if with_diff:
+        with np.errstate(invalid="ignore"):  # inf - inf
+            diff = b_vals - a_vals
+    return keys, diff, a_vals, b_vals, unmatched, _value_gaps(a, b, n_keys, n_cols)
+
+
+def _all_finite(x: np.ndarray) -> bool:
+    """Whether ``x`` has neither NaN nor infinity. False for numbers whose squares overflow too, which
+    only costs the caller its closer look."""
+    flat = x.ravel(order="K")
+    with np.errstate(all="ignore"):
+        return bool(np.isfinite(np.dot(flat, flat)))  # several times faster than isfinite(x).all()
+
+
+def _value_gaps(a: np.ndarray, b: np.ndarray, n_keys: int, n_cols: int) -> ValueGaps | None:
+    """The gaps in columns ``n_keys`` to ``n_cols`` of base's rows ``a`` and other's ``b``; None when
+    there is no infinity and no value is missing (NaN) in one of them only."""
+    if _all_finite(a) and _all_finite(b):
+        return None
+    # Masks of whole rows, which lie in one piece, and only then the columns: several times faster.
+    nan_a, nan_b = np.isnan(a), np.isnan(b)
+    infinite = any(
+        np.count_nonzero(nan) + np.count_nonzero(np.isfinite(x)) < x.size for nan, x in ((nan_a, a), (nan_b, b))
+    )
+    nan_a, nan_b = nan_a[:, n_keys:n_cols], nan_b[:, n_keys:n_cols]
+    if not infinite and np.array_equal(nan_a, nan_b):
+        return None
+
+    def one_sided(mask: np.ndarray) -> tuple[np.ndarray, list[tuple]]:
+        counts = np.count_nonzero(mask, axis=0)
+        places = [tuple(int(x) for x in a[mask[:, c].argmax(), :n_keys]) if n else () for c, n in enumerate(counts)]
+        return counts, places
+
+    only_a, only_a_at = one_sided(nan_b & ~nan_a)
+    only_b, only_b_at = one_sided(nan_a & ~nan_b)
+    in_both = np.count_nonzero(~(nan_a | nan_b), axis=0)
+    max_abs_finite = None
+    if infinite:
+        values = (x[:, n_keys:n_cols] for x in (a, b))
+        max_abs_finite = np.maximum(*(np.abs(x).max(axis=0, initial=0.0, where=np.isfinite(x)) for x in values))
+    return ValueGaps(in_both, only_a, only_b, only_a_at, only_b_at, max_abs_finite)
 
 
 def _nanmax_abs(x: np.ndarray) -> np.ndarray:
@@ -687,12 +824,19 @@ def _nanmax_abs(x: np.ndarray) -> np.ndarray:
     return out
 
 
-def _difference_field(base_field, keys: np.ndarray, diff: np.ndarray):
-    return dataclasses.replace(base_field, values=np.column_stack((keys, diff)), difference=True)
+def _difference_field(base_field, aligned):
+    """``aligned`` (:func:`_aligned_diff`) as a field like base's. Its difference is changed in place."""
+    keys, diff, a_vals, b_vals, _, gaps = aligned
+    if gaps is not None:
+        diff[a_vals == b_vals] = 0.0  # equal infinities, whose difference is NaN
+    rows = np.column_stack((keys, diff))
+    if isinstance(base_field, ElementFieldData):
+        rows = base_field.with_keyed_rows(rows)
+    return dataclasses.replace(base_field, values=rows, difference=True)
 
 
 def _field_diff(base_field, other_field, aligned=None) -> FieldDiff:
-    keys, diff, a_vals, b_vals, unmatched = (
+    keys, diff, a_vals, b_vals, unmatched, gaps = (
         aligned if aligned is not None else _aligned_diff(base_field, other_field, with_diff=False)
     )
     native = sin_native.kernels()
@@ -703,9 +847,12 @@ def _field_diff(base_field, other_field, aligned=None) -> FieldDiff:
             () if np.isnan(max_abs_diff[c]) else tuple(int(x) for x in keys[first_max[c]])
             for c in range(len(first_max))
         ]
-        return _make_field_diff(base_field, other_field, keys, unmatched, max_abs_base, max_abs_other, max_abs_diff, at)
+        return _make_field_diff(
+            base_field, other_field, keys, unmatched, max_abs_base, max_abs_other, max_abs_diff, at, gaps
+        )
     if diff is None:
-        diff = b_vals - a_vals
+        with np.errstate(invalid="ignore"):
+            diff = b_vals - a_vals
     max_abs_diff = _nanmax_abs(diff)
     at = []
     if diff.ndim == 2 and diff.shape[0]:
@@ -721,18 +868,18 @@ def _field_diff(base_field, other_field, aligned=None) -> FieldDiff:
                 continue
             at.append(tuple(int(x) for x in keys[int(np.nanargmax(col))]))
     return _make_field_diff(
-        base_field, other_field, keys, unmatched, _nanmax_abs(a_vals), _nanmax_abs(b_vals), max_abs_diff, at
+        base_field, other_field, keys, unmatched, _nanmax_abs(a_vals), _nanmax_abs(b_vals), max_abs_diff, at, gaps
     )
 
 
-def _make_field_diff(base_field, other_field, keys, unmatched, max_abs_base, max_abs_other, max_abs_diff, at):
+def _make_field_diff(base_field, other_field, keys, unmatched, max_abs_base, max_abs_other, max_abs_diff, at, gaps):
     n_comp = len(max_abs_diff)
     components = list(base_field.components or [])[:n_comp]
     components += [str(i) for i in range(len(components), n_comp)]
     return FieldDiff(
         name=base_field.name,
-        step=_step_key(base_field.step),
-        other_step=_step_key(other_field.step),
+        step=step_key(base_field.step),
+        other_step=step_key(other_field.step),
         elem_type=_elem_type_str(base_field),
         components=components,
         num_points=len(keys),
@@ -741,6 +888,7 @@ def _make_field_diff(base_field, other_field, keys, unmatched, max_abs_base, max
         max_abs_other=max_abs_other,
         max_abs_diff=max_abs_diff,
         max_diff_at=at,
+        gaps=gaps,
     )
 
 

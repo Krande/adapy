@@ -759,4 +759,12 @@ def _cmd_results_compare(args: argparse.Namespace) -> int:
         return 1
     if args.show:
         comparison.show(renderer=args.renderer, runtime=getattr(args, "runtime", None))
+    in_base, in_other = comparison.num_one_sided_values()
+    if in_base or in_other:
+        print(
+            f"ada results compare: {in_base + in_other} value(s) could not be compared: "
+            f"{in_base} only in base, {in_other} only in other",
+            file=sys.stderr,
+        )
+        return 1
     return 0
