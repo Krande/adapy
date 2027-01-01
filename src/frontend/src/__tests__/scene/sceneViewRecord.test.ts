@@ -7,6 +7,7 @@ import * as THREE from "three";
 import {loadedSourceGroups} from "@/state/modelState";
 import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
 import {useViewerHistoryStore, type ViewerHistoryEntry} from "@/state/viewerHistoryStore";
+import {noteSharedCopy} from "@/utils/groups/localSources";
 import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 import {
     compactVisibility,
@@ -121,6 +122,19 @@ test("hidden objects and the selection survive a reload, by element id", async (
     assert.deepEqual([...after.getHiddenRanges()], ["e1"]);
     assert.deepEqual([...(useSelectedObjectStore.getState().selectedObjects.get(after) ?? [])].sort(), ["e2", "e3"]);
     assert.equal(useViewerHistoryStore.getState().past.length, 0, "restoring is not an undo step");
+});
+
+test("nothing of a report's shared copy is kept: neither what is hidden nor what is selected", () => {
+    const [own, copy] = [load("models/a.glb", ["e0", "e1"]), load("copy.glb", ["c0", "c1", "c2"])];
+    noteSharedCopy("copy.glb", true);
+    try {
+        own.hideBatchDrawRange(["e1"]);
+        copy.hideBatchDrawRange(["c1"]);
+        useSelectedObjectStore.getState().addBatchofMeshes([[copy, "c2"]]);
+        assert.deepEqual(captureView(), {v: 1, sources: {"models/a.glb": {hidden: ["e1"]}}});
+    } finally {
+        noteSharedCopy("copy.glb", false);
+    }
 });
 
 test("an isolation is restored as one, and missing ids are only counted", async () => {

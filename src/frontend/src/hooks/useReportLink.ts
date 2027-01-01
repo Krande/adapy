@@ -1,6 +1,6 @@
 import {useEffect} from "react";
 
-import {pageReport} from "@/hooks/reportLink";
+import {pageReport, takePressed} from "@/hooks/reportLink";
 import {runtime} from "@/runtime/config";
 import {useScopeStore} from "@/state/scopeStore";
 
@@ -15,7 +15,7 @@ export function useReportLink(): void {
         started = true;
         void (async () => {
             const [{openReport}, {showNotice}] = await Promise.all([import("@/utils/feedback/openReport"), import("@/state/noticeToast")]);
-            const {problem: why} = await openReport(id);
+            const {problem: why} = await openReport(id, {pressed: takePressed(id)});
             if (why) showNotice(why, {stay: true});
         })();
     }, [ready]);

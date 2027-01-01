@@ -246,15 +246,23 @@ class ActionContext:
         on_progress: Callable[[int, int], None] | None = None,
         timeout: float = 600,
     ) -> dict[str, Any]:
-        """Stream a local file into Studio scope storage (presigned PUT for large files, direct PUT fallback)."""
+        """Stream a local file into Studio scope storage (presigned PUT for large files, direct PUT fallback).
+
+        A key that holds another user's file is refused; the error says so, and where the local file is."""
         import http.client
         import pathlib
         import urllib.error
         from urllib.parse import quote, urlsplit
 
+        from ada_cli._http import error_text
+
         p = pathlib.Path(file_path)
         size = p.stat().st_size
         enc_scope = quote(scope, safe="")
+
+        def not_stored(status: int, body: bytes) -> ActionError:
+            why = error_text(body.decode("utf-8", "replace"))[:500]
+            return ActionError(f"{p.name} is not stored in Studio ({status}): {why} The file is still at {p}.")
 
         # 1. Try presigned S3 PUT (supports arbitrarily large .odb / .rmed files without API RAM buffering).
         try:
@@ -266,7 +274,7 @@ class ActionContext:
             )
         except urllib.error.HTTPError as exc:
             if exc.code != 503:
-                raise
+                raise not_stored(exc.code, exc.read()) from exc
             presign = None
 
         if presign and presign.get("url"):
@@ -297,7 +305,10 @@ class ActionContext:
                     raise ActionError(f"Presigned PUT failed ({resp.status}): {body_err[:300]!r}")
             finally:
                 conn.close()
-            self.studio_request_json("POST", f"/api/scopes/{enc_scope}/upload-complete", {"key": key}, timeout=60)
+            try:
+                self.studio_request_json("POST", f"/api/scopes/{enc_scope}/upload-complete", {"key": key}, timeout=60)
+            except urllib.error.HTTPError as exc:
+                raise not_stored(exc.code, exc.read()) from exc
             return {"scope": scope, "key": key, "size_bytes": size}
 
         # 2. Fallback: direct streaming PUT to Studio blob endpoint (local storage backends).
@@ -327,7 +338,7 @@ class ActionContext:
             resp = conn.getresponse()
             body_err = resp.read()
             if resp.status >= 300:
-                raise ActionError(f"Direct blob PUT failed ({resp.status}): {body_err[:300]!r}")
+                raise not_stored(resp.status, body_err)
         finally:
             conn.close()
         return {"scope": scope, "key": key, "size_bytes": size}

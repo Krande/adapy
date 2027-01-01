@@ -434,6 +434,10 @@ variable. A scope looks like `project:my-slug` or `user:me`.
 `ada files upload`
 :   Upload `SRC` to `KEY` (default: the basename of `SRC`). `--via-api`
     forces the tunneled PUT, which is subject to the direct-upload size cap.
+    In the shared scope and in projects, a file that is there is replaced only by an
+    administrator or whoever uploaded it: otherwise the command prints the server's reason
+    and exits with 1, and the stored file is as it was. Upload to another `KEY`; the file is
+    sent again.
 
 `ada files delete`
 :   Delete the given keys, and/or everything under `--prefix`. `-y`/`--yes`

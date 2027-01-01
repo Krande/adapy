@@ -1,8 +1,10 @@
 // What an admin reads of the models a report refers to, and whether each can be opened. Pure.
 
+import type {ReportShare, SharedFile} from "@/services/api/feedback";
 import type {ReportedModel} from "@/services/api/issueReports";
 
 import {modelName} from "./modelChoice";
+import {endedForAdmin} from "./shareWords";
 
 export const canOpen = (m: ReportedModel) => m.state === "ok" || m.state === "changed";
 
@@ -24,9 +26,38 @@ export function stateInWords(m: ReportedModel): string {
     return `can't be opened: ${REFUSED[m.reason ?? ""] ?? "it was refused"}`;
 }
 
+/** The copy its reporter shares of `m`, while it can be read; null when there is none. */
+export const copyOf = (m: ReportedModel, share: Pick<ReportShare, "shared" | "files"> | null): SharedFile | null =>
+    (share?.shared && share.files.find((f) => f.model === m.index && f.state === "shared" && f.opens !== null)) || null;
+
+/** That there were copies and their sharing is over, as a sentence; null while it goes on, or without any. */
+export const copiesOver = (share: (Pick<ReportShare, "shared" | "files"> & Partial<ReportShare>) | null): string | null =>
+    share && !share.shared && share.files.some((f) => f.state === "shared") ? endedForAdmin(share) : null;
+
+const viewable = (copy: SharedFile | null) => copy !== null && copy.opens !== "download";
+
+/** What "Open as reported" opens for `m`: the original while it is known to be the file the reporter saw, else
+ *  the copy, else the original as it is now; null: nothing. */
+export function sourceOf(m: ReportedModel, copy: SharedFile | null): "original" | "copy" | null {
+    if (m.state === "ok" && !m.unverified) return "original";
+    if (viewable(copy)) return "copy";
+    return canOpen(m) ? "original" : null;
+}
+
+/** Which of the two "Open as reported" will open, where there is a copy; `opened`: which it did open. */
+export function copyInWords(m: ReportedModel, copy: SharedFile, opened = false): string {
+    if (!viewable(copy)) return canOpen(m) ? "A shared copy is there to download." : "The viewer can't show the shared copy: download it.";
+    const note = copy.opens === "glb" ? " It shows as converted geometry, without results." : "";
+    if (sourceOf(m, copy) === "original") return `${opened ? "The original is opened" : "Open as reported opens the original"}: it is unchanged. A shared copy is there too.`;
+    if (canOpen(m)) return `${opened ? "The shared copy is opened: it is" : "Open as reported opens the shared copy:"} the file as it was when the report was sent.${note}`;
+    return `${opened ? "The shared copy is opened instead." : "Open as reported opens the shared copy."}${note}`;
+}
+
 /** Why none of `models` can be opened, or null when one can. */
-export function whyNoneOpens(models: readonly ReportedModel[]): string | null {
-    if (models.some(canOpen)) return null;
+export function whyNoneOpens(models: readonly ReportedModel[], share: (Pick<ReportShare, "shared" | "files"> & Partial<ReportShare>) | null = null): string | null {
+    if (models.some((m) => sourceOf(m, copyOf(m, share)))) return null;
+    const over = copiesOver(share);
+    if (over) return over;
     if (!models.length) return "The report refers to no file.";
     return models.length === 1 ? `${modelName(models[0])} ${stateInWords(models[0])}.` : "None of its models can be opened.";
 }

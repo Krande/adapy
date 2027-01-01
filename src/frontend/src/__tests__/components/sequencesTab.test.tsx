@@ -91,10 +91,55 @@ test("in the shared scope only an administrator renames or deletes, and the butt
     await mounted(() => {
         const del = el("[aria-label=\"Delete Pipes\"]")!;
         assert.notEqual(del.getAttribute("disabled"), null);
-        assert.equal(del.getAttribute("title"), "Only an administrator changes the files of Shared");
+        assert.equal(del.getAttribute("title"), "Only an administrator renames or deletes the files of Shared");
     });
     useMeStore.setState({isAdmin: true} as never);
-    assert.equal(S.sequenceWriteRefusal(), null);
+    assert.equal(S.sequenceWriteRefusal("change"), null);
+});
+
+test("whoever opens a scope saves a sequence in it, and the administrators' stores take none", () => {
+    const refusals = (kind: string) => {
+        useScopeStore.setState({current: {kind, id: "x", name: "Here"}} as never);
+        return [S.sequenceWriteRefusal("add") === null, S.sequenceWriteRefusal("change") === null];
+    };
+    assert.deepEqual(refusals("user"), [true, true]);
+    assert.deepEqual(refusals("shared"), [true, false]);
+    assert.deepEqual(refusals("project"), [true, false]);
+    assert.deepEqual(refusals("corpus"), [false, false]);
+});
+
+test("saved over somebody else's sequence, it asks for another name and is stored under that one", async () => {
+    const {runtime} = await import("@/runtime/config");
+    const {filesApi} = await import("@/services/api/files");
+    const {answerError} = await import("@/services/api/client");
+    const {setDialogHost} = await import("@/plugins/dialogs");
+    const before = {rest: runtime.isRestMode, put: filesApi.putBlob, list: filesApi.listFiles};
+    const files = new Map([["animated-sequences/Pipes.sequence.json", "theirs"]]);
+    runtime.isRestMode = () => true;
+    filesApi.putBlob = (async (_scope: string, key: string, body: Blob) => {
+        const refusal = {detail: "Pipes is stored already.", code: "file_not_yours"};
+        if (files.has(key)) throw answerError("putBlob", 409, "Conflict", JSON.stringify(refusal));
+        files.set(key, await body.text());
+    }) as never;
+    filesApi.listFiles = (async () => []) as never;
+    const asked: unknown[] = [];
+    setDialogHost({prompt: async (o) => (asked.push([o.body, o.initial]), "Pipes/north")});
+    try {
+        S.loadSequence(doc(), null);
+        const key = await S.saveSequenceAs("Pipes");
+        assert.equal(key, "animated-sequences/Pipes-north.sequence.json");
+        assert.deepEqual(asked, [["Pipes is stored already.", "Pipes-2"]]);
+        assert.equal(files.get("animated-sequences/Pipes.sequence.json"), "theirs");
+        assert.equal(JSON.parse(files.get(key!)!).name, "Pipes-north");
+        assert.equal(S.useSequences.getState().loaded?.name, "Pipes-north");
+        assert.equal(S.useSequences.getState().error, null);
+    } finally {
+        S.closeSequence();
+        setDialogHost(null);
+        runtime.isRestMode = before.rest;
+        filesApi.putBlob = before.put;
+        filesApi.listFiles = before.list;
+    }
 });
 
 test("an empty scope says how a sequence is made", async () => {

@@ -19,6 +19,7 @@ import {useCameraControlsStore} from "@/state/cameraControlsStore";
 import {useVisibilityStore} from "@/state/visibilityStore";
 import {dragAction, mouseButtonOf, wheelZoomFactor, type CameraAction} from "@/utils/camera/cameraMapping";
 import {acquireSharedRenderer, startOnSharedCanvas, useWebGpuAdapter} from "@/viewport/adacpp/rendererModule";
+import {CullCounts, type PanelCounters} from "./cullCounts";
 import type {FrameRecorder, TargetsRemade} from "./frameRecorder";
 import {rolledUpAxis} from "@/utils/camera/roll";
 import {nativeViewPose} from "./viewPose";
@@ -2965,6 +2966,7 @@ export class NativeScene {
             const t3 = recorder ? performance.now() : 0;
             this.trackInFlight();
             this.frameCounters.drawn++;
+            this.drawnEpoch = this.sceneEpoch;
             this.lingerUntil = now + LINGER_MS;
             if (this.measureFrames) this.timeFrame(now);
             for (const listener of this.onFrame) listener();
@@ -3047,6 +3049,22 @@ export class NativeScene {
     /** The renderer's counters for the last frame: clusters, triangles, draw calls, cull time. */
     renderStats(): AdacppStats {
         return this.renderer.stats();
+    }
+
+    private readonly cullCounts = new CullCounts();
+    /** The `sceneEpoch` of the last frame drawn. */
+    private drawnEpoch = -1;
+
+    /** `renderStats` for the stats panel, on each of its refreshes: with GPU culling, the drawn and occluded
+     *  counts are read back from the GPU, null until they are known. */
+    panelStats(): PanelCounters {
+        const epoch = this.drawnEpoch === this.sceneEpoch ? this.sceneEpoch : null;
+        return this.cullCounts.refresh(this.renderer, this.renderStats(), this.frameCounters.drawn, epoch);
+    }
+
+    /** The stats panel was closed: a count still being read is not wanted. */
+    panelClosed(): void {
+        this.cullCounts.forget();
     }
 
     /** A frame recording in progress (the stats panel's Record): handed each drawn frame's phases. */
@@ -3537,6 +3555,7 @@ export class NativeScene {
     dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
+        this.cullCounts.forget();
         if (this.settleTimer) clearTimeout(this.settleTimer);
         if (this.outlineTimer) clearTimeout(this.outlineTimer);
         sameFrameQueue.delete(this);

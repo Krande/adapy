@@ -80,18 +80,30 @@ export async function readDetail(r: Response): Promise<string> {
 }
 
 export async function jsonOrThrow<T>(r: Response, what: string): Promise<T> {
-  if (!r.ok) {
-    const detail = await readDetail(r);
-    // The server's own sentence, where it sent one: "409 Conflict" alone tells a user nothing
-    // about which of the route's refusals they hit, and every caller shows `message`.
-    const reason = detailText(detail);
-    throw new ApiError(
-      `${what} failed: ${r.status} ${r.statusText}${reason ? ` — ${reason}` : ""}`,
-      r.status,
-      detail,
-    );
-  }
+  if (!r.ok) throw answerError(what, r.status, r.statusText, await readDetail(r));
   return (await r.json()) as T;
+}
+
+/** The error for an answer that is not a success. The server's own sentence, where it sent one: "409
+ *  Conflict" alone tells a user nothing about which of the route's refusals they hit, and every
+ *  caller shows `message`. A file that is not the user's to replace is told by that sentence alone. */
+export function answerError(what: string, status: number, statusText: string, body: string): ApiError {
+  const reason = detailText(body);
+  const failed = `${what} failed: ${status}${statusText ? ` ${statusText}` : ""}${reason ? ` — ${reason}` : ""}`;
+  const error = new ApiError(failed, status, body);
+  if (reason && isNotYours(error)) error.message = reason;
+  return error;
+}
+
+/** Did the server refuse to replace a stored file, because only an administrator or its uploader may
+ *  (`ada.comms.rest.replacing`)? The same routes answer 409 for other reasons too. */
+export function isNotYours(error: unknown): error is ApiError {
+  if (!(error instanceof ApiError) || error.status !== 409) return false;
+  try {
+    return (JSON.parse(error.detail ?? "") as { code?: unknown } | null)?.code === "file_not_yours";
+  } catch {
+    return false;
+  }
 }
 
 /** The human part of an error body: FastAPI's `{"detail": "..."}` (or a list of validation

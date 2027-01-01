@@ -2,6 +2,8 @@ import React, {useCallback, useEffect, useState} from "react";
 
 import {feedbackApi, type FeedbackAdminSettings} from "@/services/api/feedback";
 
+import ShareSettingsSection from "./ShareSettingsSection";
+
 // Admin > Issues: the Feedback button's switch. Users see the button only when it is on AND the
 // issue target above is ready (kind, repository and a token present): the panel's items are posted
 // there, by the server.
@@ -76,7 +78,12 @@ const FeedbackSwitchSection: React.FC = () => {
             .catch((e) => setError((e as Error).message))
             .finally(() => setBusy(false));
     };
-    return <FeedbackSwitchView settings={settings} busy={busy} error={error} onToggle={toggle} />;
+    return (
+        <div className="space-y-3">
+            <FeedbackSwitchView settings={settings} busy={busy} error={error} onToggle={toggle} />
+            <ShareSettingsSection />
+        </div>
+    );
 };
 
 export default FeedbackSwitchSection;

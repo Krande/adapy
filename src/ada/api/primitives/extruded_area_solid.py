@@ -8,7 +8,6 @@ from ada.api.curves import CurvePoly2d
 from ada.api.primitives.base import Shape
 from ada.base.units import Units
 from ada.cad import ShapeHandle
-from ada.config import Config
 from ada.core.vector_utils import unit_vector, vector_length
 from ada.geom import Geometry
 
@@ -49,7 +48,7 @@ class PrimExtrude(Shape):
         if value != self._units:
             scale_factor = Units.get_scale_factor(self._units, value)
             self.placement = self.placement.with_scaled_origin(scale_factor)
-            tol = Config().general_mmtol if value == "mm" else Config().general_mtol
+            tol = Units.get_general_point_tol(value)
             self.poly.scale(scale_factor, tol)
             self._extrude_depth = self._extrude_depth * scale_factor
             self._units = value

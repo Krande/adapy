@@ -3,8 +3,8 @@
 // ONE COMPILED PASS, TWO RUNTIMES. `adacpp` reads the IFC and finds its beam-to-beam joints in
 // C++ (`clash_joints.h`), and adapy calls that SAME pass through nanobind on a worker. So this is
 // not a second implementation of the rules -- it is the same machine code, reached through embind
-// instead of nanobind. That matters beyond tidiness: a joint's id is a hash of its member names
-// and the pass that found it, and a `clash_detail` hand-off re-derives joints from those ids, so
+// instead of nanobind. That matters beyond tidiness: a joint's id is a hash of its member names,
+// the pass that found it and, where names repeat, its place, and a `clash_detail` hand-off re-derives joints from those ids, so
 // a browser that computed them differently would show a user joints no worker could detail.
 //
 // WHAT THE BROWSER DOES NOT GET. The two PLATE passes need surface distances from a CAD kernel,
@@ -18,6 +18,7 @@
 // is the one the viewer already loads for native IFC conversion.
 
 import { type ClashCheckOptions } from "@/services/api/clashCheck";
+import { jointIds } from "@/services/clash/jointIds";
 import { parseClashResult, type ClashResult } from "@/state/clashCheckStore";
 import type { NativeClashResult } from "@/utils/nativeConvert/cadGlbConverter";
 
@@ -76,8 +77,8 @@ interface WireNativeJoint {
 /** Turn the compiled pass's joints into the `ada.clash/result@1` document the panel reads.
  *
  *  ASSEMBLY, NOT CLASSIFICATION. Every fact here -- which members meet, where, and the type key --
- *  comes from the C++. What this adds is the document's shape: the id (the same hash of sorted
- *  member names and origin that `run_clash_check` takes) and the grouping by type key. Nothing
+ *  comes from the C++. What this adds is the document's shape: the ids (`jointIds`, the rule
+ *  `run_clash_check` uses too) and the grouping by type key. Nothing
  *  here decides anything about geometry.
  */
 async function toClashResultDoc(
@@ -85,10 +86,17 @@ async function toClashResultDoc(
   sourceKey: string,
   options: ClashCheckOptions,
 ): Promise<Record<string, unknown>> {
+  const ids = await jointIds(
+    native.joints.map((j) => ({
+      origin: j.origin,
+      names: j.members.map((m) => m.name),
+      centre: j.centre,
+    })),
+  );
   const joints = [] as Record<string, unknown>[];
-  for (const j of native.joints) {
+  for (const [k, j] of native.joints.entries()) {
     joints.push({
-      id: await jointId(j),
+      id: ids[k],
       centre: j.centre,
       members: j.members.map((m) => ({
         name: m.name,
@@ -137,18 +145,6 @@ async function toClashResultDoc(
       "no generators are offered: which spec could detail a joint is resolved server-side.",
     ],
   };
-}
-
-/** `sha256("<origin>|<sorted member names>")[:12]` -- byte for byte what `run_clash_check` takes,
- *  so a joint picked here is the joint a server-side detail run re-derives. */
-async function jointId(j: WireNativeJoint): Promise<string> {
-  const names = j.members.map((m) => m.name).sort();
-  const data = new TextEncoder().encode([j.origin, ...names].join("|"));
-  const digest = await crypto.subtle.digest("SHA-256", data);
-  return [...new Uint8Array(digest)]
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("")
-    .slice(0, 12);
 }
 
 /** The same sentence `type_label_for` builds, from the same parts. */

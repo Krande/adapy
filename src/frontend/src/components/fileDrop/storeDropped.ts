@@ -4,7 +4,6 @@
 import {requestScopeChange} from "@/utils/scope/scopeChange";
 import {useLoadQueueStore} from "@/state/loadQueueStore";
 import {type ScopeOption, scopeUrlPart, useScopeStore} from "@/state/scopeStore";
-import {storedKey} from "@/utils/fileDrop/dropLogic";
 import {uploadFile} from "@/utils/scene/handlers/upload_source_file";
 
 export interface StoreDroppedOptions {
@@ -31,13 +30,13 @@ export async function storeDroppedFiles(files: readonly File[], opts: StoreDropp
         opts.onProgress?.(label, 0, file.size);
         try {
             // No conversion on upload: opening a file is what converts it (the load queue).
-            await uploadFile(file, {
+            const key = await uploadFile(file, {
                 scope: scopeUrl,
                 folder: opts.folder || undefined,
                 autoConvert: false,
                 onProgress: (loaded, total) => opts.onProgress?.(label, loaded, total || file.size),
             });
-            stored.push(storedKey(opts.folder, file.name));
+            stored.push(key);
         } catch (error) {
             console.error("upload failed", file.name, error);
             failed.push({name: file.name, error});
