@@ -203,6 +203,7 @@ def _closed_solid_from_shell(shell) -> TopoDS_Solid:
     outward whichever way the faces were wound. Unsewn and unoriented, a box minus a faceted
     cube came out inside out and a faceted cube with a reversed winding measured -1."""
     from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeSolid, BRepBuilderAPI_Sewing
+    from OCC.Core.BRepCheck import BRepCheck_Analyzer
     from OCC.Core.BRepLib import breplib
     from OCC.Core.TopAbs import TopAbs_SHELL
     from OCC.Core.TopExp import TopExp_Explorer
@@ -218,6 +219,29 @@ def _closed_solid_from_shell(shell) -> TopoDS_Solid:
         raise ValueError("faceted B-rep: its faces do not sew into a shell")
     solid = BRepBuilderAPI_MakeSolid(topods.Shell(explorer.Current())).Solid()
     breplib.OrientClosedSolid(solid)
+    if (
+        any(len(getattr(face, "bounds", ())) > 1 for face in shell.cfs_faces)
+        and not BRepCheck_Analyzer(solid).IsValid()
+    ):
+        return _solid_from_partition(shell, solid)
+    return solid
+
+
+def _solid_from_partition(shell, sewn) -> TopoDS_Shape | TopoDS_Solid:
+    """The solid the faces of ``shell`` bound, found by splitting them against each other, or ``sewn`` when they bound
+    none. Sewing joins whole edges: where a hole runs along the outline of its face, or walls overlap, it leaves a
+    solid that is invalid and has a wrong volume."""
+    from ada.geom.booleans import BoolOpEnum
+    from ada.occ.backend import OccBackend
+    from ada.occ.geom.surfaces import make_closed_shell_from_geom
+
+    backend = OccBackend()
+    cells = backend.make_volumes_from_faces(backend.faces(make_closed_shell_from_geom(shell)))
+    if not cells:
+        return sewn
+    solid = cells[0]
+    for other in cells[1:]:
+        solid = backend.boolean(BoolOpEnum.UNION, solid, other)
     return solid
 
 

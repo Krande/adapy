@@ -192,6 +192,7 @@ const PlaybackTransport: React.FC = () => {
       // none of them is squeezed off the bar.
       className="absolute bottom-3 left-1/2 z-10 flex w-[min(96%,780px)] -translate-x-1/2 flex-wrap items-center gap-x-1.5 gap-y-1 rounded-md bg-gray-900/80 px-2 py-1 text-xs text-white"
       data-playback-transport="true"
+      data-view-bottom-overlay=""
       data-playing={state.playing ? "true" : "false"}
       // A press on the transport is not a press on the model under it.
       onPointerDown={(e) => e.stopPropagation()}

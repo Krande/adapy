@@ -1,6 +1,6 @@
 // "Record" in the Feedback panel: wires a `TraceBuilder` (./traceBuilder) to the viewer while the
-// user does the steps again, and optionally records the screen (`./screenRecorder`, only when the
-// user ticked it and the browser's own picker was answered).
+// user does the steps again or shows what they mean, and optionally records the screen
+// (`./screenRecorder`, only when the user ticked it and the browser's own picker was answered).
 //
 // The recording state is a tiny external store (`useRecording`) so the floating "Recording… Stop"
 // indicator and the panel both follow it. Stopping hands the finished trace (and any video) to the
