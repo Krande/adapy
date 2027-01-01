@@ -1,6 +1,6 @@
 // Core's own modal dialogs that core commands open (Help -> About, File -> Export…, Edit -> Set
 // colour of selection…): which one is
-// open, as a tiny external store. `CoreDialogsHost`, which a composed layout mounts, draws it and
+// open, as a tiny external store. `CoreDialogsHost`, mounted once around every layout, draws it and
 // loads its code on first use. Dependency-free.
 
 import {useSyncExternalStore} from "react";
