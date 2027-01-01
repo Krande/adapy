@@ -1,0 +1,323 @@
+{
+  "about": "Joint ids of whole results, for ada.clash.joint_ids and the viewer's jointIds. Centres in metres.",
+  "results": [
+    {
+      "why": "names that occur once keep the hash of the names alone, whatever the place",
+      "joints": [
+        {
+          "origin": "beam-beam",
+          "names": [
+            "g0",
+            "c0"
+          ],
+          "centre": [
+            1,
+            2,
+            3
+          ],
+          "id": "f6176ce5e9f6"
+        },
+        {
+          "origin": "beam-beam",
+          "names": [
+            "g1",
+            "c0"
+          ],
+          "centre": [
+            1,
+            2,
+            3
+          ],
+          "id": "e7233ce6b57e"
+        },
+        {
+          "origin": "other",
+          "names": [
+            "g0",
+            "c0"
+          ],
+          "centre": [
+            1,
+            2,
+            3
+          ],
+          "id": "d22e35acb4c7"
+        }
+      ]
+    },
+    {
+      "why": "the same names at two places",
+      "joints": [
+        {
+          "origin": "beam-beam",
+          "names": [
+            "g",
+            "c"
+          ],
+          "centre": [
+            0,
+            0,
+            5
+          ],
+          "id": "9ca48cfeef2e"
+        },
+        {
+          "origin": "beam-beam",
+          "names": [
+            "c",
+            "g"
+          ],
+          "centre": [
+            20,
+            0,
+            5
+          ],
+          "id": "0e27dc845f1f"
+        },
+        {
+          "origin": "beam-beam",
+          "names": [
+            "c",
+            "h"
+          ],
+          "centre": [
+            20,
+            0,
+            5
+          ],
+          "id": "dd573e3f7a05"
+        }
+      ]
+    },
+    {
+      "why": "the last bits of a coordinate do not matter, at a whole, a half, a third or two thirds of a millimetre",
+      "joints": [
+        {
+          "origin": "beam-beam",
+          "names": [
+            "a",
+            "b"
+          ],
+          "centre": [
+            2.0000000000000004,
+            -3.9999999999999996,
+            0.6666666666666666
+          ],
+          "id": "9f1da6700980"
+        },
+        {
+          "origin": "beam-beam",
+          "names": [
+            "a",
+            "b"
+          ],
+          "centre": [
+            1.9999999999999998,
+            4.000000000000001,
+            0.6666666666666667
+          ],
+          "id": "fd8996bfdcd3"
+        },
+        {
+          "origin": "beam-beam",
+          "names": [
+            "a",
+            "b"
+          ],
+          "centre": [
+            0.0005,
+            0.0003333333333333334,
+            -1e-17
+          ],
+          "id": "ba3a42327e40"
+        },
+        {
+          "origin": "beam-beam",
+          "names": [
+            "a",
+            "b"
+          ],
+          "centre": [
+            7.0005,
+            -0.0005,
+            0.1
+          ],
+          "id": "3f546bc2e962"
+        }
+      ]
+    },
+    {
+      "why": "the same names within one millimetre: numbered by place, then by the order in the result",
+      "joints": [
+        {
+          "origin": "beam-beam",
+          "names": [
+            "a",
+            "b"
+          ],
+          "centre": [
+            1.00002,
+            0,
+            0
+          ],
+          "id": "429e11c1d1fc"
+        },
+        {
+          "origin": "beam-beam",
+          "names": [
+            "a",
+            "b"
+          ],
+          "centre": [
+            1.00001,
+            0,
+            0
+          ],
+          "id": "21c958f85d2c"
+        },
+        {
+          "origin": "beam-beam",
+          "names": [
+            "a",
+            "b"
+          ],
+          "centre": [
+            1.00002,
+            0,
+            0
+          ],
+          "id": "3877149bb749"
+        },
+        {
+          "origin": "beam-beam",
+          "names": [
+            "a",
+            "b"
+          ],
+          "centre": [
+            2,
+            0,
+            0
+          ],
+          "id": "1f4fd89222f3"
+        }
+      ]
+    },
+    {
+      "why": "names are sorted by code point, also beyond the basic plane",
+      "joints": [
+        {
+          "origin": "beam-beam",
+          "names": [
+            "\ud83d\ude00",
+            "\uff21",
+            "a"
+          ],
+          "centre": [
+            0,
+            0,
+            0
+          ],
+          "id": "9d2841c3a381"
+        }
+      ]
+    },
+    {
+      "why": "names with the separator in them that read alike when joined",
+      "joints": [
+        {
+          "origin": "beam-beam",
+          "names": [
+            "a|b",
+            "c"
+          ],
+          "centre": [
+            0,
+            0,
+            0
+          ],
+          "id": "23dd891a77b7"
+        },
+        {
+          "origin": "beam-beam",
+          "names": [
+            "a",
+            "b|c"
+          ],
+          "centre": [
+            1,
+            0,
+            0
+          ],
+          "id": "571a0aa886ea"
+        }
+      ]
+    },
+    {
+      "why": "names that read alike when joined, at the same place: numbered by the order in the result",
+      "joints": [
+        {
+          "origin": "beam-beam",
+          "names": [
+            "a|b",
+            "c"
+          ],
+          "centre": [
+            0,
+            0,
+            0
+          ],
+          "id": "7443e8eb0a07"
+        },
+        {
+          "origin": "beam-beam",
+          "names": [
+            "a",
+            "b|c"
+          ],
+          "centre": [
+            0,
+            0,
+            0
+          ],
+          "id": "378294d83841"
+        }
+      ]
+    },
+    {
+      "why": "names that read alike when joined, within one millimetre: numbered by place",
+      "joints": [
+        {
+          "origin": "beam-beam",
+          "names": [
+            "a|b",
+            "c"
+          ],
+          "centre": [
+            1.00002,
+            0,
+            0
+          ],
+          "id": "f87f0f676bf4"
+        },
+        {
+          "origin": "beam-beam",
+          "names": [
+            "a",
+            "b|c"
+          ],
+          "centre": [
+            1.00001,
+            0,
+            0
+          ],
+          "id": "e712d1cbd1c8"
+        }
+      ]
+    },
+    {
+      "why": "no joints",
+      "joints": []
+    }
+  ]
+}

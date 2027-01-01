@@ -107,7 +107,8 @@ class Connections(BaseCollections):
 
     def find(self, out_of_plane_tol=0.1, joint_func=None, point_tol=Config().general_point_tol):
         """
-        Find all connections between beams in all parts using a simple clash check.
+        Find all connections between beams in all parts using a simple clash check. The beams are compared in world
+        coordinates, and a joint's ``centre`` is a world point.
 
         :param out_of_plane_tol:
         :param joint_func: Pass a function for mapping the generic Connection classes to a specific reinforced Joints
@@ -115,6 +116,7 @@ class Connections(BaseCollections):
         """
         from ada.api.connections import JointBase
         from ada.api.containers.nodes import Nodes
+        from ada.api.member_frames import MemberFrames
         from ada.core.clash_check import are_beams_connected
 
         ass = self._parent.get_assembly()
@@ -122,9 +124,10 @@ class Connections(BaseCollections):
 
         nodes = Nodes()
         nmap = dict()
+        frames = MemberFrames()
 
         for bm1_, beams_ in bm_res:
-            are_beams_connected(bm1_, beams_, out_of_plane_tol, point_tol, nodes, nmap)
+            are_beams_connected(bm1_, beams_, out_of_plane_tol, point_tol, nodes, nmap, frames)
 
         for node, mem in nmap.items():
             # BY NAME, not by discovery order. A joint of three or more members has no single

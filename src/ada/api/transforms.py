@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import cached_property, lru_cache
-from typing import TYPE_CHECKING, ClassVar, Iterable, List, Union
+from typing import TYPE_CHECKING, Any, ClassVar, Iterable, List, Union
 
 import numpy as np
 import pyquaternion as pq
@@ -246,22 +246,30 @@ class Placement:
         # zero origin and multiplies by an identity rotation, so the accumulation
         # below collapses -- to the last bit -- onto its container's. Resolve
         # that once for the container instead of once per element.
-        if self._is_local_identity():
-            container = self.parent.parent
-            container_placement = getattr(container, "placement", None) if container is not None else None
-            # The collapse only holds if the container's placement walks the
-            # container's own ancestry. A placement assigned through the
-            # ``placement`` setter is left unparented, and then resolves to
-            # itself rather than to an accumulation -- walk in that case.
-            if container_placement is not None and container_placement.parent is container:
-                absolute = container_placement.get_absolute_placement(include_rotations)
-                if include_rotations:
-                    return absolute
-                # Without rotations only the origin accumulates: the result
-                # carries this placement's own axes, not the container's.
-                return Placement(origin=absolute.origin, xdir=self.xdir, ydir=self.ydir, zdir=self.zdir)
+        container = self.frame_holder()
+        if container is not None:
+            absolute = container.placement.get_absolute_placement(include_rotations)
+            if include_rotations:
+                return absolute
+            # Without rotations only the origin accumulates: the result
+            # carries this placement's own axes, not the container's.
+            return Placement(origin=absolute.origin, xdir=self.xdir, ydir=self.ydir, zdir=self.zdir)
 
         return self._resolve_absolute_placement(include_rotations)
+
+    def frame_holder(self) -> Any | None:
+        """The container whose absolute placement is also this placement's, because this one adds nothing to it;
+        None where this placement has to be resolved for itself."""
+        if self.parent is None or not self._is_local_identity():
+            return None
+        container = self.parent.parent
+        container_placement = getattr(container, "placement", None) if container is not None else None
+        # Only if the container's placement walks the container's own ancestry. A placement assigned through
+        # the ``placement`` setter is left unparented, and then resolves to itself rather than to an
+        # accumulation -- walk in that case.
+        if container_placement is not None and container_placement.parent is container:
+            return container
+        return None
 
     def _ancestry_fingerprint(self, ancestry: list) -> tuple | None:
         """Every object :meth:`_resolve_absolute_placement` reads, for cache validation.
