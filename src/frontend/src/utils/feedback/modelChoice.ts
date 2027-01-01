@@ -66,6 +66,12 @@ function readRef(v: unknown): ModelRef | null {
     return v as unknown as ModelRef;
 }
 
+/** The models to share, kept in the browser; none when they are none this version knows. */
+export function readShared(v: unknown): ModelRef[] {
+    const refs = Array.isArray(v) ? v.map(readRef) : [];
+    return refs.includes(null) ? [] : (refs as ModelRef[]);
+}
+
 /** A choice kept in the browser, or null when it is none this version knows. */
 export function readChoice(v: unknown): ModelChoice | null {
     if (!isRecord(v) || !Array.isArray(v.models) || !Array.isArray(v.out) || typeof v.leaveOut !== "boolean") return null;

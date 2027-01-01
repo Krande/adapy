@@ -389,6 +389,13 @@ from .source_nodes import (
     list_source_nodes_changed_since,
     record_source_nodes,
 )
+from .stored_file_uploads import (
+    record_stored_file_upload,
+    stored_file_renamed,
+    stored_file_rewritten,
+    stored_file_uploader,
+    stored_files_recorded,
+)
 from .user_preferences import (
     delete_user_preference,
     get_user_preference,
@@ -440,6 +447,11 @@ __all__ = [
     "get_worker_packages",
     "get_setting",
     "set_setting",
+    "stored_file_uploader",
+    "record_stored_file_upload",
+    "stored_file_rewritten",
+    "stored_file_renamed",
+    "stored_files_recorded",
     "get_user_preference",
     "set_user_preference",
     "delete_user_preference",

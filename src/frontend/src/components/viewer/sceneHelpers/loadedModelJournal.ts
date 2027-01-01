@@ -99,6 +99,14 @@ export function clearModelJournal(): void {
     missed = 0;
 }
 
+/** A streamed result took the place of every model without the scene being cleared, and one of them had its very name:
+ *  the names alone don't tell. What a replay has still to load is replaced as well. */
+export function replacedByResult(): void {
+    entries = [];
+    dropFromReplay(() => true, "replaced");
+    tellOutside();
+}
+
 // Cleared by hand, or for another load that takes the place of everything: what a replay has still to load is not
 // wanted any more.
 onSceneCleared(({replacing}) => {
@@ -120,6 +128,15 @@ useModelState.subscribe((s, prev) => {
     dropFromReplay((e) => changed.has(e.sourceName));
     tellOutside();
 });
+
+/** An error without its message, which has the address of a failed download in it: a copy's is written nowhere. */
+const kindOf = (err: unknown): string => (err instanceof Error ? err.name : "unknown error");
+
+/** A copy shared with a report can't be opened anew by whoever looks at it, as a file can: that it is gone is said. */
+function sayIfCopy({sharedCopy, bytes, sourceName}: LoadModelSource, err: unknown): void {
+    if (!sharedCopy || bytes.from !== "storage") return;
+    void import("@/utils/feedback/sharedCopy").then(({sayCopyLost}) => sayCopyLost(bytes.scope, sourceName, err));
+}
 
 /** The first load of a replay takes what was on screen off. This one ended without having loaded its model: see to it
  *  that nothing of what was there is left, on screen or in the list, for the loads that follow to join. */
@@ -159,6 +176,8 @@ export async function replayModelJournal(snapshot: readonly LoadModelSource[], i
             if (!isCurrent()) return;
             if (running === me && !toReplay.includes(source)) continue;
             const ticket = new LoadTicket(RELOAD_LIMIT_MS, true);
+            /** Why it could not be loaded: a failure, and not that nobody wants it any more. */
+            let lost: unknown = null;
             Object.assign(me, {source, ticket});
             try {
                 await loadModel({...source, placement: first ? "replace" : "overlay", translate: true, metrics: false}, ticket);
@@ -166,7 +185,8 @@ export async function replayModelJournal(snapshot: readonly LoadModelSource[], i
                 const name = source.sourceName || "a model";
                 const why = err instanceof NotWanted ? err.why : null;
                 if (why === "replaced") console.warn(`[viewport switch] ${name} was not loaded into the new viewport: ${(err as Error).message}`);
-                else if (!why) console.error(`[viewport switch] loading ${name} into the new viewport failed:`, err);
+                else if (!why) console.error(`[viewport switch] loading ${name} into the new viewport failed:`, source.sharedCopy ? kindOf(err) : err);
+                lost = why ? null : err;
                 if (running === me) {
                     if (!why) missed++;
                     // A load that takes the scene's place takes it from the models still to come too.
@@ -176,6 +196,8 @@ export async function replayModelJournal(snapshot: readonly LoadModelSource[], i
             }
             first = false;
             Object.assign(me, {source: null, ticket: null});
+            // Said when it leaves the list, and so once: until then another switch loads it once more, after that none.
+            if (lost && running === me && toReplay.includes(source)) sayIfCopy(source, lost);
             if (running === me) toReplay = toReplay.filter((e) => e !== source);
         }
     } finally {
