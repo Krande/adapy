@@ -379,7 +379,9 @@ export function runToResultDoc(run: ContactRunDoc, runKey: string | null): Recor
       })),
       contact: {
         normal: c.normal,
-        penetration_depth: Math.abs(c.distance),
+        // The run's one signed distance as the two lengths it stands for (`ada.clash.result.ClashContact`).
+        penetration_depth: Math.max(0, -c.distance),
+        gap: Math.max(0, c.distance),
         near_points: c.near_points,
         contact_area: c.contact_area,
         security_margin: run.options.security_margin,
@@ -398,6 +400,7 @@ export function runToResultDoc(run: ContactRunDoc, runKey: string | null): Recor
   const applicability = run.provenance?.applicability as { error?: unknown } | undefined;
   return {
     schema: "ada.clash/result@2",
+    units: "m",
     source_key: t.kind === "file" ? t.source_key : t.kind === "group" ? `group:${t.group_id}` : `${t.collection}/${t.subject}`,
     options: { checker: CONTACT_ORIGIN, checker_options: run.options },
     counts: { members: run.members.length, joints: joints.length },

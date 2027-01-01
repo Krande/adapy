@@ -137,6 +137,14 @@ class ContactPatch:
             "points2": [list(p) for p in self.points2],
         }
 
+    def scaled(self, factor: float) -> "ContactPatch":
+        """The same patch with its coordinates times ``factor``, for another unit of length."""
+        return ContactPatch(
+            normal=self.normal,
+            points1=tuple(tuple(c * factor for c in p) for p in self.points1),
+            points2=tuple(tuple(c * factor for c in p) for p in self.points2),
+        )
+
 
 @dataclass(frozen=True)
 class ContactRecord:
@@ -164,8 +172,13 @@ class ContactRecord:
 
     @property
     def penetration_depth(self) -> float:
-        """The overlap, positive -- core's ``ClashContact`` convention."""
-        return abs(self.distance)
+        """The overlap, positive, and 0 for a gap -- core's ``ClashContact`` convention."""
+        return max(0.0, -self.distance)
+
+    @property
+    def gap(self) -> float:
+        """How far apart the two solids are, 0 where they touch or overlap."""
+        return max(0.0, self.distance)
 
     def to_dict(self) -> dict:
         out = {
