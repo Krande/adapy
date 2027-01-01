@@ -1,4 +1,5 @@
-// Panels the Minimal layout has open but not on screen: minimised windows. The classic top bar has a
+// Panels the Minimal layout has open but not on screen: minimised windows, and on a phone the sheets
+// behind the one in front (`../../phoneSheets`, which `../../reveal` brings back in every layout). The classic top bar has a
 // tray for them; this layout has no top bar, so the panel's own button and command bring it back.
 
 import React from "react";
@@ -13,6 +14,7 @@ import {isPanelOpen, type PutAwayPanels} from "../../reveal";
 import {requestFloatFocus} from "../../zoneFocus";
 import {classicDoc, shownPlace, updateClassic, useClassicDoc, useCustomisablePanels} from "../classicPlace";
 import {useIsMobile, useIsNarrow} from "@/utils/useIsMobile";
+import {usePanelsBehindPhoneSheet} from "@/utils/usePhoneSheet";
 
 interface Where {
   customisable: boolean;
@@ -27,13 +29,14 @@ function minimised(doc: LayoutDoc, id: PanelId, {customisable, narrow, phone}: W
   return doc.minimised.includes(id) && shownPlace(doc, id, customisable, narrow) === "float";
 }
 
-/** Which panels are minimised, re-rendering as that changes. */
+/** Which panels are minimised or behind another sheet, re-rendering as that changes. */
 export function usePutAway(): (id: PanelId) => boolean {
   const doc = useClassicDoc();
   const customisable = useCustomisablePanels();
   const narrow = useIsNarrow();
   const phone = useIsMobile();
-  return React.useCallback((id) => minimised(doc, id, {customisable, narrow, phone}), [doc, customisable, narrow, phone]);
+  const isBehind = usePanelsBehindPhoneSheet();
+  return (id) => isBehind(id) || minimised(doc, id, {customisable, narrow, phone});
 }
 
 /** What the panel toggles and commands ask (`setPutAwayPanels`), while this layout is on screen. */

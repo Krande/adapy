@@ -785,7 +785,7 @@ const GalleryControls: React.FC = () => {
             </div>
 
             {/* Mobile: bottom bar, larger tap targets, clear of the top menu. */}
-            <div ref={mobileBarRef} className="flex md:hidden pointer-events-auto absolute inset-x-2 bottom-2 z-20 flex-col gap-1 rounded-md border border-gray-600 bg-gray-900/90 px-2 py-2 text-xs text-gray-100 shadow-lg backdrop-blur-sm">
+            <div ref={mobileBarRef} data-view-bottom-overlay="" className="flex md:hidden pointer-events-auto absolute inset-x-2 bottom-2 z-20 flex-col gap-1 rounded-md border border-gray-600 bg-gray-900/90 px-2 py-2 text-xs text-gray-100 shadow-lg backdrop-blur-sm">
                 <div className="flex items-center gap-2">
                     {walkSelector}
                     <button

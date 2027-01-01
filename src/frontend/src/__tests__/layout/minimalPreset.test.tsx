@@ -1357,6 +1357,45 @@ async function onPhone(run: () => Promise<void>) {
   }
 }
 
+test("minimal on a phone: its own sheet waits behind a panel's, with its tool in hand, and its button brings it back", async () => {
+  resetScene();
+  const v = standInViewport();
+  const off = setActiveViewport(v.vp as never);
+  await onPhone(async () => {
+    const page = await mountAt("http://localhost/?preset=minimal");
+    const away = (id: string) => (page.find(id) as unknown as { style: { visibility?: string } }).style.visibility === "hidden";
+    try {
+      await act(async () => useSceneFrameStore.setState({ hasContent: true }));
+      await press(page.find("minimal-tool-more"), "More");
+      await press(page.find("minimal-tool-measure"), "Measure");
+      assert.equal(useMeasureStore.getState().tool, "distance");
+      await act(async () => void reveal(CORE_PANEL_IDS.scene));
+      await settle();
+      assert.equal(away("minimal-sheet-measure"), true);
+      assert.equal(useMeasureStore.getState().tool, "distance", "put away, the tool stays up");
+      await escape();
+      assert.equal(page.find("minimal-sheet-measure") !== null, true, "Escape does not close it unseen");
+      await act(async () => void hide(CORE_PANEL_IDS.scene));
+      await settle();
+      assert.equal(away("minimal-sheet-measure"), false);
+
+      await press(page.find("minimal-tool-section"), "Section");
+      assert.equal(useMeasureStore.getState().tool, null, "another of the layout's own sheets closes it, as ever");
+      await act(async () => void reveal(CORE_PANEL_IDS.scene));
+      await settle();
+      assert.equal(away("minimal-sheet-section"), true);
+      assert.equal(page.find("minimal-tool-section")!.getAttribute("aria-pressed"), "false");
+      await press(page.find("minimal-tool-section"), "Section");
+      assert.equal(away("minimal-sheet-section"), false);
+      assert.equal(page.find("minimal-tool-section")!.getAttribute("aria-pressed"), "true");
+    } finally {
+      hide(CORE_PANEL_IDS.scene);
+      await page.unmount();
+      off();
+    }
+  });
+});
+
 test("the Layout option: Classic by default; a choice is kept in the flag's own key and offers the reload it needs", async () => {
   localStorage.removeItem(F.PRESET_STORAGE_KEY);
   const page = await mountAt("http://localhost/", React.createElement(LayoutPresetOptions));

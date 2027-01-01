@@ -25,7 +25,7 @@ import {
 import {applyDummyMassVisibility} from "../fea/dummyMassVisibility";
 import {isPropertyField} from "../fea/propertyColors";
 import {capabilities} from "@/services/capabilities";
-import {CORE_PANEL_IDS, isPanelOpen, reveal} from "@/layout/panelActions";
+import {CORE_PANEL_IDS, isPanelOpen, revealUnasked} from "@/layout/panelActions";
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
 import {
     noteFieldSourceLoaded,
@@ -153,7 +153,7 @@ async function loadOnResultLayers(args: LoadFeaStreamingArgs): Promise<void> {
     if (useNativeViewport.getState().model) useNativeViewport.setState({model: null});
     const ms = useModelState.getState();
     if (ms.loadedSourceName !== args.sourceName) ms.setLoadedSourceName(args.sourceName);
-    if (args.fieldName != null && resultsOnScreen() && !isPanelOpen(CORE_PANEL_IDS.simulation)) reveal(CORE_PANEL_IDS.simulation);
+    if (args.fieldName != null && resultsOnScreen() && !isPanelOpen(CORE_PANEL_IDS.simulation)) revealUnasked(CORE_PANEL_IDS.simulation);
     // After the source is named: naming it empties what the previous model put in these stores.
     await registerLayerResult(args);
 }
@@ -559,7 +559,7 @@ export async function load_fea_streaming(args: LoadFeaStreamingArgs): Promise<vo
     // session they just kicked off. Idempotent — re-applying with a
     // panel already open is a no-op. Field-less FEM meshes have nothing
     // to drive there, so leave the panel as-is.
-    if (field && resultsOnScreen() && !isPanelOpen(CORE_PANEL_IDS.simulation)) reveal(CORE_PANEL_IDS.simulation);
+    if (field && resultsOnScreen() && !isPanelOpen(CORE_PANEL_IDS.simulation)) revealUnasked(CORE_PANEL_IDS.simulation);
 
     stage("ready", 1.0);
 }
