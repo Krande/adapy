@@ -1,6 +1,7 @@
 import dataclasses
 import math
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from ada.api.curves import CurveOpen2d, CurvePoly2d
 from ada.config import get_logger
@@ -213,8 +214,8 @@ def drawn_fillet_radius(sec: Section) -> float | None:
     elif sec.type == BaseTypes.TPROFILE:
         beside_web, along_web = (sec.w_top - sec.t_w) / 2, sec.h - sec.t_ftop
     elif sec.type == BaseTypes.CHANNEL:
-        w_btn, t_fbtn = _bottom_flange(sec)
-        beside_web, along_web = min(sec.w_top, w_btn) - sec.t_w, (sec.h - sec.t_ftop - t_fbtn) / 2
+        w_top, t_ftop, w_btn, t_fbtn = flanges(sec)
+        beside_web, along_web = min(w_top, w_btn) - sec.t_w, (sec.h - t_ftop - t_fbtn) / 2
     elif sec.type == BaseTypes.ANGULAR:
         beside_web, along_web = sec.w_btn - sec.t_w, sec.h - sec.t_fbtn
     else:
@@ -422,19 +423,33 @@ def flatbar(sec: Section, return_solid=False) -> SectionProfile:
     )
 
 
-def _bottom_flange(sec: Section) -> tuple[float, float]:
-    """The width and thickness of the bottom flange: those of the top one where the section states none."""
-    return (
-        sec.w_btn if sec.w_btn is not None else sec.w_top,
-        sec.t_fbtn if sec.t_fbtn is not None else sec.t_ftop,
+class Flanges(NamedTuple):
+    w_top: float
+    t_ftop: float
+    w_btn: float
+    t_fbtn: float
+
+
+def flanges(sec: Section) -> Flanges:
+    """The widths and thicknesses of both flanges of ``sec``. What is not stated of one is as of the other."""
+    w_top, w_btn, t_ftop, t_fbtn = sec.w_top, sec.w_btn, sec.t_ftop, sec.t_fbtn
+    return Flanges(
+        w_top if w_top is not None else w_btn,
+        t_ftop if t_ftop is not None else t_fbtn,
+        w_btn if w_btn is not None else w_top,
+        t_fbtn if t_fbtn is not None else t_ftop,
     )
+
+
+def _bottom_flange(sec: Section) -> tuple[float, float]:
+    return flanges(sec)[2:]
 
 
 @_outline_cache
 def channel(sec: Section, return_solid=False) -> SectionProfile:
-    w_btn, t_fbtn = _bottom_flange(sec)
+    w_top, t_ftop, w_btn, t_fbtn = flanges(sec)
     # top flange outer
-    p1 = (sec.w_top, sec.h / 2)  # right corner
+    p1 = (w_top, sec.h / 2)  # right corner
     # web
     p2 = (0, sec.h / 2)  # top of web
     p3 = (0, -sec.h / 2)  # bottom of web
@@ -452,7 +467,7 @@ def channel(sec: Section, return_solid=False) -> SectionProfile:
         )
 
     # IfcUShapeProfileDef.FilletRadius
-    inner = _rounded(sec, (sec.t_w, -sec.h / 2 + t_fbtn), (sec.t_w, sec.h / 2 - sec.t_ftop))
+    inner = _rounded(sec, (sec.t_w, -sec.h / 2 + t_fbtn), (sec.t_w, sec.h / 2 - t_ftop))
     input_curve = [
         p1,
         p2,
@@ -460,7 +475,7 @@ def channel(sec: Section, return_solid=False) -> SectionProfile:
         p4,
         (w_btn, -sec.h / 2 + t_fbtn),
         *inner,
-        (sec.w_top, sec.h / 2 - sec.t_ftop),
+        (w_top, sec.h / 2 - t_ftop),
     ]
     outer_curve = build_joined(input_curve)
     return SectionProfile(

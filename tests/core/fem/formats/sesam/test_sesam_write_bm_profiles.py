@@ -97,3 +97,19 @@ def test_a_supported_profile_still_writes_its_own_card():
     sec = ada.Section.from_str("HEA300")
     out = write_bm_section(sec, 1)
     assert "GBEAMG" in out and "GIORH" in out
+
+
+def test_a_channel_with_two_different_flanges_is_reported():
+    """GCHAN has one width and one thickness. GBEAMG beside it has the properties of both flanges."""
+    from ada.fem.formats import conversion_report
+
+    def written(w_btn, t_fbtn):
+        sec = ada.Section("C", "UNP", h=0.3, w_top=0.08, t_ftop=0.012, w_btn=w_btn, t_fbtn=t_fbtn, t_w=0.01)
+        with conversion_report.collect() as report:
+            text = write_bm_section(sec, 1)
+        return text, report.of_kind(conversion_report.APPROXIMATED)
+
+    text, (finding,) = written(0.14, 0.02)
+    assert "GCHAN" in text and "6.44000000E-03" in text
+    assert finding.subject == "C" and "0.14 x 0.02" in finding.reason and "0.08 x 0.012" in finding.reason
+    assert written(0.08, 0.012)[1] == []

@@ -321,6 +321,12 @@ def _tapered_record(beam, product=None) -> dict | None:
     common = _common(beam, product)
     if start is None or end is None or common is None:
         return None
+    if beam.section.type == beam.section.TYPES.CHANNEL and not _mirrored(beam, product):
+        # its outline is not recognised as a channel when it is read
+        from ada.cadit.ifc.sections_props import ADA_SECTION_PSET, section_param_props
+
+        start["properties"] = {ADA_SECTION_PSET: section_param_props(beam.section)}
+        end["properties"] = {ADA_SECTION_PSET: section_param_props(beam.taper)}
     return {
         **common,
         "ifc_class": "IfcBeam",

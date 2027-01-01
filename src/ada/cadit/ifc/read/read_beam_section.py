@@ -76,7 +76,9 @@ def place_in_profile(profile_def, sec: Section):
     if profile_def.is_a("IfcArbitraryClosedProfileDef"):
         # A free outline has no Position. Kept as it is, it is where it is; a section recognised in it, or by its name,
         # is drawn about an origin of its own, wherever the file has that.
-        if sec.type == BaseTypes.POLY or read_profile_section_params(profile_def) is not None:
+        # Adapy's own outlines are about that origin, but for the channel of a swept or a tapered beam.
+        by_adapy = read_profile_section_params(profile_def) is not None
+        if sec.type == BaseTypes.POLY or by_adapy and sec.type != BaseTypes.CHANNEL:
             return CENTRED
         from ada.cadit.ifc.read.geom.surfaces import arbitrary_closed_profile_def
 

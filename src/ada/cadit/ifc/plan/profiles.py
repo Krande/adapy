@@ -27,7 +27,7 @@ def parametric_profile(section) -> tuple[str, dict[str, float]] | None:
     """``(IFC profile class, {attribute: value})`` for ``section`` written parametrically, or None
     when it is written from its outline."""
     from ada.sections.categories import BaseTypes, SectionCat
-    from ada.sections.profiles import drawn_fillet_radius
+    from ada.sections.profiles import drawn_fillet_radius, flanges
 
     if Config().general_force_param_profiles is False:
         return None
@@ -58,9 +58,9 @@ def parametric_profile(section) -> tuple[str, dict[str, float]] | None:
             return None
         return "IfcUShapeProfileDef", {
             "Depth": float(section.h),
-            "FlangeWidth": float(section.w_top),
+            "FlangeWidth": float(flanges(section).w_top),
             "WebThickness": float(section.t_w),
-            "FlangeThickness": float(section.t_ftop),
+            "FlangeThickness": float(flanges(section).t_ftop),
             **fillet,
         }
     return None
@@ -72,5 +72,7 @@ def profile_position(section) -> tuple[float, float] | None:
     from ada.sections.categories import BaseTypes
 
     if section.type == BaseTypes.CHANNEL:
-        return float(section.w_top) / 2, 0.0
+        from ada.sections.profiles import flanges
+
+        return float(flanges(section).w_top) / 2, 0.0
     return None
