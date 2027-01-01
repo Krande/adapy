@@ -178,6 +178,15 @@ test("the privacy note follows the server's setting, word for word", () => {
   );
 });
 
+test("the privacy note says that the console lines and the trace are attached to the issue when they are", () => {
+  assert.equal(
+    text(renderToStaticMarkup(<FeedbackPrivacyNote notesToTracker logsToTracker />)),
+    "Your title and notes go to the issue tracker, where the maintainers see them. Don't write secrets, customer or project names you would not put there. " +
+      "The console lines and the recording's trace are attached to the issue too, without the names of the models your feedback refers to. " +
+      "Images, screen recordings and the model's name and path stay on this server, visible to you and its administrators.",
+  );
+});
+
 test("every text field of the form carries the shared field style", () => {
   const fields = form({ trailSteps: 0 }).match(/<(input|textarea)[^>]*data-field=[^>]*>/g) ?? [];
   assert.equal(fields.length, 4);

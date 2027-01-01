@@ -21,6 +21,7 @@ import codecs
 import math
 import re
 import unicodedata
+from collections.abc import Callable
 from datetime import datetime, timezone
 from urllib.parse import unquote_to_bytes
 
@@ -488,11 +489,31 @@ def hide_models(text: str | None, words: list[str], *, limit: int | None = None)
     ``limit``: the length ``text`` was cut to before. When it is that long, the beginning of a word that it
     ends in is replaced too. A shorter one ends as it was written, maybe in a common word that a path
     starts with."""
-    if not text or not words:
-        return text or ""
+    return hider(words)(text, limit)
+
+
+def hider(words: list[str]) -> Callable[[str | None, int | None], str]:
+    """:func:`hide_models` for many texts: what of ``words`` is the same for each is done once."""
+    names = list(dict.fromkeys(_folded(w)[0] for w in words))
+
+    def hide(text: str | None, limit: int | None = None) -> str:
+        if not text or not names:
+            return text or ""
+        may_be_cut = limit is not None and _at_limit(text, limit)
+        if text.isascii() and "%" not in text:
+            # Folded in one step; most texts name nothing, and do not end in the beginning of a name either.
+            plain = text.lower().replace("\\", "/").replace("+", " ")
+            end = plain[-STEM_MIN:]
+            if not any(name in plain or (may_be_cut and end in name) for name in names):
+                return text
+        return _hide(text, names, may_be_cut)
+
+    return hide
+
+
+def _hide(text: str, names: list[str], may_be_cut: bool) -> str:
     folded, starts, ends = _folded(text)
     spans: list[tuple[int, int]] = []
-    names = list(dict.fromkeys(_folded(w)[0] for w in words))
     for word in names:
         # A very short name without an extension only as a word of its own.
         alone = len(word) < STEM_MIN and "." not in word
@@ -508,7 +529,7 @@ def hide_models(text: str | None, words: list[str], *, limit: int | None = None)
                         end += 1
                 spans.append((start, end))
             i = folded.find(word, j)
-    cut = _cut_word(text, names) if limit is not None and _at_limit(text, limit) else None
+    cut = _cut_word(text, names) if may_be_cut else None
     if cut is not None:
         start, in_address = cut
         while in_address and start > 0 and text[start - 1] not in _ENDS_ADDRESS:
@@ -530,6 +551,7 @@ __all__ = [
     "MODELS_MAX",
     "SERVER_KEYS",
     "hide_models",
+    "hider",
     "is_other_version",
     "model_count",
     "model_states",

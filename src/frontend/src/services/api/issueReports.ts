@@ -58,6 +58,24 @@ export interface IssueReport extends Omit<IssueReportListRow, "trail_len" | "con
     console_errors: ReportConsoleEntry[];
     env: Record<string, unknown>;
     model: Record<string, unknown> | null;
+    /** null: nothing was to be attached. */
+    tracker_logs?: TrackerLogs | null;
+}
+
+/** Whether the console lines and the trace were attached to the report's issue. */
+export interface TrackerLogs {
+    /** The reporter was told that they would be. */
+    told?: boolean;
+    state?: "sending" | "attached" | "not_attached";
+    /** Why not. */
+    reason?: string;
+    /** The status the tracker refused it with. */
+    http?: number;
+    name?: string;
+    /** The zip is on a draft release, and the issue links it. */
+    on_release?: boolean;
+    /** false: the zip is attached, but the issue's text does not say so. */
+    issue_says?: boolean;
 }
 
 /** A model a report refers to, and whether this admin can open it now. */

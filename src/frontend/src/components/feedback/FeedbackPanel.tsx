@@ -39,7 +39,8 @@ export {FeedbackLogList, StatusChip} from "./FeedbackLog";
 // Offered only when the server says so (`GET /api/feedback/config`: an admin switched it on and an
 // issue tracker is set up). What is sent: `ada.comms.rest.feedback`'s docstring. The title always
 // goes to the issue tracker; the notes only when its repository is private -- the form says which.
-// Images, the recorded trace and any screen recording stay on this server.
+// Images and any screen recording stay on this server; so do the recorded trace and the console lines,
+// unless an admin has them attached to the issue: the notice then says so, and the report carries that it did.
 //
 // The panel may close at any time without losing anything: the draft (`draftStore`, kept in the
 // browser by `draftKeeper`) and a running send (`sendFeedback`) live outside it. Only a drawing on a
@@ -49,12 +50,14 @@ export type FeedbackTab = "send" | "log";
 
 /** What becomes public and what stays on this server, for the server's setting: the frame's notice,
  *  so it is read before Send wherever the form is scrolled to. */
-export const FeedbackPrivacyNote: React.FC<{notesToTracker?: boolean}> = ({notesToTracker}) => (
+export const FeedbackPrivacyNote: React.FC<{notesToTracker?: boolean; logsToTracker?: boolean}> = ({notesToTracker, logsToTracker}) => (
     <p className={NOTE_CLASS} data-feedback-privacy="">
         {notesToTracker
             ? "Your title and notes go to the issue tracker, where the maintainers see them. Don't write secrets, customer or project names you would not put there. "
             : "Your title goes to the issue tracker, where the maintainers see it; your notes stay on this server. Keep secrets and customer or project names out of the title. "}
-        Images, recordings, console lines and the model&apos;s name and path stay on this server, visible to you and its administrators.
+        {logsToTracker
+            ? "The console lines and the recording's trace are attached to the issue too, without the names of the models your feedback refers to. Images, screen recordings and the model's name and path stay on this server, visible to you and its administrators."
+            : "Images, recordings, console lines and the model's name and path stay on this server, visible to you and its administrators."}
     </p>
 );
 
@@ -440,7 +443,7 @@ const FeedbackPanel: React.FC<{onClose: () => void; tab?: FeedbackTab; category?
         notice = (
             <>
                 {send.phase === "failed" && <SendFailedAlert failure={send.failure} perHour={limits.per_hour} />}
-                <FeedbackPrivacyNote notesToTracker={config!.notes_to_tracker} />
+                <FeedbackPrivacyNote notesToTracker={config!.notes_to_tracker} logsToTracker={config!.logs_to_tracker} />
             </>
         );
         footer = (

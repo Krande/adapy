@@ -167,6 +167,23 @@ test("a sent bug carries everything; then the draft is cleared and the thank-you
   assert.equal(focused(), field("summary"));
 });
 
+test("what is sent says that the logs go to the issue only when the panel said so", async () => {
+  const note = () => one("[data-feedback-privacy]").textContent;
+  for (const [logs, sent] of [[undefined, undefined], [false, undefined], [true, true]] as const) {
+    posts = [];
+    useFeedbackConfig.setState({ config: { enabled: true, notes_to_tracker: true, logs_to_tracker: logs }, failed: false });
+    await openPanel();
+    await fill();
+    assert.equal(note().includes("are attached to the issue"), sent === true);
+    assert.equal(note().includes("console lines and the model's name and path stay on this server"), sent !== true);
+    await press("Send");
+    assert.equal(posts[0].logs_to_tracker, sent);
+    assert.equal("logs_to_tracker" in posts[0], sent === true);
+    await act(async () => unmount());
+    useFeedbackSend.setState({ state: { phase: "idle" } });
+  }
+});
+
 test("images go with any category; a recording does not, and is still there afterwards", async () => {
   await openPanel();
   await fill({ category: "question", images: [{ dataUrl: "data:image/png;base64,AAAA", name: "a.png", bytes: 3 }], trace: TRACE, video: new Blob(["v"]) });

@@ -21,7 +21,7 @@ _LIST_COLUMNS = (
 
 _ALL_COLUMNS = (
     "id, created_at, user_sub, user_name, user_email, summary, what_happened, expected, steps, trail, "
-    "console_errors, env, model, assets, category, post_status, post_error, issue_number, issue_url"
+    "console_errors, env, model, assets, category, post_status, post_error, issue_number, issue_url, tracker_logs"
 )
 
 
@@ -68,6 +68,7 @@ def _full_row(r) -> dict:
         "post_error": r["post_error"],
         "issue_number": r["issue_number"],
         "issue_url": r["issue_url"],
+        "tracker_logs": _loads_jsonb(r["tracker_logs"]),
     }
 
 
@@ -89,8 +90,10 @@ async def insert_issue_report(
     assets: dict,
     category: str = "bug",
     share: Optional[tuple[datetime, datetime]] = None,
+    tracker_logs: Optional[dict] = None,
 ) -> dict:
     """Store one report; the stored row. ``category``: the Feedback panel's (``feedback.CATEGORIES``).
+    ``tracker_logs``: :mod:`ada.comms.rest.feedback_logs`.
 
     ``share`` (when the sharing of its files ends at the latest, when its issue is due) opens a share
     without files in the same transaction, so that no crash after it loses the issue."""
@@ -98,8 +101,9 @@ async def insert_issue_report(
         f"""
         INSERT INTO issue_reports
             (id, user_sub, user_name, user_email, summary, what_happened, expected, steps,
-             trail, console_errors, env, model, assets, category)
-        VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14)
+             trail, console_errors, env, model, assets, category, tracker_logs)
+        VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14,
+                $15::jsonb)
         RETURNING {_ALL_COLUMNS}
         """,
         report_id,
@@ -116,6 +120,7 @@ async def insert_issue_report(
         json.dumps(model) if model is not None else None,
         json.dumps(assets),
         category,
+        json.dumps(tracker_logs) if tracker_logs is not None else None,
     )
     if share is None:
         return _full_row(await pool.fetchrow(*statement))
@@ -223,4 +228,27 @@ async def set_issue_report_post(
         error,
         issue_number,
         issue_url,
+    )
+
+
+async def claim_report_logs(pool: asyncpg.Pool, report_id: str) -> bool:
+    """Take the one attempt at attaching the report's logs to its issue. False when its reporter was not told of
+    it, or the attempt was taken before, whatever became of it."""
+    done = await pool.fetchval(
+        """
+        UPDATE issue_reports SET tracker_logs = tracker_logs || '{"state": "sending"}'::jsonb
+         WHERE id = $1::uuid AND tracker_logs->>'told' = 'true' AND tracker_logs->>'state' IS NULL
+        RETURNING id
+        """,
+        report_id,
+    )
+    return done is not None
+
+
+async def set_report_logs(pool: asyncpg.Pool, report_id: str, outcome: dict) -> None:
+    """Record whether the report's logs were attached to its issue, or why not."""
+    await pool.execute(
+        "UPDATE issue_reports SET tracker_logs = COALESCE(tracker_logs, '{}'::jsonb) || $2::jsonb WHERE id = $1::uuid",
+        report_id,
+        json.dumps(outcome),
     )
