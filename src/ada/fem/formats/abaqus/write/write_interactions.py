@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from typing import TYPE_CHECKING
 
 from ada.fem.interactions import ContactTypes
@@ -15,7 +17,12 @@ def interact_str(fem: "FEM"):
     return "\n".join([interaction_str(interact) for interact in fem.interactions.values()])
 
 
-def interaction_str(interaction: "Interaction") -> str:
+def interaction_str(interaction: "Interaction", in_explicit_step: bool = None) -> str:
+    """One interaction. ``in_explicit_step``: it is written in an explicit step, where ``*Contact Pair`` has no TYPE;
+    by default, whether its parent is one."""
+    if in_explicit_step is None:
+        in_explicit_step = type(interaction.parent) is StepExplicit
+
     # Allowing Free text to be parsed directly through interaction class.
     if "aba_bulk" in interaction.metadata.keys():
         return interaction.metadata["aba_bulk"]
@@ -37,7 +44,7 @@ def interaction_str(interaction: "Interaction") -> str:
         if small_sliding is not None:
             params.append((small_sliding, None))
 
-        if not (issubclass(type(interaction.parent), Step) and type(interaction.parent) is StepExplicit):
+        if not in_explicit_step:
             params.append(("type", Verbatim(interaction.surface_type)))
 
         if interaction.constraint is not None:
@@ -85,17 +92,33 @@ def int_prop_str(fem: "FEM"):
     return iprop_str
 
 
-def eval_interactions(assembly: "Assembly", analysis_dir):
-    if len(assembly.fem.steps) > 0:
-        initial_step = assembly.fem.steps[0]
-        if type(initial_step) is StepExplicit:
-            for interact in assembly.fem.interactions.values():
-                if interact.name not in initial_step.interactions.keys():
-                    initial_step.add_interaction(interact)
-                    return
+def _step_with_the_models_interactions(assembly: "Assembly") -> "Step | None":
+    """The step the model's interactions are written in: the deck's first when it is explicit, since Abaqus/Explicit
+    takes a contact pair as data of a step, not of the model. None: they are model data. So they are beside a step
+    written from its own verbatim text (``aba_inp``), which has no place for them."""
+    from .write_steps import abaqus_steps
 
+    first = next(iter(abaqus_steps(assembly)), None)
+    return first if type(first) is StepExplicit and "aba_inp" not in first.metadata else None
+
+
+def model_interactions_in_step(step: Step) -> list["Interaction"]:
+    """The model's interactions that are written in ``step`` (:func:`_step_with_the_models_interactions`), less any the
+    step holds itself. The model is not changed: they stay the assembly's."""
+    if type(step) is not StepExplicit or getattr(step.parent, "parent", None) is None:
+        return []
+    assembly = step.parent.parent.get_assembly()
+    if _step_with_the_models_interactions(assembly) is not step:
+        return []
+    own = {id(interact) for interact in step.interactions.values()}
+    return [interact for interact in assembly.fem.interactions.values() if id(interact) not in own]
+
+
+def eval_interactions(assembly: "Assembly", analysis_dir):
+    """Write the model data's interactions: the assembly's, unless a step holds them
+    (:func:`_step_with_the_models_interactions`)."""
+    istr = interact_str(assembly.fem) if _step_with_the_models_interactions(assembly) is None else ""
     with open(analysis_dir / "core_input_files/interactions.inp", "w") as d:
-        istr = interact_str(assembly.fem)
         if istr != "":
             d.write(istr)
             d.write("\n")

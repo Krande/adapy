@@ -69,6 +69,11 @@ def _coupling(constraint: Constraint) -> str:
     # CalculiX's *KINEMATIC takes the translational dofs only ("*ERROR reading *KINEMATIC" on 4-6): the
     # reference node's rotations act on the coupled nodes through the rigid-body kinematics it builds itself.
     dofs = sorted({d for d in _expand(constraint.dofs) if d <= 3})
+    if not dofs:
+        raise IncompatibleElements(
+            f'Calculix writer: coupling "{constraint.name}" couples rotations only (dofs {list(constraint.dofs)}); '
+            "CalculiX's *KINEMATIC takes the translations 1 to 3, and without one it couples nothing"
+        )
     dof_lines = [f"{d}, {d}" for d in dofs]
     return "\n".join(
         [
