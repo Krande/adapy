@@ -32,3 +32,14 @@ def test_bbox_viz():
 def test_beam_bbox(sec, minmax):
     bm = Beam("my_beam", (0, 0, 0), (0, 0, 1), sec)
     assert bm.bbox().minmax == minmax
+
+
+@pytest.mark.parametrize("sec", ["IPE300", "UNP200x10", "TG200x100x10x15", "L200x100x10"])
+@pytest.mark.parametrize("units", ["m", "mm"])
+def test_the_box_of_a_beam_with_an_eccentricity_is_that_of_its_solid(pinned_backend, sec, units):
+    bm = Beam("bm", (0, 0, 0), (2, 0, 0), sec, up=(0, 0, 1), e1=(0, 0.05, 0.1), e2=(0, 0.05, 0.1))
+    bm.units = units
+    solid = pinned_backend.bbox(bm.solid_occ(), optimal=True, use_mesh=False)
+    k = 1.0 if units == "m" else 1000.0
+    assert [c / k for p in bm.bbox().minmax for c in p] == pytest.approx([c / k for c in solid], abs=1e-6)
+    assert list(bm.e1) == pytest.approx([0, 0.05 * k, 0.1 * k])

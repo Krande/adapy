@@ -166,11 +166,15 @@ def make_arc_segment(
     return segments
 
 
+#: The distance under which two points of a curve are one, in the unit of the curve, unless its maker gives another.
+POINT_TOLERANCE = 1e-3
+
+
 class SegCreator:
     def __init__(
         self,
         local_points,
-        tol=1e-3,
+        tol=POINT_TOLERANCE,
         debug=False,
         debug_name="ilog",
         parent=None,
@@ -930,7 +934,7 @@ def area_and_centroid_of_segments(segments) -> tuple[float, tuple[float, float] 
 
 
 def build_polycurve(
-    local_points2d: list[tuple], tol=1e-3, debug=False, debug_name=None, is_closed=True
+    local_points2d: list[tuple], tol=POINT_TOLERANCE, debug=False, debug_name=None, is_closed=True
 ) -> list[LineSegment | ArcSegment]:
     if len(local_points2d) == 2:
         from ada.api.curves import LineSegment
@@ -978,6 +982,23 @@ SHORT_EDGE_TOL_FRACTION = 0.1
 SHORT_EDGE_TOL_MARGIN = 2.0
 
 
+def _clear_of_tolerance(edge_length: float, tol: float) -> bool:
+    """Whether an edge is so long that its two ends are never taken for one point."""
+    return edge_length > SHORT_EDGE_TOL_MARGIN * tol
+
+
+def is_plain_polygon(points: list[tuple], tol: float = POINT_TOLERANCE) -> bool:
+    """Whether :func:`build_polycurve` is certain to make of the closed outline ``points`` one line from each to the
+    next, and nothing else: three or more corners without a radius, and no edge short enough to be merged away or to
+    need a finer tolerance. False for a coordinate that is no finite number."""
+    if len(points) < 3 or any(len(p) != 2 for p in points):
+        return False
+    return all(
+        _clear_of_tolerance(length, tol) and length < math.inf
+        for length in map(math.dist, points, [*points[1:], points[0]])
+    )
+
+
 def _bbox_diagonal(points: list[tuple]) -> float:
     xy = np.asarray([p[:2] for p in points], dtype=float)
     if len(xy) == 0:
@@ -1012,7 +1033,7 @@ def _feature_tolerance(points: list[tuple], tol: float, is_closed: bool) -> floa
     # Points are "equal" within ``tol`` per coordinate plus a relative slack (``np.allclose``), so an edge
     # exactly ``tol`` long -- the 1 mm side of a 1 x 61 mm flat bar at the default 1 mm -- merged its two
     # ends and the outline collapsed to a line. Only an edge clear of that keeps ``tol``.
-    if shortest > SHORT_EDGE_TOL_MARGIN * tol:
+    if _clear_of_tolerance(shortest, tol):
         return tol
     return max(shortest * SHORT_EDGE_TOL_FRACTION, 1e-12)
 

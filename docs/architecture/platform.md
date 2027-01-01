@@ -85,8 +85,66 @@ flowchart TB
 | Settings | `config.py` | `Settings` with `S3Config`, `LocalConfig`, `QueueConfig`, `AuthConfig`; read from `ADA_VIEWER_*` and `DATABASE_URL`. |
 | Routers | `routes/*.py` | **Projects** (`/me`, `/projects`), **storage** (files, overlays, blobs, rename/move, derived, upload-url / upload-complete / upload-progress, download-url), **source nodes**, **assets** (providers, index, tree, attributes, geometry roll-up, build, publish, staging, unpublish), **fea** (`fea/artefacts`, `fea/artefact`, `fea/manifest`, `result-meta`), **clash** (clash-check, clash-detail and the kept detail models `clash-detail/models`, passes, checkers, geometry providers, connection specs), **export_selection**, **simulations** (providers, runs, cancel), **convert** (convert, convert targets, utility, job polling `/convert/{job_id}`), **components**, **audit_local** (WASM conversion audit, view/render samples), **equipment_types / system_templates / procedural_engines**, **rpc**, **runtime_config** (`/api/config`, `/config.js`), **public_settings**, **plugins / plugin_jobs / procedural_models**, **admin** (projects, users, settings, storage, compression, workers, corpora, plugin jobs), **audit** (runs, schedules, perf + issue bot) and **viewer_control** (`/viewer/...`: drive the caller's own open viewer and read what it shows -- see [Viewer control API](viewer_control.md)). Shared context lives in `deps.py` (`RestContext`). |
 | Auth | `auth.py`, `scope.py` | Provider-agnostic OIDC JWT verification against the discovered JWKS. Admin role from a group claim. Users are upserted lazily by `sub`. The CLI uses minted tokens. With auth disabled, a synthetic local user is used. Access is scoped to *shared*, *project* or *user*. |
-| Database | `db/pool.py`, `db/migrations.py`, `migrations/*.sql` | PostgreSQL via asyncpg. Numbered SQL migrations are applied under an advisory lock. Tables: users, projects, members, audit (log, runs, schedules, parity, issue rechecks), app settings, profiling stats, corpora, worker packages, procedural models / equipment types / system templates / engines, source nodes, plugin job schedules. **Optional:** without a DB the API runs shared-only and DB-backed routes return 503, with four exceptions that fall back to hidden files in storage: user preferences (`_prefs/<user hash>/<key>.json` in the shared scope, `routes/preferences.py`; never served by the blob routes), a queue-less server's local job limits (`_prefs/_server/local_jobs.json`, `routes/local_jobs.py`; also never served), procedural models (`_procedural/<id>/model.json`, `procedural_store.py`), and the equipment-type and system-template catalogs (`_catalogs/equipment-types/<id>.json`, `_catalogs/system-templates/<id>.json`, `catalog_store.py`; the same records as the postgres rows, seeded with the defaults when a scope first uses them, archived by a flag). The last two only on a queue-less server, which also compiles, exports and imports those models itself and resolves their equipment and systems from those files. The public settings (`/api/settings/public.*`, `routes/public_settings.py`) are not 503 either: with no settings table every key reads as unset (200, `value: null`), so the viewer's reads of them on each load stay quiet. With a queue but no DB, procedural models and the catalogs stay 503. |
+| Database | `db/pool.py`, `db/migrations.py`, `migrations/*.sql` | PostgreSQL via asyncpg. Numbered SQL migrations are applied under an advisory lock. Tables: users, projects, members, who uploaded a stored file, audit (log, runs, schedules, parity, issue rechecks), app settings, profiling stats, corpora, worker packages, procedural models / equipment types / system templates / engines, source nodes, plugin job schedules. **Optional:** without a DB the API runs shared-only and DB-backed routes return 503, with four exceptions that fall back to hidden files in storage: user preferences (`_prefs/<user hash>/<key>.json` in the shared scope, `routes/preferences.py`; never served by the blob routes), a queue-less server's local job limits (`_prefs/_server/local_jobs.json`, `routes/local_jobs.py`; also never served), procedural models (`_procedural/<id>/model.json`, `procedural_store.py`), and the equipment-type and system-template catalogs (`_catalogs/equipment-types/<id>.json`, `_catalogs/system-templates/<id>.json`, `catalog_store.py`; the same records as the postgres rows, seeded with the defaults when a scope first uses them, archived by a flag). The last two only on a queue-less server, which also compiles, exports and imports those models itself and resolves their equipment and systems from those files. The public settings (`/api/settings/public.*`, `routes/public_settings.py`) are not 503 either: with no settings table every key reads as unset (200, `value: null`), so the viewer's reads of them on each load stay quiet. With a queue but no DB, procedural models and the catalogs stay 503. |
 | Storage | `storage.py` | obstore `S3Store` (S3, Garage) or `LocalStore` (`ADA_VIEWER_STORAGE_KIND`), with gzip helpers. Sources and derived artefacts share one key space (`_derived/...`). |
+
+### Who may add, replace and delete files
+
+Whoever can open the shared scope or a project may add files to it. A file that is there is replaced only
+by an administrator or by the person who uploaded it. `replacing.py` answers the question for every route
+that stores a user's file.
+
+| Scope | Add | Replace | Delete, rename, move |
+|---|---|---|---|
+| Shared | every signed-in user | the uploader, administrators | administrators |
+| Project | members, administrators | the uploader, administrators | administrators; members delete under `assets/` and clear the temporary files |
+| Personal | its user | its user | its user |
+| Corpora, providers | administrators | administrators | administrators |
+
+* **Without a database** there is the shared scope only and no record of who uploaded what: everybody adds,
+  administrators replace. The local viewer runs with authentication off, and its one user is an
+  administrator: nothing changes there.
+* **Uploader unknown** means administrators only. That is a file stored before the record existed, or
+  written by a job. The record (`stored_file_uploads`) names the version (ETag) of the object it is about,
+  so one that something else has written over counts for nothing. Where the server writes the same file
+  again (compressing it, adding a solver run) or an administrator renames or moves it, the record goes along.
+* **Whoever replaces a file** is its uploader from then on, an administrator too.
+* **Solver runs** are added to an FEA object by everybody who can open the scope (`POST fea/objects` with
+  `append_run` alone). Anything else in that request, or a run in the place of another, replaces.
+* **Machine users** are users: a token replaces what the same user uploaded.
+* **Files of everybody**, which the viewer writes itself, are open to everybody who can open the scope:
+  `VIEWER_SHARED_FILES` in `converters/keys.py` lists them (saved groups, scene states, and the sets, views
+  and options of assets).
+* **Products of a source** (`_derived/`: conversions made in the browser, FEA bakes) are open while they are
+  absent, unfinished or made from an older source. A current one is a file like any other. The viewer
+  then uses the stored one.
+* **Jobs and workers** write to the storage directly and are not asked.
+
+A refusal is a `409` with `{"detail": "<why, and what to do instead>", "code": "file_not_yours"}`, the same
+on every route. It does not say who uploaded the file. The viewer shows the sentence and asks for another
+name; `ada files upload`, `ada build upload` and the local bridge print it. If the record cannot be read,
+the answer is `503` and nothing is written.
+
+**Large uploads** go to the object store by a signed link, which nobody can check while it is used. The
+link therefore leads to a waiting place (`waiting_uploads.py`), one per scope, user and key. No listing,
+size, job or audit reaches it.
+
+* `upload-url` refuses a file the user may not replace before a byte is sent.
+* `upload-complete` with the key asks again, since another file may have come in meanwhile, and copies the
+  upload to its key inside the store. The S3 client has no copy that fails on a file that is there
+  ("copy-if-not-exists not supported"), so it is asked first, under the lock.
+* Refused there, the upload waits on. `{"key": "<another>", "uploaded_as": "<the first>"}` stores it under
+  another name without sending it again, as the viewer does; the command line sends it again.
+* A copy that failed leaves the upload where it waits, and `upload-complete` can be asked again. Asked again
+  after it succeeded, it answers the same.
+* The place follows from the request alone, and a note beside the upload keeps what became of it: a restart
+  in between loses nothing.
+* The API process deletes once an hour what has waited for more than a day. The link holds an hour, and a
+  store shows no object that is still being written, so an upload under way is never deleted.
+
+The question, the write and the record are one step per file within an API process. Between several API
+processes on one store, two first uploads of the same name at the same moment are not kept apart: the
+later one stays.
 
 ### The object store and the browser (CORS)
 
