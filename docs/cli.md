@@ -354,6 +354,22 @@ as `ada view` does.
     50, `0` for all), and `--no-show` stops after printing. `--renderer`
     (`react`) is as for `ada view`.
 
+    Steps are paired by their value. Load cases and other whole numbers must be
+    equal; times may differ in their last digits (up to 1e-6 of the value, and
+    never more than a tenth of the distance to the next step). A step that only
+    one of the two has is listed with the side it is on, and so is a field. When
+    nothing at all could be compared the command says why and exits `1` without
+    opening the viewer, or `2` when neither file has any of the `--fields`.
+
+    A value that is missing (NaN) in both is equal. One that is missing in only
+    one of the two cannot be compared: its field counts as differing, a second
+    table gives the number of such values and the first place for each field,
+    step, component and side, and the command exits `1` after showing the rest.
+    A place is a node, or an element and its point (integration point or corner).
+    A field of a `.rmed` whose elements the file doesn't tell is listed as not
+    compared, with the reason.
+    Infinities are equal when they are the same.
+
 ```bash
 ada results stats run.SIN
 ada results compare base.SIN other.SIN

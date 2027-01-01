@@ -117,7 +117,7 @@ def split_plates_by_beams(gmsh_session: GmshSession):
         pl_gmsh_obj = gmsh_session.model_map[pl]
         int_bm_map = dict()
         all_contained_beams = find_beams_connected_to_plate(pl, beams, index=beam_index)
-        inside_beams = filter_away_beams_along_plate_edges(pl, all_contained_beams)
+        inside_beams = filter_away_beams_along_plate_edges(pl, all_contained_beams, beam_index.frames)
         if len(inside_beams) == 0:
             continue
 

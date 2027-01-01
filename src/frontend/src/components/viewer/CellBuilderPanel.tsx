@@ -196,7 +196,7 @@ export const CellBuilderContent: React.FC<{state: CellBuilderPanelState} & CellB
 const CellBuilderPanel: React.FC = () => {
   const loaded = useCellBuilderStore((s) => s.active !== null || hasEmbeddedDoc(s));
   const panelVisible = useCellBuilderStore((s) => s.panelVisible);
-  const sheet = useBottomSheet(() => void hide(CORE_PANEL_IDS.cellbuilder));
+  const sheet = useBottomSheet(CORE_PANEL_IDS.cellbuilder, () => void hide(CORE_PANEL_IDS.cellbuilder), loaded && panelVisible);
   const state = useCellBuilderPanelState();
 
   // Either an editable session (`active`) or a view-only document loaded off a
@@ -209,8 +209,11 @@ const CellBuilderPanel: React.FC = () => {
     <PanelCard
       ref={sheet.panelRef}
       style={
-        sheet.isMobile && sheet.sheetPx != null
-          ? {height: `${sheet.sheetPx}px`, maxHeight: `${sheet.sheetPx}px`}
+        sheet.isMobile
+          ? {
+              visibility: sheet.sheetStyle?.visibility,
+              ...(sheet.sheetPx != null ? {height: `${sheet.sheetPx}px`, maxHeight: `${sheet.sheetPx}px`} : {}),
+            }
           : undefined
       }
       variant="surface"

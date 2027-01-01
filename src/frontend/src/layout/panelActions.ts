@@ -17,6 +17,11 @@ export function reveal(id: PanelId): boolean {
   return intents.reveal(id);
 }
 
+export function revealUnasked(id: PanelId): boolean {
+  registerCorePanels();
+  return intents.revealUnasked(id);
+}
+
 export function hide(id: PanelId): boolean {
   registerCorePanels();
   return intents.hide(id);

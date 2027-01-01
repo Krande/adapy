@@ -242,35 +242,114 @@ class MedReader:
                         result = self._load_nodal_field_data(step_index, step_name, med_data, ts, components)
                         results.append(result)
                     else:  # Gauss points (ELGA) or DG (ELNO) data
-                        result = self._load_element_field_data(step_index, step_name, med_data[supp], ts, components)
-                        results.append(result)
+                        results += self._load_element_fields(
+                            step_index, step_name, supp, med_data[supp], ts, components
+                        )
 
         return results
 
-    def _load_element_field_data(self, i, name, med_data, step, components) -> ElementFieldData:
-        from ada.fem.results.common import ElementFieldData
+    def _cell_type(self, support: str) -> str | None:
+        """The MED cell type whose cells a field's ``support`` (``MAI.QU4``, ``NOE.TR3``, ``STR.SP_SHELLQU4``) is on.
 
-        profile = med_data.attrs["PFL"]
-        data_profile = med_data[profile]
-        n_cells = data_profile.attrs["NBR"]
-        n_gauss_points = data_profile.attrs["NGA"]
+        A structure element (a shell with its layers, a beam with its fibres) is described in the group ``STRUCT``,
+        whose ``GEO`` is the code of its geometric type: the one the cells of that type carry in the mesh. None for
+        a support the file doesn't describe."""
+        name = support.split(".", 1)[-1]
+        cells = self._load_mesh()["MAI"]
+        if name in cells:
+            return name
+        structure = self.f.get(f"STRUCT/{name}")
+        geometry = None if structure is None else structure.attrs.get("GEO")
+        return next((t for t in cells if geometry is not None and cells[t].attrs.get("GEO") == geometry), None)
+
+    def _cell_labels(self, med_cell_type: str) -> np.ndarray:
+        """The ids of the cells of a MED cell type, numbered as :meth:`get_elements` does."""
+        cells = self._load_mesh()["MAI"][med_cell_type]
+        return cells["NUM"][()] if "NUM" in cells else np.arange(cells["NOD"].attrs["NBR"])
+
+    def _elements_of(self, support: str, n_cells: int) -> tuple[object, np.ndarray | None, str | None]:
+        """``(element type, element ids, None)`` of a field with values for ``n_cells`` cells of ``support``, or
+        ``(None, None, why)`` when the file doesn't tell which elements they are."""
+        from ada.fem.formats.code_aster.common import med_to_ada_type
+
+        cell_type = self._cell_type(support)
+        if cell_type is None:
+            return None, None, f"the file doesn't say which cells its support {support!r} is on"
+        labels = self._cell_labels(cell_type)
+        if len(labels) != n_cells:
+            return None, None, f"it has values for {n_cells} cells, and the mesh {len(labels)} of type {cell_type!r}"
+        return med_to_ada_type(cell_type), labels, None
+
+    def _load_element_fields(self, i, name, support, med_data, step, components) -> list[ElementFieldData]:
+        """The field on one support: one for each family of points, nearly always a single one.
+
+        A support has a group for each profile, the part of its cells that the values in it are of: shells and
+        membranes of one cell shape are two profiles of it. Those with the same points are one field.
+
+        The points keep the file's order, in which the layers of one integration point follow each other: with 3
+        layers points 1, 2, 3 are the bottom, the middle and the top at the first one (measured on a bent plate)."""
+        main_profile = med_data.attrs["PFL"].decode()
+        families: dict[tuple, list[str]] = {}
+        for profile in sorted(med_data, key=lambda p: p != main_profile):
+            attrs = med_data[profile].attrs
+            families.setdefault((attrs.get("GAU", b"").decode(), int(attrs["NGA"])), []).append(profile)
+        structure = support.split(".", 1)[-1] if support.startswith("STR.") else None
+        fields = []
+        for (points, n_points), profiles in families.items():
+            values, unknown = self._cell_values(med_data, profiles, n_points)
+            point_set = structure
+            if len(families) > 1:
+                point_set = " ".join(x for x in (structure, points.strip() or f"{n_points} points") if x)
+            fields.append(self._element_field(i, name, support, values, step, components, point_set, unknown))
+        return fields
+
+    def _cell_values(self, med_data, profiles: list[str], n_points: int) -> tuple[np.ndarray, str | None]:
+        """The values of ``profiles`` as ``[cell, point, component]``, a row for every cell of the type and NaN for
+        one that none of them has. With a profile that the file lacks, its values as they are stored, and why
+        nobody can tell their cells."""
         from ada.fem.formats.code_aster.common import med_cell_values
 
-        if profile.decode() == "MED_NO_PROFILE_INTERNAL":  # default profile with everything
-            values = med_cell_values(data_profile["CO"][()], int(n_cells), int(n_gauss_points))
-        else:
-            # Partial profile: the field is on a subset of this cell type's cells -- a field computed over some element
-            # groups only (CALC_CHAMP / IMPR_RESU with GROUP_MA, as for the membranes, trusses and cables beside
-            # shells). PROFILS/<profile>/PFL holds the 1-based cell numbers of the subset and CO one row per subset
-            # cell; scattered back to every cell of the type, NaN where the field is not defined, as for nodal data.
-            prof_cells = self.f["PROFILS"][profile.decode()]["PFL"][()].astype(int)
-            sub = med_cell_values(data_profile["CO"][()], len(prof_cells), int(n_gauss_points))
-            n_total = max(int(n_cells), int(prof_cells.max()))
-            values = np.full((n_total, n_gauss_points, sub.shape[-1]), np.nan, dtype=float)
-            values[prof_cells - 1] = sub
+        parts = []
+        for profile in profiles:
+            data = med_data[profile]
+            n_cells = int(data.attrs["NBR"])
+            cells = None
+            if profile != "MED_NO_PROFILE_INTERNAL":
+                # A field computed over some element groups only (CALC_CHAMP / IMPR_RESU with GROUP_MA, as for the
+                # membranes, trusses and cables beside shells), or on elements of one kind.
+                # PROFILS/<profile>/PFL holds the 1-based numbers of its cells among all of the geometric type, also
+                # for a structure element, and CO one row per cell of it.
+                listed = self.f.get(f"PROFILS/{profile}/PFL")
+                if listed is None:
+                    co = data["CO"][()]
+                    n_components = int(med_data.parent.parent.attrs["NCO"])
+                    values = med_cell_values(co, co.size // (n_components * n_points), n_points)
+                    return values, f"the file lacks the profile {profile!r} that lists its cells"
+                cells = listed[()].astype(int) - 1
+            values = med_cell_values(data["CO"][()], n_cells if cells is None else len(cells), n_points)
+            if cells is None and len(profiles) == 1:
+                return values, None
+            parts.append((np.arange(n_cells) if cells is None else cells, values, n_cells))
+        n_total = max(max(n_cells, int(cells.max(initial=-1)) + 1) for cells, _, n_cells in parts)
+        out = np.full((n_total, n_points, parts[0][1].shape[-1]), np.nan, dtype=float)
+        for cells, values, _ in parts:
+            out[cells] = values
+        return out, None
+
+    def _element_field(
+        self, i, name, support, values, step, components, point_set, unknown: str | None
+    ) -> ElementFieldData:
+        from ada.fem.results.common import ElementFieldData
+
+        elem_type = labels = None
+        if unknown is None:
+            elem_type, labels, unknown = self._elements_of(support, len(values))
+        if unknown is not None:
+            logger.warning(f"{self.rmed_file.name}: field {name!r} is read without element ids: {unknown}")
+            point_set = point_set or support
 
         # Only 1 data point per cell, shape -> (n_cells, n_components)
-        if n_gauss_points == 1:
+        if values.shape[1] == 1:
             values = values[:, 0, :]
             if values.shape[-1] == 1:  # cut off for scalars
                 values = values[:, 0]
@@ -280,7 +359,17 @@ class MedReader:
             eig_freq = step
             step = i
 
-        return ElementFieldData(name, step, components, values, eigen_freq=eig_freq)
+        return ElementFieldData(
+            name,
+            step,
+            components,
+            values,
+            eigen_freq=eig_freq,
+            elem_type=elem_type,
+            elem_labels=labels,
+            point_set=point_set,
+            elements_unknown=unknown,
+        )
 
     def _load_nodal_field_data(self, i, name, med_data, step, components) -> NodalFieldData:
         from ada.fem.results.common import NodalFieldData, NodalFieldType

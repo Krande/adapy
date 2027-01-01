@@ -8,7 +8,7 @@
 // thread -- then names the likeliest cause of each slow frame; the report is copied or downloaded.
 import React from "react";
 import {useOptionsStore} from "@/state/optionsStore";
-import type {AdacppStats} from "@/viewport/adacpp/types";
+import type {PanelCounters} from "./cullCounts";
 import type {NativeScene} from "./nativeScene";
 import {createFrameRing, intervalsInOrder, recordFrame, summarize, type FrameSummary} from "./frameStats";
 import {cameraAt, cameraPath, FrameRecorder, recordingSummary, type Recording} from "./frameRecorder";
@@ -111,7 +111,7 @@ export const NativeStats: React.FC<{scene: NativeScene}> = ({scene}) => {
     const show = useOptionsStore((s) => s.showPerf);
     const sparkRef = React.useRef<HTMLCanvasElement>(null);
     const [summary, setSummary] = React.useState<FrameSummary | null>(null);
-    const [counters, setCounters] = React.useState<AdacppStats | null>(null);
+    const [counters, setCounters] = React.useState<PanelCounters | null>(null);
     const [samples, setSamples] = React.useState(scene.frameSamples);
     const [heap, setHeap] = React.useState<number | null>(null);
     const [rates, setRates] = React.useState<FrameRates | null>(null);
@@ -229,7 +229,7 @@ export const NativeStats: React.FC<{scene: NativeScene}> = ({scene}) => {
             if (span > 0) setRates({callbacks: (c.callbacks - mark.callbacks) / span, drawn: (c.drawn - mark.drawn) / span, moves: (c.pointerMoves - mark.moves) / span});
             mark = {at, callbacks: c.callbacks, drawn: c.drawn, moves: c.pointerMoves};
             setSummary(summarize(ring, performance.now()));
-            setCounters(scene.renderStats());
+            setCounters(scene.panelStats());
             setSamples(scene.frameSamples);
             const memory = (performance as unknown as {memory?: Heap}).memory;
             setHeap(memory ? memory.usedJSHeapSize : null);
@@ -242,6 +242,7 @@ export const NativeStats: React.FC<{scene: NativeScene}> = ({scene}) => {
             clearInterval(timer);
             scene.onFrame.delete(onFrame);
             scene.measureFrames = false;
+            scene.panelClosed();
         };
     }, [scene, show]);
 
@@ -264,6 +265,7 @@ export const NativeStats: React.FC<{scene: NativeScene}> = ({scene}) => {
                 <>
                     <div>tris {count(counters.trianglesDrawn)} / {count(counters.trianglesTotal)}</div>
                     <div>clusters {count(counters.clustersDrawn)} / {count(counters.clustersTotal)}</div>
+                    {counters.gpuCulled && <div>occluded {count(counters.clustersOccluded)} clusters</div>}
                     <div>draws {counters.drawCalls} · cull {counters.cullMs.toFixed(2)} ms</div>
                 </>
             )}
