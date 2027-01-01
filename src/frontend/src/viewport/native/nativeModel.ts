@@ -3,7 +3,7 @@
 // this module: the loader and the options panel read it without pulling the viewport's chunk in.
 import {create} from "zustand";
 
-import {usePerfStore} from "@/state/perfStore";
+import {useViewBackend} from "@/state/perfStore";
 import {takePrefetchedModel} from "@/utils/scene/modelPrefetch";
 import {fetchModelBytes} from "@/utils/scene/storedBlob";
 import {hasPreparedGlb, takePreparedGlb, type PreparedGlb} from "./glbPrepare";
@@ -66,7 +66,7 @@ export function isNativeViewportActive(): boolean {
 /** Whether the WebGPU viewport is the one that draws: chosen, and not given up on. For what is shown about it (the
  *  settings): it holds before the viewport is mounted too. */
 export function useWebGpuView(): boolean {
-    const chosen = usePerfStore((s) => s.renderBackend === "adacpp-native");
+    const chosen = useViewBackend() === "adacpp-native";
     const failed = useNativeViewport((s) => s.state === "failed");
     return chosen && !failed;
 }

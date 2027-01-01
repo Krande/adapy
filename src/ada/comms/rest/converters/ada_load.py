@@ -59,8 +59,8 @@ def _load_with_ada(src_path: pathlib.Path, ext: str, ifc_members: bool = False):
 
 # FEM source extensions that carry a mesh (nodes + elements) rather than
 # concept geometry, and the CAD targets where rebuilding concept objects
-# from that mesh is worthwhile.
-_FEM_SOURCE_EXTS: frozenset[str] = frozenset({".inp", ".fem", ".sif"})
+# from that mesh is worthwhile. A ``.sin`` is read by the input deck in it.
+_FEM_SOURCE_EXTS: frozenset[str] = frozenset({".inp", ".fem", ".sif", ".sin"})
 
 
 _FEM_OBJECT_CAD_TARGETS: frozenset[str] = frozenset({"ifc", "xml", "gnx", "step", "stp"})

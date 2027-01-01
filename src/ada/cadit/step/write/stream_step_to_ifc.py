@@ -246,8 +246,34 @@ class _IfcBrepEmitter:
         return None
 
     # -- surfaces ----------------------------------------------------------- #
-    def _surface(self, lines, s):
+    def _cone(self, lines, s, face):
+        """IFC has no entity for a cone. It is a line turned about the axis, as long as the face needs, and a little
+        more, but never past the tip."""
+        loc, z = [float(c) for c in s.position.location], _unit(_axis_or(s.position.axis))
+        x = _axis_or(s.position.ref_direction, (1.0, 0.0, 0.0))
+        along = sum(a * b for a, b in zip(x, z))
+        x = _unit([a - along * b for a, b in zip(x, z)])
+        heights = [h for bound in face.bounds for h in _heights(bound.bound, loc, z)]
+        widens = math.tan(float(s.semi_angle))
+        if not heights or not widens:
+            return None
+        pad = 0.05 * (max(heights) - min(heights))
+        ends = [min(heights) - pad, max(heights) + pad]
+        tip = -float(s.radius) / widens
+        ends = [max(h, tip) if widens > 0 else min(h, tip) for h in ends]
+        if ends[1] <= ends[0]:
+            return None
+        points = [[o + h * dz + (float(s.radius) + h * widens) * dx for o, dz, dx in zip(loc, z, x)] for h in ends]
+        line = self._emit(lines, f"IfcPolyline({self._refs([self._pt(lines, p) for p in points])})")
+        profile = self._emit(lines, f"IfcArbitraryOpenProfileDef(.CURVE.,$,#{line})")
+        return self._emit(lines, f"IfcSurfaceOfRevolution(#{profile},$,#{self._axis1(lines, loc, z)})")
+
+    def _surface(self, lines, face):
         import ada.geom.surfaces as su
+
+        s = face.face_surface
+        if isinstance(s, su.ConicalSurface):
+            return self._cone(lines, s, face)
 
         if isinstance(s, su.BSplineSurfaceWithKnots):
             rows = list(s.control_points_list)
@@ -287,8 +313,6 @@ class _IfcBrepEmitter:
             return self._emit(lines, f"IfcPlane(#{a2})")
         if isinstance(s, su.CylindricalSurface):
             return self._emit(lines, f"IfcCylindricalSurface(#{a2},{_r(s.radius)})")
-        if isinstance(s, su.ConicalSurface):
-            return self._emit(lines, f"IfcConicalSurface(#{a2},{_r(s.radius)},{_r(s.semi_angle)})")
         if isinstance(s, su.SphericalSurface):
             return self._emit(lines, f"IfcSphericalSurface(#{a2},{_r(s.radius)})")
         if isinstance(s, su.ToroidalSurface):
@@ -296,7 +320,7 @@ class _IfcBrepEmitter:
         return None
 
     def _face(self, lines, face):
-        surf = self._surface(lines, face.face_surface)
+        surf = self._surface(lines, face)
         if surf is None:
             return None
         bounds = []
@@ -389,6 +413,32 @@ class _IfcBrepEmitter:
         return self._emit(lines, f"IfcAdvancedBrep(#{shell})"), "AdvancedBrep"
 
 
+def _heights(loop, origin, axis):
+    """How far along ``axis`` from ``origin`` the edges of a face go, or a little farther."""
+    import ada.geom.curves as cu
+
+    def at(p):
+        return sum((float(a) - o) * d for a, o, d in zip(p, origin, axis))
+
+    if isinstance(loop, cu.PolyLoop):
+        yield from map(at, loop.polygon)
+    elif isinstance(loop, cu.VertexLoop):
+        yield at(loop.loop_vertex)
+    for oriented in getattr(loop, "edge_list", None) or ():
+        edge = getattr(oriented, "edge_element", oriented)
+        yield at(edge.start)
+        yield at(edge.end)
+        curve = getattr(edge, "edge_geometry", None)
+        if isinstance(curve, (cu.Circle, cu.Ellipse)):
+            r = float(curve.radius if isinstance(curve, cu.Circle) else max(curve.semi_axis1, curve.semi_axis2))
+            tilt = sum(a * b for a, b in zip(_unit(_axis_or(curve.position.axis)), axis))
+            reach = r * math.sqrt(max(0.0, 1.0 - tilt * tilt))
+            yield at(curve.position.location) - reach
+            yield at(curve.position.location) + reach
+        elif isinstance(curve, cu.BSplineCurveWithKnots):
+            yield from map(at, curve.control_points_list)
+
+
 def _value_key(v):
     """What ``v``, a curve or a part of one, is made of, as a key that does not depend on the object."""
     if dataclasses.is_dataclass(v):
@@ -444,9 +494,13 @@ def _iter_native_solids(src_path, left_out: Counter):
     from ada.cadit.step.read.native_names import with_plain_strings
     from ada.cadit.step.read.native_reader import NativeReadStats, decode_step_root_meta
     from ada.cadit.step.write._solid_source import (
+        MESH_SET,
         NATIVE_DECODE_ERRORS,
+        NATIVE_ROOT_KINDS,
         file_census,
         native_losses,
+        roots_but,
+        roots_passed_over,
     )
 
     stats = NativeReadStats()
@@ -474,21 +528,39 @@ def _iter_native_solids(src_path, left_out: Counter):
     except NATIVE_DECODE_ERRORS as exc:
         raise _NativeReadFailed(str(exc)) from exc
 
-    losses = native_losses(stats, file_census(src_path))
+    census = file_census(src_path)
+    losses = native_losses(stats, census)
     if losses.skipped:
         left_out["not resolved"] += losses.skipped
-    for kind, n in losses.not_indexed.items():
-        if kind != "CSG_SOLID":  # it wraps a boolean or a primitive, which is a root of its own
-            left_out[f"not read:{kind}"] += n
+    # Later builds yield some of these too; one that gave no geometry is counted already.
+    more = stats.buffers - sum(losses.native_roots.values())
+    for kind, n in roots_passed_over(roots_but(census, NATIVE_ROOT_KINDS | {MESH_SET}), more).items():
+        left_out[f"not read:{kind}"] += n
+    _add_mesh_sets(left_out, src_path, getattr(census, "mesh_sets", 0))
+    if mapped_items := getattr(census, "mapped_items", 0):
+        logger.warning("native STEP reader does not place the %d MAPPED_ITEM of %s", mapped_items, src_path)
     if losses.skipped_unknown:
         logger.info("whether the native STEP reader passed over a solid of %s is unknown", src_path)
+
+
+def _add_mesh_sets(left_out: Counter, src_path, n: int) -> None:
+    """Add those of ``n`` TESSELLATED_GEOMETRIC_SETs that are a body, no drawing."""
+    from ada.cadit.step._not_kept import bodies_of
+    from ada.cadit.step.write._solid_source import MESH_SET
+
+    for kind, bodies in bodies_of({MESH_SET: n}, src_path).items():
+        left_out[f"not read:{kind}"] += bodies
 
 
 def _iter_python_solids(src_path, left_out: Counter):
     """The same per solid of the pure-Python reader, always fully hydrated. The solids it cannot
     build are added to ``left_out``, by reason, when it is through."""
     from ada.cadit.step.read.stream_reader import stream_read_step
-    from ada.cadit.step.write._solid_source import report_python_losses
+    from ada.cadit.step.write._solid_source import (
+        MESH_SET,
+        file_census,
+        report_python_losses,
+    )
 
     skipped: Counter = Counter()
     # local_pool=False: valid for any order of the statements
@@ -501,7 +573,9 @@ def _iter_python_solids(src_path, left_out: Counter):
     for reason, n in skipped.items():
         left_out[f"not built:{reason}"] += n
     for kind, n in report_python_losses(src_path).items():  # the kinds of root only the native reader takes
-        left_out[f"not read:{kind}"] += n
+        if kind != MESH_SET:
+            left_out[f"not read:{kind}"] += n
+    _add_mesh_sets(left_out, src_path, getattr(file_census(src_path), "unread_mesh_sets", 0))
 
 
 def _declare_length_unit(f, metres_per_unit: float) -> None:
@@ -547,19 +621,29 @@ def stream_step_to_ifc(
     The file declares the length unit of the source, and has the coordinates, radii and placements in it.
 
     The solids come from the native reader, or from the pure-Python one without it or for a file with
-    B-splines whose knots are implied, which the native one reads wrongly. When the native reader
+    B-splines whose knots are implied or plane angles in several units, which the native one reads wrongly, or with
+    bodies that mapped items place, which it leaves out. When the native reader
     fails on the way, the file is started again with the pure-Python reader: the two number, name and order
     the solids each in its own way, so one cannot go on where the other stopped."""
     from ada.cadit.step.read.native_reader import native_adacpp_step_available
-    from ada.cadit.step.write._solid_source import file_census, implied_knots_in
+    from ada.cadit.step.write._solid_source import (
+        file_census,
+        mapped_need_python,
+        misread_by_native,
+    )
 
     prog = on_progress or (lambda *_: None)
     native = native_adacpp_step_available()
-    if native and (entity := implied_knots_in(file_census(src_path))):
+    if native and (misread := misread_by_native(file_census(src_path))):
         logger.info(
-            "native STEP reader does not read B-splines whose knots are implied (%s) in %s; "
-            "using the pure-Python reader for the file",
-            entity,
+            "native STEP reader does not read %s in %s; using the pure-Python reader for the file",
+            misread,
+            src_path,
+        )
+    elif native and (mapped := mapped_need_python(file_census(src_path))):
+        logger.info(
+            "native STEP reader does not place what %d MAPPED_ITEM of %s place; using the pure-Python reader",
+            mapped,
             src_path,
         )
     elif native:
@@ -574,6 +658,15 @@ def stream_step_to_ifc(
     return _write_ifc(src_path, out_path, _iter_python_solids, prog)
 
 
+def _scaled(gi, make_face_gen, scale: float) -> tuple:
+    """A solid as :func:`_iter_native_solids` gives it, ``scale`` times as large."""
+    from ada.geom.scaling import scale_item
+
+    if make_face_gen is not None:
+        return None, lambda: (scale_item(face, scale) for face in make_face_gen())
+    return (None if gi is None else scale_item(gi, scale)), None
+
+
 def _write_ifc(src_path, out_path, iter_solids, prog: ProgressFn) -> dict:
     """Write what ``iter_solids``, one of the two above, yields to a new file at ``out_path``."""
     import numpy as np
@@ -582,6 +675,7 @@ def _write_ifc(src_path, out_path, iter_solids, prog: ProgressFn) -> dict:
     from ada.cadit.ifc.utils import create_guid
     from ada.cadit.ifc.write.write_ifc import IfcWriter
     from ada.cadit.step.read.stream_reader import detect_step_length_unit_scale
+    from ada.geom.scaling import scale_apart
 
     prog("writing-ifc", 0.1)
 
@@ -655,18 +749,22 @@ def _write_ifc(src_path, out_path, iter_solids, prog: ProgressFn) -> dict:
             total_instances += len(mats)
             base = gid if gid not in (None, "") else f"solid_{total}"
             any_ok = False
+            scaled = {1.0: (gi, make_face_gen)}  # a placement may scale, as for a solid in a unit of its own
             for k, m in enumerate(mats):
                 name = base if k == 0 else f"{base}/{k + 1}"
-                tf = None if m is None else [float(v) for v in np.asarray(m).reshape(-1)]
+                scale, tf = scale_apart(None if m is None else [float(v) for v in np.asarray(m).reshape(-1)])
+                if scale not in scaled:
+                    scaled[scale] = _scaled(gi, make_face_gen, scale)
+                gi_k, faces_k = scaled[scale]
                 try:
                     # IFC entities are emitted children-before-parents, so a mid-solid
                     # failure leaves only orphan (unreferenced) lines — harmless SPF.
                     # Giant ConnectedFaceSet solids stream face-by-face (bounded RSS);
                     # everything else emits from the hydrated geom.
-                    if make_face_gen is not None:
-                        brep, rep_type = emitter.solid_streaming(lines, make_face_gen(), transform=tf)
+                    if faces_k is not None:
+                        brep, rep_type = emitter.solid_streaming(lines, faces_k(), transform=tf)
                     else:
-                        brep, rep_type = emitter.solid(lines, gi, transform=tf)
+                        brep, rep_type = emitter.solid(lines, gi_k, transform=tf)
                     if brep is None:
                         continue
                     rep = emitter._emit(lines, f"IfcShapeRepresentation(#{body_ctx_id},'Body','{rep_type}',(#{brep}))")

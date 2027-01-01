@@ -15,9 +15,11 @@ import type {ImageLayer} from "./imageLayer";
 import type {ViewportBoxSelection} from "./boxSelection";
 import type {ViewportUndoState} from "./viewportState";
 import type {ViewportObjectColors} from "./objectColors";
+import type {SourceObjects} from "./sourceObjects";
 import type {ViewportObjectFade} from "./objectFade";
 import type {ViewportTransparentView} from "./transparentView";
 import type {ModelNodePoser} from "./modelPose";
+import type {ViewMeasurer} from "./viewMeasurer";
 import type {ApplyEffectsOptions, EffectsDescription, ViewportEffects} from "./viewportEffects";
 
 export type ViewportKind = "three" | "native";
@@ -97,6 +99,9 @@ export interface SetSelectionOptions {
  *  it (a level of the hierarchy). Good for one pass over many objects; get a new one after a change. */
 export type ObjectVisibilityReader = (model: string, id: string, node?: string | null) => "shown" | "hidden" | null;
 
+/** A box in the world: min x, y, z, max x, y, z. */
+export type ModelBounds = [number, number, number, number, number, number];
+
 export interface ViewportApi {
     readonly kind: ViewportKind;
     /** Why this viewport cannot do `feature`, in words for the user; null when it can. */
@@ -163,8 +168,14 @@ export interface ViewportApi {
      *  is on screen. */
     sourceOrigin(sourceName: string): Point3 | null;
 
-    /** The loaded model's box (min xyz, max xyz), or null with nothing loaded. */
-    modelBounds(): [number, number, number, number, number, number] | null;
+    /** The box (min xyz, max xyz) of the models on screen, null with none: CAD models, and a FEA model or
+     *  result with all it is drawn as (faces, element edges, beams as lines or as sections). The
+     *  undeformed shape: it does not follow the step or the deformation scale. The same object until it
+     *  changes. */
+    modelBounds(): ModelBounds | null;
+    /** Called when `modelBounds` has changed: a model came, went or was replaced. Not called for a
+     *  frame, a step, a field or a deformation scale. Returns the unsubscribe function. */
+    onModelBoundsChange(listener: () => void): () => void;
     /** Drawing an FEA result: meshes whose colours and displacement are replaced step by step
      *  (./resultLayer.ts). */
     readonly results: ViewportResults;
@@ -185,6 +196,10 @@ export interface ViewportApi {
     /** Capture a run of frames at an export's size, for an animation export (./frameCapture.ts).
      *  Optional: a viewport without it exports nothing. */
     beginFrameCapture?: BeginFrameCapture;
+
+    /** For measuring what this viewport's frames cost (./viewMeasurer.ts), from the view as it is now. Its code is
+     *  loaded by the call. Optional: a viewport without it can't be measured. */
+    measurer?(): Promise<ViewMeasurer>;
 
     // The camera.
     /** Where the camera is and what it looks at, for input that moves it directly (a 3D mouse).
@@ -289,6 +304,9 @@ export interface ViewportApi {
      *  what the three.js viewport's mesh of it holds (an equipment's port snaps to them). Null when
      *  the viewport cannot say. */
     objectVertices?(ref: ObjectRef): Float32Array | null;
+    /** The objects of the model loaded from `sourceName`: names, boxes and triangles (./sourceObjects.ts).
+     *  Null when no such model is on screen. Read now; ask again when the models change. */
+    sourceObjects?(sourceName: string): SourceObjects | null;
     /** Draw the model loaded from `sourceName` moved by `shift` in the world from where it was
      *  placed ([0, 0, 0] puts it back), and return its box as placed (min xyz, max xyz, without the
      *  shift); null when no such model is on screen. What shows a compiled model beside the cell
@@ -328,6 +346,18 @@ export function onActiveViewportChange(listener: () => void): () => void {
     return () => void listeners.delete(listener);
 }
 
+/** Resolves once a viewport is on screen, however long that takes: at once when one is. */
+export function whenViewportUp(): Promise<void> {
+    if (active) return Promise.resolve();
+    return new Promise((resolve) => {
+        const off = onActiveViewportChange(() => {
+            if (!active) return;
+            off();
+            resolve();
+        });
+    });
+}
+
 /** Called whenever the selection on screen may have changed: the viewport's selection did, or another
  *  viewport took its place. What a panel subscribes to (see `useViewportSelection`). */
 export function subscribeSelection(listener: () => void): () => void {
@@ -335,6 +365,21 @@ export function subscribeSelection(listener: () => void): () => void {
     const offViewport = onActiveViewportChange(() => {
         off?.();
         off = active?.onSelectionChange(listener) ?? null;
+        listener();
+    });
+    return () => {
+        off?.();
+        offViewport();
+    };
+}
+
+/** Called whenever the box of the models on screen may have changed: the viewport's did, or another
+ *  viewport took its place. What a panel subscribes to (see `useModelBounds`). */
+export function subscribeModelBounds(listener: () => void): () => void {
+    let off = active?.onModelBoundsChange(listener) ?? null;
+    const offViewport = onActiveViewportChange(() => {
+        off?.();
+        off = active?.onModelBoundsChange(listener) ?? null;
         listener();
     });
     return () => {

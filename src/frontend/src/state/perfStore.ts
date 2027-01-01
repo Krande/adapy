@@ -20,8 +20,23 @@ export type MaterialMode = "standard" | "lambert";
 // (`renderBackendFromUrl`).
 export type RenderBackend = "three" | "adacpp-native";
 
+export type NativeMsaa = "off" | "still" | "always";
+
+/** The choices of `nativeMsaa` as every place that offers them words them. */
+export const NATIVE_MSAA_CHOICES: readonly {value: NativeMsaa; label: string; hint: string}[] = [
+    {value: "off", label: "Off", hint: "Off: fastest, jagged edges."},
+    {value: "still", label: "When still", hint: "When still: smooth at rest, faster while the camera moves."},
+    {value: "always", label: "Always", hint: "Always: smooth while moving too, slower."},
+];
+
+/** The choice `value` names; the default for a value that names none. */
+export function nativeMsaaChoice(value: unknown): (typeof NATIVE_MSAA_CHOICES)[number] {
+    return NATIVE_MSAA_CHOICES.find((c) => c.value === value) ?? NATIVE_MSAA_CHOICES[1];
+}
+
 export interface PerfState {
     // Renderer backend -------------------------------------------------------
+    /** The user's own choice, which is stored. What draws now is `viewBackend()` / `useViewBackend()`. */
     renderBackend: RenderBackend;
     // Cluster culling levers of the adacpp renderer, read by the WebGPU viewport (no effect on three.js).
     adacppFrustumCull: boolean;
@@ -41,10 +56,10 @@ export interface PerfState {
     nativeEdgeMinFacePx: number;
     /** The loaded models' feature edges drawn (live; `nativeFeatureEdges` decides whether a model loads them). */
     nativeEdgesShown: boolean;
-    /** The native view antialiased (4 samples a pixel) while the camera moves too. Off, the default, frames
-     *  drawn while it moves take 1 sample -- about a fifth more of them where the GPU is the limit -- and the
-     *  view is drawn again antialiased once it rests. */
-    nativeMsaaWhileMoving: boolean;
+    /** When the native view is antialiased (4 samples a pixel; WebGPU has only 1 and 4). "still", the default:
+     *  frames drawn while the camera moves take 1 sample -- about a fifth more of them where the GPU is the
+     *  limit -- and the view is drawn again antialiased once it rests. */
+    nativeMsaa: NativeMsaa;
     /** GPU pass timing in the native viewport's stats (timestamp queries, where the device has them): 0 off (the default),
      *  1 each pass, 2 also the last pass split into triangles and the rest (a diagnosis: it adds a pass). */
     nativeGpuTiming: number;
@@ -121,7 +136,7 @@ export interface PerfState {
     setNativeEdgeLodPx: (v: number) => void;
     setNativeEdgeMinFacePx: (v: number) => void;
     setNativeEdgesShown: (v: boolean) => void;
-    setNativeMsaaWhileMoving: (v: boolean) => void;
+    setNativeMsaa: (v: NativeMsaa) => void;
     setNativeGpuTiming: (v: number) => void;
     setLoadingScreen: (v: LoadingScreenMode) => void;
     setNativeFramesInFlight: (v: number) => void;
@@ -169,6 +184,11 @@ export function migratePerfState(persisted: unknown, version: number): Record<st
         if (state.renderBackend === "adacpp-webgpu") state.renderBackend = "adacpp-native";
         for (const key of REMOVED_IN_V3) delete state[key];
     }
+    // v4: "smooth edges while moving", on or off, became one of three choices.
+    if (version < 4 && "nativeMsaaWhileMoving" in state) {
+        state.nativeMsaa = state.nativeMsaaWhileMoving === true ? "always" : "still";
+        delete state.nativeMsaaWhileMoving;
+    }
     return state;
 }
 
@@ -206,6 +226,28 @@ export function deprecatedRendererNotice(param: string): string {
     return `?renderer=${param} is deprecated: that backend was removed. The adacpp WebGPU viewport is shown instead; use ?renderer=webgpu.`;
 }
 
+/** A viewport shown for a while in place of the chosen one (a measurement of both). In a store of its own that
+ *  nothing persists: the stored choice is not even written again, so after a reload, a crash or a closed tab
+ *  the user's choice draws, with nothing to repair. */
+export const useViewForNow = create<{backend: RenderBackend | null}>(() => ({backend: null}));
+
+/** Draw with `backend` for now, whatever is chosen; null goes back to the choice. */
+export function drawForNow(backend: RenderBackend | null): void {
+    if (useViewForNow.getState().backend !== backend) useViewForNow.setState({backend});
+}
+
+/** The backend that is to draw now: the one shown for a while, else the user's choice. */
+export function viewBackend(): RenderBackend {
+    return useViewForNow.getState().backend ?? usePerfStore.getState().renderBackend;
+}
+
+/** `viewBackend` for a component. */
+export function useViewBackend(): RenderBackend {
+    const forNow = useViewForNow((s) => s.backend);
+    const chosen = usePerfStore((s) => s.renderBackend);
+    return forNow ?? chosen;
+}
+
 export const usePerfStore = create<PerfState>()(
     persist(
         (set) => ({
@@ -217,7 +259,7 @@ export const usePerfStore = create<PerfState>()(
             nativeEdgeLodPx: EDGE_LOD_PX_DEFAULT,
             nativeEdgeMinFacePx: EDGE_MIN_FACE_PX_DEFAULT,
             nativeEdgesShown: true,
-            nativeMsaaWhileMoving: false,
+            nativeMsaa: "still",
             nativeGpuTiming: 0,
             loadingScreen: "large",
             nativeFramesInFlight: 2,
@@ -243,7 +285,11 @@ export const usePerfStore = create<PerfState>()(
 
             timeSlicedLoad: false,
 
-            setRenderBackend: (v) => set({renderBackend: v}),
+            setRenderBackend: (v) => {
+                set({renderBackend: v});
+                // After the choice, so the view changes once: a choice ends what was shown for a while.
+                drawForNow(null);
+            },
             setAdacppFrustumCull: (v) => set({adacppFrustumCull: v}),
             setAdacppConeCull: (v) => set({adacppConeCull: v}),
             setAdacppOcclusionCull: (v) => set({adacppOcclusionCull: v}),
@@ -251,7 +297,7 @@ export const usePerfStore = create<PerfState>()(
             setNativeEdgeLodPx: (v) => set({nativeEdgeLodPx: Number.isFinite(v) && v >= 0 ? v : EDGE_LOD_PX_DEFAULT}),
             setNativeEdgeMinFacePx: (v) => set({nativeEdgeMinFacePx: Number.isFinite(v) && v >= 0 ? Math.min(v, 50) : EDGE_MIN_FACE_PX_DEFAULT}),
             setNativeEdgesShown: (v) => set({nativeEdgesShown: v}),
-            setNativeMsaaWhileMoving: (v) => set({nativeMsaaWhileMoving: v}),
+            setNativeMsaa: (v) => set({nativeMsaa: nativeMsaaChoice(v).value}),
             setNativeGpuTiming: (v) => set({nativeGpuTiming: Number.isFinite(v) ? Math.min(2, Math.max(0, Math.round(v))) : 0}),
             setLoadingScreen: (v) => set({loadingScreen: v}),
             setNativeFramesInFlight: (v) => set({nativeFramesInFlight: Number.isFinite(v) ? Math.min(3, Math.max(1, Math.round(v))) : 2}),
@@ -273,8 +319,12 @@ export const usePerfStore = create<PerfState>()(
         }),
         {
             name: "ada-perf",
-            version: 3,
+            version: 4,
             migrate: (persisted, version) => migratePerfState(persisted, version) as unknown as PerfState,
+            merge: (persisted, current) => {
+                const merged = {...current, ...(persisted as Partial<PerfState> | undefined)};
+                return {...merged, nativeMsaa: nativeMsaaChoice(merged.nativeMsaa).value};
+            },
         },
     ),
 );
@@ -302,6 +352,7 @@ export function perfOptionsSnapshot(): Record<string, unknown> {
     for (const [key, value] of Object.entries(state)) {
         if (typeof value !== "function") out[key] = value; // skip the set* actions
     }
+    out.renderBackend = viewBackend(); // the one that drew
     return out;
 }
 

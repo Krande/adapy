@@ -304,9 +304,11 @@ sequenceDiagram
 
 - **Transport** (`job_transport.py`): `QueueJobTransport` (NATS) or `LocalJobTransport`
   for a set of `LOCAL_FEATURES`. The light kinds run on threads of the API (asset
-  build/publish, clash check/detail, export selection, plugin jobs, simulation runs,
-  procedural builds). A worker's kinds (`conversion`, FEA `bake` / `result_meta`,
-  `utilities`, `component_build`, `bbox_inference`, and FEM > Partition's `fem_partition` /
+  publish, plugin jobs, simulation runs, procedural builds). An asset build runs there too, but
+  through the worker's handler, as the kinds below do: the builders registered in the API's
+  process are only there (`AssetBuildHandler.runs_in_server_process`). A worker's other kinds
+  (`conversion`, FEA `bake` / `result_meta`, `utilities`, `component_build`, `bbox_inference`,
+  clash check/detail, export selection, and FEM > Partition's `fem_partition` /
   `fem_mesh` / `fem_quality`) run in a child process of the same interpreter
   (`local_jobs.start_worker_job` → `local_runner.py`): the worker's own `_process_one`
   with no database, a queue that is the child's stdout pipe, and storage reopened from

@@ -13,6 +13,8 @@ import {
 import {installResultLineSegments, pickResultLineSegment} from "@/utils/scene/fea/resultLineSegments";
 import {installResultPointMarkers} from "@/utils/scene/fea/resultPointMarkers";
 import {installUndeformedGhost} from "@/utils/scene/fea/undeformedGhost";
+import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
+import {createThreeResultMesh} from "@/utils/scene/fea/threeResultLayer";
 
 // Section planes clip per material, and the controller applies them in one walk of
 // the scene when a plane changes. Overlays built after that walk -- the coloured
@@ -163,4 +165,51 @@ test("a point is cut away by any one plane, and kept on the plane itself", () =>
     assert.equal(isClippedAway(new THREE.Vector3(1, -1, 0), planes), true);
     assert.equal(isClippedAway(new THREE.Vector3(-1, 1, 0), planes), true);
     assert.equal(isClippedAway(new THREE.Vector3(1, 1, 0), null), false);
+});
+
+test("a result mesh made while a plane is on is cut from its first frame, unless it says not to be", () => {
+    const planes = cutPositiveX();
+    setSectionClippingPlanes(planes);
+    const scene = new THREE.Scene();
+    const mesh = (topology: "triangles" | "lines" | "points", clipped?: boolean) => {
+        createThreeResultMesh({
+            positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), indices: topology === "points" ? null : new Uint32Array([0, 1, 2]), topology,
+            ...(clipped === undefined ? {} : {overlay: {clipped}}),
+        }, scene);
+        const made = scene.children.at(-1)!;
+        const found: (THREE.Plane[] | null)[] = [];
+        made.traverse((o) => {
+            if ((o as THREE.Mesh).material) found.push(planesOf(o));
+        });
+        assert.ok(found.length > 0);
+        return found;
+    };
+    for (const topology of ["triangles", "lines", "points"] as const) {
+        for (const p of mesh(topology)) assert.equal(p, planes, topology);
+    }
+    for (const p of mesh("triangles", true)) assert.equal(p, planes);
+    for (const p of mesh("triangles", false)) assert.equal(p, null);
+});
+
+test("the highlight of a selected or marked object, or of a face, is cut with the object", () => {
+    const planes = cutPositiveX();
+    setSectionClippingPlanes(planes);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array([-1, 0, 0, 1, 0, 0, 1, 1, 0]), 3));
+    // Coloured per vertex, as a result is: the selection is then an overlay of its own.
+    g.setAttribute("color", new THREE.BufferAttribute(new Float32Array(9).fill(0.5), 3));
+    g.setIndex(new THREE.BufferAttribute(new Uint32Array([0, 1, 2]), 1));
+    const mesh = new CustomBatchedMesh(g, new THREE.MeshStandardMaterial({vertexColors: true}), new Map([["a", [0, 3]]]), "m", true, null);
+    const before = new Set(mesh.children);
+    mesh.updateSelectionGroups(["a"]);
+    mesh.highlightFaceRange(0, 3);
+    mesh.setMarks(new Map([["a", 0xff0000]]));
+    mesh.setMarks(new Map([["a", 0x00ff00]])); // other materials on the same overlay
+    const drawn = mesh.children.filter((c) => !before.has(c)) as THREE.Mesh[];
+    assert.equal(drawn.length, 3, "an overlay for the object, one for the face, one for the mark");
+    for (const overlay of drawn) {
+        const materials = Array.isArray(overlay.material) ? overlay.material : [overlay.material];
+        for (const m of materials) if (m.visible) assert.equal(m.clippingPlanes, planes);
+        assert.equal(overlay.userData.__clipWithModel, true);
+    }
 });

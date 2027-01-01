@@ -817,6 +817,48 @@ def iter_line_elems_as_beams(elems, parent: Part, prefix="bm"):
         )
 
 
+def line_elem_end_offsets(elem: Elem, n1, n2) -> tuple:
+    """A line element's offset at each end, from the end's node (``n1``, ``n2``) to its section's centroid in global
+    axes; None where it has none, or where ``fem_convert_options_fem2concepts_include_ecc`` is off."""
+    ecc = elem.eccentricity
+    if ecc is None or Config().fem_convert_options_fem2concepts_include_ecc is not True:
+        return None, None
+    return tuple(
+        end.ecc_vector if end is not None and end.node.id == n.id else None
+        for end, n in ((ecc.end1, n1), (ecc.end2, n2))
+    )
+
+
+def log_genbeam(elem: Elem) -> None:
+    if elem.fem_sec.section.type == "GENBEAM":
+        logger.error(f"Beam elem {elem.id}  uses a GENBEAM which might not represent an actual cross section")
+
+
+def state_offsets_to_centroid(bm: Beam, elem: Elem, offsets: tuple, axis=None) -> None:
+    """Give ``bm`` the ``e1``/``e2`` that have its section's centroid at ``offsets`` from its nodes: a vector for each
+    end, None for one with no offset.
+
+    Beam.e1/e2 are not applied as written: the geometry path runs them through
+    BeamJustification.curve_offset_local, which starts from ``-e`` and adds the centroid's place against the profile
+    ORIGIN. So a file's offset, to the CENTROID, becomes ``e = centroid_shift - offset``; the shift isn't zero for an
+    angle or a T. Both ends state it, also with an offset at one only: the other end has its centroid on its
+    node, and a beam with one of e1/e2 has its origin there.
+
+    An element with no offset has its centroid on its nodes. A beam with none has too, but for its profile ORIGIN
+    under ``geom_beam_no_offset_reference = "origin"``: then an angle or a T states the shift as well."""
+    from ada.api.beams.justification import beam_no_offset_reference
+
+    if offsets[0] is None and offsets[1] is None and beam_no_offset_reference() != "origin":
+        return
+    shift = centroid_shift_global(elem, axis)
+    shifted = bool(np.any(shift))
+    for attr, offset in zip(("e1", "e2"), offsets):
+        if shifted:
+            setattr(bm, attr, tuple(float(v) for v in (shift if offset is None else shift - np.asarray(offset))))
+        elif offset is not None:
+            setattr(bm, attr, tuple(-float(v) for v in offset))
+
+
 def line_elem_to_beam(elem: Elem, parent: Part, prefix="bm") -> Beam:
     """Convert FEM line element to Beam.
 
@@ -825,37 +867,22 @@ def line_elem_to_beam(elem: Elem, parent: Part, prefix="bm") -> Beam:
     :class:`ZeroLengthBeamElement` (:func:`iter_line_elems_as_beams` leaves it out and says so)."""
     from ada import Beam
 
-    n1 = elem.nodes[0]
-    n2 = elem.nodes[-1]
-    e1 = None
-    e2 = None
+    n1, n2 = elem.nodes[0], elem.nodes[-1]
     elem.fem_sec.material.parent = parent
     p1 = np.asarray(n1.p, dtype=float)
     p2 = np.asarray(n2.p, dtype=float)
-    ecc = elem.eccentricity if Config().fem_convert_options_fem2concepts_include_ecc is True else None
+    offsets = line_elem_end_offsets(elem, n1, n2)
+    axis = None
     if float(np.linalg.norm(p2 - p1)) <= ZERO_LENGTH_TOL:
-        return _beam_between_offset_ends(elem, parent, prefix, p1, p2, ecc)
-    if ecc is not None:
-        # NEGATED, whole. Beam.e1/e2 are not applied as written: the geometry
-        # path runs them through BeamJustification.curve_offset_local, which
-        # does `off = -e` ("local offsets start from -e"). An eccentricity is
-        # a global offset from the node to the beam end and has to end up
-        # applied as given, so it goes in with its sign flipped.
-        #
-        # This used to negate only y and z, behind a comment admitting it had
-        # been tested on one case. That cancels the -e convention on those two
-        # axes and leaves x inverted: measured on four stiffeners with a known
-        # offset, the vector actually applied came back (-ex, +ey, +ez). Only
-        # an x-offset beam was placed on the wrong side of its plate, which is
-        # why it went unnoticed.
-        if ecc.end1 is not None and ecc.end1.node.id == n1.id:
-            e1 = tuple(-float(v) for v in ecc.end1.ecc_vector)
-        if ecc.end2 is not None and ecc.end2.node.id == n2.id:
-            e2 = tuple(-float(v) for v in ecc.end2.ecc_vector)
-
-    if elem.fem_sec.section.type == "GENBEAM":
-        logger.error(f"Beam elem {elem.id}  uses a GENBEAM which might not represent an actual cross section")
-
+        # From node + offset to node + offset, with no offset of its own, so neither its length nor its offsets
+        # count twice.
+        p1, p2 = (p if o is None else p + np.asarray(o, dtype=float) for p, o in zip((p1, p2), offsets))
+        axis = p2 - p1
+        if float(np.linalg.norm(axis)) <= ZERO_LENGTH_TOL:
+            raise ZeroLengthBeamElement(elem.id)
+        n1, n2 = (tuple(float(v) for v in p) for p in (p1, p2))
+        offsets = (None, None)
+    log_genbeam(elem)
     bm = Beam(
         f"{prefix}{elem.id}",
         n1,
@@ -863,66 +890,9 @@ def line_elem_to_beam(elem: Elem, parent: Part, prefix="bm") -> Beam:
         sec=elem.fem_sec.section,
         mat=elem.fem_sec.material,
         up=elem.fem_sec.local_z,
-        e1=e1,
-        e2=e2,
         parent=parent,
     )
-    # The offset in a file runs to the section CENTROID; Beam.e1/e2 move the profile ORIGIN, and the
-    # geometry path adds the centroid's place against the origin back on top of ``-e``
-    # (``curve_offset_local``). For an angle or a T that is not zero, so the file's offset becomes
-    # ``e = centroid_shift - ecc``; without it a beam written with an HP's GECCEN read back
-    # (and was drawn) one centroid-to-origin distance away from where the file put it.
-    if e1 is not None or e2 is not None:
-        shift = centroid_shift_global(elem)
-        if np.any(shift):
-            if e1 is not None:
-                bm.e1 = tuple(float(v) for v in shift + np.asarray(e1))
-            if e2 is not None:
-                bm.e2 = tuple(float(v) for v in shift + np.asarray(e2))
-    else:
-        _state_zero_offset_to_centroid(bm, elem)
-    return bm
-
-
-def _state_zero_offset_to_centroid(bm: Beam, elem: Elem, axis=None) -> None:
-    from ada.api.beams.justification import beam_no_offset_reference
-
-    if beam_no_offset_reference() == "origin":
-        # An element with no offset has its centroid on its nodes. A beam with none would have its profile
-        # ORIGIN there under ``geom_beam_no_offset_reference = "origin"``, so an angle or a T states the zero
-        # offset to its centroid instead: ``e = centroid_shift`` (the ``ecc = 0`` case of the rule above).
-        shift = centroid_shift_global(elem, axis)
-        if np.any(shift):
-            bm.e1 = tuple(float(v) for v in shift)
-            bm.e2 = tuple(float(v) for v in shift)
-
-
-def _beam_between_offset_ends(elem: Elem, parent: Part, prefix: str, p1, p2, ecc) -> Beam:
-    """The beam of an element whose nodes are one point: from node + offset to node + offset (an offset runs from
-    the node to the section centroid), with no offset of its own, so neither its length nor its offsets count
-    twice. Raises :class:`ZeroLengthBeamElement` when the ends are one point all the same."""
-    from ada import Beam
-
-    end1, end2 = p1.copy(), p2.copy()
-    if ecc is not None:
-        if ecc.end1 is not None and ecc.end1.node.id == elem.nodes[0].id:
-            end1 = end1 + np.asarray(ecc.end1.ecc_vector, dtype=float)
-        if ecc.end2 is not None and ecc.end2.node.id == elem.nodes[-1].id:
-            end2 = end2 + np.asarray(ecc.end2.ecc_vector, dtype=float)
-    if float(np.linalg.norm(end2 - end1)) <= ZERO_LENGTH_TOL:
-        raise ZeroLengthBeamElement(elem.id)
-    if elem.fem_sec.section.type == "GENBEAM":
-        logger.error(f"Beam elem {elem.id}  uses a GENBEAM which might not represent an actual cross section")
-    bm = Beam(
-        f"{prefix}{elem.id}",
-        tuple(float(v) for v in end1),
-        tuple(float(v) for v in end2),
-        sec=elem.fem_sec.section,
-        mat=elem.fem_sec.material,
-        up=elem.fem_sec.local_z,
-        parent=parent,
-    )
-    _state_zero_offset_to_centroid(bm, elem, axis=end2 - end1)
+    state_offsets_to_centroid(bm, elem, offsets, axis)
     return bm
 
 
@@ -957,12 +927,12 @@ def convert_part_objects(p: Part, skip_plates, skip_beams, merge=False, reconstr
                 plates = Plates(merge_coplanar_plates(list(plates), p), parent=p)
             p._plates = plates
     if skip_beams is False:
-        beams = convert_part_elem_bm_to_beams(p)
         if merge:
-            from ada.fem.formats.concept_merge import merge_colinear_beams
+            from ada.fem.formats.concept_merge import merged_beams_of_line_elems
 
-            beams = Beams(merge_colinear_beams(list(beams), p), parent=p)
-        p._beams = beams
+            p._beams = Beams(merged_beams_of_line_elems(p.fem.elements.lines, p), parent=p)
+        else:
+            p._beams = convert_part_elem_bm_to_beams(p)
 
 
 def default_fem_res_path(

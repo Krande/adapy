@@ -526,6 +526,8 @@ export interface PresignedDownload {
   method: string;
   expires_in_seconds: number;
   size: number;
+  /** The stored version, where the store says. */
+  etag?: string | null;
 }
 
 /** A presigned PUT for a direct-to-store upload. `content_encoding` is the

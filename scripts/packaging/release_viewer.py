@@ -1,11 +1,23 @@
 """Commit the viewer bundle a release needs to main. Run by .github/workflows/tag-on-pr-merge.yaml.
 
+    python scripts/packaging/release_viewer.py decide [--trial]             # does this push need a viewer?
+    python scripts/packaging/release_viewer.py guard                        # no push from here with a stale one
     python scripts/packaging/release_viewer.py commit --bundle DIR          # a trial: commits here, pushes nothing
     python scripts/packaging/release_viewer.py commit --bundle DIR --push   # what the workflow does on main
     python scripts/packaging/release_viewer.py next-version                 # the version a release would get
 
-``DIR`` holds ``index.zip`` and ``index.zip.inputs`` as another job built them; without them there is nothing
-to commit, and the bundle in the checkout must be up to date.
+``decide`` writes two outputs for the workflow: ``skip=true`` when no release follows the push, so main keeps
+the viewer it has, and ``build=true`` when one has to be built. A push is skipped only when GitHub names
+exactly one merged pull request that made it, and ``release-skip`` is that one's only release label. In every
+other case, an error included, the viewer is brought up to date: a needless build costs minutes, a missing one
+would give a release the viewer of older sources.
+
+``guard`` is for the job that tags after a skipped push. The release tool reads the label again, later, and it
+may have been changed by then. A pre-push hook in the checkout then refuses to push a stale viewer. The release
+tool pushes the release commit first, then the tag, then makes the release, so none of them comes to be.
+
+``commit`` takes ``index.zip`` and ``index.zip.inputs`` from ``DIR``, as another job built them; without them
+there is nothing to commit, and the bundle in the checkout must be up to date.
 
 With ``--push`` it starts from main's tip and ends with HEAD on main's tip, holding a bundle that fits its
 sources, or it fails and has pushed nothing. Main can move while the viewer is built:
@@ -21,11 +33,15 @@ A push that loses the race against another one is tried again from the new tip. 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import pathlib
+import shlex
 import shutil
 import subprocess
 import sys
+import time
+import urllib.request
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 BUNDLE = "src/ada/visit/rendering/resources/index.zip"
@@ -34,6 +50,10 @@ SUBJECT = "chore: rebuild the viewer bundle"
 # The workflow does nothing on a push by this author.
 AUTHOR = "adapy-bundle-bot"
 ATTEMPTS = 5
+SKIP_LABEL = "release-skip"
+# GitHub may need a moment to link a new commit to its pull request. As often as deputy asks.
+LOOKUP_ATTEMPTS = 3
+LOOKUP_DELAY_S = 5.0
 
 
 def _git(root: pathlib.Path, *args: str, env: dict[str, str] | None = None) -> str:
@@ -71,6 +91,87 @@ def _commit(root: pathlib.Path) -> None:
 
 def _changed(root: pathlib.Path) -> bool:
     return bool(_git(root, "status", "--porcelain", "--untracked-files=no"))
+
+
+def _pulls_of(sha: str) -> list[dict]:
+    """The pull requests GitHub links to a commit. deputy finds the one to release the same way."""
+    api, repo = os.environ["GITHUB_API_URL"].rstrip("/"), os.environ["GITHUB_REPOSITORY"]
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    request = urllib.request.Request(f"{api}/repos/{repo}/commits/{sha}/pulls?per_page=100", headers=headers)
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.loads(response.read())
+
+
+def _merged_by(sha: str) -> list[dict]:
+    """The merged pull requests whose merge made ``sha``."""
+    for attempt in range(LOOKUP_ATTEMPTS):
+        if attempt:
+            time.sleep(LOOKUP_DELAY_S)
+        found = [pr for pr in _pulls_of(sha) if pr.get("merged_at") and pr.get("merge_commit_sha") == sha]
+        if found:
+            return found
+    return []
+
+
+def no_release_follows(event: dict) -> bool:
+    """Whether the merge that made this push surely releases nothing."""
+    sha = event.get("after")
+    if not sha:
+        print("not a push: main gets the viewer of its sources")
+        return False
+    found = _merged_by(sha)
+    if len(found) != 1:
+        print(f"{len(found)} merged pull requests made {sha[:12]}: main gets the viewer of its sources")
+        return False
+    names = [label["name"] for label in found[0]["labels"]]
+    release = [name for name in names if name.lower().startswith("release-")]
+    skip = release == [SKIP_LABEL]
+    then = "no release follows, main keeps the viewer it has" if skip else "main gets the viewer of its sources"
+    print(
+        f"{sha[:12]} is the merge of #{found[0].get('number')}, labelled {release or 'without a release label'}: {then}"
+    )
+    return skip
+
+
+def decide(root: pathlib.Path, trial: bool) -> int:
+    skip = False
+    if not trial:  # a trial always builds
+        try:
+            event = json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+            skip = no_release_follows(event)
+        # Whatever is wrong with the answer, a viewer too many does no harm and a missing one does.
+        except Exception as exc:  # noqa: BLE001
+            print(f"::warning::can't tell whether a release follows ({exc!r}): main gets the viewer of its sources")
+    build = trial or (not skip and not _up_to_date(root))
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        for name, value in (("skip", skip), ("build", build)):
+            print(f"{name}={str(value).lower()}")
+            output.write(f"{name}={str(value).lower()}\n")
+    return 0
+
+
+def guard(root: pathlib.Path) -> int:
+    hook = root / _git(root, "rev-parse", "--git-path", "hooks/pre-push")
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    check = [sys.executable, str(root / "scripts/packaging/bundle_inputs.py"), "check", "--built"]
+    message = (
+        "::error::This run built no viewer, because the merge was labelled release-skip, but a release is being "
+        "made now and main's viewer is out of date. Nothing was pushed, tagged or released. 'Re-run all jobs' "
+        "reads the label again and builds the viewer."
+    )
+    hook.write_text(
+        f"#!/bin/sh\n{shlex.join(pathlib.PurePath(part).as_posix() for part in check)} && exit 0\n"
+        f"echo {shlex.quote(message)} >&2\nexit 1\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    hook.chmod(0o755)
+    print("a push from this checkout is refused while the viewer is out of date")
+    return 0
 
 
 def commit(root: pathlib.Path, bundle: pathlib.Path, push: bool) -> int:
@@ -132,6 +233,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--root", type=pathlib.Path, default=REPO, help="the checkout (default: this one)")
     sub = ap.add_subparsers(dest="command", required=True)
+    dec = sub.add_parser("decide", help="write to $GITHUB_OUTPUT whether this push needs a viewer")
+    dec.add_argument("--trial", action="store_true", help="build in any case, and ask nobody")
+    sub.add_parser("guard", help="refuse every push from this checkout while the viewer is out of date")
     com = sub.add_parser("commit", help="commit the bundle another job built, if main needs it")
     com.add_argument("--bundle", type=pathlib.Path, required=True, help="where that bundle and its stamp are")
     com.add_argument("--push", action="store_true", help="push it to main (default: a trial, nothing is pushed)")
@@ -139,6 +243,10 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.command == "next-version":
         return next_version(args.root)
+    if args.command == "decide":
+        return decide(args.root, args.trial)
+    if args.command == "guard":
+        return guard(args.root)
     return commit(args.root, args.bundle, args.push)
 
 

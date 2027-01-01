@@ -7,6 +7,7 @@ import {loadedSourceGroups} from "@/state/modelState";
 import {requestRender} from "@/state/perfStore";
 import {sourceSpaceRoot} from "@/utils/scene/meshLookup";
 import {POSE_MATRIX_SIZE, type ModelNodePoser} from "./modelPose";
+import {noteRestPlaces} from "./threeRestPlaces";
 
 /** The name a glTF node has in its file. The loader keeps it in `userData.name` and gives the
  *  object itself a name it has made safe and unique, which is the file's when it already was. */
@@ -52,6 +53,7 @@ export function posedNodesUnder(root: Object3D, names: readonly string[], alive:
         found: nodes.map((node) => node !== null),
         alive,
         place(matrices) {
+            noteRestPlaces(root);
             root.updateWorldMatrix(true, false);
             rootInverse.copy(root.matrixWorld).invert();
             for (let k = 0; k < order.length; k++) {

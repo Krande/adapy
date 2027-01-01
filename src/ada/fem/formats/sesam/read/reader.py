@@ -25,13 +25,14 @@ from .read_sets import get_sets
 def read_fem(fem_file: os.PathLike, fem_name: str = None, unread: dict[str, int] | None = None):
     """Import contents from a Sesam fem file into an assembly object.
 
-    A Results Interface File (``.SIN``, any case) is accepted too: SESTRA echoes the whole input
-    deck into it, so the deck is extracted (see ``results.export_fem``) and read like a ``.FEM``.
+    A Results Interface File (``.SIN``, by its content, so whatever it is called) is accepted too: SESTRA
+    echoes the whole input deck into it, so the deck is extracted (see ``results.export_fem``) and read like a
+    ``.FEM``.
 
     ``unread``: ``{card: records}`` left out of ``fem_file`` by whoever wrote it because no reader
     has a card for them (``stream.UNREAD_CARDS``), so the conversion report still names them.
     """
-    if pathlib.Path(fem_file).suffix.lower() == ".sin":
+    if _is_sin(fem_file):
         return _read_sin_as_fem(fem_file, fem_name)
 
     from ada.config import Config
@@ -52,6 +53,15 @@ def read_fem(fem_file: os.PathLike, fem_name: str = None, unread: dict[str, int]
         part = read_sesam_fem(d.read(), part_name, unread)
 
     return Assembly("TempAssembly") / part
+
+
+def _is_sin(fem_file: os.PathLike) -> bool:
+    from ..results.sin_reader import PREAMBLE
+
+    if pathlib.Path(fem_file).suffix.lower() == ".sin":
+        return True
+    with open(fem_file, "rb") as f:
+        return f.read(4) == PREAMBLE.to_bytes(4, "little")
 
 
 def _read_sin_as_fem(sin_file: os.PathLike, fem_name: str = None):

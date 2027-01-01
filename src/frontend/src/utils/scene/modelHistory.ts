@@ -23,12 +23,16 @@
  * rather than one whose undo would fail. Removing a model from the SCENE is what is undone: deleting
  * a stored file or a published asset on the server is not a viewer operation and is not covered.
  *
+ * The model built into the page is loaded by the page, not by the user: its load is no entry, whenever
+ * it arrives. (Its undo would take away what cannot be loaded again.)
+ *
  * Such an entry is async: the store holds every other undo / redo off until the load settles.
  */
 
 import {useModelState} from "@/state/modelState";
 import {describeModelChange, useViewerHistoryStore, type ViewerHistoryEntry} from "@/state/viewerHistoryStore";
 
+import {BUILT_IN_MODEL} from "./builtInModel";
 import type {RecordedModel, RecordedSourceView} from "./sceneRecord";
 
 export interface ModelHistoryDeps {
@@ -116,7 +120,7 @@ export function removeEntry(removed: readonly Removed[], deps: ModelHistoryDeps)
     };
 }
 
-/** Record every load and removal of a model from now on. Returns the unbinding. */
+/** Record every load and removal of a model from now on, but for the page's own load. Returns the unbinding. */
 export function bindModelHistory(deps: ModelHistoryDeps): () => void {
     // Removing a model unregisters its group before the scene is torn down, and before the store
     // tells anyone: what was held of each is kept here so a removal can still read what the model
@@ -144,6 +148,7 @@ export function bindModelHistory(deps: ModelHistoryDeps): () => void {
             const removed = lost.map(([n, g]) => snapshot(n, g, deps)).filter((r) => r.model !== null);
             if (removed.length) history.record(removeEntry(removed, deps));
         }
-        if (added.length) history.record(loadEntry(added, deps));
+        const byUser = added.filter((n) => n !== BUILT_IN_MODEL);
+        if (byUser.length) history.record(loadEntry(byUser, deps));
     });
 }

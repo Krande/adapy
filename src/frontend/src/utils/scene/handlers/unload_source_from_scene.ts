@@ -5,15 +5,19 @@
 import {Object3D} from "three";
 import {useModelState} from "@/state/modelState";
 import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
-import {useTreeViewStore} from "@/state/treeViewStore";
 import {getViewerRuntime} from "@/state/viewerRuntime";
 import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 import {requestRender} from "@/state/perfStore";
+import {refreshThreeModelBox} from "@/utils/scene/threeModelBox";
 import {disposeObject3D} from "@/utils/scene/dispose_object";
+import {removeModelRoot} from "@/utils/tree_view/removeModelRoot";
+import {modelClosed} from "@/components/viewer/sceneHelpers/loadedModelJournal";
 import {activeViewport} from "@/viewport/api/viewportApi";
 
 export function unload_source_from_scene(sourceName: string): void {
     const group = useModelState.getState().unregisterLoadedSource(sourceName);
+    // One still on its way back after a renderer switch isn't listed, and must not come.
+    modelClosed(sourceName);
     // A viewport that holds its models itself takes this one off the screen; its tree root goes below.
     activeViewport()?.unloadSource(sourceName);
 
@@ -36,20 +40,7 @@ export function unload_source_from_scene(sourceName: string): void {
     // when there is no group left to remove.
     const isThisModel = (n: {model_key?: string | null; source_name?: string | null}) =>
         (modelKey !== null && n.model_key === modelKey) || (!!n.source_name && n.source_name === sourceName);
-    const ts = useTreeViewStore.getState();
-    const td = ts.treeData;
-    if (td) {
-        if (isThisModel(td)) {
-            // Single un-containered root (first/only model).
-            ts.clearTreeData();
-        } else if (Array.isArray(td.children)) {
-            const remaining = td.children.filter((c) => !isThisModel(c));
-            if (remaining.length !== td.children.length) {
-                if (remaining.length === 0) ts.clearTreeData();
-                else ts.setTreeData({...td, children: remaining});
-            }
-        }
-    }
+    removeModelRoot(isThisModel);
     if (!group) return;
 
     // Drop selection entries that point at meshes we're about to
@@ -77,6 +68,7 @@ export function unload_source_from_scene(sourceName: string): void {
     disposeObject3D(group);
     group.clear();
     getViewerRuntime().scene.current?.remove(group);
+    refreshThreeModelBox();
     // On-demand render loop won't tick until the next OrbitControls
     // 'change' event — without this kick the just-removed group
     // keeps rendering on the canvas until the user rotates.

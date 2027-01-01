@@ -16,6 +16,8 @@ export interface ModelState {
     /** The scene frame's offset (world = model + translation), mirrored from state/sceneFrameStore,
      *  which owns it. Read it there (`sceneOffset()`); place content with `placeInSceneFrame`. */
     translation: THREE.Vector3 | null;
+    /** The box of the models in the three.js scene, null with none (utils/scene/threeModelBox keeps it).
+     *  To ask what is on screen, whichever renderer draws it: the viewport's `modelBounds`. */
     boundingBox: THREE.Box3 | null;
     zIsUp: boolean;
     defaultOrbitController: boolean;
@@ -45,7 +47,7 @@ export interface ModelState {
     /** Sets the frame's offset outright (handed to state/sceneFrameStore). Older code and tests;
      *  work that holds the frame on purpose pins it there instead (`pinSceneFrame`). */
     setTranslation: (translation: THREE.Vector3) => void;
-    setBoundingBox: (boundingBox: THREE.Box3) => void;
+    setBoundingBox: (boundingBox: THREE.Box3 | null) => void;
     setUserData: (userdata: any) => void;
     setZIsUp: (zIsUp: boolean) => void;
     setDefaultOrbitController: (OrbitController: boolean) => void;

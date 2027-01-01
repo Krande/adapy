@@ -2,7 +2,7 @@
 import {create} from "zustand";
 
 import type {ViewerActionKind} from "./viewerHistoryStore";
-import {activeViewport} from "@/viewport/api/viewportApi";
+import {sectionBounds} from "@/viewport/api/sectionBounds";
 import {recordViewerAction} from "@/utils/scene/viewerHistory";
 
 // A single section / clipping plane. The three.js plane equation is
@@ -70,8 +70,8 @@ export const useSectionStore = create<SectionState>((set) => ({
     addPlane: (axis) => recorded("plane-add", () =>
         set((s) => {
             const normal = AXIS_NORMAL[axis];
-            // Pass the plane through the model centre by default.
-            const b = activeViewport()?.modelBounds() ?? null;
+            // Through the middle of what is shown (the callers offer a plane only while something is).
+            const b = sectionBounds();
             const c = b ? [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2] : [0, 0, 0];
             const constant = -(normal[0] * c[0] + normal[1] * c[1] + normal[2] * c[2]);
             const id = nextId();
@@ -112,3 +112,17 @@ export const useSectionStore = create<SectionState>((set) => ({
     setCapColor: (capColor) => set({capColor}),
     clearAll: () => recorded("plane-clear", () => set({planes: [], activeId: null})),
 }));
+
+/** Where a section plane is WHILE its handle is dragged. */
+export interface SectionDrag {
+    id: string;
+    constant: number;
+}
+
+/** For a viewport that commits the plane to `useSectionStore` only when the handle is let go (the three.js one: a
+ *  change there rebuilds its cut faces). Null at any other time; the other viewport writes every move above. */
+export const useSectionDragStore = create<{drag: SectionDrag | null}>(() => ({drag: null}));
+
+export function setSectionDrag(drag: SectionDrag | null): void {
+    if (drag || useSectionDragStore.getState().drag) useSectionDragStore.setState({drag});
+}

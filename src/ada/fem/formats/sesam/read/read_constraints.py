@@ -30,22 +30,72 @@ def get_constraints(bulk_str, fem: FEM) -> Dict[str, Constraint]:
     constraints: Dict[str, Constraint] = {}
     for c in equations_from_bldep([d for d in con_map if not _is_rigid_link(d, fem)], fem, tagged, bulk_str):
         constraints[c.name] = c
+    if not rigid:
+        return constraints
+    sets = _SetsByNodes(fem, tagged)
     # A coupling named on its dependent-node set takes the links into that set first: two
     # couplings on one reference node write their links under the same master, and grouping
     # by master alone merged them into one.
+    ends = [(str_to_int(d["master"]), str_to_int(d["slave"])) for d in rigid]
+    links_into: dict[int, list[int]] = {}
+    if tagged:
+        for i, (_, slave) in enumerate(ends):
+            links_into.setdefault(slave, []).append(i)
+    taken: set[int] = set()
     for name, fs in tagged:
         nodes = _set_nodes(fs)
-        own = [d for d in rigid if str_to_int(d["slave"]) in nodes]
-        masters = {str_to_int(d["master"]) for d in own}
+        own = sorted(i for n in nodes for i in links_into.get(n, ()) if i not in taken)
+        masters = {ends[i][0] for i in own}
         if name in constraints or len(masters) != 1 or len(own) != len(nodes - masters):
             continue
-        constraints[name] = grab_constraint(masters.pop(), own, fem, [(name, fs)] + tagged)
-        rigid = [d for d in rigid if not any(d is o for o in own)]
-    rigid.sort(key=lambda x: str_to_int(x["master"]))
-    for m, d in groupby(rigid, key=lambda x: str_to_int(x["master"])):
-        c = grab_constraint(m, list(d), fem, tagged)
+        constraints[name] = grab_constraint(masters.pop(), [rigid[i] for i in own], fem, sets, (name, fs))
+        taken.update(own)
+    left = sorted((i for i in range(len(rigid)) if i not in taken), key=lambda i: ends[i][0])
+    for m, links in groupby(left, key=lambda i: ends[i][0]):
+        c = grab_constraint(m, [rigid[i] for i in links], fem, sets)
         constraints[c.name] = c
     return constraints
+
+
+class _SetsByNodes:
+    """The deck's sets by the nodes they hold: comparing every coupling's nodes with every set's
+    took the number of couplings times that of the sets."""
+
+    def __init__(self, fem: FEM, tagged: list[tuple[str, FemSet]]):
+        self.fem = fem
+        self.tagged = tagged
+        self.tagged_by_name: dict[str, list[FemSet]] = {}
+        # By the hash of the node ids, and compared on a hit: the ids of every set are a lot to keep.
+        self._tagged: dict[int, list[int]] = {}
+        for i, (name, fs) in enumerate(tagged):
+            self.tagged_by_name.setdefault(name, []).append(fs)
+            self._tagged.setdefault(hash(frozenset(_set_nodes(fs))), []).append(i)
+        self._index_nsets()
+
+    def _index_nsets(self) -> None:
+        self._nsets: dict[int, list[FemSet]] = {}
+        for fs in self.fem.sets.sets:
+            if fs.type == "nset":
+                self._nsets.setdefault(hash(frozenset(_set_nodes(fs))), []).append(fs)
+
+    def nset(self, nodes: set[int]) -> FemSet | None:
+        """The first node set that holds exactly ``nodes``."""
+        return next((fs for fs in self._nsets.get(hash(frozenset(nodes)), ()) if _set_nodes(fs) == nodes), None)
+
+    def tagged_on(self, dependent: set[int], master: int) -> tuple[str, FemSet] | None:
+        """The first set named for a constraint that holds ``dependent``, with or without the master."""
+        both = dependent | {master}
+        hits = {i for nodes in (both, both - {master}) for i in self._tagged.get(hash(frozenset(nodes)), ())}
+        return next((self.tagged[i] for i in sorted(hits) if _set_nodes(self.tagged[i][1]) | {master} == both), None)
+
+    def add(self, fs: FemSet) -> FemSet:
+        into_another = fs.name in self.fem.sets.nodes
+        self.fem.add_set(fs)
+        if into_another:  # its members went into the set of that name
+            self._index_nsets()
+        else:
+            self._nsets.setdefault(hash(frozenset(_set_nodes(fs))), []).append(fs)
+        return fs
 
 
 def _constraint_sets(bulk_str, fem: FEM) -> list[tuple[str, FemSet]]:
@@ -54,12 +104,15 @@ def _constraint_sets(bulk_str, fem: FEM) -> list[tuple[str, FemSet]]:
     from .read_sets import text_record
 
     out = []
+    by_name: dict[str, list[FemSet]] = {}
+    for fs in fem.sets.sets:
+        by_name.setdefault(fs.name, []).append(fs)
     for m in cards.re_setnames.finditer(bulk_str):
         set_name, comments = text_record(m.groupdict(), "set_name")
         names = [c[len(CONSTRAINT_TAG) :].strip() for c in comments if c.startswith(CONSTRAINT_TAG)]
         if not names:
             continue
-        out += [(name, fs) for name in names for fs in fem.sets.sets if fs.name == set_name]
+        out += [(name, fs) for name in names for fs in by_name.get(set_name, ())]
     return out
 
 
@@ -74,29 +127,30 @@ def _dependent_dofs(d: dict) -> list[int]:
     return [s for s, _, _ in _bldep_terms(d)]
 
 
-def grab_constraint(master: int, data: list[dict], fem: FEM, tagged: list[tuple[str, FemSet]] = ()) -> Constraint:
+def grab_constraint(
+    master: int, data: list[dict], fem: FEM, sets: _SetsByNodes, named: tuple[str, FemSet] | None = None
+) -> Constraint:
+    """The coupling of ``master`` that the links ``data`` are, on the sets of ``sets`` that hold its nodes.
+    ``named``: the name and dependent set it was found by, if it was."""
     m_node = fem.nodes.from_id(master)
     slaves = [fem.nodes.from_id(str_to_int(d["slave"])) for d in data]
-    slave_ids = {n.id for n in slaves} | {master}
+    slave_ids = {n.id for n in slaves}
     dofs = sorted({s for d in data for s in _dependent_dofs(d)})
 
-    name, s_set = f"co{master}", None
-    for con_name, fs in tagged:
-        # The set may hold the master too: a coupling's reference node can't depend on itself,
-        # so the writer leaves it out of BLDEP (write_constraints.coupling_records).
-        if _set_nodes(fs) | {master} == slave_ids:
-            name, s_set = con_name, fs
-            break
-    nsets = [fs for fs in fem.sets.sets if fs.type == "nset"]
+    # The set may hold the master too: a coupling's reference node can't depend on itself,
+    # so the writer leaves it out of BLDEP (write_constraints.coupling_records).
+    if named is None or _set_nodes(named[1]) | {master} != slave_ids | {master}:
+        named = sets.tagged_on(slave_ids, master)
+    name, s_set = named if named is not None else (f"co{master}", None)
     if s_set is None:
-        s_set = next((fs for fs in nsets if _set_nodes(fs) == {n.id for n in slaves}), None)
+        s_set = sets.nset(slave_ids)
     if s_set is None:
-        s_set = fem.add_set(FemSet(f"co{master}_s", slaves, "nset"))
+        s_set = sets.add(FemSet(f"co{master}_s", slaves, "nset"))
     # The reference-node set the writer named the coupling on, else the first holding just it.
-    own = [fs for n, fs in tagged if n == name and fs is not s_set and fs.type == "nset"]
-    m_set = next((fs for fs in own + nsets if _set_nodes(fs) == {master}), None)
+    own = [fs for fs in sets.tagged_by_name.get(name, ()) if fs is not s_set and fs.type == "nset"]
+    m_set = next((fs for fs in own if _set_nodes(fs) == {master}), None) or sets.nset({master})
     if m_set is None:
-        m_set = fem.add_set(FemSet(f"co{master}_m", [m_node], "nset"))
+        m_set = sets.add(FemSet(f"co{master}_m", [m_node], "nset"))
 
     # BLDEP writes a rigid body over an element region exactly as a coupling; the region being
     # elements is what tells them apart (write_constraints.bldep_records).

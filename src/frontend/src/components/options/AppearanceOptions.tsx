@@ -1,6 +1,6 @@
 import React from "react";
 
-import {EdgeLodControls} from "@/components/options/EdgeLodControls";
+import {EdgeLodControls, EdgeSmoothingSelect} from "@/components/options/EdgeLodControls";
 import PointSizeOptions from "@/components/options/PointSizeOptions";
 import {
     APPEARANCE_DEFAULTS,
@@ -23,7 +23,7 @@ import {
     useAppearanceStore,
 } from "@/state/appearanceStore";
 import {useOptionsStore} from "@/state/optionsStore";
-import {requestRender, usePerfStore} from "@/state/perfStore";
+import {nativeMsaaChoice, requestRender, usePerfStore, useViewBackend} from "@/state/perfStore";
 import {refreshEdgeOverlays} from "@/utils/scene/refreshEdgeOverlays";
 import {useWebGpuView} from "@/viewport/native/nativeModel";
 
@@ -85,7 +85,7 @@ const Looks: React.FC<{webgpu: boolean}> = ({webgpu}) => {
     const s = useAppearanceStore();
     const realistic = isRealisticLook(s);
     const setRenderBackend = usePerfStore((p) => p.setRenderBackend);
-    const chosen = usePerfStore((p) => p.renderBackend === "adacpp-native");
+    const chosen = useViewBackend() === "adacpp-native";
     const button = (on: boolean) =>
         `rounded-sm border px-3 py-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-default ${on ? "border-blue-400 bg-gray-700" : "border-gray-600 hover:bg-gray-800"}`;
     return (
@@ -153,12 +153,13 @@ const EdgeOptions: React.FC<{webgpu: boolean}> = ({webgpu}) => {
 };
 
 const QualityOptions: React.FC<{webgpu: boolean}> = ({webgpu}) => {
-    const {antialias, setAntialias, nativeMsaaWhileMoving, setNativeMsaaWhileMoving, pixelRatioCap, setPixelRatioCap} = usePerfStore();
+    const {antialias, setAntialias, nativeMsaa, pixelRatioCap, setPixelRatioCap} = usePerfStore();
     return (
         <>
             {webgpu
-                ? <Check id="smooth-while-moving" checked={nativeMsaaWhileMoving} onChange={setNativeMsaaWhileMoving} label="Smooth edges while moving"
-                         hint="A view at rest is always smoothed. Off draws faster while the camera moves."/>
+                ? <Row label="Edge smoothing" hint={nativeMsaaChoice(nativeMsaa).hint}>
+                    <EdgeSmoothingSelect className="shrink-0 rounded-sm border border-gray-600 bg-transparent px-1 no-drag"/>
+                </Row>
                 : <Check id="antialias" checked={antialias} onChange={setAntialias} label="Smooth edges" hint="Off draws faster. Reload the page to apply it."/>}
             <Row label={`Highest resolution ${pixelRatioCap.toFixed(2)}×`} hint="Above 1 is sharper on a high-resolution screen and slower to draw.">
                 <input

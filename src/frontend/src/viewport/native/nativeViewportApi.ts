@@ -88,6 +88,10 @@ export function createNativeViewportApi(scene: NativeScene): ViewportApi {
         unloadSource: (sourceName) => scene.unloadSource(sourceName),
         clearModels: () => scene.clearModels(),
         modelBounds: () => scene.modelBounds,
+        onModelBoundsChange: (listener) => {
+            scene.onBoundsChanged.add(listener);
+            return () => void scene.onBoundsChanged.delete(listener);
+        },
         saveScreenshot: (fileName = "screenshot.png") => {
             const picture = scene.capture(SCREENSHOT_WIDTH, SCREENSHOT_HEIGHT);
             if (picture) downloadCanvas(picture, fileName);
@@ -119,6 +123,7 @@ export function createNativeViewportApi(scene: NativeScene): ViewportApi {
                 },
             };
         },
+        measurer: () => import("./nativeMeasurer").then((m) => m.createNativeMeasurer(scene)),
         hideSelected: () => scene.hideSelected(),
         hideOthers: () => scene.hideOthers(),
         showAll: () => scene.showAll(),
@@ -221,6 +226,7 @@ export function createNativeViewportApi(scene: NativeScene): ViewportApi {
         objectsNamed: (name) =>
             scene.objectsNamed(name).map(({key, box}) => ({ref: splitObjectKey(key), min: [box[0], box[1], box[2]], max: [box[3], box[4], box[5]]})),
         objectVertices: (ref) => scene.objectVertices(objectKey(ref.model, ref.id)),
+        sourceObjects: (sourceName) => scene.sourceObjects(sourceName),
         shiftSource: (sourceName, shift) => scene.shiftSource(sourceName, shift),
     });
 }

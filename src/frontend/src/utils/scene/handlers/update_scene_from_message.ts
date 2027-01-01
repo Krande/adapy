@@ -1,26 +1,42 @@
 import {Message} from "@/flatbuffers/wsock/message";
-import {useModelState} from "@/state/modelState";
 import {SceneOperations} from "@/flatbuffers/scene/scene-operations";
 import {add_mesh_to_scene} from "./append_to_scene_from_message";
 
 import {gunzipToBlob} from '@/utils/gunzipToBlob';
 import {SetupModelPrepareHook, setupModelLoaderAsync, type SetupModelLoaderOptions} from "@/components/viewer/sceneHelpers/setupModelLoader";
 import {loadModel} from "@/components/viewer/sceneHelpers/loadModel";
+import {NotWanted} from "@/components/viewer/sceneHelpers/loadTicket";
 import {getViewerRuntime} from "@/state/viewerRuntime";
-import {loadGLTFfrombase64} from "../loadGLTFfrombase64";
+import {base64ToBytes} from "../base64ToBytes";
+import {BUILT_IN_MODEL} from "../builtInModel";
+import {alertDialog, errorText} from "@/plugins/dialogs";
+import {markLocalSource} from "@/utils/groups/localSources";
+import {whenViewportUp} from "@/viewport/api/viewportApi";
 import {runtime} from "@/runtime/config";
 import {duringSceneReplace} from "@/state/sceneReplace";
 import {pinSceneFrame, sceneOffset} from "@/state/sceneFrameStore";
 import {clearScene} from "./clear_scene";
 
 
-export function load_base64_model(){
-    console.log("B64GLTF exists, loading model");
+/** Load the model built into the page (`window.B64GLTF`) into the viewport on screen, once there is one:
+ *  this module may arrive before or after it. A failure is told in a dialog, not thrown. */
+export async function load_base64_model(): Promise<void> {
     const b64 = runtime.b64Gltf();
     if (!b64) return;
-    const blob_uri = loadGLTFfrombase64(b64);
-    useModelState.getState().setModelUrl(blob_uri, SceneOperations.REPLACE);
-
+    console.log("B64GLTF exists, loading model");
+    try {
+        const bytes = base64ToBytes(b64);
+        // Decoded: the text is needed no more, and it is larger than the model.
+        runtime.clearB64Gltf();
+        // Nothing of it is stored: a saved group of its elements has no source to refer to.
+        markLocalSource(BUILT_IN_MODEL, bytes.length);
+        await whenViewportUp();
+        await loadModel({sourceName: BUILT_IN_MODEL, bytes: {from: "bytes", bytes}});
+    } catch (err) {
+        if (err instanceof NotWanted) return; // closed or replaced meanwhile: nothing failed
+        console.error("loading the model built into the page failed:", err);
+        await alertDialog({title: "Could not show the model built into this page", body: errorText(err), tone: "danger"});
+    }
 }
 
 /** Options for {@link replace_model}. Mirrors {@link SetupModelLoaderOptions}
@@ -42,6 +58,7 @@ export interface ReplaceModelOptions {
     metrics?: import("@/utils/scene/loadMetrics").LoadMetricsRecorder | null;
     /** Override the post-load auto-fit (undefined = scene config; false = never). */
     autoFitOverride?: boolean;
+    isAbandoned?: SetupModelLoaderOptions["isAbandoned"];
 }
 
 /** Tear the scene down and load `options.url` as its one model; the scene's emptying meanwhile is
@@ -60,6 +77,7 @@ async function replaceModelNow(options: ReplaceModelOptions) {
         requestHeaders,
         metrics,
         autoFitOverride,
+        isAbandoned,
     } = options;
     // clearScene releases the scene frame with what it clears (clear_scene.ts). A `translate: true`
     // caller (a compile/recompile result, an FEA result, reusing the offset on screen) pins it across
@@ -86,6 +104,7 @@ async function replaceModelNow(options: ReplaceModelOptions) {
             requestHeaders,
             metrics,
             autoFitOverride,
+            isAbandoned,
         });
     } finally {
         release?.();

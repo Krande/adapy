@@ -3,7 +3,6 @@ import React, {useEffect, useRef} from "react";
 import * as THREE from "three";
 import {useModelState} from "@/state/modelState";
 import {useOptionsStore} from "@/state/optionsStore";
-import {runtime} from "@/runtime/config";
 import {OrientationGizmo} from "./sceneHelpers/OrientationGizmo";
 import {setupCameraControlsHandlers} from "./sceneHelpers/setupCameraControlsHandlers";
 import {setupCamera} from "./sceneHelpers/setupCamera";
@@ -18,6 +17,7 @@ import {bindGroundGrid} from "@/utils/scene/groundGridPlacement";
 import {getViewerRuntime} from "@/state/viewerRuntime";
 import {setupGizmo} from "./sceneHelpers/setupGizmo";
 import {setupStats} from "./sceneHelpers/setupStats";
+import {releaseThreeRenderer, takeBackThreeRenderer} from "./sceneHelpers/releaseThreeRenderer";
 import {setupResizeHandler} from "./sceneHelpers/setupResizeHandler";
 import {setupPointerHandler} from "./sceneHelpers/setupPointerHandler";
 import {useViewerRefs} from "@/state/AdaViewerContext";
@@ -122,29 +122,24 @@ const ThreeCanvas: React.FC = () => {
             // defaults stencil OFF; without the buffer the NotEqual(0) cap test
             // always passes and the cut cross-section renders as a full plane).
             const pixelRatio = Math.min(window.devicePixelRatio, initialPerf.pixelRatioCap);
-            const renderer = new THREE.WebGLRenderer({antialias: initialPerf.antialias, stencil: true});
+            // The one this view had, when it comes back before that is let go of.
+            const renderer = takeBackThreeRenderer() ?? new THREE.WebGLRenderer({antialias: initialPerf.antialias, stencil: true});
             renderer.setSize(
                 containerRef.current.clientWidth,
                 containerRef.current.clientHeight,
             );
             renderer.setPixelRatio(pixelRatio);
             renderer.shadowMap.enabled = !initialPerf.disableShadowMap;
-            containerRef.current.appendChild(renderer.domElement);
+            // Under the input surface and the overlays, which a rerun may find there already.
+            containerRef.current.prepend(renderer.domElement);
             // Input goes to the renderer-independent input surface (viewport/input.ts), never to a
             // renderer's canvas: the same controls then work on this viewport and the three.js-free one.
             renderer.domElement.style.pointerEvents = "none";
             rendererRef.current = renderer;
-        }
-        const renderer = rendererRef.current;
-        // The renderer outlives this mount, but the container may not: switching to the three.js-free
-        // viewport (CanvasWrapper) unmounts this component, and the canvas leaves the page with the
-        // old container. A remount must put it into the new one, under the input surface and the
-        // overlays, or nothing three.js draws is seen (only the container's own background).
-        if (renderer.domElement.parentElement !== containerRef.current) {
-            containerRef.current.insertBefore(renderer.domElement, containerRef.current.firstChild);
-            renderer.setSize(containerRef.current.clientWidth, containerRef.current.clientHeight);
+            // The scene outlives this component: a renderer made when it comes back has it all to draw.
             requestRender();
         }
+        const renderer = rendererRef.current;
 
         ensureViewportInput(containerRef.current);
 
@@ -212,13 +207,8 @@ const ThreeCanvas: React.FC = () => {
         statsRef.current = {statsArray, callsPanel, trisPanel};
 
         // === Model Cache Loader ===
-        if (modelUrl) {
-            replace_model({url: modelUrl})
-            // delete the B64GLTF from the window object (if it exists)
-            if (runtime.b64Gltf()) {
-                runtime.clearB64Gltf();
-            }
-        }
+        // A result shown as one GLB (setModelUrl) is loaded again when the canvas is mounted again.
+        if (modelUrl) replace_model({url: modelUrl});
         // === Controls events for on-demand render + adaptive DPR ===
         // OrbitControls emits 'change'/'start'/'end'; CameraControls
         // uses 'update'/'controlstart'/'controlend'. Both extend the
@@ -359,8 +349,6 @@ const ThreeCanvas: React.FC = () => {
             orthoView.release();
             unsubGrid();
             unbindGrid();
-            // renderer.dispose();
-            // containerRef.current?.removeChild(renderer.domElement);
             if (gizmo && containerRef.current?.contains(gizmo)) {
                 containerRef.current.removeChild(gizmo);
             }
@@ -399,6 +387,19 @@ const ThreeCanvas: React.FC = () => {
             }
         };
     }, [defaultOrbitController, zIsUp]);
+
+    // The renderer goes with the component, not with each rerun of the effect above, which keeps it. After that
+    // effect, so its clean-up has stopped the loop and the handlers by then. The scene stays: a renderer
+    // made later uploads it again.
+    useEffect(
+        () => () => {
+            const renderer = rendererRef.current;
+            if (!renderer) return;
+            rendererRef.current = null;
+            releaseThreeRenderer(renderer).catch((err: unknown) => console.error("[three] releasing the renderer:", err));
+        },
+        [rendererRef],
+    );
 
     // ——— Live-subscribe perf flags that don't need a renderer rebuild ———
     // Shadow map + pixel ratio cap can be flipped on the existing

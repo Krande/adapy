@@ -5,7 +5,7 @@ import {afterEach, test} from "node:test";
 
 import type {ObjectMarks} from "@/viewport/api/objectColors";
 import type {ObjectFade} from "@/viewport/api/objectFade";
-import {clear, list, register, removeOwner, removeWhere, sourcesChanged, type OverlayHandle} from "@/viewport/api/overlayManager";
+import {clear, list, lostOnReload, register, removeOwner, removeWhere, sourcesChanged, type OverlayHandle} from "@/viewport/api/overlayManager";
 import {setActiveViewport, type ViewportApi} from "@/viewport/api/viewportApi";
 
 /** A viewport that counts its live layers and what is drawn in them, and keeps its marks and fade. */
@@ -268,4 +268,22 @@ test("the fade has one owner: the last to fade has it, and it follows the viewpo
     assert.equal(b.state.fade?.opacity, 0.5, "put on the one that came");
     two.remove();
     assert.equal(b.state.fade, null, "an owner removed lets go of it");
+});
+
+test("what a reload of the models takes away is known: marks, a fade, what a replace removes, not a standing drawing", () => {
+    withdraw = setActiveViewport(fakeViewport().api);
+    const keep = register({owner: "p", lifetime: {kind: "scene"}});
+    handles.push(keep);
+    assert.equal(lostOnReload(), false);
+    keep.setMarks([{model: "m", id: "1"}], "#ff0000");
+    assert.equal(lostOnReload(), true);
+    keep.setMarks([], "#ff0000");
+    assert.equal(lostOnReload(), false);
+    keep.setFade({keep: new Map([["a.glb", new Set<string>()]]), opacity: 0.2});
+    assert.equal(lostOnReload(), true);
+    keep.setFade(null);
+    const goes = register({owner: "p", lifetime: {kind: "scene"}, onReplace: "remove"});
+    assert.equal(lostOnReload(), true);
+    goes.remove();
+    assert.equal(lostOnReload(), false);
 });

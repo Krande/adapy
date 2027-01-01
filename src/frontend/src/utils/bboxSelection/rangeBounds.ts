@@ -33,15 +33,15 @@ function sameMatrix(a: Float64Array, m: THREE.Matrix4): boolean {
     return true;
 }
 
-/** The cached per-range AABBs of `mesh`, (re)computed when stale. */
-export function rangeBounds(mesh: CustomBatchedMesh): RangeBounds | null {
+/** The cached per-range AABBs of `mesh`, (re)computed when stale: where it is drawn now, or placed by `placed`. */
+export function rangeBounds(mesh: CustomBatchedMesh, placed: THREE.Matrix4 = mesh.matrixWorld): RangeBounds | null {
     const geom = mesh.geometry as THREE.BufferGeometry;
     const index = geom.index;
     const pos = geom.attributes.position as THREE.BufferAttribute | undefined;
     if (!index || !pos) return null;
     mesh.updateWorldMatrix(true, false);
     const hit = cache.get(mesh);
-    if (hit && hit.geometryId === geom.id && hit.positionVersion === pos.version && sameMatrix(hit.matrix, mesh.matrixWorld)) {
+    if (hit && hit.geometryId === geom.id && hit.positionVersion === pos.version && sameMatrix(hit.matrix, placed)) {
         return hit;
     }
     const segs = mesh.getSortedSegments();
@@ -49,7 +49,7 @@ export function rangeBounds(mesh: CustomBatchedMesh): RangeBounds | null {
     const bounds = new Float32Array(n * 6);
     const idx = index.array;
     const p = pos.array;
-    const e = mesh.matrixWorld.elements;
+    const e = placed.elements;
     for (let r = 0; r < n; r++) {
         let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
         const end = segs.starts[r] + segs.counts[r];

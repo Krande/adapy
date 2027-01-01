@@ -4,15 +4,25 @@ from typing import TYPE_CHECKING
 
 from ada import Beam, PipeSegElbow, PipeSegStraight, Plate, Wall
 from ada.config import logger
+from ada.fem.formats import conversion_report
 
-from .exceptions import NoIfcAxesAttachedError, UnableToConvertBoolResToBeamException
+from .exceptions import (
+    NoIfcAxesAttachedError,
+    NotStatedByWallError,
+    UnableToConvertBoolResToBeamException,
+)
 from .read_beams import import_ifc_beam
 from .read_color import set_product_color
 from .read_fasteners import import_ifc_fastener
 from .read_pipe import PIPE_SEGMENT_CLASSES, import_pipe_segment, is_pipe_zone
 from .read_plates import import_ifc_plate
-from .read_shapes import _has_body_representation, import_ifc_shape, import_ifc_sphere
-from .read_wall import import_ifc_wall
+from .read_shapes import (
+    WALL_CLASSES,
+    _has_body_representation,
+    import_ifc_shape,
+    import_ifc_sphere,
+)
+from .read_wall import import_ifc_wall, set_wall_material
 from .reader_utils import get_parent
 
 if TYPE_CHECKING:
@@ -44,6 +54,7 @@ def import_physical_ifc_elem(product, name, ifc_store: IfcStore):
 def _import_physical_ifc_elem(product, name, ifc_store: IfcStore):
     pr_type = product.is_a()
     force_geom = False
+    no_beam = None
 
     # Typed imports are best-effort: a product the concept importer can't
     # express (tessellated body, missing material/axis, unusual profile) must
@@ -57,6 +68,7 @@ def _import_physical_ifc_elem(product, name, ifc_store: IfcStore):
             logger.debug(e)
         except Exception as e:  # noqa: BLE001
             logger.warning(f'Beam import of "{name}" failed ("{e}"); importing as a generic shape')
+            no_beam = str(e)
     if pr_type in ["IfcPlateStandardCase", "IfcPlate"]:
         try:
             return import_ifc_plate(product, name, ifc_store)
@@ -66,13 +78,15 @@ def _import_physical_ifc_elem(product, name, ifc_store: IfcStore):
             logger.warning(f'Plate import of "{name}" failed ("{e}"); importing as a generic shape')
             force_geom = True  # as the plates that ``import_ifc_plate`` itself makes a shape of
 
-    if pr_type in ["IfcWall", "IfcWallStandardCase"]:
+    is_wall = pr_type in WALL_CLASSES
+    if is_wall:
         try:
             return import_ifc_wall(product, name, ifc_store)
-        except NoIfcAxesAttachedError as e:
-            logger.debug(e)
+        except (NoIfcAxesAttachedError, NotStatedByWallError) as e:
+            logger.info(f'wall "{name}" stays a shape: {e}')
         except Exception as e:  # noqa: BLE001
             logger.warning(f'Wall import of "{name}" failed ("{e}"); importing as a generic shape')
+        force_geom = True  # as the plates that ``import_ifc_plate`` itself makes a shape of
 
     if product.is_a("IfcFastener"):
         return import_ifc_fastener(product, name, ifc_store)
@@ -116,5 +130,10 @@ def _import_physical_ifc_elem(product, name, ifc_store: IfcStore):
         return sphere
 
     obj = import_ifc_shape(product, name, ifc_store, force_geom=force_geom)
+    if is_wall:
+        set_wall_material(obj, product, ifc_store)
+    if no_beam is not None:
+        why = "read as a shape, not as a beam with a section"
+        conversion_report.current().note("ifc reader", pr_type, name, why, because=no_beam)
 
     return obj

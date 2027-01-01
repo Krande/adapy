@@ -62,6 +62,50 @@ everything else, and download the selection as its own file.
 
 ![Selecting a member and reading its properties](screenshots/ada-studio/select.png)
 
+## Weight on each side of a section plane
+
+A section plane can also tell what the model weighs on either side of it. Add a plane (**Scene → Clip**, or
+**Section** in the Minimal layout), then tick **Weight on each side of Z** (or whatever the plane is called). For each side
+the table shows the mass per category the model has and in total, the weight (mass × 9.81 m/s²) and the centre of gravity
+(COG), in the model's own coordinates. In the view a marker stands at the centre of gravity of each side, also of the side
+that is cut away: **COG above** and **COG below**, or over and under, upper and lower, as the sides are named. The numbers follow the plane while you drag it.
+
+The sides are named by where they are, the upper one first:
+
+| Plane | Sides |
+|---|---|
+| across Z | **Above Z 12.400** and **Below Z 12.400** |
+| across X or Y | **Over X 4.000** (towards +X) and **Under X 4.000** |
+| sloped | **Upper side** and **Lower side**, with the normal beneath |
+
+The upper side is the one towards +Z, for a vertical plane +Y, then +X. Beneath the names stands which side is **shown** and
+which is **cut away**. Flipping the plane changes only that, no number, and a plane that is turned off has neither. With
+several planes the active one counts, on or off, and the others are ignored.
+
+What is counted is what the mass overview counts: the same categories with the same ticks, and only the selection while
+something is selected. The masses are the ones stored in the model. **Objects cut by the plane** decides about the objects it
+passes through, and no object is ever counted on both sides:
+
+| Choice | An object the plane cuts |
+|---|---|
+| **Precise** | is split at the plane: each side gets the mass and the centre of gravity of the part that lies there |
+| **Fully within** | is on neither side; the line "Cut by the plane, not counted" says how many there are and their mass |
+| **Partially within** | counts whole on the side you pick, by where it is |
+
+With each choice both sides, and what is not counted, add up to the mass overview.
+
+A point mass is never split. One that lies exactly in the plane is on the upper side. An object that only touches the plane
+is not cut: it is on the side it lies on. Closer than half a millionth of the model's size (its largest distance from the
+scene's origin along an axis), and at least 0.001 mm and at most 1 mm, counts as touching. The switch and the choice
+start anew in each session: off, and **Precise**. The ticks are remembered in the browser.
+
+An object is split by the volume of its drawn shape. When that shape is not closed, or there is none to read, it is split by
+its length or its box, and the notes below the table say how many objects are **split roughly**. A flat sheet, or an object
+of which no shape is known, cannot be split: it **counts whole** on the side of its centre of gravity, which the notes say
+too. Where nothing is split, they say how many objects are placed by their box or their length, their shape not being
+readable. The last note is how many drawn objects have no mass in the model; those are in none of the numbers. **Copy
+table** copies both sides as rows for a spreadsheet, with how they were counted, the plane and what is not in them.
+
 ## Your files
 
 **Storage** lists the files in the current scope: your personal one, a project, or the
@@ -336,6 +380,10 @@ perspective or orthographic setting as the free view. A time history in the Simu
   undo step.
 - **Plugins:** UI shells, panels and URL handlers on the frontend side, and plugin backends,
   artefact contributors and job kinds on the worker side.
+- **Comparing the renderers:** **Options > Performance > Measure both views** measures what the open
+  model costs to draw with three.js and with WebGPU on your own machine, then puts your view back.
+  [Measuring both renderers](architecture/threejs_free_viewport.md#measuring-both-renderers) says
+  what is measured and when it ends early.
 - **Administration:** users, projects, storage, workers, scheduled audits of conversions,
   and the issue bot that turns failures into tracked issues.
 - **Reporting an issue:** **Help > Report an issue** asks what happened, what you expected and

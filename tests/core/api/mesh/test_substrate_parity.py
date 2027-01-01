@@ -314,8 +314,8 @@ def test_proxies_carry_parent_and_writable_metadata():
     assert fem.elements.from_id(el.id).metadata["transno"] == 7
 
 
-def test_eccpoint_id_backs_proxies_no_pinning():
-    """EccPoint given an array-backed node proxy keeps only the id (no pinning) and
+def test_eccpoint_row_backs_proxies_no_pinning():
+    """EccPoint given an array-backed node proxy keeps only the row (no pinning) and
     resolves it lazily; an object node is held directly (object path unchanged)."""
     import gc
 
@@ -327,7 +327,7 @@ def test_eccpoint_id_backs_proxies_no_pinning():
     proxy = next(iter(fem.elements.shell)).nodes[0]
     nid = proxy.id
     ecc = EccPoint(proxy, np.array([0, 0, 0.1]))
-    assert ecc._node is None and ecc._node_id == nid  # id-backed, not the proxy
+    assert ecc._node is None and ecc._node_row == proxy.row  # row-backed, not the proxy
     assert ecc.node == proxy
     del proxy
     gc.collect()

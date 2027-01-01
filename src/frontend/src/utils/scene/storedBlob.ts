@@ -14,8 +14,10 @@
 // No three.js: the Sources tab's bulk load imports it.
 import {capabilities} from "@/services/capabilities";
 import type {PresignedDownload} from "@/services/capabilities/types";
+import {localDerivedBytes} from "@/services/conversion/localDerived";
 import {isGzipped} from "@/services/externalModelUpload";
 import {directStoreKnownUnreachable, directStoreState} from "@/utils/scene/directStoreProbe";
+import {peekPrefetchedModel} from "@/utils/scene/modelPrefetch";
 
 /** Where one attempt reads from. */
 export interface StoredBlobSource {
@@ -90,6 +92,31 @@ export async function readStoredBlob<T>(
         url: files.blobUrl(scope, key),
         ...(token ? {headers: {Authorization: `Bearer ${token}`}} : {}),
     });
+}
+
+/** Where a stored model is read from: this browser, or as any stored blob. */
+export type StoredModelSource =
+    /** Converted in this browser and not yet stored (its upload runs once a load has shown it). */
+    | {transport: "held"; bytes: Uint8Array}
+    /** Downloaded ahead of its turn (modelPrefetch.ts), under the blob route's address: the loaders take it by that. */
+    | {transport: "prefetched"; url: string}
+    | StoredBlobSource;
+
+/** `read` the stored model `key` of `scope` from where a load of it takes it: the bytes this browser holds, else the
+ *  stored blob. The one way for the load itself and for the look whether it could be loaded again. `published`: it is
+ *  part of a publish, whose refused link is final. `prefetched`: it may have been downloaded ahead, as a publish's is. */
+export async function readStoredModel<T>(
+    {scope, key, published, prefetched}: {scope: string; key: string; published?: boolean; prefetched?: boolean},
+    read: (from: StoredModelSource) => Promise<T>,
+    options: Omit<ReadStoredBlobOptions, "refusalIsFinal"> = {},
+): Promise<T | undefined> {
+    const held = localDerivedBytes(scope, key);
+    if (held) return options.stopped?.() ? undefined : await read({transport: "held", bytes: held});
+    if (published || prefetched) {
+        const url = capabilities.files.blobUrl(scope, key);
+        if (await peekPrefetchedModel(url)) return options.stopped?.() ? undefined : await read({transport: "prefetched", url});
+    }
+    return await readStoredBlob(scope, key, read, {...options, refusalIsFinal: published});
 }
 
 /** A model's bytes from `url`. Bytes that are still gzip are an error: no model file is one, and a

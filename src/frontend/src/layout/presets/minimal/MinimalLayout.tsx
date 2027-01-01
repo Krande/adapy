@@ -10,7 +10,7 @@
 //     never moves (a phone's sheets rise from above the tab bar);
 //   * a selection bar at the bottom of the canvas while something is selected;
 //   * chips on the canvas for the state that is on: a section, measuring, the selection, what is hidden;
-//   * a quiet card in the middle of an empty canvas, to open a model.
+//   * a quiet card in the middle of an empty canvas, to open a model, until it is closed.
 
 import React from "react";
 import {useShallow} from "zustand/react/shallow";
@@ -21,6 +21,7 @@ import {ShortcutsDialogHost, openShortcutsDialog} from "@/components/options/Sho
 import {useMeasureStore} from "@/state/measureStore";
 import {useFeedbackConfig} from "@/utils/feedback/draftStore";
 import MeasurePanel from "@/components/info_box_scene/MeasurePanel";
+import SectionMassPanel from "@/components/info_box_scene/SectionMassPanel";
 import {armMeasureTool, disarmMeasureTool} from "@/utils/measure/measureController";
 import {useObjectInfoStore} from "@/state/objectInfoStore";
 import {useSceneFrameStore} from "@/state/sceneFrameStore";
@@ -29,9 +30,11 @@ import {useTreeViewStore} from "@/state/treeViewStore";
 import {activeUiShellVersion, subscribeActiveUiShell} from "@/plugins/uiShells";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
 import {useIsMobile, useIsWide, useMediaQuery} from "@/utils/useIsMobile";
+import {loadedPart} from "@/utils/latePart";
 import {sectionAxis} from "@/utils/scene/sectionOffset";
 import {refsUnder} from "@/utils/tree_view/treeRefs";
 import {useSelectionCount, useSelectionToken} from "@/viewport/api/useViewportSelection";
+import {useSectionBounds} from "@/viewport/api/sectionBounds";
 import {activeViewport} from "@/viewport/api/viewportApi";
 
 import {openCommandPalette} from "../../CommandPalette";
@@ -52,6 +55,8 @@ import {getPanel} from "../../registry";
 import {PANEL_TOGGLE_ATTR} from "../../zoneKeys";
 import {bringBackPanel, hide, isPanelOpen, reveal, setPutAwayPanels} from "../../reveal";
 import {coreShortcutKeys} from "../../shortcuts";
+import {pickUiChoice} from "../../uiChoices";
+import {UiChoiceMark, UiPicker, UiPickerIcon, uiChoiceTitle, useUiChoices} from "../../UiPicker";
 import {viewerLayoutPersistence} from "../../viewerPersistence";
 import {CLASSIC_MENU_CLASS, ClassicColumn, ClassicFrame, type ClassicFrameSlots, TreeZone, classicPreset, useProceduralActive} from "../classic";
 import {useClassicContext} from "../classicPlace";
@@ -68,10 +73,12 @@ import {
   type MinimalElement,
 } from "./elements";
 import {CloseIcon, HideRailIcon, MINIMAL_ICONS, MoreIcon, ShowRailIcon} from "./icons";
+import {EmptyCard} from "./EmptyCard";
+import {useEmptyCardStore} from "./emptyCardStore";
 import {ScopePill, ScopeRow} from "./ScopePicker";
 import {OpenChoices, useServerOpen} from "./OpenChoices";
 import {PropertiesPanel} from "./PropertiesPanel";
-import {putAwayPanels, usePutAway} from "./putAway";
+import {focusNextWindow, putAwayPanels, usePutAway} from "./putAway";
 import {isTyping} from "./escape";
 import {useRailStore} from "./railStore";
 import {layoutChoiceApplies} from "./served";
@@ -151,6 +158,8 @@ interface ElementView {
   title?: string;
   /** It opens and closes a sheet: its pressed state is announced. */
   toggles?: boolean;
+  /** The panel it is the button of, where the element itself names none (Open, for Storage). */
+  panelId?: string;
 }
 
 /** Open, where it offers a project, online storage and a file: named for what it holds (a button
@@ -178,7 +187,9 @@ function useElementView(): (e: MinimalElement) => ElementView {
       const p = panels.get(e.panelId);
       const s = states.get(e.panelId);
       if (!p || !s) return {omitted: true, disabled: true, reason: null, active: false, run: () => {}};
-      const omitted = e.group === "server" ? toolbarPresence(p, s, env) !== "shown" : false;
+      // Open leads to Storage where it offers its choices: no second button for it.
+      const byOpen = serverOpen && p.id === CORE_PANEL_IDS.storage;
+      const omitted = byOpen || (e.group === "server" ? toolbarPresence(p, s, env) !== "shown" : false);
       return {
         omitted,
         disabled: !s.available,
@@ -218,9 +229,12 @@ function useElementView(): (e: MinimalElement) => ElementView {
         },
       };
     }
-    // Open, where the server lists scopes: its three ways, in a sheet.
+    // Open, where the server lists scopes: its three ways, in a sheet. It is the Storage panel's
+    // button too: on while that is on screen, and a press then closes it.
     if (e.id === "open" && serverOpen) {
-      const active = sheet === "open";
+      const storage = CORE_PANEL_IDS.storage;
+      const storageOpen = states.get(storage)?.open === true;
+      const active = sheet === "open" || storageOpen;
       return {
         omitted: false,
         disabled: false,
@@ -230,7 +244,9 @@ function useElementView(): (e: MinimalElement) => ElementView {
         short: OPEN_CHOICES_SHORT,
         title: openChoicesTitle(),
         toggles: true,
+        panelId: storage,
         run: () => {
+          if (storageOpen) void hide(storage);
           if (active) return setSheet(null);
           closeOtherSheets(null, setSheet);
           setSheet("open");
@@ -273,16 +289,27 @@ const RAIL_BUTTON =
   "hover:enabled:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:opacity-40";
 const RAIL_BUTTON_ON = `${ACCENT_BG} text-white`;
 
+/** A rail button's label, beside it on hover and focus. */
+const RailLabel = ({text}: {text: string}) => (
+  <span
+    role="presentation"
+    className="pointer-events-none absolute left-full top-1/2 z-50 ml-2 -translate-y-1/2 whitespace-nowrap rounded bg-gray-950/95 px-2 py-1 text-xs text-white opacity-0 shadow transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+  >
+    {text}
+  </span>
+);
+
 /** A rail button: its icon, its label and keys as the tooltip and the accessible name, and a label that shows on hover and focus. */
 function RailButton({e, view}: {e: MinimalElement; view: ElementView}) {
   const Icon = MINIMAL_ICONS[e.icon];
   const title = view.title ?? elementTitle(e, keysOf(e));
+  const panelId = e.panelId ?? view.panelId;
   return (
     <button
       type="button"
       className={`${RAIL_BUTTON} ${view.active ? `${RAIL_BUTTON_ON} ${ACCENT_BAR_LEFT}` : ""}`}
       data-testid={`minimal-tool-${e.id}`}
-      {...(e.panelId ? {[PANEL_TOGGLE_ATTR]: e.panelId} : {})}
+      {...(panelId ? {[PANEL_TOGGLE_ATTR]: panelId} : {})}
       aria-label={view.label ?? e.label}
       aria-pressed={e.panelId || e.sheet || view.toggles ? view.active : undefined}
       title={view.reason ? `${title}: ${view.reason}` : title}
@@ -290,12 +317,7 @@ function RailButton({e, view}: {e: MinimalElement; view: ElementView}) {
       onClick={view.run}
     >
       <Icon />
-      <span
-        role="presentation"
-        className="pointer-events-none absolute left-full top-1/2 z-50 ml-2 -translate-y-1/2 whitespace-nowrap rounded bg-gray-950/95 px-2 py-1 text-xs text-white opacity-0 shadow transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
-      >
-        {title}
-      </span>
+      <RailLabel text={title} />
     </button>
   );
 }
@@ -417,6 +439,14 @@ function Rail() {
         </React.Fragment>
       ))}
       <div className="mt-auto flex flex-col items-center gap-1">
+        <UiPicker testId="minimal-ui-picker" className={(open) => `${RAIL_BUTTON} ${open ? `${RAIL_BUTTON_ON} ${ACCENT_BAR_LEFT}` : ""}`}>
+          {(label) => (
+            <>
+              <UiPickerIcon />
+              <RailLabel text={`User interface: ${label}`} />
+            </>
+          )}
+        </UiPicker>
         {foot.flatMap((x) => x.items).map(({e, v}) => (
           <RailButton key={e.id} e={e} view={v} />
         ))}
@@ -463,6 +493,7 @@ function TabBar() {
             type="button"
             className={`${TAB} ${v.active ? TAB_ON : ""}`}
             data-testid={`minimal-tool-${e.id}`}
+            {...(v.panelId ? {[PANEL_TOGGLE_ATTR]: v.panelId} : {})}
             aria-label={v.label ?? e.label}
             title={v.title}
             aria-pressed={e.panelId || e.sheet || v.toggles ? v.active : undefined}
@@ -495,7 +526,31 @@ function TabBar() {
   );
 }
 
-/** The phone's "More": the rail's other tools, then help, as a list. */
+/** The interfaces to pick from, as rows of the phone's "More". */
+function UiRows() {
+  const {choices, active} = useUiChoices();
+  return (
+    <div role="group" aria-label="User interface" data-testid="minimal-ui-rows">
+      <div className="px-3 pt-1 text-xs opacity-60">User interface</div>
+      {choices.map((c) => (
+        <button
+          key={c.key}
+          type="button"
+          role="menuitemradio"
+          aria-checked={c.key === active}
+          className={MENU_ITEM}
+          title={uiChoiceTitle(c)}
+          onClick={() => pickUiChoice(c.key, "switcher")}
+        >
+          <UiChoiceMark active={c.key === active} />
+          <span>{c.label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The phone's "More": the rail's other tools, the interfaces, then help, as a list. */
 function MoreSheet() {
   const view = useElementView();
   const {setSheet} = useSheet();
@@ -528,6 +583,8 @@ function MoreSheet() {
           </button>
         );
       })}
+      <div role="separator" className="mx-2 my-1 h-px bg-white/15" />
+      <UiRows />
       <div role="separator" className="mx-2 my-1 h-px bg-white/15" />
       <HelpMenu onDone={() => setSheet(null)} className="" />
     </div>
@@ -562,6 +619,7 @@ function ToolSheet({kind, title, closeLabel, phone, children}: {kind: string; ti
 /** Show the Storage panel, as the only sheet. */
 function openStorageSheet(setSheet: (s: LocalSheet) => void): void {
   closeOtherSheets(CORE_PANEL_IDS.storage, setSheet);
+  focusNextWindow(CORE_PANEL_IDS.storage);
   void reveal(CORE_PANEL_IDS.storage);
 }
 
@@ -580,7 +638,11 @@ function OpenSheet({phone}: {phone: boolean}) {
 function SectionSheet({phone}: {phone: boolean}) {
   return (
     <ToolSheet kind="section" title="Section" phone={phone}>
-      <SectionToolbar className="flex flex-wrap items-center gap-1 text-sm" />
+      {/* One width, whatever it says: the weights change with every step of a drag. */}
+      <div className={`flex flex-col gap-1 ${phone ? "w-full" : "w-[22.5rem] max-w-full"}`}>
+        <SectionToolbar className="flex flex-wrap items-center gap-1 text-sm" />
+        <SectionMassPanel />
+      </div>
     </ToolSheet>
   );
 }
@@ -650,18 +712,16 @@ function EmptyState() {
   const {sheet, setSheet} = useSheet();
   const {env} = useLayout();
   const serverOpen = useServerOpen(env.restMode === true);
+  const closed = useEmptyCardStore((s) => s.closed);
   useCommandsVersion();
-  if (hasContent || proceduralActive) return null;
+  if (hasContent || proceduralActive || closed) return null;
   // The rail's Open sheet shows the same choices: one at a time.
   if (serverOpen && sheet === "open") return null;
   const open = openCommandId();
   const palette = coreShortcutKeys(C.commandPalette) ?? "Ctrl+K";
   return (
     <div className="pointer-events-none absolute inset-0 z-[4] flex items-center justify-center p-4" data-testid="minimal-empty">
-      <div
-        className={`${CARD} pointer-events-auto flex ${serverOpen ? "max-h-full w-96 overflow-y-auto" : "w-80"} max-w-full flex-col items-center gap-3 px-6 py-6 text-center`}
-      >
-        <div className="text-lg font-semibold">Ada Studio</div>
+      <EmptyCard title="Ada Studio" className={`${CARD} ${serverOpen ? "w-96" : "w-80"}`}>
         {serverOpen ? (
           <OpenChoices phone={phone} onChosen={() => {}} openStorage={() => openStorageSheet(setSheet)} />
         ) : (
@@ -700,7 +760,7 @@ function EmptyState() {
             </button>
           </div>
         )}
-      </div>
+      </EmptyCard>
     </div>
   );
 }
@@ -757,6 +817,7 @@ function Chips() {
   const {sheet, setSheet} = useSheet();
   const {planes} = useSectionStore(useShallow((s) => ({planes: s.planes, activeId: s.activeId})));
   const shift = useSceneFrameStore((s) => s.offset);
+  const bounds = useSectionBounds();
   const {tool, measurements} = useMeasureStore(useShallow((s) => ({tool: s.tool, measurements: s.measurements.length})));
   const selected = useSelectionCount();
   const hidden = useHiddenCount();
@@ -770,7 +831,7 @@ function Chips() {
   const chips: React.ReactNode[] = [];
   if (planes.length) {
     const plane = workingPlane();
-    const at = sectionAxis(plane, activeViewport()?.modelBounds() ?? null, shift);
+    const at = sectionAxis(plane, bounds, shift);
     const more = planes.length > 1 ? ` (+${planes.length - 1})` : "";
     chips.push(
       <Chip
@@ -1056,7 +1117,7 @@ export const minimalPreset: LayoutPreset = {
   ...classicPreset,
   label: "Minimal",
   description: "A calm layout: a tool rail, sheets over the canvas, a selection bar and state chips.",
-  frame: () => Promise.resolve({default: MinimalFrame}),
+  frame: loadedPart(MinimalFrame),
 };
 
 /** The Minimal UI through the layout host. */

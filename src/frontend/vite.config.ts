@@ -5,6 +5,7 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import {versionInjectPlugin} from './version-plugin';
 import {adapyPluginsResolver} from './vite.plugin-resolver.mjs';
+import {ASCII_OUTPUT, asciiScripts} from './ascii-scripts.mjs';
 
 export default defineConfig({
     root: path.resolve(__dirname, 'src'), // Set the root directory to 'src'
@@ -15,7 +16,10 @@ export default defineConfig({
     // ./StorageBrowser-*.js against the page URL `/`, missing the
     // `/assets/` prefix where the chunks actually live → 404 + blank page.
     base: '/',
-    plugins: [react(), versionInjectPlugin(), adapyPluginsResolver()],// , visualizer({open: true, gzipSize: true, brotliSize: true})],
+    plugins: [react(), versionInjectPlugin(), adapyPluginsResolver(), asciiScripts()],// , visualizer({open: true, gzipSize: true, brotliSize: true})],
+    // One byte a character in the browser's memory, not two.
+    esbuild: ASCII_OUTPUT,
+    worker: {plugins: () => [asciiScripts()]},
     resolve: {
         alias: {
             "@": path.resolve(__dirname, 'src'),

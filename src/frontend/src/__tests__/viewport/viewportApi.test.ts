@@ -26,6 +26,7 @@ function recorder(kind: ViewportApi["kind"], cannot: string | null = null): {api
             onSelectionChange: () => () => {},
             setSelection: (...args: unknown[]) => (log("setSelection")(...args), 0),
             modelBounds: () => null,
+            onModelBoundsChange: () => () => {},
             results: {
                 createResultMesh: () => {
                     throw new Error("not drawn in this test");

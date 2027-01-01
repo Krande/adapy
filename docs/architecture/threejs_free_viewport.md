@@ -12,6 +12,89 @@ This page is about the second. It records why it is a separate viewport, what th
 contained, and what each later slice has to settle. The code is `src/frontend/src/viewport/native`;
 the stored value of the choice is `"adacpp-native"` (`state/perfStore.ts`).
 
+## Measuring both renderers
+
+**Options > Performance > Measure both views** measures what the open model costs to draw in either
+renderer, on the user's own machine (`utils/viewCost/runBothViews.ts`). It measures the view on
+screen, shows the other one for a while with the same models, measures that from the same camera,
+and goes back. The result says which view was measured first, and can be copied as text; it names
+no model, file or user.
+
+| What is measured | How |
+|---|---|
+| A frame while the camera turns, in ms | Batches of frames, each ended by waiting for the graphics card: the median, the lowest and the highest batch, and the processor's share. First with everything drawn, then without edges, without faces, without the grid, the background only, with half the pixels each way and, on the WebGPU view, with 4 samples a pixel; at the end everything once more. If that last one differs from the first by more than a fifth, the result says to measure again. |
+| Turning and zooming on screen | The time between the frames that are shown, for 2.5 seconds each: the average, and the worst 5 %. |
+| What the numbers depend on | The graphics card as the browser names it, whether it is drawn in software, mains or battery, pixel ratio, window size, pixels, samples, triangles and draws. The result also says whether both views ran on the same card, as far as the browser tells. |
+
+With something selected, each measured frame also draws the outline of the selection, as the frames
+on screen do while the camera moves, and its three draws and their triangles are in the counts. Both
+views draw it with the same passes, and anew for each turned frame. It is left out along with the
+faces: "without faces" and "the background only" have none.
+
+The stored choice of renderer isn't touched: the other view is shown through a choice for now
+(`drawForNow` in `state/perfStore.ts`). Afterwards the user's renderer, camera and models are back,
+with the hidden parts, colours, selection and measurements. The switch loses only the
+undo history. Section planes, the grid and the display settings are the same in both views.
+
+Only the view on screen is measured, and the result says why, when the other can't be shown (no
+WebGPU or no WebGL), when an open model can't be read again, or when something shown would not be
+the same in the other view, or not be there after the way back (`utils/viewCost/whyNotHandedOver.ts`).
+A model that comes from an address or the store is asked for the way loading it would, without
+downloading it (`utils/scene/modelsReadable.ts`); one that doesn't answer within 15 seconds counts as
+one that can't be read. These things keep the other view from being shown:
+
+- an analysis result, or a timeline that is playing or not at its start
+- a model that was moved, hidden as a whole, or turned upright when it was opened, and parts of a
+  model that were placed from outside
+- "Colour by", whatever its source, and other colours a tool has painted
+- the transparent view, and objects that are highlighted or faded
+- something in the scene that wasn't opened as a model, and lines or labels that belong to one view
+
+What a plugin draws through `ViewportApi` is drawn in either view. What it adds to the three.js scene
+by itself isn't known here. The button is disabled, with the
+reason, while there is nothing to measure, something is loading, or the cell builder, the partition
+or the analysis setup has unsaved changes.
+
+It ends early in these cases, and the user's view is put back in each:
+
+| What happens | What is shown |
+|---|---|
+| Cancel, another renderer chosen, the open models or what is shown of them changed, or the page no longer visible | The reason, and no numbers. A renderer chosen meanwhile is the one that stays. |
+| The page is reloaded | The user's own view, and that the measurement was interrupted. |
+| The second view can't start, is lost, or stops making progress with loading the models for 60 seconds | The numbers of the first view, and why there are none of the second. |
+| The last frames of the view before are still being drawn after 60 seconds | As above: no numbers of the view that waited. |
+
+The last row is about work the graphics card still has queued. A view that is left can have many
+frames waiting, mostly when drawn in software, and they would slow down what is measured beside
+them. So the measurement waits for them before each view (`viewport/api/workLeftBehind.ts`). If it is
+the first view that waits too long, because the renderer was switched just before, nothing is
+measured.
+
+On the way back the models are waited for until the last one is there, however long they take, and
+only then are the hidden parts, colours, camera and measurements put back. A model that isn't loaded
+after 10 minutes is given up (`RELOAD_LIMIT_MS` in `loadedModelJournal.ts`), so a load that never ends
+doesn't block the button or saving; the rest is put back and a line above the button says that a model
+is missing. Models the user opens or closes meanwhile are left as the user has them, and one closed
+while it is being loaded again doesn't come back: the camera isn't turned back then, and a measurement returns only while the model it was made on is open. One that the
+user deleted during the run doesn't return.
+
+### Loads that are given up
+
+A renderer switch loads the open models again, one at a time (`sceneHelpers/loadedModelJournal.ts`).
+The first replaces what the scene holds, and waits in the queue that all such loads share
+(`sceneHelpers/loadModel.ts`); the others join it. A load can't be stopped,
+only given up, and there is one way to do that (`sceneHelpers/loadTicket.ts`): then it adds nothing
+to the scene when it arrives. It happens for three reasons:
+
+| Reason | What follows |
+|---|---|
+| Its window ran out: 30 seconds, 10 minutes for a model of a renderer switch. The window begins when the load does, not when it is queued | The next load runs. The console names the model. |
+| A later "replace" took its place. That one waits 30 seconds for the loads before it, then gives them all up, as it empties the scene anyway | Only the model of the "replace" is on screen. |
+| The user closed the model, or cleared the scene | The other models still load. |
+
+A "replaceSource", such as the result of a compile, keeps the other models: it waits for the loads
+before it, and takes none off.
+
 ## The path that was removed
 
 There was a third choice, "adacpp WebGPU" with the stored value `"adacpp-webgpu"` and
@@ -72,7 +155,7 @@ flowchart LR
 | Tree and object info | The viewer's own Scene tree and object info. The viewport announces the model it loaded and what a click picked (`onModelLoaded`, `onViewportPick`); the panels' side (`sceneHelpers/viewportPanelBridge.ts`) builds the tree from the GLB's scene extras and names the picked object. A tree row and a viewport object are the same thing by `ObjectRef`: the model's key and the object's id in it. |
 | FEA results | Drawn through **result layers** (see below): the mesh from the bake's GLB as typed arrays, a nodal field as per-vertex colours, the deformed shape as a morph whose influence is the deformation scale. The Simulation panel, the result commands and the colour legend are the viewer's own. |
 | Screenshots and the orientation gizmo | `saveScreenshot` draws the view at the screenshot's size and saves the canvas' picture. The world's axes in the corner are an SVG drawn from the camera's pose (`NativeOrientationGizmo.tsx`); an axis end looks at the model from there. |
-| Failure | If WebGPU or the module cannot start, or the device is lost, the state becomes `failed` with the reason, `CanvasWrapper` mounts the three.js viewport, and the model that was handed over is loaded there. The Performance panel shows the reason. |
+| Failure | If WebGPU or the module cannot start, or the device is lost, the state becomes `failed` with the reason, `CanvasWrapper` mounts the three.js viewport, and `useNativeFallbackReload` loads what was shown there again: every model still loaded, in the order they were loaded and in the scene frame they were shown in. The model handed over last is read from memory, the others from where they came from. With no model loaded, an open FEA result is opened again from its source. The Performance panel shows the reason. |
 
 What the main viewer does beyond this is listed in the viewport itself under "Not available in
 this mode", so nothing looks broken by omission.
@@ -89,6 +172,10 @@ the build and do not count) and fails on the first import of `three`, printing t
 leads to it. Shared code the chunk needs was moved out of modules that import three.js rather than
 duplicated: starting the renderer lives in `viewport/adacpp/rendererModule.ts`, used by both WebGPU
 viewports.
+
+The rest of the frontend draws through `viewport/api` too: `src/__tests__/viewport/threeImports.test.ts`
+fails when a module outside `src/viewport` imports three.js and is not on the list in
+`threeImportList.ts`, which only gets shorter.
 
 The end-to-end test `tests/full/frontend/test_render_backends.py` runs the slice in Chromium
 (load, pick, select, hide, show all) and asserts that the page created no WebGL context.
@@ -191,6 +278,7 @@ degrees), **Path** (any number of points, per leg and in total; Enter, Escape or
 | Feature edges | `ViewportApi.featureEdges(ref)` | The outline of one object: boundary edges and folds over 30 degrees (`utils/mesh_select/edgeCore.ts`). three.js: from the object's draw range in its mesh. Three.js-free: the renderer keeps its geometry on the GPU, so the object's triangles are read again from the GLB the model was loaded from (`utils/glb/glbObjectTriangles.ts`, the objects adacpp's reader makes of it) and placed by the scene's offset. |
 | The surface | `ViewportApi.surfaceAt(x, y)` | three.js: the GPU pick, refined on the picked object's triangles. Three.js-free: the renderer's pick. |
 | Drawing | `utils/measure/measureDrawing.ts` | Points, lines, an arc and labels through `overlays()` and `billboards()`, over the model. |
+| A model's objects | `ViewportApi.sourceObjects(sourceName)` | Names, boxes and triangles of the objects of one loaded model (`viewport/api/sourceObjects.ts`), in the scene's coordinates where the model was placed. three.js: the draw ranges of its batched meshes. Three.js-free: the objects its reader found, their triangles read from the file again. The mass on each side of a section plane splits what the plane cuts by them, and the mass overview resolves its selection to names. |
 
 Coordinates: lengths are in metres, the unit of a glTF file (the viewer neither scales nor converts).
 A point is listed in the model's own coordinates, world minus the scene's offset (the translation that

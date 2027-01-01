@@ -34,11 +34,12 @@ import {createThreeImageLayer} from "./threeImages";
 import {beginThreeFrameCapture} from "./threeFrameCapture";
 import {sceneNodeAnimation} from "@/utils/scene/animations/nodeAnimation";
 import {threeModelNodes} from "./threeModelPose";
+import {threeSourceObjects} from "./threeSourceObjects";
 import {frameBox} from "@/components/viewer/sceneHelpers/cameraFit";
 import {rangeBounds} from "@/utils/bboxSelection/rangeBounds";
 import {ancestorChain, buildTreeIndices, type TreeIndices} from "@/utils/tree_view/treeGraph";
 import type {TreeNodeData} from "@/components/tree_view/CustomNode";
-import {modelBox, type ObjectRef, type ObjectVisibilityReader, type SelectedObjectBox, type SetSelectionOptions, type ViewportApi} from "./viewportApi";
+import {modelBox, type ModelBounds, type ObjectRef, type ObjectVisibilityReader, type SelectedObjectBox, type SetSelectionOptions, type ViewportApi} from "./viewportApi";
 
 /** The GLB node that draws `ref`: the caller's, or the Scene tree row's. */
 const nodeOf = (ref: ObjectRef): string | null | undefined =>
@@ -184,6 +185,19 @@ export function setThreeSelection(refs: Iterable<ObjectRef>, options: SetSelecti
     return batch.length;
 }
 
+let boundsOf: THREE.Box3 | null = null;
+let bounds: ModelBounds | null = null;
+
+/** The models' box in the store as numbers: the same array until its numbers change. */
+function threeModelBounds(): ModelBounds | null {
+    const box = useModelState.getState().boundingBox;
+    if (box === boundsOf) return bounds;
+    boundsOf = box;
+    const now: ModelBounds | null = box && !box.isEmpty() ? [box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z] : null;
+    if (!now || !bounds || now.some((v, i) => v !== bounds![i])) bounds = now;
+    return bounds;
+}
+
 const visibility = () => import("@/utils/scene/visibility");
 const cameraHandlers = () => import("@/components/viewer/sceneHelpers/setupCameraControlsHandlers");
 const cameraKeys = () => import("@/components/viewer/sceneHelpers/cameraKeys");
@@ -281,9 +295,17 @@ export function createThreeViewport(h: ThreeViewportHandles): ViewportApi {
         saveScreenshot: (fileName) => void import("@/utils/takeScreenshot").then((m) => m.takeScreenshot(fileName)),
         // An export's frames, rendered with a copy of the camera at the export's size (./threeFrameCapture.ts).
         beginFrameCapture: beginThreeFrameCapture,
-        modelBounds: () => {
-            const box = useModelState.getState().boundingBox;
-            return box && !box.isEmpty() ? [box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z] : null;
+        measurer: () => import("./threeMeasurer").then((m) => m.createThreeMeasurer(h)),
+        modelBounds: threeModelBounds,
+        onModelBoundsChange: (listener) => {
+            let before = threeModelBounds();
+            return useModelState.subscribe((s, prev) => {
+                if (s.boundingBox === prev.boundingBox) return;
+                const now = threeModelBounds();
+                if (now === before) return;
+                before = now;
+                listener();
+            });
         },
         // A result mesh from typed arrays, added to the scene. The streaming loader's own result
         // mesh comes in as a GLB (with its selection and overlays) and is wrapped by the same layer
@@ -482,6 +504,7 @@ export function createThreeViewport(h: ThreeViewportHandles): ViewportApi {
                 threeMeasure = m;
                 return m.threeSurfaceAt(x, y);
             }),
+        sourceObjects: threeSourceObjects,
         featureEdges: (ref) => threeMeasure?.threeFeatureEdges(ref) ?? null,
     };
 }

@@ -5,6 +5,7 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import {versionInjectPlugin} from './version-plugin';
 import {adapyPluginsResolver} from './vite.plugin-resolver.mjs';
+import {ASCII_OUTPUT, asciiScripts} from './ascii-scripts.mjs';
 
 // Serve config — split-chunk build for the cloud viewer image. Distinct
 // from vite.config.ts (whose `manualChunks: undefined` is a contract with
@@ -19,7 +20,10 @@ export default defineConfig({
     root: path.resolve(__dirname, 'src'),
     publicDir: path.resolve(__dirname, 'public'),
     base: '/',
-    plugins: [react(), versionInjectPlugin(), adapyPluginsResolver()],
+    plugins: [react(), versionInjectPlugin(), adapyPluginsResolver(), asciiScripts()],
+    // One byte a character in the browser's memory, not two.
+    esbuild: ASCII_OUTPUT,
+    worker: {plugins: () => [asciiScripts()]},
     resolve: {
         alias: {
             "@": path.resolve(__dirname, 'src'),

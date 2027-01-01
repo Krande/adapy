@@ -5,12 +5,13 @@ import {TransformControls} from "three/examples/jsm/controls/TransformControls";
 import {useViewerRefs} from "@/state/AdaViewerContext";
 import {getViewerRuntime} from "@/state/viewerRuntime";
 import {requestRender} from "@/state/perfStore";
-import {useSectionStore} from "@/state/sectionStore";
+import {setSectionDrag, useSectionStore} from "@/state/sectionStore";
 import {useModelState} from "@/state/modelState";
 import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 import {gpuMeshPicker} from "@/utils/mesh_select/GpuMeshPicker";
 import {createPlaneStencilGroup, createCapMesh, orientCapToPlane} from "@/utils/scene/section_caps";
 import {applyClippingPlanes, setSectionClippingPlanes} from "@/utils/scene/section_clipping";
+import {sectionBounds} from "@/viewport/api/sectionBounds";
 import {viewportInputElement} from "@/viewport/input";
 
 // Headless: reconciles the section-plane store with three.js (per-material
@@ -92,6 +93,7 @@ function init(
                     const n = new THREE.Vector3(...sp.normal);
                     useSectionStore.getState().setConstant(id, -n.dot(handle.position));
                 }
+                setSectionDrag(null);
             }
             requestRender();
         });
@@ -135,6 +137,9 @@ function init(
                 transparent: true,
                 opacity: active ? 0.06 : 0.03,
                 side: THREE.DoubleSide,
+                // Flat, so its back never shows through its front: without this three.js draws it once per
+                // side, and looks its program up again for each, every frame.
+                forceSinglePass: true,
                 depthWrite: false,
                 polygonOffset: true,
                 polygonOffsetFactor: -1,
@@ -200,6 +205,7 @@ function init(
             // Live update without a store write (no rebuild mid-drag).
             const n = new THREE.Vector3(...sp.normal);
             plane.constant = -n.dot(handle.position);
+            setSectionDrag({id, constant: plane.constant});
             if (caps) for (const cap of caps) orientCapToPlane(cap, plane);
             if (visual) orientPlaneVisual(visual, plane, modelCenter);
             requestRender();
@@ -296,9 +302,19 @@ function init(
 
             applyMaterialClipping(planes);
 
-            const bb = useModelState.getState().boundingBox;
-            modelCenter = bb ? bb.getCenter(new THREE.Vector3()) : new THREE.Vector3();
-            const size = bb ? bb.getSize(new THREE.Vector3()).length() * 1.1 : 50;
+            const b = sectionBounds();
+            // Nothing on screen: the planes stay set for what comes next, with nothing drawn for them.
+            if (!b) {
+                gizmo.detach();
+                setSectionDrag(null);
+                gizmo.enabled = false;
+                gizmoHelper.visible = false;
+                requestRender();
+                return;
+            }
+            const bb = new THREE.Box3(new THREE.Vector3(b[0], b[1], b[2]), new THREE.Vector3(b[3], b[4], b[5]));
+            modelCenter = bb.getCenter(new THREE.Vector3());
+            const size = bb.getSize(new THREE.Vector3()).length() * 1.1 || 1;
             const capColor = new THREE.Color(st.capColor);
             const meshes = planes.length && st.capsVisible ? batchedMeshes() : [];
             const solidMeshes = meshes.filter((m) => {
@@ -385,6 +401,7 @@ function init(
         });
 
         return () => {
+            setSectionDrag(null);
             unsubSection();
             unsubModel();
             gizmo.detach();

@@ -82,7 +82,7 @@ def test_a_failed_viewer_job_does_not_skip_them(workflow, name):
     if "if" in steps[at]:
         assert before == [next(step for step in steps if step.get("id") == "scope")]
         assert steps[at]["if"].startswith("steps.scope.outputs.")
-        assert all(step.get("if") == steps[at]["if"] for step in steps[at + 1 :])
+        assert all(step.get("if", "").startswith(steps[at]["if"]) for step in steps[at + 1 :])
     else:
         assert [step.get("id") for step in before] in ([], ["started"])
 
@@ -116,10 +116,16 @@ def test_the_job_that_runs_npm_before_a_release_can_write_nothing():
     assert workflow["permissions"] == {}
     builders = [name for name, job in workflow["jobs"].items() if "wbuild" in str(job)]
     assert builders == ["viewer"]
-    for name in ("viewer", "trial"):
+    for name, rights in (
+        ("viewer", {"contents": "read", "pull-requests": "read"}),
+        ("trial", {"contents": "read"}),
+    ):
         job = workflow["jobs"][name]
-        assert job["permissions"] == {"contents": "read"}
-        assert "secrets." not in str(job) and "github.token" not in str(job)
+        assert job["permissions"] == rights
+        # The label is read with the token, in a step of its own ahead of everything the build brings in.
+        asks = [i for i, step in enumerate(job["steps"]) if "github.token" in str(step)]
+        assert asks == ([1] if name == "viewer" else [])
+        assert "secrets." not in str(job) and "env" not in job and "env" not in workflow
         checkout = next(s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout@"))
         assert checkout["with"]["persist-credentials"] is False
 
@@ -143,7 +149,36 @@ def test_the_viewer_is_committed_before_the_tag_and_a_failure_stops_both():
     assert not any("continue-on-error" in step for step in tag["steps"])
     commit = next(i for i, s in enumerate(tag["steps"]) if "release_viewer.py commit" in s.get("run", ""))
     deputy = next(i for i, u in enumerate(_uses(tag)) if u.startswith("Krande/deputy@"))
-    assert commit < deputy and "if" not in tag["steps"][commit] and "if" not in tag["steps"][deputy]
+    assert commit < deputy and "if" not in tag["steps"][deputy]
+
+
+def test_one_decision_whether_main_gets_a_viewer():
+    jobs = _release()["jobs"]
+    viewer, tag = jobs["viewer"], jobs["tag"]
+    decide = viewer["steps"][1]
+    assert "release_viewer.py decide" in decide["run"] and "if" not in decide
+    assert viewer["outputs"] == {
+        "built": f"${{{{ steps.{decide['id']}.outputs.build }}}}",
+        "skip": f"${{{{ steps.{decide['id']}.outputs.skip }}}}",
+    }
+    # Everything after it, but for the word on a failure, runs for a build only.
+    assert {step["if"] for step in viewer["steps"][2:]} == {
+        f"steps.{decide['id']}.outputs.build == 'true'",
+        "failure()",
+    }
+    # Without an answer the viewer is committed; one of the two steps always runs before deputy.
+    runs = [step.get("run", "") for step in tag["steps"]]
+    commit = next(i for i, run in enumerate(runs) if "release_viewer.py commit" in run)
+    guard = next(i for i, run in enumerate(runs) if "release_viewer.py guard" in run)
+    deputy = next(i for i, use in enumerate(_uses(tag)) if use.startswith("Krande/deputy@"))
+    assert commit < guard < deputy
+    assert tag["steps"][commit]["if"] == "needs.viewer.outputs.skip != 'true'"
+    assert tag["steps"][guard]["if"] == "needs.viewer.outputs.skip == 'true'"
+
+
+def test_a_trial_always_builds():
+    decide = _release()["jobs"]["viewer"]["steps"][1]["run"]
+    assert decide.endswith("decide ${{ (github.event_name == 'pull_request' || inputs.dry_run) && '--trial' || '' }}")
 
 
 def test_a_trial_neither_pushes_nor_releases():
@@ -278,7 +313,11 @@ def _feedstock(tmp_path: pathlib.Path) -> str:
     """A git repository with what feedstock_build.sh reads and runs of the real feedstock; its url."""
     root = tmp_path / "feedstock"
     _put(root, ".scripts/run_docker_build.sh", 'docker run -v "${FEEDSTOCK_ROOT}":/home/feedstock_root:rw image\n')
-    _put(root, "recipe/recipe.yaml", 'context:\n  version: "1.0.0"\n\nsource:\n  url: https://x/y\n\nbuild:\n')
+    _put(
+        root,
+        "recipe/recipe.yaml",
+        'context:\n  version: "1.0.0"\n\nsource:\n  url: https://x/y\n\nrequirements:\n  run:\n    - ada-cpp\n',
+    )
     _put(root, "build-locally.py", "")
     git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
     subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
@@ -296,6 +335,7 @@ def test_the_package_build_gets_the_viewer(checkout, tmp_path, state):
     for script in ("feedstock_build.sh", "localise_feedstock_recipe.py"):
         shutil.copy(REPO / "scripts/packaging" / script, checkout / "scripts/packaging")
     _put(checkout, "pyproject.toml", '[project]\nversion = "1.0.1"\n')
+    _put(checkout, "pixi.toml", 'ada-cpp = ">=2.1.0,<2.2"  # release-watch: adacpp\n')
     _put(checkout, ".gitignore", "junk\n")
     _put(checkout, "junk", "")
     if state in ("untracked", "ignored"):
@@ -323,4 +363,6 @@ def test_the_package_build_gets_the_viewer(checkout, tmp_path, state):
     assert (copied / "src/frontend/src/App.tsx").read_text() == "export const A = 3;\n"
     assert not (copied / "junk").exists()
     # rattler-build leaves out ignored files on its own.
-    assert "use_gitignore: false" in (copied.parent / "recipe/recipe.yaml").read_text()
+    recipe = (copied.parent / "recipe/recipe.yaml").read_text()
+    assert "use_gitignore: false" in recipe
+    assert "    - ada-cpp >=2.1.0,<2.2\n" in recipe

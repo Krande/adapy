@@ -864,6 +864,7 @@ class Part(BackendGeom):
                             if fall_back
                             else "they are missing from the model"
                         ),
+                        python_next=fall_back,
                     )
                 if fall_back:
                     # Native recognised no solids, or passed over some; the pure-Python reader
@@ -875,9 +876,12 @@ class Part(BackendGeom):
                     use_native = False
 
         if not use_native:
-            from ada.cadit.step.write._solid_source import report_python_losses
+            from ada.cadit.step.write._solid_source import (
+                report_python_losses,
+                report_unresolved,
+            )
 
-            report_python_losses(step_path, root_census)
+            not_taken = report_python_losses(step_path, root_census)
             geom_iter = stream_read_step(step_path, local_pool=local_pool, tolerant=tolerant)
             try:
                 for i, geometry in enumerate(geom_iter):
@@ -897,6 +901,8 @@ class Part(BackendGeom):
         if not new_shapes and reader == "auto":
             logger.info("read_step_file: streaming reader produced no solids; falling back to OCC reader")
             return False
+        if not use_native:
+            report_unresolved(step_path, root_census, not_taken, len(new_shapes))
 
         for parent, shp in new_shapes:
             parent.add_shape(shp)

@@ -1508,8 +1508,6 @@ class SinFile:
         type-blocks). The PTAB-driven walk is O(num_super_elements ×
         num_types) and visits only meaningful pages.
         """
-        self.source.advise_random()
-
         # Step 1 — walk the header area to collect NORSAM / ALLOCATE /
         # RESULTS / IEND. Header records are packed contiguously starting
         # at byte 0; each starts with the 0x803 preamble.
@@ -2446,6 +2444,53 @@ class SinFile:
                     continue
             yield struct.unpack(f"<{n_data}f", src.read(data_byte, n_data * 4))
 
+    def gather_keyed_records(self, name: str, key: tuple[int, ...]):
+        """:meth:`iter_keyed_records`' records as arrays, as :meth:`gather_ragged_records` gives them: the slots'
+        records first, then the ones chained behind them, a link at a time. ``None`` when the type is absent."""
+        import numpy as np
+
+        first = self.gather_ragged_records(name)
+        block = self.type_blocks.get(name)
+        if first is None or block.ndim < 2:
+            return first
+        src = self.source
+        last_word = src.size() // 4
+
+        def gather(ptrs, n_data):
+            offsets = np.cumsum(n_data) - n_data
+            within = np.arange(int(n_data.sum()), dtype=np.int64) - np.repeat(offsets, n_data.astype(np.intp))
+            return src.gather_f32(np.repeat(ptrs, n_data.astype(np.intp)) + within)
+
+        def whole(ptrs):
+            """``(which of ptrs point at a record in the file, their counts of data words)``."""
+            ok = (ptrs >= 3) & (ptrs <= last_word)
+            n_data = np.zeros(len(ptrs), dtype=np.int64)
+            if ok.any():
+                n_field = np.nan_to_num(src.gather_f32(ptrs[ok] - 1), nan=0.0, posinf=0.0, neginf=0.0)
+                n_data[ok] = np.clip(n_field, 0, last_word).astype(np.int64) - 1
+            return ok & (n_data > max(key)) & (ptrs + n_data <= last_word), n_data
+
+        at = np.asarray(block.pointer_table, dtype=np.int64)
+        at = at[whole(at)[0]]
+        heads = np.stack([src.gather_f32(at + k) for k in key], axis=1) if len(at) else np.zeros((0, len(key)))
+        counts, words = [first[0]], [first[1]]
+        start, slot, seen = at, np.arange(len(at)), set()  # what each slot's chain has passed, against a ring
+        while len(at):
+            links = np.ascontiguousarray(src.gather_f32(at - 3), dtype="<f4").view("<i4").astype(np.int64)
+            ok, n_data = whole(links)
+            ok &= links != start
+            at, n_data, heads, start, slot = links[ok], n_data[ok], heads[ok], start[ok], slot[ok]
+            if not len(at):
+                break
+            same = (np.stack([src.gather_f32(at + k) for k in key], axis=1) == heads).all(axis=1)
+            same &= np.array([pair not in seen for pair in zip(slot.tolist(), at.tolist())], dtype=bool)
+            at, n_data, heads, start, slot = at[same], n_data[same], heads[same], start[same], slot[same]
+            seen.update(zip(slot.tolist(), at.tolist()))
+            if len(at):
+                counts.append(n_data)
+                words.append(gather(at, n_data))
+        return np.concatenate(counts), np.concatenate(words)
+
     def gather_ragged_records(
         self,
         name: str,
@@ -2470,9 +2515,13 @@ class SinFile:
         file_end = src.size()
         ptrs = np.asarray(block.pointer_table, dtype=np.int64)
         whole = True
-        index = _case_index(self, block) if where_first_word is not None and where_second_word is None else None
+        index = _case_index(self, block) if where_first_word is not None else None
         case_nfields = None
-        if index is not None:
+        if index is not None and where_second_word is not None:
+            # The case's own records only: a few nodes of one case must not cost a pass over every case.
+            ptrs, whole = index.case(int(where_first_word)), False
+            ptrs = _prefilter_pointers(src, ptrs, file_end, None, where_second_word)
+        elif index is not None:
             cached = _cached_case(block, index, int(where_first_word))
             if cached is not None:
                 block._case_cache = None  # read: not held on to

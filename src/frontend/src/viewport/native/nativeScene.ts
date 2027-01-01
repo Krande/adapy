@@ -4,10 +4,13 @@
 // model's objects and which one each segment draws, per-object state is segment state in the renderer,
 // and input is mapped to the camera's semantic operations (orbit, pan, zoom, fit, look from).
 import type {ResultMeshData} from "@/viewport/api/resultLayer";
+import {invert4} from "@/viewport/api/mat4";
+import {MAX_FOLLOWED_VERTICES, MovingPart, layerPart} from "@/viewport/native/movingOutline";
 import {NativeResultLayer} from "./nativeResultLayer";
 import {glbNamesAnimations} from "@/utils/glb/glbBufferView";
 import {makeGlbPosable, type PosableGlb} from "@/utils/glb/glbPosable";
 import type {ModelNodePoser} from "@/viewport/api/modelPose";
+import {leaveWorkBehind} from "@/viewport/api/workLeftBehind";
 import type {ApplyEffectsOptions, EffectData, EffectsClock, EffectsDescription, ViewportEffects} from "@/viewport/api/viewportEffects";
 import {placeInstance, planNodePlacement} from "./nodePlacement";
 import {notifyModelAnimationChange, type ModelAnimation, type ViewportCameraPose} from "@/viewport/api/viewportApi";
@@ -16,20 +19,22 @@ import {useCameraControlsStore} from "@/state/cameraControlsStore";
 import {useVisibilityStore} from "@/state/visibilityStore";
 import {dragAction, mouseButtonOf, wheelZoomFactor, type CameraAction} from "@/utils/camera/cameraMapping";
 import {acquireSharedRenderer, startOnSharedCanvas, useWebGpuAdapter} from "@/viewport/adacpp/rendererModule";
-import type {FrameRecorder} from "./frameRecorder";
+import type {FrameRecorder, TargetsRemade} from "./frameRecorder";
 import {rolledUpAxis} from "@/utils/camera/roll";
 import {nativeViewPose} from "./viewPose";
-import {linearColor} from "@/utils/scene/sceneColor";
+import {linearColor, srgbChannel, srgbHexText} from "@/utils/scene/sceneColor";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useGroundGridStore} from "@/state/groundGridStore";
-import {EDGE_HIDDEN_FACE_PX, usePerfStore} from "@/state/perfStore";
+import {EDGE_HIDDEN_FACE_PX, usePerfStore, type NativeMsaa} from "@/state/perfStore";
 import {LOOK_SETTINGS, defaultColorLinear, hexChannels, hexLinear, lightIntensities, nativeLook, selectionEdgeColor, useAppearanceStore} from "@/state/appearanceStore";
 import {glbUncoloured, UNCOLOURED_BLACK} from "@/utils/glb/glbUncoloured";
 import type {ObjectColorState} from "@/viewport/api/objectColors";
 import {FADE_COLOR} from "@/viewport/api/objectFade";
 import {type Box6, type Vec3} from "@/viewport/api/sceneFrame";
 import {placeInSceneFrame, sceneOffset, useSceneFrameStore} from "@/state/sceneFrameStore";
-import {glbObjectReader, type GlbObjectReader} from "@/utils/glb/glbObjectTriangles";
+import {glbObjectReader, type GlbObjectReader, type NodeTriangles} from "@/utils/glb/glbObjectTriangles";
+import type {SourceObjects} from "@/viewport/api/sourceObjects";
+import {nativeSourceObjects} from "./nativeSourceObjects";
 import {computeEdgeArrays} from "@/utils/mesh_select/edgeCore";
 import {boundingSphere, clipRangeFor, DEFAULT_VIEW, framePose, namedViewPose, ORTHO_FIT_BOX_MARGIN, ORTHO_FIT_MARGIN, orthoFramePose, selectionFramePose} from "@/viewport/api/cameraFrame";
 import {followProjection} from "@/state/projectionStore";
@@ -64,6 +69,8 @@ const DRAG_DAMPING = 0.1;
 const framesInFlightAllowed = (): number => Math.min(8, Math.max(1, Math.round(usePerfStore.getState().nativeFramesInFlight || 1)));
 /** A release later than this after the drag last moved the camera starts no glide: the hand had stopped. */
 const DRAG_RELEASE_WINDOW_MS = 60;
+/** A selection too large to follow while it moves is outlined again after standing still this long. */
+const OUTLINE_STILL_MS = 150;
 /** How long the loop keeps a frame requested after it last drew (see NativeScene.keepAlive). */
 const LINGER_MS = 500;
 /** OrbitControls turns 2π per viewport height of drag; the renderer's cameraOrbit turns π. */
@@ -137,7 +144,7 @@ interface LoadedModel {
     /** A model whose objects are drawn by result layers: each layer by its instance, with the
      *  object of each of its segments. Its objects are listed in the order given, not sorted by
      *  name, and its triangles are not counted. */
-    resultSegments?: Map<number, {layer: NativeResultLayer; objectOf: Int32Array}>;
+    resultSegments?: Map<number, {layer: NativeResultLayer; objectOf: Int32Array; ranges: Uint32Array}>;
     /** The colour the user gave each object (`setObjectColors`), by its index in `table`: a
      *  segment's colour as the renderer takes it (linear RGBA8, alpha 255), 0 for the object's
      *  own. Absent until one is given. `colored` counts the objects that have one. */
@@ -161,6 +168,9 @@ interface LoadedModel {
      *  that keeps its nodes apart (never played), what the file says of its nodes, and the
      *  instances that draw each, as (instance, node of the file) pairs. */
     pose?: {set: number; glb: PosableGlb; instances: number[]};
+    /** For a model whose nodes move (`animations`, `pose`): an instance that draws each such node, by the node of
+     *  the file, and the inverse of where it stood at rest. */
+    nodeInstances?: Map<number, {instance: number; fromRest: Float64Array}>;
     /** The file the renderer read (the caller's bytes, not a copy): what an object's triangles are
      *  read from again when they are asked for (`objectFeatureEdges`), and the reader made of it on
      *  first use (null when the file could not be read). A result model has none. */
@@ -315,6 +325,9 @@ export class NativeScene {
     /** Called whenever the set of models on screen has changed (a load, an unload, a result layer):
      *  the objects and the model's box are new. */
     readonly onModelsChanged = new Set<() => void>();
+    /** Called when the models' box (`modelBounds`) is another one: a model came, went or was replaced.
+     *  A result layer made again in the same place changes nothing and is not told. */
+    readonly onBoundsChanged = new Set<() => void>();
     /** The box the view frames instead of the whole model's (the Scene extents helper), or null. */
     private extentsBounds: Bounds | null = null;
     /** Called before the models on screen are replaced, while what is selected and hidden in them
@@ -349,6 +362,9 @@ export class NativeScene {
     parsedExtras: Record<string, unknown> | null = null;
     /** The result meshes drawn now (createResultLayer). */
     private readonly resultLayers = new Set<NativeResultLayer>();
+    /** The box of each result layer that is part of a model: its faces, element edges, coloured lines
+     *  and beam sections, whether or not it draws objects. Result points and annotations have none. */
+    private readonly resultBoxes = new Map<NativeResultLayer, Bounds>();
     /** Called before each frame is drawn, with the seconds since the last one (0 after an idle
      *  spell). Returning true asks for another frame: what plays a result keeps the loop running. */
     beforeFrame: ((dtSeconds: number) => boolean) | null = null;
@@ -441,7 +457,7 @@ export class NativeScene {
         this.cleanups.push(usePerfStore.subscribe((now, before) => {
             if (
                 now.pixelRatioCap !== before.pixelRatioCap ||
-                now.nativeMsaaWhileMoving !== before.nativeMsaaWhileMoving
+                now.nativeMsaa !== before.nativeMsaa
             ) this.invalidate();
             if (
                 now.nativeEdgeLodPx !== before.nativeEdgeLodPx || now.nativeEdgeMinFacePx !== before.nativeEdgeMinFacePx ||
@@ -610,6 +626,16 @@ export class NativeScene {
                 model.animations.several = {rest, instances, placed: new Float32Array(rest.length)};
             }
         }
+        if ((loaded.animationSet ?? -1) >= 0) {
+            // Nothing has been played yet: the renderer has every node at rest.
+            model.nodeInstances = new Map();
+            for (const g of loaded.geometries) {
+                const node = g.node ?? -1;
+                const fromRest = new Float64Array(16);
+                if (node < 0 || model.nodeInstances.has(node) || !invert4(fromRest, this.renderer.instanceMatrix(g.instance))) continue;
+                model.nodeInstances.set(node, {instance: g.instance, fromRest});
+            }
+        }
         if (loaded.effectsError) console.warn("[adacpp-native] the model's effects could not be read:", loaded.effectsError);
         const fx = loaded.effects;
         if (fx && (fx.lights.length || fx.emitters.length || fx.ramps.length)) {
@@ -758,6 +784,7 @@ export class NativeScene {
             layer.onRemove = null;
             layer.remove();
             this.resultLayers.delete(layer);
+            this.resultBoxes.delete(layer);
             this.segments.delete(instance);
         }
         if (model.resultSegments) model.instances = [];
@@ -1125,7 +1152,6 @@ export class NativeScene {
      *  scene per model -- 28 s of a 90 s load of 144 models. It is made when it is next read
      *  (`objects`), which loading a model does not do. */
     private rebuild(): void {
-        let box: Bounds | null = null;
         let count = 0;
         for (const model of this.models.values()) {
             // A result model's objects come and go with its layers: counted each time.
@@ -1136,13 +1162,34 @@ export class NativeScene {
                 model.pickable = n;
             }
             count += model.pickable;
-            const b = model.bounds;
-            box = box ? [Math.min(box[0], b[0]), Math.min(box[1], b[1]), Math.min(box[2], b[2]), Math.max(box[3], b[3]), Math.max(box[4], b[4]), Math.max(box[5], b[5])] : [...b];
         }
         this.objectList = null;
         this.pickableCount = count;
-        this.bounds = box;
+        const moved = this.measure();
         for (const listener of this.onModelsChanged) listener();
+        if (moved) for (const listener of this.onBoundsChanged) listener();
+    }
+
+    /** The box around every model on screen, a result's being that of its layers. True when it is
+     *  another one than before. Boxes only: each was measured once, when its model or layer was made. */
+    private measure(): boolean {
+        let box: Bounds | null = null;
+        const add = (b: Bounds) => {
+            box = box ? [Math.min(box[0], b[0]), Math.min(box[1], b[1]), Math.min(box[2], b[2]), Math.max(box[3], b[3]), Math.max(box[4], b[4]), Math.max(box[5], b[5])] : [...b];
+        };
+        for (const model of this.models.values()) if (!model.resultSegments) add(model.bounds);
+        for (const b of this.resultBoxes.values()) add(b);
+        const before = this.bounds, now = box as Bounds | null;
+        if (now === before || (now && before && now.every((v, i) => v === before[i]))) return false;
+        this.bounds = now;
+        return true;
+    }
+
+    /** A result layer that draws no objects came or went: only the box can have changed. */
+    private remeasure(): void {
+        if (!this.measure()) return;
+        for (const listener of this.onModelsChanged) listener();
+        for (const listener of this.onBoundsChanged) listener();
     }
 
     /** What fit-to-view and the named views frame: the extents box when one is set, else the model's. */
@@ -1245,9 +1292,22 @@ export class NativeScene {
         const drawn = data.objects ? resultSegments(data) : null;
         const layer = new NativeResultLayer(this.module, this.renderer, data, () => this.invalidate(), this.pixelRatio(), drawn?.segments ?? null);
         this.resultLayers.add(layer);
-        if (drawn) this.attachResultObjects(layer, data, drawn.objectOf);
+        // An annotation is not the model, and a result point may lie off the surface it belongs to.
+        const box = data.overlay || data.topology === "points" ? null : boundsOf(data.extent ?? data.positions, data.matrix);
+        if (box) this.resultBoxes.set(layer, box);
+        if (drawn) {
+            this.attachResultObjects(layer, data, drawn.objectOf, drawn.segments);
+        } else {
+            if (box) {
+                layer.onRemove = () => {
+                    this.resultLayers.delete(layer);
+                    this.resultBoxes.delete(layer);
+                    this.remeasure();
+                };
+            }
+            if (box || opts.replaceModel) this.remeasure();
+        }
         if (opts.replaceModel) {
-            this.bounds = boundsOf(data.positions, data.matrix);
             this.fit(0);
             this.tellLoaded();
             for (const listener of this.onSelection) listener();
@@ -1260,7 +1320,7 @@ export class NativeScene {
     /** Make the objects a result layer draws objects of the scene: picked, selected and hidden as a
      *  loaded model's are. The model is made by the first layer that names it; later layers of the
      *  same model add what they draw of its objects. */
-    private attachResultObjects(layer: NativeResultLayer, data: ResultMeshData, objectOf: Int32Array): void {
+    private attachResultObjects(layer: NativeResultLayer, data: ResultMeshData, objectOf: Int32Array, ranges: Uint32Array): void {
         const objects = data.objects!;
         let model = this.models.get(objects.model);
         if (!model?.resultSegments) {
@@ -1289,12 +1349,13 @@ export class NativeScene {
         const held = model;
         const instance = layer.instanceId;
         held.instances.push(instance);
-        held.resultSegments!.set(instance, {layer, objectOf});
+        held.resultSegments!.set(instance, {layer, objectOf, ranges});
         this.segments.set(instance, {model: held, objects: objectOf});
         growObjectBounds(held.table.bounds, data);
         indexResultSegments(held.table, held.resultSegments!);
         layer.onRemove = () => {
             this.resultLayers.delete(layer);
+            this.resultBoxes.delete(layer);
             this.segments.delete(instance);
             held.resultSegments!.delete(instance);
             held.instances = held.instances.filter((i) => i !== instance);
@@ -1318,6 +1379,7 @@ export class NativeScene {
     private detachResultLayers(): void {
         for (const layer of this.resultLayers) layer.detach();
         this.resultLayers.clear();
+        this.resultBoxes.clear();
     }
 
     /** Every pickable object on screen, by path. Made on the first read after the models changed
@@ -1493,6 +1555,7 @@ export class NativeScene {
             this.canvas.width = width;
             this.canvas.height = height;
             this.renderer.resize(width, height);
+            this.applyFixedSamples();
             this.renderer.render();
             // The frame just drawn is the canvas' picture until this task ends.
             ctx.drawImage(this.canvas, 0, 0);
@@ -1558,6 +1621,7 @@ export class NativeScene {
         try {
             this.syncSize();
             this.flushStates();
+            this.applyFixedSamples();
             this.renderer.render();
             ctx.drawImage(this.canvas, 0, 0, this.canvas.width, this.canvas.height, 0, 0, width, height);
             if (this.drawOutline(this.canvas.width, this.canvas.height, true)) ctx.drawImage(this.outline!.canvas, 0, 0, this.canvas.width, this.canvas.height, 0, 0, width, height);
@@ -1644,7 +1708,7 @@ export class NativeScene {
         return {right, up: norm(cross(back, right)), back};
     }
 
-    /** The loaded model's box (min xyz, max xyz). */
+    /** The box of the models on screen (min xyz, max xyz), undeformed; the same object until it changes. */
     get modelBounds(): Bounds | null {
         return this.bounds;
     }
@@ -1727,6 +1791,15 @@ export class NativeScene {
         return this.objectReader(model)?.vertices(model.table.ids[at.index], this.offset) ?? null;
     }
 
+    /** The objects of the model loaded from `sourceName` (./nativeSourceObjects.ts); their triangles are
+     *  missing in the cases `objectVertices` is. */
+    sourceObjects(sourceName: string): SourceObjects | null {
+        const model = [...this.models.values()].find((m) => m.sourceName === sourceName);
+        if (!model) return null;
+        const still = !!model.file && !model.animations && !model.pose;
+        return nativeSourceObjects(model.key, model.table, (id) => (still ? (this.objectReader(model)?.triangles(id, this.offset) ?? null) : null));
+    }
+
     // The selection outline (nativeSelectionOutline.ts): a WebGPU canvas over this one, drawn after
     // each frame while something shown is selected.
 
@@ -1738,7 +1811,15 @@ export class NativeScene {
     /** The section planes, as the mask is cut by them. */
     private outlinePlanes: OutlinePlane[] = [];
     /** Each selected object's triangles as read for the outline, with the model they were read from. */
-    private readonly outlineParts = new Map<string, {model: LoadedModel; offset: Vec3; part: OutlineGeometry | null}>();
+    private readonly outlineParts = new Map<string, {model: LoadedModel; offset: Vec3; part: OutlineGeometry | null; moving: NodeTriangles[]}>();
+    /** What of the outline moves on its own (./movingOutline.ts), after what stands still: from number
+     *  `movingFrom` of the outline's positions on. */
+    private outlineMoving: MovingPart[] = [];
+    private movingFrom = 0;
+    private movingPositions = new Float32Array(0);
+    /** The moving parts are drawn elsewhere than the outline has them. */
+    private outlineBehind = false;
+    private outlineTimer: ReturnType<typeof setTimeout> | null = null;
 
     /**
      * Draw the selection outline at `width` x `height` (the drawing buffer's size by default), as
@@ -1751,6 +1832,7 @@ export class NativeScene {
             if (this.outline?.active) this.outline.setGeometry(null);
             this.outlineFor = this.selectionVersion;
             this.outlineParts.clear();
+            this.outlineMoving = [];
             return false;
         }
         if (this.outline === undefined) {
@@ -1769,39 +1851,119 @@ export class NativeScene {
             outline.setGeometry(this.outlineGeometry());
             this.outlineFor = this.selectionVersion;
         }
-        if (!outline.active) return false;
+        if (!outline.active || !this.followMoving(outline, force)) return false;
         const {view, proj} = this.renderer.cameraMatrices();
         const color = hexChannels(useAppearanceStore.getState().selectionOutlineColor); // the canvas takes sRGB
         return outline.draw(view, proj, this.outlinePlanes, width, height, width / Math.max(1, this.cssWidth), color, force);
     }
 
+    /** Where the renderer has an instance now. */
+    private readonly matrixOf = (instance: number): ArrayLike<number> => this.renderer.instanceMatrix(instance);
+
+    /** Write the outline's moving parts where they are drawn now. False while there are too many of them to do so
+     *  in every frame: no outline then, until they have stood still for a moment. */
+    private followMoving(outline: NativeSelectionOutline, force: boolean): boolean {
+        let moved = false;
+        for (const part of this.outlineMoving) if (part.moved(this.matrixOf)) moved = true;
+        if (moved) this.outlineBehind = true;
+        if (!this.outlineBehind) return true;
+        if (moved && !force && this.movingPositions.length > MAX_FOLLOWED_VERTICES * 3) {
+            outline.hide();
+            if (this.outlineTimer) clearTimeout(this.outlineTimer);
+            this.outlineTimer = setTimeout(() => {
+                this.outlineTimer = null;
+                this.invalidate();
+            }, OUTLINE_STILL_MS);
+            return false;
+        }
+        this.writeMoving();
+        outline.moveVertices(this.movingPositions, this.movingFrom);
+        return true;
+    }
+
+    private writeMoving(): void {
+        let at = 0;
+        for (const part of this.outlineMoving) {
+            part.write(this.movingPositions, at);
+            at += part.vertexCount * 3;
+        }
+        this.outlineBehind = false;
+    }
+
     /** The triangles of the selected objects that are shown, where they are drawn (`shiftSource`
      *  included), as one geometry; null for none. Read from each model's file as `objectFeatureEdges`
-     *  reads them, which gives them where the model was placed (and missing in the same cases: result
-     *  models, models whose parts move). */
+     *  reads them, which gives them where the model was placed. A result's elements come from its
+     *  layers, and with the nodes that move they are the last of it, for `followMoving`. */
     private outlineGeometry(): OutlineGeometry | null {
         const parts: OutlineGeometry[] = [];
+        const layers = new Map<NativeResultLayer, number[]>();
+        const nodes = new Map<number, {fromRest: Float64Array; parts: OutlineGeometry[]}>();
         for (const key of [...this.outlineParts.keys()]) if (!this.selected.has(key)) this.outlineParts.delete(key);
         for (const key of this.selected) {
             if (this.hidden.has(key)) continue;
             const at = this.where.get(key);
             const model = at?.model;
-            if (!at || !model?.file || model.animations || model.pose) continue;
+            if (!at || !model) continue;
+            if (model.resultSegments) {
+                const {segmentOffsets, segments} = model.table;
+                for (let s = segmentOffsets[at.index]; s < segmentOffsets[at.index + 1]; s++) {
+                    const drawn = model.resultSegments.get(segments[s * 2]);
+                    if (!drawn) continue;
+                    const segment = segments[s * 2 + 1] * 2;
+                    let ranges = layers.get(drawn.layer);
+                    if (!ranges) layers.set(drawn.layer, (ranges = []));
+                    ranges.push(drawn.ranges[segment], drawn.ranges[segment + 1]);
+                }
+                continue;
+            }
+            if (!model.file) continue;
             let cached = this.outlineParts.get(key);
             const offset = this.offset;
             if (!cached || cached.model !== model || cached.offset.some((v, i) => v !== offset[i])) {
                 let part: OutlineGeometry | null = null;
+                let moving: NodeTriangles[] = [];
+                const id = model.table.ids[at.index];
                 try {
-                    part = this.objectReader(model)?.triangles(model.table.ids[at.index], this.offset) ?? null;
+                    if (model.nodeInstances) moving = this.objectReader(model)?.trianglesByNode(id, this.offset) ?? [];
+                    else part = this.objectReader(model)?.triangles(id, this.offset) ?? null;
                 } catch (err) {
                     console.warn("[adacpp-native] reading an object's triangles for the outline:", err);
                 }
-                cached = {model, offset: [offset[0], offset[1], offset[2]], part};
+                cached = {model, offset: [offset[0], offset[1], offset[2]], part, moving};
                 this.outlineParts.set(key, cached);
             }
-            if (cached.part && cached.part.indices.length) parts.push(model.shift ? movedBy(cached.part, model.shift) : cached.part);
+            const still = (part: OutlineGeometry) => parts.push(model.shift ? movedBy(part, model.shift) : part);
+            if (cached.part && cached.part.indices.length) still(cached.part);
+            for (const part of cached.moving) {
+                const node = part.nodes.find((n) => model.nodeInstances!.has(n));
+                if (node === undefined) {
+                    still(part);
+                    continue;
+                }
+                const {instance, fromRest} = model.nodeInstances!.get(node)!;
+                const held = nodes.get(instance);
+                if (held) held.parts.push(part);
+                else nodes.set(instance, {fromRest, parts: [part]});
+            }
         }
-        return parts.length ? mergeOutlineGeometry(parts) : null;
+        this.outlineMoving = [];
+        for (const [layer, ranges] of layers) {
+            const part = layerPart(layer, ranges);
+            if (part) this.outlineMoving.push(part);
+        }
+        for (const [instance, held] of nodes) this.outlineMoving.push(new MovingPart(instance, mergeOutlineGeometry(held.parts), held.fromRest));
+        this.movingFrom = parts.reduce((n, p) => n + p.positions.length, 0);
+        if (!this.outlineMoving.length) return parts.length ? mergeOutlineGeometry(parts) : null;
+        this.movingPositions = new Float32Array(this.outlineMoving.reduce((n, p) => n + p.vertexCount * 3, 0));
+        for (const part of this.outlineMoving) part.moved(this.matrixOf);
+        this.writeMoving();
+        let at = 0;
+        for (const part of this.outlineMoving) {
+            const end = at + part.vertexCount * 3;
+            parts.push({positions: this.movingPositions.subarray(at, end), indices: part.indices});
+            at = end;
+        }
+        return mergeOutlineGeometry(parts);
     }
 
     /** The reader of `model`'s file, made on first use; null when the file cannot be read. */
@@ -2421,6 +2583,40 @@ export class NativeScene {
         return changed;
     }
 
+    /** What is shown that loading the models again would lose (ViewMeasurer.lostBySwitch). */
+    lostByReload(): string | null {
+        if ([...this.models.values()].some((m) => m.shift)) return "a model was moved, and would be back in its old place there";
+        if (this.transparentView) return "the model is shown transparent, and wouldn't be there";
+        return this.marks.size || this.fade ? "objects are highlighted or faded, and wouldn't be there" : null;
+    }
+
+    /** Each object the user gave a colour, by the source of its model: what another viewport can draw. */
+    coloredObjects(): {source: string; id: string; color: string}[] {
+        const out: {source: string; id: string; color: string}[] = [];
+        for (const {colors, colored, sourceName, table} of this.models.values()) {
+            if (!colored) continue;
+            colors!.forEach((packed, i) => {
+                if (!packed) return;
+                const channel = (shift: number) => srgbChannel(((packed >>> shift) & 0xff) / 255);
+                out.push({source: sourceName, id: table.ids[i], color: srgbHexText([channel(0), channel(8), channel(16)])});
+            });
+        }
+        return out;
+    }
+
+    /** Give objects the colours `coloredObjects` told of, here or in another viewport. */
+    colorObjects(objects: readonly {source: string; id: string; color: string}[]): void {
+        const keys = new Map([...this.models.values()].map((m) => [m.sourceName, m.key]));
+        const byColor = new Map<string, {model: string; id: string}[]>();
+        for (const {source, id, color} of objects) {
+            const model = keys.get(source);
+            if (model === undefined) continue;
+            if (!byColor.has(color)) byColor.set(color, []);
+            byColor.get(color)!.push({model, id});
+        }
+        for (const [color, refs] of byColor) this.setObjectColors(refs, hexLinear(color));
+    }
+
     /** The colours the user gave objects as they are now, for the undo history. The same object
      *  until a colour changes. */
     captureObjectColors(): ObjectColorState {
@@ -2762,7 +2958,7 @@ export class NativeScene {
             this.flushStates();
             const t1 = recorder ? performance.now() : 0;
             const effectsMoving = this.advanceEffects(now);
-            this.applySampleCount(now);
+            const targetsRemade = this.applySampleCount(now);
             const t2 = recorder ? performance.now() : 0;
             this.renderer.render();
             this.drawOutline();
@@ -2778,6 +2974,7 @@ export class NativeScene {
                     rafTime: p.rafTime, start: now, prepareMs: p.prepareMs, flushMs: t1 - t0, effectsMs: t2 - t1,
                     renderMs: t3 - t2, listenersMs: performance.now() - t3, moving: p.moving, dragHeld: this.dragHeld,
                     width: this.canvas.width, height: this.canvas.height, camera: this.cameraSample(),
+                    samples: this.samples, ...(targetsRemade ? {targetsRemade} : {}),
                     inputAt: this.lastInputAt, submitAt: t3,
                 });
             }
@@ -2873,13 +3070,21 @@ export class NativeScene {
     private samples = 4;
     private settleTimer: ReturnType<typeof setTimeout> | null = null;
 
-    /** Performance > nativeMsaaWhileMoving: the frame's samples a pixel. A frame whose camera
+    /** Samples a pixel of the frame drawn last. */
+    get frameSamples(): number {
+        return this.samples;
+    }
+
+    /** What the samples of the last frame followed: a frame that changes them says whether the setting did it. */
+    private msaaDrawn: NativeMsaa | null = null;
+
+    /** Performance > nativeMsaa: the frame's samples a pixel. A frame whose camera
      *  differs from the last frame's, or follows one within MSAA_SETTLE_MS, is "moving"; once the camera has
-     *  rested that long the view is drawn once more, antialiased. */
-    private applySampleCount(now: number): void {
-        const set = this.renderer.setSampleCount;
-        if (typeof set !== "function") return;
-        const p = usePerfStore.getState();
+     *  rested that long, a view that is smoothed only at rest is drawn once more, antialiased.
+     *  Returns why the renderer makes its targets again for this frame; null when it keeps them. */
+    private applySampleCount(now: number): TargetsRemade | null {
+        if (typeof this.renderer.setSampleCount !== "function") return null;
+        const choice = usePerfStore.getState().nativeMsaa;
         const cam = this.cameraSample();
         const last = this.lastCamera;
         if (cam.length !== last.length || cam.some((v, i) => v !== last[i])) {
@@ -2887,17 +3092,62 @@ export class NativeScene {
             this.lastCameraMove = now;
         }
         const moving = now - this.lastCameraMove < MSAA_SETTLE_MS;
-        const samples = p.nativeMsaaWhileMoving || !moving ? 4 : 1;
-        if (samples !== this.samples) {
-            set.call(this.renderer, samples);
-            this.samples = samples;
-        }
-        if (samples === 1 && !this.settleTimer) {
+        const switched = this.msaaDrawn !== null && choice !== this.msaaDrawn;
+        this.msaaDrawn = choice;
+        const remade = this.setSamples(choice === "always" || (choice === "still" && !moving) ? 4 : 1);
+        // Only a view that is to be smoothed at rest has a frame to come: any other rests as it is.
+        if (choice === "still" && moving && !this.settleTimer) {
             this.settleTimer = setTimeout(() => {
                 this.settleTimer = null;
                 this.invalidate();
             }, MSAA_SETTLE_MS);
+        } else if (choice !== "still" && this.settleTimer) {
+            clearTimeout(this.settleTimer);
+            this.settleTimer = null;
         }
+        if (!remade) return null;
+        return switched ? "setting" : moving ? "move" : "rest";
+    }
+
+    /** True when the renderer's samples changed. */
+    private setSamples(samples: number): boolean {
+        if (samples === this.samples) return false;
+        this.renderer.setSampleCount?.(samples);
+        this.samples = samples;
+        return true;
+    }
+
+    /** A picture drawn outside the loop has the samples of a setting that no frame was drawn with yet (a paused
+     *  view). Smoothed at rest only, it has those of the frame on screen. */
+    private applyFixedSamples(): void {
+        const choice = usePerfStore.getState().nativeMsaa;
+        if (choice !== "still" && typeof this.renderer.setSampleCount === "function") this.setSamples(choice === "always" ? 4 : 1);
+    }
+
+    /** What a measurement of the frames works on (./nativeMeasurer.ts): the renderer and its canvas, the
+     *  instances that draw edges, faces and the ground grid, and the samples a pixel last asked for. */
+    drawingParts(): {renderer: WebRendererApi; module: AdacppModule; canvas: HTMLCanvasElement; edges: number[]; faces: number[]; grid: number[]; samples: number} {
+        const edges: number[] = [], faces: number[] = [];
+        for (const [instance, {outline}] of this.segments) (outline ? edges : faces).push(instance);
+        return {renderer: this.renderer, module: this.module, canvas: this.canvas, edges, faces, grid: [...this.gridHandles], samples: this.samples};
+    }
+
+    /** For a measurement, after `renderer.render()`: the outline of the selection as a frame has it, or none on
+     *  screen. Returns what it drew. */
+    drawMeasuredOutline(shown: boolean): {draws: number; triangles: number} {
+        if (shown && this.drawOutline()) return this.outline!.cost;
+        if (!shown) this.outline?.hide();
+        return {draws: 0, triangles: 0};
+    }
+
+    /** Triangles of the loaded models, hidden ones included. */
+    get modelTriangles(): number {
+        let n = 0;
+        for (const {table} of this.models.values()) {
+            // An object's count is of what it draws itself: a level of the hierarchy has none.
+            for (let i = 0; i < table.count; i++) if (table.segmentOffsets[i + 1] > table.segmentOffsets[i]) n += table.triangles[i];
+        }
+        return n;
     }
 
     /** Resolves when the GPU finished what was submitted so far; null without a queue. */
@@ -3288,6 +3538,7 @@ export class NativeScene {
         if (this.disposed) return;
         this.disposed = true;
         if (this.settleTimer) clearTimeout(this.settleTimer);
+        if (this.outlineTimer) clearTimeout(this.outlineTimer);
         sameFrameQueue.delete(this);
         if (this.raf) {
             cancelAnimationFrame(this.raf);
@@ -3298,6 +3549,9 @@ export class NativeScene {
         if (this.matrixRoom) this.module._free(this.matrixRoom);
         if (this.scratchRoom.ptr) this.module._free(this.scratchRoom.ptr);
         if (this.pixelRoom.ptr) this.module._free(this.pixelRoom.ptr);
+        // The device is shared and goes on: so do the frames submitted to it.
+        const drawn = this.submittedWorkDone();
+        if (drawn) leaveWorkBehind(drawn);
         try {
             this.renderer.delete();
             if (this.ownsDevice) this.device.destroy();

@@ -4,7 +4,7 @@
 // camera controls and section planes. One camera (a move in one window moves the others) and one
 // selection (`studioBinding.ts`).
 //
-// Backend: the main viewer's own choice (Performance > Renderer, `usePerfStore.renderBackend`).
+// Backend: the main viewer's own choice (Performance > Renderer, `useViewBackend`).
 // When it draws with WebGPU, so do the panes; when it draws with three.js / WebGL, or WebGPU cannot
 // start here, the panes fall back to the Studio view itself (the WebGL viewport is one per page):
 // the three models side by side in its scene, with everything else the same.
@@ -12,7 +12,7 @@
 import React, { useEffect, useRef, useState } from "react";
 
 import { modelPoint } from "@/plugins/scenePicks";
-import { usePerfStore } from "@/state/perfStore";
+import { useViewBackend } from "@/state/perfStore";
 import { usePartitionStore } from "@/state/partition/partitionStore";
 import { useSectionStore } from "@/state/sectionStore";
 import { linearHexText } from "@/utils/scene/sceneColor";
@@ -42,7 +42,7 @@ export function viewerDrawsWebGpu(backend: string): boolean {
 }
 
 export default function PartitionPanes() {
-  const backend = usePerfStore((s) => s.renderBackend);
+  const backend = useViewBackend();
   const panes = usePartitionStore((s) => s.panes);
   const hasAdjusted = usePartitionStore((s) => !!s.adjustedGlb);
   const hasMesh = usePartitionStore((s) => !!s.meshGlb || !!s.meshVol);
