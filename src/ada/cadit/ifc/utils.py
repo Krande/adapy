@@ -186,10 +186,10 @@ def assembly_to_ifc_file(a: "Assembly"):
     project = ifcopenshell.api.run("root.create_entity", f, ifc_class="IfcProject", name=a.metadata["project"])
     f.add(project)
 
-    if a.units == "mm":
-        prefix = dict(prefix="MILLI")
-    else:
-        prefix = dict()
+    from ada.cadit.ifc.plan.units import ifc_si_prefix
+
+    si_prefix = ifc_si_prefix(a.units)
+    prefix = dict(prefix=si_prefix) if si_prefix is not None else dict()
 
     # ifcopenshell.api.run("unit.assign_unit", f, **{"length": {"is_metric": True, "raw": "METERS"}})
     # Let's create a modeling geometry context, so we can store 3D geometry (note: IFC supports 2D too!)

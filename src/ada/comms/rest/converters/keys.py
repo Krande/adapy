@@ -533,6 +533,21 @@ def is_scope_state_key(key: str) -> bool:
     return key.lstrip("/").startswith(SCOPE_STATE_PREFIXES)
 
 
+#: The files the viewer keeps for EVERYBODY in a scope, each one document that many people change: saved
+#: groups, scene states, and per collection the tree sets, the tree view and the provider options. Whoever
+#: can open the scope may replace them; every other stored file is its uploader's (ada.comms.rest.replacing).
+#: The exact names, so that no other file is open to all by lying beside them.
+VIEWER_SHARED_FILES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"_groups/groups\.json"),
+    re.compile(r"_scenes/states\.json"),
+    re.compile(r"assets/_(sets|view|options)/[^/]+\.json"),
+)
+
+
+def is_viewer_shared_file(key: str) -> bool:
+    return any(p.fullmatch(key.lstrip("/")) for p in VIEWER_SHARED_FILES)
+
+
 # The viewer's animated sequences (a recording of a modelling session and its camera, replayed on the
 # viewer's timeline): ``animated-sequences/<name>.sequence.json``, written by the viewer, and the
 # compiled results a sequence shows copied beside it (``<name>.files/*.glb``, an accepted source

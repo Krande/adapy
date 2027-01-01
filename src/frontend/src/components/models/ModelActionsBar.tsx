@@ -16,6 +16,7 @@ import { filesApi } from "@/services/api/files";
 import { modelActionsApi, type ModelActionState } from "@/services/api/modelActions";
 import { ModelActionButtons } from "./ModelActionButtons";
 import { highlightObjects, type SceneHighlight } from "@/plugins/sceneHighlights";
+import { useStoredSource } from "@/utils/groups/localSources";
 import { findObjectsByName } from "@/utils/tree_view/modelSource";
 import { selectInOtherModel } from "@/utils/scene/crossModelSelect";
 import { frameSelection } from "@/utils/tree_view/sceneTreeActions";
@@ -34,7 +35,7 @@ const HIGHLIGHT_OWNER = "core:model-report";
 
 export function useSelectedModelRef(): string | null {
   const active = useCellBuilderStore((s) => s.active?.modelId ?? null);
-  const loaded = useModelState((s) => s.loadedSourceName);
+  const loaded = useStoredSource(useModelState((s) => s.loadedSourceName));
   return modelRefOf(active, loaded);
 }
 

@@ -11,7 +11,7 @@
 // same derived_key_for the worker writes through. The upload names the source revision the
 // conversion read (`source_etag`); the server refuses a copy of a source that has changed since.
 
-import {ApiError, type ScopeUrl, type TargetFormat} from "@/services/api/client";
+import {ApiError, isNotYours, type ScopeUrl, type TargetFormat} from "@/services/api/client";
 import type {DerivedStatus} from "@/services/api/files";
 import {viewerApi} from "@/services/viewerApi";
 import {derivedShown, dropLocalDerived, keepLocalDerivedUnstored, putLocalDerived} from "./localDerived";
@@ -123,7 +123,7 @@ const GIVE_UP: Record<number, string> = {
     401: "not signed in",
     403: "no write access to this scope",
     404: "the source is gone",
-    409: "the source changed since it was converted",
+    409: "the source changed since it was converted, or a current copy is stored",
     413: "too large for a direct upload",
     415: "the server does not take this source",
 };
@@ -222,11 +222,18 @@ export async function storeDerived(
         void scheduleDerivedUpload({scope, sourceKey, target, bytes, sourceEtag: opts.sourceEtag, warnings: opts.warnings}, {}, deps);
         return derivedKeyFor(sourceKey, target);
     }
-    const {api} = {...defaultDeps(), ...deps};
-    return api.putDerivedBlob(scope, sourceKey, target, bytes as BodyInit, {
-        sourceEtag: opts?.sourceEtag ?? null,
-        ...(opts?.warnings?.length ? {warnings: opts.warnings} : {}),
-    });
+    const {api, log} = {...defaultDeps(), ...deps};
+    try {
+        return await api.putDerivedBlob(scope, sourceKey, target, bytes as BodyInit, {
+            sourceEtag: opts?.sourceEtag ?? null,
+            ...(opts?.warnings?.length ? {warnings: opts.warnings} : {}),
+        });
+    } catch (err) {
+        // Somebody else's copy, which is of the source as it is now: the caller reads that one.
+        if (!isNotYours(err)) throw err;
+        log(`[derived] ${sourceKey} -> ${target}: a current copy is stored already; using it`);
+        return derivedKeyFor(sourceKey, target);
+    }
 }
 
 async function uploadWhenShown(

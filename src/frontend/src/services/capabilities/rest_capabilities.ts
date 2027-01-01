@@ -490,9 +490,9 @@ export class RESTFilesCapability implements FilesCapability {
     await viewerApi.uploadProgress(scope, key, loaded, total);
   }
 
-  async completeUpload(scope: ScopeUrl, key: string): Promise<{ key: string; size: number }> {
+  async completeUpload(scope: ScopeUrl, key: string, uploadedAs?: string): Promise<{ key: string; size: number }> {
     const { viewerApi } = await api();
-    return await viewerApi.completeUpload(scope, key);
+    return await viewerApi.completeUpload(scope, key, uploadedAs);
   }
 
   async putBlob(

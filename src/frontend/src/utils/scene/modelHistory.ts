@@ -26,11 +26,15 @@
  * The model built into the page is loaded by the page, not by the user: its load is no entry, whenever
  * it arrives. (Its undo would take away what cannot be loaded again.)
  *
+ * A copy shared with a report is no entry either way (its removal has no record to load it from): nothing
+ * loads it again without a new opening, which is recorded on the server.
+ *
  * Such an entry is async: the store holds every other undo / redo off until the load settles.
  */
 
 import {useModelState} from "@/state/modelState";
 import {describeModelChange, useViewerHistoryStore, type ViewerHistoryEntry} from "@/state/viewerHistoryStore";
+import {isSharedCopy} from "@/utils/groups/localSources";
 
 import {BUILT_IN_MODEL} from "./builtInModel";
 import type {RecordedModel, RecordedSourceView} from "./sceneRecord";
@@ -148,7 +152,7 @@ export function bindModelHistory(deps: ModelHistoryDeps): () => void {
             const removed = lost.map(([n, g]) => snapshot(n, g, deps)).filter((r) => r.model !== null);
             if (removed.length) history.record(removeEntry(removed, deps));
         }
-        const byUser = added.filter((n) => n !== BUILT_IN_MODEL);
+        const byUser = added.filter((n) => n !== BUILT_IN_MODEL && !isSharedCopy(n));
         if (byUser.length) history.record(loadEntry(byUser, deps));
     });
 }
