@@ -2207,21 +2207,19 @@ class Part(BackendGeom):
             self.sections.units = value
             self.materials.units = value
             self._units = value
-            if isinstance(self, Assembly):
-                f = self.ifc_store.f
+            if isinstance(self, Assembly) and self._ifc_store is not None:
+                from ada.cadit.ifc.plan.units import (
+                    IFC_SCALED_UNIT_TYPES,
+                    ifc_si_prefix,
+                )
 
+                f = self._ifc_store.f
                 res = {x.UnitType.upper(): x for x in f.by_type("IFCSIUNIT")}
-                length_unit = res.get("LENGTHUNIT", None)
-                area_unit = res.get("AREAUNIT", None)
-                volume_unit = res.get("VOLUMEUNIT", None)
-                prefix = None if value == Units.M else "MILLI"
-
-                if length_unit:
-                    length_unit.Prefix = prefix
-                if area_unit:
-                    area_unit.Prefix = prefix
-                if volume_unit:
-                    volume_unit.Prefix = prefix
+                prefix = ifc_si_prefix(value)
+                for unit_type in IFC_SCALED_UNIT_TYPES:
+                    si_unit = res.get(unit_type)
+                    if si_unit is not None:
+                        si_unit.Prefix = prefix
 
     @property
     def groups(self) -> dict[str, Group]:
