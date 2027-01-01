@@ -808,6 +808,8 @@ class Assembly(Part):
                 # Only the path: the store keeps the assembly's own file (as after any read).
                 self._ifc_store.ifc_file_path = source
 
+        if self._ifc_store.units_changed:
+            self._ifc_store.follow_units_of_assembly()
         return self._ifc_store
 
     @ifc_store.setter
