@@ -13,6 +13,7 @@ import {
     type UtilitySpec,
 } from "@/state/sceneInfoStore";
 import {hasNoStoredSource, noStoredSourceNote} from "@/utils/groups/localSources";
+import {storeAskingName} from "@/services/anotherName";
 import {applyViewerOps, clearViewerOps} from "@/utils/scene/apply_viewer_ops";
 import {flipToCompared, unflip, isFlipped} from "@/utils/scene/flip_geometry";
 import {wasmUtilityFor} from "@/utils/wasm/wasmUtilityRegistry";
@@ -445,10 +446,13 @@ const UtilitiesSection = () => {
                                         title="Copy this overlay into the current scope as a regular model file (next to the original)"
                                         onClick={async (e) => {
                                             e.preventDefault();
-                                            const destKey = o.key.split("/").pop() ?? o.key; // drop _overlays/ prefix
+                                            const name = o.key.split("/").pop() ?? o.key; // drop _overlays/ prefix
                                             try {
                                                 const buf = await viewerApi.getBlob(scope, o.key);
-                                                await viewerApi.putBlob(scope, destKey, buf);
+                                                const destKey = await storeAskingName(name, async (dest) => {
+                                                    await viewerApi.putBlob(scope, dest, buf);
+                                                    return dest;
+                                                });
                                                 setLastResult({summary: {copied_to: destKey}});
                                             } catch (err) {
                                                 setLastResult({summary: {error: `copy failed: ${String(err)}`}});

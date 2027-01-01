@@ -9,6 +9,7 @@ import ifcopenshell
 from ada import Plate
 from ada.api.curves import CurvePoly2d
 from ada.config import logger
+from ada.core.curve_utils import is_plain_polygon
 from ada.core.vector_utils import unit_vector
 from ada.geom import curves as geo_cu
 from ada.geom import solids as geo_so
@@ -45,14 +46,22 @@ def _plate_outline(geometry) -> list[tuple] | None:
         return None
     try:
         points = outline.to_points2d()
-        if isinstance(outline, geo_cu.IndexedPolyCurve) and not _same_outline(
-            outline, CurvePoly2d(points).curve_geom()
-        ):
+        if isinstance(outline, geo_cu.IndexedPolyCurve) and not _rebuilt_from(outline, points):
             return None  # an arc that rounds no corner, such as a half circle
     except Exception as exc:  # noqa: BLE001 - the shape reader takes any outline
         logger.debug(f"no plate outline: {exc}")
         return None
     return points
+
+
+def _rebuilt_from(outline: geo_cu.IndexedPolyCurve, corners: list[tuple]) -> bool:
+    """Whether a plate with these ``corners`` of ``outline`` has that outline again. Its curve is only built to compare
+    the two where they can differ, which a closed loop of straight edges that the curve keeps as they are cannot."""
+    segments = outline.segments
+    if all(type(s) is geo_cu.Edge for s in segments) and is_plain_polygon(corners):
+        if all(_xy(s.end) == _xy(n.start) for s, n in zip(segments, [*segments[1:], segments[0]])):
+            return True
+    return _same_outline(outline, CurvePoly2d(corners).curve_geom())
 
 
 def _same_outline(a: geo_cu.IndexedPolyCurve, b) -> bool:
