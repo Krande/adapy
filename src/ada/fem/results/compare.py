@@ -3,13 +3,19 @@
 Fields are paired by name, step and element type; rows are paired by their key columns
 (node id for nodal fields, element id + integration point for element fields), so the two
 files need not list them in the same order.
+
+A step is a load case, a mode or an increment (a whole number) or a time (any number), and is
+paired by its value: see :func:`_pair_steps` for two files that write one time with different
+last digits. What has no counterpart is listed in the comparison, never dropped.
 """
 
 from __future__ import annotations
 
+import bisect
 import dataclasses
+import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Iterator, Protocol
+from typing import TYPE_CHECKING, Iterable, Iterator, Protocol
 
 import numpy as np
 
@@ -19,11 +25,16 @@ from ada.fem.results.field_data import ElementFieldData, NodalFieldData
 if TYPE_CHECKING:
     from ada.fem.results.common import FEAResult, Mesh
 
-FieldKey = tuple[str, int, str]  # (name, step, element type)
+FieldKey = tuple[str, float, str]  # (name, step as _step_key has it, element type)
 
 # Sesam stores results as float32, so two runs of the same case can differ in the last bits
 # (~1e-7 relative). Differences below this are reported as noise, not as differences.
 DEFAULT_RTOL = 1e-5
+
+# Two files can write one time with different last digits: in single precision (6e-8 relative)
+# or double, as 3 * 0.1 or as 0.1 added up three times. See _pair_steps.
+STEP_RTOL = 1e-6
+STEP_GAP_FRACTION = 0.1
 
 
 @dataclass
@@ -31,8 +42,8 @@ class FieldDiff:
     """The difference ``other - base`` for one field in one step, summarised per component."""
 
     name: str
-    step: int
-    other_step: int
+    step: float  # an int when it is a whole number
+    other_step: float
     elem_type: str
     components: list[str]
     num_points: int  # rows present in both results
@@ -64,13 +75,36 @@ class FieldDiff:
 class FEAResultComparison:
     base: FEAResult
     other: FEAResult
-    step_map: dict[int, int]
+    step_map: dict[float, float]
     diffs: list[FieldDiff] = field(default_factory=list)
+    #: Fields that only one of the two has, at a step of ``step_map``.
     only_in_base: list[FieldKey] = field(default_factory=list)
     only_in_other: list[FieldKey] = field(default_factory=list)
     #: The fields of :meth:`to_fea_result`, when the comparison built them as it went
     #: (:func:`compare_result_streams`): its ``base`` and ``other`` then hold no fields.
     difference_fields: list | None = field(default=None, repr=False)
+    #: Steps with no counterpart, so that none of their fields was compared. Empty when the caller
+    #: gave the ``step_map``: what it leaves out was not asked for.
+    steps_only_in_base: list[float] = field(default_factory=list)
+    steps_only_in_other: list[float] = field(default_factory=list)
+    #: Field names that were asked for and are in neither result.
+    fields_not_found: list[str] = field(default_factory=list)
+
+    def without_shared_rows(self) -> list[FieldDiff]:
+        """The fields both have whose rows (node or element ids) are all different: no value of them was compared."""
+        return [d for d in self.diffs if d.num_points == 0 and d.num_unmatched > 0]
+
+    def why_nothing_compared(self) -> str:
+        """Why not a single value of the two results was compared, or ``""`` when some were.
+
+        Without one, no difference was found because none was looked for."""
+        if any(d.num_points for d in self.diffs):
+            return ""
+        if not self.step_map:
+            return "no step of base is paired with a step of other"
+        if not self.diffs:
+            return "no field is in both at the steps they share"
+        return "no row (node or element id) of a field is in both"
 
     def differing(self, rtol: float = DEFAULT_RTOL) -> list[FieldDiff]:
         """The compared fields whose largest relative difference exceeds ``rtol``, worst first."""
@@ -84,13 +118,23 @@ class FEAResultComparison:
             d = differing[0]
             c = d.worst_component
             worst = (
-                f", largest: {d.name} step {d.step} {d.components[c]} "
+                f", largest: {d.name} step {_step_text(d.step)} {d.components[c]} "
                 f"|diff|={d.max_abs_diff[c]:.4g} (rel {d.rel_diff[c]:.2%})"
             )
+        no_rows = len(self.without_shared_rows())
+        missing = ""
+        if self.steps_only_in_base or self.steps_only_in_other:
+            missing = (
+                f", steps only in base={len(self.steps_only_in_base)}, "
+                f"steps only in other={len(self.steps_only_in_other)}"
+            )
+        nothing = self.why_nothing_compared()
+        if nothing:
+            missing += f", NOTHING COMPARED: {nothing}"
         return (
             f"FEAResultComparison(base={self.base.name!r}, other={self.other.name!r}, "
-            f"steps={len(self.step_map)}, compared={len(self.diffs)}, differing={len(differing)}, "
-            f"unmatched={len(self.only_in_base) + len(self.only_in_other)}{worst})"
+            f"steps={len(self.step_map)}, compared={len(self.diffs) - no_rows}, differing={len(differing)}, "
+            f"unmatched={len(self.only_in_base) + len(self.only_in_other) + no_rows}{missing}{worst})"
         )
 
     def stats(self, rtol: float = DEFAULT_RTOL, max_rows: int | None = 50) -> str:
@@ -102,24 +146,40 @@ class FEAResultComparison:
         other_names = self.other.step_name_map or {}
         lines = [
             f"Comparison: other={self.other.name!r} minus base={self.base.name!r}",
-            f"  steps compared:   {len(self.step_map)}",
         ]
+        nothing = self.why_nothing_compared()
+        if nothing:
+            lines.append(f"  NOTHING COMPARED: {nothing}")
+        lines.append(f"  steps compared:   {len(self.step_map)}")
         for b, o in self.step_map.items():
-            b_name, o_name = base_names.get(b, ""), other_names.get(o, "")
-            label = f"{b} ({b_name})" if b_name else str(b)
-            if o != b or o_name != b_name:
-                label += f" <-> {o} ({o_name})" if o_name else f" <-> {o}"
+            label = _step_label(b, base_names)
+            if o != b or other_names.get(o, "") != base_names.get(b, ""):
+                label += f" <-> {_step_label(o, other_names)}"
             lines.append(f"    {label}")
+        for side, steps, names in (
+            ("base", self.steps_only_in_base, base_names),
+            ("other", self.steps_only_in_other, other_names),
+        ):
+            if steps:
+                listed = ", ".join(_step_label(s, names) for s in steps)
+                lines.append(f"  {f'steps only in {side}:':<21}{len(steps)}, not compared: {listed}")
         differing = self.differing(rtol)
+        no_rows = self.without_shared_rows()
+        num_compared = len(self.diffs) - len(no_rows)
         num_identical = sum(d.is_identical for d in self.diffs)
-        lines.append(f"  fields compared:  {len(self.diffs)}")
+        lines.append(f"  fields compared:  {num_compared}")
         lines.append(f"  identical:        {num_identical}")
-        lines.append(f"  within rtol:      {len(self.diffs) - num_identical - len(differing)} (rel <= {rtol:g})")
+        lines.append(f"  within rtol:      {num_compared - num_identical - len(differing)} (rel <= {rtol:g})")
         lines.append(f"  differing:        {len(differing)}")
         if self.only_in_base:
             lines.append(f"  only in base:     {_summarise_keys(self.only_in_base)}")
         if self.only_in_other:
             lines.append(f"  only in other:    {_summarise_keys(self.only_in_other)}")
+        if no_rows:
+            keys = [(d.name, d.step, d.elem_type) for d in no_rows]
+            lines.append(f"  no shared rows:   {_summarise_keys(keys)}")
+        if self.fields_not_found:
+            lines.append(f"  in neither:       {', '.join(self.fields_not_found)}")
         if not differing:
             return "\n".join(lines)
 
@@ -128,7 +188,9 @@ class FEAResultComparison:
         shown = differing if max_rows is None else differing[:max_rows]
         for d in shown:
             c = d.worst_component
-            step = str(d.step) if d.step == d.other_step else f"{d.step}<->{d.other_step}"
+            step = _step_text(d.step)
+            if d.step != d.other_step:
+                step += f"<->{_step_text(d.other_step)}"
             at = d.max_diff_at[c]
             rows.append(
                 (
@@ -214,44 +276,112 @@ class FEAResultComparison:
 def compare_results(
     base: FEAResult,
     other: FEAResult,
-    step_map: dict[int, int] | None = None,
+    step_map: dict[float, float] | None = None,
     fields: list[str] | None = None,
     check_mesh: bool = True,
 ) -> FEAResultComparison:
     """Compare ``other`` against ``base``. See :meth:`FEAResult.compare`."""
     _check_meshes(base, other, check_mesh)
 
-    base_steps, other_steps = base.get_steps(), other.get_steps()
+    base_steps = {_step_key(s): s for s in base.get_steps()}
+    other_steps = {_step_key(s): s for s in other.get_steps()}
     if step_map is None:
-        step_map = {s: s for s in base_steps if s in other_steps}
+        pairs = _pair_steps(base_steps, other_steps)
     else:
-        missing = [s for s in step_map if s not in base_steps] + [s for s in step_map.values() if s not in other_steps]
+        # A step is given as it is written in a table or added up by the caller: found like any other.
+        in_base, in_other = _pair_steps(step_map, base_steps), _pair_steps(step_map.values(), other_steps)
+        missing = [s for s in step_map if _step_key(s) not in in_base]
+        missing += [s for s in step_map.values() if _step_key(s) not in in_other]
         if missing:
             raise ValueError(f"step_map refers to steps that do not exist: {missing}")
+        pairs = {in_base[_step_key(b)]: in_other[_step_key(o)] for b, o in step_map.items()}
 
     base_fields = _group_fields(base.results, fields)
     other_fields = _group_fields(other.results, fields)
-    comparison = FEAResultComparison(base=base, other=other, step_map=dict(step_map))
+    order = base_steps if step_map is None else pairs
+    comparison = FEAResultComparison(
+        base=base, other=other, step_map={base_steps[s]: other_steps[pairs[s]] for s in order if s in pairs}
+    )
     paired_other: set[FieldKey] = set()
     for (name, step, elem_type), base_field in base_fields.items():
-        if step not in step_map:
+        if step not in pairs:
             continue
-        other_key = (name, step_map[step], elem_type)
+        other_key = (name, pairs[step], elem_type)
         other_field = other_fields.get(other_key)
         if other_field is None:
             comparison.only_in_base.append((name, step, elem_type))
             continue
         paired_other.add(other_key)
         comparison.diffs.append(_field_diff(base_field, other_field))
-    mapped_other_steps = set(step_map.values())
+    mapped_other_steps = set(pairs.values())
     comparison.only_in_other = [k for k in other_fields if k[1] in mapped_other_steps and k not in paired_other]
+    if step_map is None:
+        comparison.steps_only_in_base = sorted(s for s in base_steps if s not in pairs)
+        comparison.steps_only_in_other = sorted(s for s in other_steps if s not in mapped_other_steps)
+    comparison.fields_not_found = _not_found(fields, {k[0] for k in (*base_fields, *other_fields)})
     return comparison
+
+
+def _step_key(step) -> float:
+    """``step`` as the keys of a comparison have it: its value, as an int when it is a whole number."""
+    whole = int(step)
+    return whole if whole == step else float(step)
+
+
+def _step_text(step) -> str:
+    """``step`` as it is shown: a time without the digits that only its binary form has."""
+    return str(step) if isinstance(_step_key(step), int) else f"{float(step):.12g}"
+
+
+def _step_label(step, names: dict) -> str:
+    name = names.get(step, "")
+    return f"{_step_text(step)} ({name})" if name else _step_text(step)
+
+
+def _pair_steps(base_steps: Iterable, other_steps: Iterable) -> dict[float, float]:
+    """``{step of base: the same step of other}``, for the steps both have.
+
+    Two whole numbers are the same step only when they are equal: load cases and modes are numbers,
+    not measurements. Otherwise two values are one step when they differ by at most ``STEP_RTOL``
+    (1e-6) of the larger one, and by at most ``STEP_GAP_FRACTION`` (a tenth) of the distance from
+    either one to the next step in its own result. The second limit is what keeps neighbours apart,
+    however close together a result writes them: a step then has at most one counterpart, and pairs
+    are in the same order in both. Any other step is left unpaired.
+    """
+    base, other = (sorted({_step_key(s) for s in steps}) for steps in (base_steps, other_steps))
+
+    def gap(steps: list, i: int) -> float:
+        return min((abs(steps[j] - steps[i]) for j in (i - 1, i + 1) if 0 <= j < len(steps)), default=math.inf)
+
+    pairs = {}
+    for i, step in enumerate(base):
+        at = bisect.bisect_left(other, step)
+        near = [j for j in (at - 1, at) if 0 <= j < len(other)]
+        if not near:
+            continue
+        j = min(near, key=lambda j: abs(other[j] - step))
+        found = other[j]
+        if found != step:
+            if isinstance(found, int) and isinstance(step, int):
+                continue
+            limit = min(STEP_RTOL * max(abs(step), abs(found)), STEP_GAP_FRACTION * min(gap(base, i), gap(other, j)))
+            if abs(found - step) > limit:
+                continue
+        pairs[step] = found
+    return pairs
+
+
+def _not_found(asked: list[str] | None, present: set[str]) -> list[str]:
+    return [name for name in dict.fromkeys(asked or ()) if name not in present]
 
 
 class ResultChunks(Protocol):
     """A result read a part at a time: ``header`` is the result without its fields, and
     :meth:`iter_chunks` yields ``(key, fields)`` in ascending key order, a key's first item
-    being the step of every field in that chunk."""
+    being the step of every field in that chunk.
+
+    ``steps``, the steps of the chunks, may be left out: two results are then read through once more
+    to find them, since which steps are the same depends on the ones next to them."""
 
     header: FEAResult
 
@@ -265,7 +395,7 @@ def compare_result_streams(
     check_mesh: bool = True,
     keep_difference: bool = False,
 ) -> FEAResultComparison:
-    """:func:`compare_results` over results read a chunk at a time, steps paired by number.
+    """:func:`compare_results` over results read a chunk at a time, every step paired as it does.
 
     Only the chunk at hand and the per-field statistics are held, so the memory is that of
     the largest chunk of each result rather than of both results. ``other=None`` compares
@@ -275,12 +405,14 @@ def compare_result_streams(
     base_head = base.header
     other_head = base_head if other is None else other.header
     _check_meshes(base_head, other_head, check_mesh)
-    acc = _StreamComparison(fields, keep_difference)
     if other is None:
+        acc = _StreamComparison(fields, keep_difference)
         for key, chunk in base.iter_chunks():
             acc.add(key[0], chunk, chunk)
     else:
-        b_iter, o_iter = iter(base.iter_chunks()), iter(other.iter_chunks())
+        pairs = _pair_steps(_steps_of(base), _steps_of(other))
+        acc = _StreamComparison(fields, keep_difference, pairs)
+        b_iter, o_iter = iter(base.iter_chunks()), acc.at_base_steps(other.iter_chunks())
         b, o = next(b_iter, None), next(o_iter, None)
         while b is not None or o is not None:
             if o is None or (b is not None and b[0] < o[0]):
@@ -295,17 +427,27 @@ def compare_result_streams(
     return acc.finish(base_head, other_head)
 
 
+def _steps_of(chunks: ResultChunks) -> Iterable:
+    steps = getattr(chunks, "steps", None)
+    return [key[0] for key, _ in chunks.iter_chunks()] if steps is None else steps
+
+
 class _StreamComparison:
     """:func:`compare_results`' bookkeeping, fed one chunk of each result at a time.
 
     A field whose counterpart is not in the other result's chunk waits until its step is
-    past: chunks of one step may split the fields differently in the two results."""
+    past: chunks of one step may split the fields differently in the two results.
 
-    def __init__(self, names: list[str] | None, keep_difference: bool):
+    ``pairs`` is :func:`_pair_steps` of the two, None for a result compared with itself. Steps
+    are base's throughout: a step of the other result that is paired goes by its counterpart."""
+
+    def __init__(self, names: list[str] | None, keep_difference: bool, pairs: dict[float, float] | None = None):
+        self.to_base = {o: b for b, o in (pairs or {}).items()}
         self.names = names
         self.keep_difference = keep_difference
-        self.base_steps: list[int] = []
-        self.other_steps: set[int] = set()
+        self.base_steps: dict[float, object] = {}  # as the keys have it: as the result has it
+        self.other_steps: dict[float, object] = {}
+        self.found: set[str] = set()
         self.diffs: list[FieldDiff] = []
         self.only_in_base: list[FieldKey] = []
         self.only_in_other: list[FieldKey] = []
@@ -315,21 +457,31 @@ class _StreamComparison:
         self.property_fields: list = []
         self.step = None
 
-    def add(self, step: int, base_chunk: list, other_chunk: list) -> None:
+    def at_base_steps(self, chunks: Iterable) -> Iterator[tuple[tuple, list]]:
+        """The other result's chunks with base's steps in their keys; their order stays ascending."""
+        for key, chunk in chunks:
+            yield (self._base_step(key[0]), *key[1:]), chunk
+
+    def _base_step(self, other_step) -> float:
+        key = _step_key(other_step)
+        return self.to_base.get(key, key)
+
+    def add(self, step: float, base_chunk: list, other_chunk: list) -> None:
         if self.step is not None and step != self.step:
             self._settle()
         self.step = step
         for f in base_chunk:
-            if f.step not in self.base_steps:
-                self.base_steps.append(f.step)
-        self.other_steps.update(f.step for f in other_chunk)
+            self.base_steps.setdefault(_step_key(f.step), f.step)
+        for f in other_chunk:
+            self.other_steps.setdefault(self._base_step(f.step), f.step)
         if self.keep_difference:
             self.property_fields += [f for f in base_chunk if _is_property_field(f.name)]
 
         base_fields = _group_fields(base_chunk, self.names)
         other_fields = _group_fields(other_chunk, self.names) if other_chunk is not base_chunk else base_fields
-        for key, other_field in other_fields.items():
-            self.pending_other[key] = other_field
+        self.found.update(k[0] for k in (*base_fields, *other_fields))
+        for (name, other_step, elem_type), other_field in other_fields.items():
+            self.pending_other[(name, self._base_step(other_step), elem_type)] = other_field
         for key, base_field in base_fields.items():
             other_field = self.pending_other.pop(key, None)
             if other_field is None:
@@ -348,16 +500,21 @@ class _StreamComparison:
     def _settle(self) -> None:
         """Fields left unpaired once their step is past are in one result only."""
         self.only_in_base += list(self.pending_base)
-        self.only_in_other += list(self.pending_other)
+        self.only_in_other += [(k[0], _step_key(f.step), k[2]) for k, f in self.pending_other.items()]
         self.pending_base.clear()
         self.pending_other.clear()
 
     def finish(self, base: FEAResult, other: FEAResult) -> FEAResultComparison:
         self._settle()
-        step_map = {s: s for s in self.base_steps if s in self.other_steps}
+        step_map = {s: self.other_steps[key] for key, s in self.base_steps.items() if key in self.other_steps}
         comparison = FEAResultComparison(base=base, other=other, step_map=step_map, diffs=self.diffs)
         comparison.only_in_base = [k for k in self.only_in_base if k[1] in step_map]
-        comparison.only_in_other = [k for k in self.only_in_other if k[1] in step_map]
+        comparison.only_in_other = [k for k in self.only_in_other if self._base_step(k[1]) in step_map]
+        comparison.steps_only_in_base = sorted(s for s in self.base_steps if s not in self.other_steps)
+        comparison.steps_only_in_other = sorted(
+            _step_key(step) for key, step in self.other_steps.items() if key not in self.base_steps
+        )
+        comparison.fields_not_found = _not_found(self.names, self.found)
         if self.keep_difference:
             comparison.difference_fields = self.difference_fields + self.property_fields
         return comparison
@@ -476,7 +633,7 @@ def _group_fields(results, names: list[str] | None = None) -> dict[FieldKey, Nod
     for f in results:
         if names is not None and f.name not in names:
             continue
-        grouped.setdefault((f.name, int(f.step), _elem_type_str(f)), []).append(f)
+        grouped.setdefault((f.name, _step_key(f.step), _elem_type_str(f)), []).append(f)
     out = {}
     for key, parts in grouped.items():
         if len(parts) == 1 or len({np.shape(p.values)[1] for p in parts}) != 1:
@@ -574,8 +731,8 @@ def _make_field_diff(base_field, other_field, keys, unmatched, max_abs_base, max
     components += [str(i) for i in range(len(components), n_comp)]
     return FieldDiff(
         name=base_field.name,
-        step=int(base_field.step),
-        other_step=int(other_field.step),
+        step=_step_key(base_field.step),
+        other_step=_step_key(other_field.step),
         elem_type=_elem_type_str(base_field),
         components=components,
         num_points=len(keys),

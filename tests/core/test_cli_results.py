@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import pytest
 
-import ada_cli.main
-from ada_cli.formats import RESULT_FORMATS, infer_result_format
+pytest.importorskip("ada_cli")  # the conda package has the library without the command line
+
+import ada_cli.main  # noqa: E402
+from ada_cli.formats import RESULT_FORMATS, infer_result_format  # noqa: E402
 
 _SIN = "fem_files/cantilever/sesam/static/shell/STATIC_SHELL_CANTILEVER_SESAMR1.SIN"
 _RMED_SHELL = "fem_files/cantilever/code_aster/static_shell_cantilever_code_aster.rmed"
@@ -213,6 +215,56 @@ def test_results_compare_on_different_meshes_is_a_usage_error(example_files, sho
     err = capsys.readouterr().err
     assert "the meshes differ" in err
     assert "--no-check-mesh" in err
+    assert shown == []
+
+
+def _two_results(monkeypatch, tmp_path, base_steps, other_steps) -> list[str]:
+    """Two result files whose reader gives one field ``U`` at these steps, 1 in base and 2 in other."""
+    import numpy as np
+
+    from ada.api import cli as cli_module
+    from ada.fem.results.common import FEAResult, FemNodes, Mesh
+    from ada.fem.results.field_data import NodalFieldData
+
+    results = {}
+    for name, steps, value in (("base", base_steps, 1.0), ("other", other_steps, 2.0)):
+        path = tmp_path / f"{name}.frd"
+        path.write_text(name)
+        mesh = Mesh(elements=[], nodes=FemNodes(coords=np.zeros((1, 3)), identifiers=np.array([1])))
+        fields = [NodalFieldData("U", s, ["X"], np.array([[1.0, value]])) for s in steps]
+        results[str(path)] = FEAResult(name, "test", fields, mesh)
+    monkeypatch.setattr(cli_module, "_load_results", lambda path, super_element=None: results[str(path)])
+    return list(results)
+
+
+def test_results_compare_at_times_between_whole_numbers(monkeypatch, tmp_path, shown, capsys):
+    files = _two_results(monkeypatch, tmp_path, [0.25, 0.5, 0.75], [0.25, 0.5, 1.0])
+
+    assert ada_cli.main.main(["results", "compare", *files]) == 0
+    out = capsys.readouterr().out
+    assert "steps=2, compared=2, differing=2" in out
+    assert "steps only in base:  1, not compared: 0.75" in out
+    assert "steps only in other: 1, not compared: 1\n" in out
+    assert len(shown) == 1
+
+
+def test_results_compare_fails_when_nothing_was_compared(monkeypatch, tmp_path, shown, capsys):
+    files = _two_results(monkeypatch, tmp_path, [0.25, 0.5], [0.3, 0.6])
+
+    assert ada_cli.main.main(["results", "compare", *files]) == 1
+    captured = capsys.readouterr()
+    assert "NOTHING COMPARED" in captured.out
+    assert "steps only in base:  2, not compared: 0.25, 0.5" in captured.out
+    assert "steps only in other: 2, not compared: 0.3, 0.6" in captured.out
+    assert "nothing was compared" in captured.err
+    assert shown == []
+
+
+def test_results_compare_of_a_field_neither_has_is_a_usage_error(monkeypatch, tmp_path, shown, capsys):
+    files = _two_results(monkeypatch, tmp_path, [0.25], [0.25])
+
+    assert ada_cli.main.main(["results", "compare", *files, "--fields", "typo"]) == 2
+    assert "--fields: neither result has typo" in capsys.readouterr().err
     assert shown == []
 
 

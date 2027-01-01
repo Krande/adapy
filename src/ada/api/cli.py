@@ -750,6 +750,13 @@ def _cmd_results_compare(args: argparse.Namespace) -> int:
     rtol = DEFAULT_RTOL if args.rtol is None else args.rtol
     print(repr(comparison))
     print(comparison.stats(rtol=rtol, max_rows=args.max_rows or None), flush=True)
+    nothing = comparison.why_nothing_compared()
+    if nothing:
+        # Not "no difference", which is what exit code 0 and a viewer in one colour would say.
+        if args.fields and set(args.fields) == set(comparison.fields_not_found):
+            raise CliUsageError(f"--fields: neither result has {', '.join(comparison.fields_not_found)}")
+        print(f"ada results compare: nothing was compared: {nothing}", file=sys.stderr)
+        return 1
     if args.show:
         comparison.show(renderer=args.renderer, runtime=getattr(args, "runtime", None))
     return 0

@@ -354,6 +354,13 @@ as `ada view` does.
     50, `0` for all), and `--no-show` stops after printing. `--renderer`
     (`react`) is as for `ada view`.
 
+    Steps are paired by their value. Load cases and other whole numbers must be
+    equal; times may differ in their last digits (up to 1e-6 of the value, and
+    never more than a tenth of the distance to the next step). A step that only
+    one of the two has is listed with the side it is on, and so is a field. When
+    nothing at all could be compared the command says why and exits `1` without
+    opening the viewer, or `2` when neither file has any of the `--fields`.
+
 ```bash
 ada results stats run.SIN
 ada results compare base.SIN other.SIN
