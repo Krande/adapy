@@ -284,7 +284,10 @@ class IfcOpenShellBackend:
         )
 
     def read(self, assembly, ifc_file, data_only=False, elements2part=None, **kwargs) -> None:
-        assembly.ifc_store.load_ifc_content_from_file(ifc_file, data_only=data_only, elements2part=elements2part)
+        from ada.cadit.ifc.read.read_color import styles_looked_up_once
+
+        with styles_looked_up_once():
+            assembly.ifc_store.load_ifc_content_from_file(ifc_file, data_only=data_only, elements2part=elements2part)
 
     def write(self, assembly, destination, **kwargs):
         # Assembly.to_ifc owns the ifcopenshell write path (streaming, validation, sync).
