@@ -2,7 +2,7 @@
 // the model in hand (the stats panel's Record notes the setting). Shared by Settings > Appearance and the stats
 // panel's knobs. No three.js here: the stats panel is part of the three.js-free viewport.
 import React from "react";
-import {EDGE_LOD_PLAIN, EDGE_LOD_PX_DEFAULT, usePerfStore} from "@/state/perfStore";
+import {EDGE_LOD_PLAIN, EDGE_LOD_PX_DEFAULT, NATIVE_MSAA_CHOICES, nativeMsaaChoice, usePerfStore} from "@/state/perfStore";
 import {LOADING_SCREEN_MIN_MODELS, type LoadingScreenMode} from "@/state/bulkLoadStore";
 
 export const EdgeLodControls: React.FC<{compact?: boolean}> = ({compact}) => {
@@ -49,6 +49,19 @@ export const EdgeLodControls: React.FC<{compact?: boolean}> = ({compact}) => {
                 </div>
             )}
         </div>
+    );
+};
+
+/** When the three.js-free viewport smooths edges; the caller brings the label and shows the choice's hint. */
+export const EdgeSmoothingSelect: React.FC<{className: string}> = ({className}) => {
+    const msaa = usePerfStore((s) => s.nativeMsaa);
+    const setNativeMsaa = usePerfStore((s) => s.setNativeMsaa);
+    return (
+        <select value={msaa} onChange={(e) => setNativeMsaa(nativeMsaaChoice(e.target.value).value)} className={className} data-option="edge-smoothing">
+            {NATIVE_MSAA_CHOICES.map((c) => (
+                <option key={c.value} value={c.value} title={c.hint} className="bg-gray-800">{c.label}</option>
+            ))}
+        </select>
     );
 };
 
