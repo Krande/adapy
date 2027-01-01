@@ -409,6 +409,11 @@ class LoadPoint(Load):
         )
 
 
+#: How far from halfway between its end nodes an element's (or edge's) middle node may lie, as a fraction of the
+#: length, for the consistent nodal loads of a straight one to be its own.
+STRAIGHT_TOL = 1e-6
+
+
 @dataclass(frozen=True)
 class LineLoadSegment:
     """One element's share of a distributed line load: force per unit length, in global components.
@@ -447,6 +452,16 @@ class LineLoadSegment:
         if self.edge is not None:
             return edge_midside_node(self.elem, self.edge)
         return self.elem.nodes[1] if self.elem.type == LineShapes.LINE3 else None
+
+    def middle_node_offset(self) -> float:
+        """How far the middle node lies from halfway between the two end nodes; 0 without one. An offset up to
+        :data:`STRAIGHT_TOL` times the length is taken as none."""
+        mid = self.middle_node()
+        if mid is None:
+            return 0.0
+        a, b = self.ends()
+        off = float(np.linalg.norm(np.asarray(mid.p, dtype=float) - 0.5 * (a + b)))
+        return off if off > STRAIGHT_TOL * float(np.linalg.norm(b - a)) else 0.0
 
     def loaded_ends(self) -> tuple[np.ndarray, np.ndarray]:
         """The start and end point of the loaded stretch."""
@@ -547,8 +562,8 @@ class LoadLine(Load):
                 return (1 - x, x)
 
         else:
-            off = float(np.linalg.norm(np.asarray(mid.p, dtype=float) - 0.5 * (a + b)))
-            if off > 1e-6 * length:
+            off = seg.middle_node_offset()
+            if off > 0.0:
                 if seg.edge is None:
                     raise ValueError(
                         f"line load on beam element {seg.elem.id}: its middle node {mid.id} is {off:.3g} from halfway "
