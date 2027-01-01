@@ -16,13 +16,21 @@ from __future__ import annotations
 import pathlib
 import time
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from ada.config import logger
 
+from ..derived_cache import version_of
+from ..replacing import one_writer, rewritten
 from ..scope import Scope
-from .deps import RestContext, content_encoding_for, rest_context, scope_from_path
+from .deps import (
+    RestContext,
+    content_encoding_for,
+    optional_pool,
+    rest_context,
+    scope_from_path,
+)
 
 router = APIRouter()
 
@@ -37,7 +45,7 @@ async def _save_compression_state(ctx: RestContext, scope_label: str) -> None:
         logger.exception("compression sweep: KV write failed (non-fatal)")
 
 
-async def _compression_sweep(ctx: RestContext, scope_obj: Scope, scope_label: str) -> None:
+async def _compression_sweep(ctx: RestContext, scope_obj: Scope, scope_label: str, pool=None) -> None:
     import gzip as _gzip
     import shutil as _shutil
     import tempfile as _tempfile
@@ -68,6 +76,7 @@ async def _compression_sweep(ctx: RestContext, scope_obj: Scope, scope_label: st
             # to hold the whole payload in RAM — a 900 MB SIF with
             # the default 1 GiB memory limit OOM-kills the process
             # if we try the load-into-bytes path.
+            before = await ctx.storage.head(scope_obj, entry.key)
             with _tempfile.TemporaryDirectory() as tmpdir:
                 raw_path = pathlib.Path(tmpdir) / "raw"
                 gz_path = pathlib.Path(tmpdir) / "gz"
@@ -89,13 +98,17 @@ async def _compression_sweep(ctx: RestContext, scope_obj: Scope, scope_label: st
                 # even the compressed size exceeds the pod's RAM
                 # limit, switch to a streaming put.
                 gzipped = gz_path.read_bytes()
-            await ctx.storage.put_bytes(
-                scope_obj,
-                entry.key,
-                gzipped,
-                content_encoding="gzip",
-                pre_compressed=True,
-            )
+            async with one_writer(scope_obj, entry.key):
+                if version_of(await ctx.storage.head(scope_obj, entry.key)) != version_of(before):
+                    continue  # replaced meanwhile: what was read is the old file
+                written = await ctx.storage.put_bytes(
+                    scope_obj,
+                    entry.key,
+                    gzipped,
+                    content_encoding="gzip",
+                    pre_compressed=True,
+                )
+                await rewritten(pool, scope_obj, entry.key, before, written)
             state["compressed"] += 1
             state["bytes_before"] += entry.size or 0
             state["bytes_after"] += len(gzipped)
@@ -115,6 +128,7 @@ async def _compression_sweep(ctx: RestContext, scope_obj: Scope, scope_label: st
 @router.post("/storage/{scope}/compress-uncompressed")
 async def admin_compress_uncompressed(
     scope: str,
+    request: Request,
     background_tasks: BackgroundTasks,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
@@ -158,7 +172,7 @@ async def admin_compress_uncompressed(
         "current_key": None,
     }
     await _save_compression_state(ctx, scope_label)
-    background_tasks.add_task(_compression_sweep, ctx, scope_obj, scope_label)
+    background_tasks.add_task(_compression_sweep, ctx, scope_obj, scope_label, optional_pool(request))
     return JSONResponse(
         {"scope": scope_label, "status": "started"},
         status_code=202,
