@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from ada import Beam, PipeSegElbow, PipeSegStraight, Plate, Wall
 from ada.config import logger
+from ada.fem.formats import conversion_report
 
 from .exceptions import (
     NoIfcAxesAttachedError,
@@ -53,6 +54,7 @@ def import_physical_ifc_elem(product, name, ifc_store: IfcStore):
 def _import_physical_ifc_elem(product, name, ifc_store: IfcStore):
     pr_type = product.is_a()
     force_geom = False
+    no_beam = None
 
     # Typed imports are best-effort: a product the concept importer can't
     # express (tessellated body, missing material/axis, unusual profile) must
@@ -66,6 +68,7 @@ def _import_physical_ifc_elem(product, name, ifc_store: IfcStore):
             logger.debug(e)
         except Exception as e:  # noqa: BLE001
             logger.warning(f'Beam import of "{name}" failed ("{e}"); importing as a generic shape')
+            no_beam = str(e)
     if pr_type in ["IfcPlateStandardCase", "IfcPlate"]:
         try:
             return import_ifc_plate(product, name, ifc_store)
@@ -129,5 +132,8 @@ def _import_physical_ifc_elem(product, name, ifc_store: IfcStore):
     obj = import_ifc_shape(product, name, ifc_store, force_geom=force_geom)
     if is_wall:
         set_wall_material(obj, product, ifc_store)
+    if no_beam is not None:
+        why = "read as a shape, not as a beam with a section"
+        conversion_report.current().note("ifc reader", pr_type, name, why, because=no_beam)
 
     return obj

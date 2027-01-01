@@ -23,7 +23,7 @@ import {runtime} from "@/runtime/config";
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
 import {useModelState} from "@/state/modelState";
 import {useOptionsStore} from "@/state/optionsStore";
-import {usePerfStore, viewBackend, requestRender, EDGE_LOD_PLAIN, EDGE_LOD_PX_DEFAULT} from "@/state/perfStore";
+import {usePerfStore, viewBackend, requestRender, nativeMsaaChoice, EDGE_LOD_PLAIN, EDGE_LOD_PX_DEFAULT, NATIVE_MSAA_CHOICES} from "@/state/perfStore";
 import {useSceneRestoreStore} from "@/state/sceneRestoreStore";
 import {useSpaceMouseStore, type SpaceMouseButtonAction} from "@/state/spaceMouseStore";
 import {useThemeStore} from "@/state/themeStore";
@@ -203,7 +203,10 @@ export function optionDescriptors(): OptionDescriptor[] {
     perfToggle("occlusion-cull", "Occlusion culling (GPU)", "adacppOcclusionCull", "setAdacppOcclusionCull", ["webgpu", "adacpp"]),
     perfToggle("webgpu-feature-edges", "WebGPU viewport: feature edges (next loaded model)", "nativeFeatureEdges", "setNativeFeatureEdges", ["webgpu", "edges", "outline", "lines"]),
     perfToggle("webgpu-edges-shown", "WebGPU viewport: show the model's edges", "nativeEdgesShown", "setNativeEdgesShown", ["webgpu", "edges", "outline", "lines"]),
-    perfToggle("webgpu-smooth-while-moving", "WebGPU viewport: smooth edges while moving", "nativeMsaaWhileMoving", "setNativeMsaaWhileMoving", ["webgpu", "msaa", "antialias"]),
+    {kind: "choice", id: "webgpu-smooth-while-moving", title: "WebGPU viewport: edge smoothing (MSAA)", group: "Performance",
+      keywords: ["webgpu", "msaa", "antialias", "smoothing", "edges", "moving", "performance", ...GEN],
+      setters: ["setNativeMsaa"], choices: NATIVE_MSAA_CHOICES,
+      get: () => perf().nativeMsaa, set: (v) => perf().setNativeMsaa(nativeMsaaChoice(v).value)},
     {kind: "choice", id: "webgpu-edge-drawing", title: "WebGPU viewport: edge drawing", group: "Performance", keywords: ["webgpu", "edges", "lod", "lines", "exact", "plain", ...GEN],
       setters: ["setNativeEdgeLodPx", "setLod"],
       choices: [{value: "lod", label: "Exact near, plain far"}, {value: "exact", label: "Exact everywhere"}, {value: "plain", label: "Plain lines everywhere"}],

@@ -42,27 +42,29 @@ export function createNativeMeasurer(scene: NativeScene): ViewMeasurer {
     /** Drawn beside the renderer, which doesn't count it. */
     let outline = {draws: 0, triangles: 0};
     const pausedBefore = scene.paused;
-    // What the viewport itself last asked the renderer for; it is given that back, as it goes on from there.
-    let samplesBefore: number | null = null;
+    let held = false;
 
     const measurer: ViewMeasurer = {
         container: scene.elements.view,
         modelTriangles: () => scene.modelTriangles,
         size: () => [canvas.width, canvas.height],
         samples: () => {
-            const resting = 4;
-            return {moving: usePerfStore.getState().nativeMsaaWhileMoving || !renderer.setSampleCount ? resting : 1, resting};
+            if (!renderer.setSampleCount) return {moving: 4, resting: 4};
+            const choice = usePerfStore.getState().nativeMsaa;
+            return {moving: choice === "always" ? 4 : 1, resting: choice === "off" ? 1 : 4};
         },
         hold: () => {
-            if (samplesBefore !== null) return;
-            samplesBefore = scene.drawingParts().samples;
+            if (held) return;
+            held = true;
             scene.paused = true;
             renderer.setSampleCount?.(measurer.samples().moving);
         },
         release: () => {
-            if (samplesBefore === null) return;
-            renderer.setSampleCount?.(samplesBefore);
-            samplesBefore = null;
+            if (!held) return;
+            held = false;
+            // What the viewport itself last asked the renderer for, as it goes on from there: asked now, since a
+            // picture taken meanwhile can have changed it.
+            renderer.setSampleCount?.(scene.drawingParts().samples);
             scene.paused = pausedBefore;
             scene.invalidate();
         },
