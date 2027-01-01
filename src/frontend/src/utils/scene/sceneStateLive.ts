@@ -11,7 +11,7 @@ import {contactRunsApi, CONTACT_ORIGIN} from "@/services/clash/contactRuns";
 import {mergeProducedJoints, parseDetailStats, parseClashResult, useClashCheckStore, contactRunToResult, type ClashResult} from "@/state/clashCheckStore";
 import {useModelState} from "@/state/modelState";
 import {requestRender} from "@/state/perfStore";
-import {isLocalSource} from "@/utils/groups/localSources";
+import {hasNoStoredSource} from "@/utils/groups/localSources";
 import type {GroupMember} from "@/utils/groups/savedGroups";
 import {applySceneState, type ApplyOptions, type ApplyOutcome, type SceneStateDeps} from "./applySceneState";
 import {missingNote, type RecordedClash, type RecordedDetail, type RecordedModel, type SceneRecord} from "./sceneRecord";
@@ -121,7 +121,7 @@ export async function captureSceneState(): Promise<{state: SceneRecord; leftOut:
         const m = describeLoadedModel(name);
         if (m) models.push(m);
         else if (name === clash.detailGlbKey || isDetailModelKey(name)) continue;
-        else if (!byMembers.has(name) || isLocalSource(name)) leftOut += 1;
+        else if (!byMembers.has(name) || hasNoStoredSource(name)) leftOut += 1;
     }
     const target = clash.assetTarget ?? (clash.sourceKey ? {kind: "file" as const, sourceKey: clash.sourceKey} : null);
     const key = clash.runKey ? {runKey: clash.runKey} : clash.derivedKey ? {resultKey: clash.derivedKey} : null;
