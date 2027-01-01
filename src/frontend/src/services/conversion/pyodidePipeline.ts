@@ -29,7 +29,8 @@ import {
 import {preliminaryManifestFeed} from "./preliminaryManifests";
 import {detectWasmFormat, isWasmFeaSource, wasmSupportsConversion} from "./wasmSupport";
 import {BROWSER_BANDS, BROWSER_HINT, browserJobProgress, currentJob} from "./browserProgress";
-import {sourceVersion, storeDerived, type BackgroundStore} from "./derivedCache";
+import {lookupStoredDerived, sourceVersion, storeDerived, type BackgroundStore} from "./derivedCache";
+import {isNotYours} from "@/services/api/client";
 import {
     abortable,
     CANCELLED_BY_USER,
@@ -229,6 +230,14 @@ function feaExt(sourceKey: string): string {
     return dot >= 0 ? lower.slice(dot + 1) : "";
 }
 
+/** Did an upload fail because somebody else finished a bake of the source as it is now, in the meantime?
+ * That one is then as good: the page reads it. The worker's own uploads name the status in their message
+ * (`syncArtefactUpload`). */
+export async function currentBakeStored(scope: ScopeUrl, sourceKey: string, err: unknown): Promise<boolean> {
+    if (!isNotYours(err) && !/artefact upload 409\b/.test(String(err))) return false;
+    return (await lookupStoredDerived(scope, sourceKey, "fea_artefacts"))?.valid === true;
+}
+
 /**
  * Bake a FEA result file (.rmed/.med/.sif/.sin/.sqlite) or a FEM input deck
  * (.inp/.fem, mesh only) into the streaming-viewer
@@ -299,6 +308,8 @@ export async function convertViaPyodideFeaBake(
         }
     };
 
+    const cleanSrc = sourceKey.replace(/^\/+|\/+$/g, "");
+    const manifestKey = `_derived/${cleanSrc}.fea/fea.manifest.json`;
     try {
         // Stream a .sin bake from a presigned Range URL so a multi-GB deck
         // never has to be staged in wasm memory (the source can exceed the
@@ -315,8 +326,6 @@ export async function convertViaPyodideFeaBake(
             }
         }
 
-        const cleanSrc = sourceKey.replace(/^\/+|\/+$/g, "");
-        const manifestKey = `_derived/${cleanSrc}.fea/fea.manifest.json`;
         const partials = opts?.onPartial ? preliminaryManifestFeed(opts.onPartial) : null;
         let readBytes: number;
         let writeBytes: number;
@@ -413,6 +422,11 @@ export async function convertViaPyodideFeaBake(
         if (isUserCancel(err)) {
             await endCancelled(storeKey, finishAudit, startedAt);
             throw err;
+        }
+        if (await currentBakeStored(scope, sourceKey, err)) {
+            store.setJob(storeKey, {...currentJob(storeKey, job), progress: 1.0, stage: "done", status: "done", derivedKey: manifestKey});
+            await finishAudit({status: "done", duration_ms: Date.now() - startedAt});
+            return;
         }
         const msg = err instanceof Error ? err.message : String(err);
         store.setJob(storeKey, {

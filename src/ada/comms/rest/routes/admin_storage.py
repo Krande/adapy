@@ -30,6 +30,7 @@ from ..storage_ops import delete_blob_cascade, derived_source_of, move_keys_to_f
 from .deps import (
     RestContext,
     format_label,
+    optional_pool,
     parse_move_body,
     parse_rename_body,
     parse_scope,
@@ -221,7 +222,7 @@ async def admin_keys_move_to_folder(
     """
 
     keys, folder = await parse_move_body(request)
-    result = await move_keys_to_folder(ctx.storage, scope_obj, keys, folder)
+    result = await move_keys_to_folder(ctx.storage, scope_obj, keys, folder, optional_pool(request))
     ask_for_overviews_of_keys(ctx, scope_obj, (e[k] for e in result["moved"] for k in ("old", "new")))
     for entry in result["moved"]:
         await ctx.audit(
@@ -247,7 +248,7 @@ async def admin_keys_rename(
     old_key, new_key = await parse_rename_body(request)
     # routes/storage.py's rename_with_status, shared with the user-facing
     # rename route — see that module's docstring.
-    result = await rename_with_status(ctx.storage, scope_obj, old_key, new_key)
+    result = await rename_with_status(ctx.storage, scope_obj, old_key, new_key, optional_pool(request))
     ask_for_overviews_of_keys(ctx, scope_obj, [old_key, new_key])
     await ctx.audit(request, user, scope_obj, "rename", key=old_key, status="ok")
     return JSONResponse(result)

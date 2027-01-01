@@ -37,8 +37,8 @@ async function uploadAndOpen(file: File): Promise<void> {
         import("./upload_source_file"),
         import("@/state/loadQueueStore"),
     ]);
-    await uploadFile(file, {autoConvert: false});
-    useLoadQueueStore.getState().enqueue({name: file.name});
+    const name = await uploadFile(file, {autoConvert: false});
+    useLoadQueueStore.getState().enqueue({name});
 }
 
 /** Open `files`, each as its kind allows. Problems are told in a dialog, not thrown. */

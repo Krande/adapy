@@ -1,9 +1,40 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 import ifcopenshell
 
 from ada.config import logger
 from ada.visit.colors import Color
+
+#: ``{id(file): (file, ids of what has a style)}`` of the files read inside :func:`styles_looked_up_once`. The file is
+#: held, so that no other one can get its id.
+_STYLED: ContextVar[dict[int, tuple[ifcopenshell.file, frozenset[int]]] | None] = ContextVar("styled", default=None)
+
+
+@contextmanager
+def styles_looked_up_once():
+    """While files are read and not changed: look up once for each which of its entities have a style. Asking every
+    entity of every product takes several times as long as the rest of reading its colour."""
+    token = _STYLED.set({})
+    try:
+        yield
+    finally:
+        _STYLED.reset(token)
+
+
+def _styled_ids(ifc_file: ifcopenshell.file) -> frozenset[int] | None:
+    """The ids of the entities in ``ifc_file`` that an IfcStyledItem gives a style, or None outside
+    :func:`styles_looked_up_once`: the file may change there, and a look at all its styles for one product is slow."""
+    known = _STYLED.get()
+    if known is None:
+        return None
+    if id(ifc_file) not in known:
+        items = (styled.Item for styled in ifc_file.by_type("IfcStyledItem"))
+        ids = frozenset(item.id() for item in items if isinstance(item, ifcopenshell.entity_instance))
+        known[id(ifc_file)] = ifc_file, ids
+    return known[id(ifc_file)][1]
 
 
 def get_product_color(product: ifcopenshell.entity_instance, ifc_file: ifcopenshell.file) -> Color | None:
@@ -24,11 +55,14 @@ def set_product_color(obj, product: ifcopenshell.entity_instance, ifc_file: ifco
 
 def _read_product_color(product: ifcopenshell.entity_instance, ifc_file: ifcopenshell.file) -> Color | None:
     styles = []
-    for geo in ifc_file.traverse(product):
-        if hasattr(geo, "StyledByItem") is False:
+    styled = _styled_ids(ifc_file)
+    nothing_styled = styled is not None and not styled
+    for geo in () if nothing_styled else ifc_file.traverse(product):
+        if styled is not None and geo.id() not in styled:
             continue
-        if len(geo.StyledByItem) != 0:
-            cstyle = geo.StyledByItem[0].Styles[0]
+        # a file may give a style to what can have none
+        if len(styled_by := getattr(geo, "StyledByItem", ())) != 0:
+            cstyle = styled_by[0].Styles[0]
             if cstyle not in styles:
                 styles.append(cstyle)
 
@@ -40,9 +74,10 @@ def _read_product_color(product: ifcopenshell.entity_instance, ifc_file: ifcopen
         logger.warning(f"Multiple styles associated to element {product}. Choosing arbitrarily style @ index=0")
 
     style = styles[0]
-    colour_rgb = list(filter(lambda x: x.is_a("IfcColourRgb"), ifc_file.traverse(style)))
-    style_rendering = list(filter(lambda x: x.is_a("IfcSurfaceStyleRendering"), ifc_file.traverse(style)))
-    style_rendering += list(filter(lambda x: x.is_a("IfcSurfaceStyleShading"), ifc_file.traverse(style)))
+    of_style = ifc_file.traverse(style)
+    colour_rgb = [x for x in of_style if x.is_a("IfcColourRgb")]
+    style_rendering = [x for x in of_style if x.is_a("IfcSurfaceStyleRendering")]
+    style_rendering += [x for x in of_style if x.is_a("IfcSurfaceStyleShading")]
 
     if len(colour_rgb) == 0:
         logger.warning(f'ColourRGB not found for IFC product "{product}"')
