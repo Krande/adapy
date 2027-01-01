@@ -287,18 +287,65 @@ def test_registered_exporter_runs(exporters, results_dir, tmp_path):
     calls = []
 
     def export(odb, sqlite):
-        calls.append((odb.name, sqlite.name))
+        calls.append((odb.name, sqlite.parent, sqlite.suffix))
         shutil.copyfile(results_dir / "beam.sqlite", sqlite)
 
     register_odb_exporter("test", export, prefer=True)
     odb = tmp_path / "job.odb"
     odb.write_bytes(b"")
     db = convert_odb_to_sqlite(odb)
-    assert calls == [("job.odb", "job.sqlite")] and db == odb.with_suffix(".sqlite").resolve()
+    assert calls == [("job.odb", tmp_path.resolve(), ".sqlite")] and db == odb.with_suffix(".sqlite").resolve()
     convert_odb_to_sqlite(odb)  # newer than the ODB: reused
     assert len(calls) == 1
     convert_odb_to_sqlite(odb, overwrite=True)
     assert len(calls) == 2
+
+
+_HALF_EXPORT = """
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[2])
+conn.execute("CREATE TABLE Steps (ID INTEGER)")
+conn.execute("INSERT INTO Steps VALUES (1)")
+conn.commit()
+conn.execute("INSERT INTO Steps VALUES (2)")
+sys.exit("the second step could not be read")
+"""
+
+
+@pytest.mark.parametrize("earlier", [None, b"an earlier export"])
+def test_a_failed_export_leaves_no_partial_file(exporters, results_dir, tmp_path, monkeypatch, earlier):
+    """An exporter that commits its first step and then fails: the file was newer than the ODB, so the next read took
+    it for the whole result."""
+    half, whole = tmp_path / "half.py", tmp_path / "whole.py"
+    half.write_text(_HALF_EXPORT)
+    whole.write_text(f"import shutil, sys\nshutil.copyfile(r'{results_dir / 'shell.sqlite'}', sys.argv[2])\n")
+    folder = tmp_path / "run"
+    folder.mkdir()
+    odb, db = folder / "job_0.5.odb", folder / "job_0.5.sqlite"
+    odb.write_bytes(b"")
+    if earlier is not None:
+        db.write_bytes(earlier)
+        os.utime(db, (1, 1))  # older than the ODB
+
+    monkeypatch.setenv(read_odb.ODB_EXPORT_CMD_ENV, f'"{sys.executable}" "{half}" {{odb}} {{sqlite}}')
+    for _ in range(2):  # the second call exports again rather than reading what the first one left
+        with pytest.raises(RuntimeError, match="the second step could not be read"):
+            convert_odb_to_sqlite(odb)
+    assert {p.name for p in folder.iterdir()} == {"job_0.5.odb"} | ({db.name} if earlier is not None else set())
+    assert earlier is None or db.read_bytes() == earlier
+
+    monkeypatch.setenv(read_odb.ODB_EXPORT_CMD_ENV, f'"{sys.executable}" "{whole}" {{odb}} {{sqlite}}')
+    assert convert_odb_to_sqlite(odb) == db.resolve()
+    assert read_results_sqlite(db).results
+    assert {p.name for p in folder.iterdir()} == {odb.name, db.name}
+
+
+def test_an_exporter_that_writes_nothing_is_an_error(exporters, tmp_path):
+    register_odb_exporter("silent", lambda odb, sqlite: None, prefer=True)
+    (tmp_path / "job.odb").write_bytes(b"")
+    with pytest.raises(RuntimeError, match="wrote no results"):
+        convert_odb_to_sqlite(tmp_path / "job.odb")
+    assert [p.name for p in tmp_path.iterdir()] == ["job.odb"]
 
 
 def test_command_exporter(exporters, results_dir, tmp_path, monkeypatch):
