@@ -53,8 +53,8 @@ async function capture(d: Pick<DraftData, "about" | "trace">) {
     };
 }
 
-/** What is sent for `d`: images with any category; the recording, the trail and the bug's own
- *  fields with a bug only. */
+/** What is sent for `d`: images and the recording with any category; the trail and the bug's
+ *  own fields with a bug only. */
 async function bodyOf(d: DraftData, {trace, ...captured}: Awaited<ReturnType<typeof capture>>): Promise<FeedbackBody> {
     const bug = d.category === "bug";
     return {
@@ -66,13 +66,13 @@ async function bodyOf(d: DraftData, {trace, ...captured}: Awaited<ReturnType<typ
         steps: bug ? d.steps : "",
         trail: bug && d.includeTrail ? captured.trail : [],
         images: d.images.map((i) => i.dataUrl),
-        ...(bug && trace ? {trace: traceText({trace})} : {}),
-        ...(bug && d.video ? {video: await readAsDataUrl(d.video)} : {}),
+        ...(trace ? {trace: traceText({trace})} : {}),
+        ...(d.video ? {video: await readAsDataUrl(d.video)} : {}),
     };
 }
 
-/** Send the draft. It is cleared only when the server has it, but for a recording that was not
- *  sent; a failure keeps all of it. Does nothing while a send runs. */
+/** Send the draft. It is cleared only when the server has it; a failure keeps all of it. Does
+ *  nothing while a send runs. */
 export async function sendFeedback(): Promise<void> {
     if (isSending()) return;
     useFeedbackSend.setState({state: {phase: "sending"}});
@@ -82,8 +82,7 @@ export async function sendFeedback(): Promise<void> {
         await imagesAdded();
         const d = useFeedbackDraft.getState();
         const {id} = await feedbackApi.file(await bodyOf(d, captured));
-        const {trace, video, recordingNote} = d;
-        d.reset(d.category !== "bug" && (trace || video) ? {trace, video, recordingNote} : {});
+        d.reset();
         useFeedbackSend.setState({state: {phase: "sent", id}});
     } catch (err) {
         useFeedbackSend.setState({state: {phase: "failed", failure: requestFailure(err)}});

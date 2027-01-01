@@ -253,9 +253,8 @@ const FeedbackPanel: React.FC<{onClose: () => void; tab?: FeedbackTab; category?
     const onSend = () => {
         setTouched(true);
         if (missing.length) return focusField(missing[0]);
-        const bug = draft.category === "bug";
         const why = attachmentsProblem(
-            {images: draft.images.map((i) => base64Bytes(i.dataUrl)), trace: bug ? traceText(draft).length : 0, video: bug ? (draft.video?.size ?? 0) : 0},
+            {images: draft.images.map((i) => base64Bytes(i.dataUrl)), trace: traceText(draft).length, video: draft.video?.size ?? 0},
             limits,
         );
         setProblems(why ? [why] : []);
@@ -396,7 +395,7 @@ const FeedbackPanel: React.FC<{onClose: () => void; tab?: FeedbackTab; category?
                 about={
                     <FeedbackAbout
                         choice={draft.about}
-                        hasPictures={draft.images.length > 0 || (draft.category === "bug" && !!draft.video)}
+                        hasPictures={draft.images.length > 0 || !!draft.video}
                         onChange={(about) => draft.set({about})}
                     />
                 }

@@ -43,8 +43,8 @@ export interface FeedbackDraftState extends DraftData {
     resets: number;
     keeping: DraftKeeping;
     set: (patch: Partial<DraftData>) => void;
-    /** Empty the draft. `keep`: what stays (a recording that was not sent). */
-    reset: (keep?: Partial<DraftData>) => void;
+    /** Empty the draft. */
+    reset: () => void;
 }
 
 export const EMPTY_DRAFT: DraftData = {
@@ -72,7 +72,7 @@ export const createDraftStore = () =>
         resets: 0,
         keeping: "pending",
         set: (patch) => set((s) => ({...patch, changed: {...s.changed, ...changedBy(patch)}})),
-        reset: (keep = {}) => set((s) => ({...EMPTY_DRAFT, ...keep, changed: changedBy(keep), resets: s.resets + 1, keeping: "pending"})),
+        reset: () => set((s) => ({...EMPTY_DRAFT, changed: {}, resets: s.resets + 1, keeping: "pending"})),
     }));
 
 export const useFeedbackDraft = createDraftStore();
