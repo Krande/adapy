@@ -353,10 +353,11 @@ class _Converter:
             report().omitted(STAGE, "LoadConceptLine", subject, "a line load of zero length")
             return []
 
-        segments, covered = self._beam_segments(start, end, q1, q2)
+        bent: list[Elem] = []
+        segments, covered = self._beam_segments(start, end, q1, q2, bent)
         on = "beam elements"
         if not segments:
-            segments, covered, partial = self._edge_segments(start, end, q1, q2)
+            segments, covered, partial = self._edge_segments(start, end, q1, q2, bent)
             on = "shell element edges"
             if partial:
                 report().omitted(
@@ -367,9 +368,15 @@ class _Converter:
                     "part of it on those edges is not written",
                     edges=partial,
                 )
+        # named only where the load is not placed: a beam left aside here may have a shell edge under it that takes it
+        details = {"elements_with_middle_node_not_halfway": sorted({int(el.id) for el in bent})} if bent else {}
         if not segments:
             report().omitted(
-                STAGE, "LoadConceptLine", subject, "no beam element or shell element edge lies along it in the mesh"
+                STAGE,
+                "LoadConceptLine",
+                subject,
+                "no beam element or shell element edge lies along it in the mesh",
+                **details,
             )
             return []
         missing = length - covered
@@ -381,6 +388,7 @@ class _Converter:
                 f"part of its length has no {on} under it, and that part of the load is not written",
                 length=length,
                 not_covered=missing,
+                **details,
             )
         return [LoadLine(f"{lc.name}_{load.name}", segments)]
 
@@ -392,13 +400,14 @@ class _Converter:
         dist = np.linalg.norm(rel - np.outer(s, axis), axis=1)
         return s, dist <= self.tol
 
-    def _beam_segments(self, start, end, q1, q2):
+    def _beam_segments(self, start, end, q1, q2, bent):
         from ada.fem.shapes.definitions import LineShapes
 
-        elems = [el for el in self.fem.elements if el.type == LineShapes.LINE]
-        return self._segments(start, end, q1, q2, [(el, None, el.nodes[0], el.nodes[1]) for el in elems])
+        # A three-node beam lists end, middle, end: the first and the last node are its ends, as of a two-node one.
+        elems = [el for el in self.fem.elements if isinstance(el.type, LineShapes)]
+        return self._segments(start, end, q1, q2, [(el, None, el.nodes[0], el.nodes[-1]) for el in elems], bent)
 
-    def _edge_segments(self, start, end, q1, q2):
+    def _edge_segments(self, start, end, q1, q2, bent):
         from ada.fem.loads.fe_loads import _corner_count
         from ada.fem.shapes.definitions import ShellShapes
 
@@ -419,15 +428,19 @@ class _Converter:
                 continue
             n = _corner_count(el)
             edges += [(el, i, el.nodes[i - 1], el.nodes[i % n]) for i in range(1, n + 1)]
-        segments, covered = self._segments(start, end, q1, q2, edges)
+        segments, covered = self._segments(start, end, q1, q2, edges, bent)
         whole = [s for s in segments if s.l1 == 0.0 and s.l2 == 0.0]
         partial = sorted(f"{s.elem.id}:{s.edge}" for s in segments if s.l1 != 0.0 or s.l2 != 0.0)
         covered -= sum(float(np.linalg.norm(np.subtract(*s.loaded_ends()))) for s in segments if s not in whole)
         return whole, covered, partial
 
-    def _segments(self, start, end, q1, q2, candidates) -> tuple[list[LineLoadSegment], float]:
+    def _segments(self, start, end, q1, q2, candidates, bent) -> tuple[list[LineLoadSegment], float]:
         """The segments of the candidates ``(element, edge, node a, node b)`` lying along the line, one per node pair
-        (the lowest element id where two share one: an interior plate edge), and the length they cover."""
+        (the lowest element id where two share one: an interior plate edge), and the length they cover.
+
+        An element whose middle node is not halfway between the two takes no segment -- it does not lie along the
+        line, and its share of the load on its nodes is not known (``LoadLine.nodal_loads``) -- and is added to
+        ``bent``."""
         from ada.fem.loads import LineLoadSegment
 
         if not candidates:
@@ -456,7 +469,11 @@ class _Converter:
                 l1, l2, qa, qb = sa[i] - hi, lo - sb[i], q_at(hi), q_at(lo)
             l1 = 0.0 if l1 <= self.tol else float(l1)
             l2 = 0.0 if l2 <= self.tol else float(l2)
-            by_pair[pair] = LineLoadSegment(el, qa, qb, l1, l2, edge)
+            segment = LineLoadSegment(el, qa, qb, l1, l2, edge)
+            if segment.middle_node_offset() > 0.0:
+                bent.append(el)
+                continue
+            by_pair[pair] = segment
             intervals.append((lo, hi))
         return sorted(by_pair.values(), key=lambda s: (s.elem.id, s.edge or 0)), _union_length(intervals)
 

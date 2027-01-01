@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Iterator, List, Tuple, Union
+from typing import TYPE_CHECKING, Iterable, Iterator, List, Tuple, Union
 
 import numpy as np
 
@@ -8,10 +8,10 @@ from ada.api.nodes import Node
 from .common import FemBase
 from .elements import Elem
 from .sets import FemSet
+from .shapes.definitions import LineShapes, ShellShapes, SolidShapes
 
 if TYPE_CHECKING:
     from ada import FEM
-    from ada.fem.shapes.definitions import LineShapes, ShellShapes
 
 
 class SurfTypes:
@@ -106,11 +106,28 @@ class Surface(FemBase):
         return self._refs
 
 
+def _elements_on_nodes(nodes: Iterable[Node]) -> List[Elem]:
+    """The line, shell and solid elements that use any of ``nodes``, each once, in the order they are found.
+
+    An element is among the references of every one of its nodes. Collected once per node, a shell was in the surface's
+    element set as many times as it has nodes, and a pressure on that set was summed or written as often. They are
+    told apart by identity: an array-backed mesh hands out one proxy per element as long as it is referenced, which
+    the dict does. Masses, springs and connectors have no face to load and are passed over."""
+    found = {}
+    for n in nodes:
+        for ref in n.refs:
+            if isinstance(ref, Elem) and isinstance(ref.type, (LineShapes, ShellShapes, SolidShapes)):
+                found.setdefault(id(ref), ref)
+    return list(found.values())
+
+
 def create_surface_from_nodes(surface_name: str, nodes: List[Node], fem: "FEM", shell_positive=True) -> Surface:
+    """An element surface on the shells (:func:`elem_has_parallel_face`) or the solid faces
+    (:func:`solid_abaqus_face_index`) that lie in ``nodes``, each element in it once."""
     from ada.fem.elements import find_element_type_from_list
     from ada.fem.shapes import ElemType
 
-    all_el = [el for n in nodes for el in filter(lambda x: type(x) is Elem, n.refs)]
+    all_el = _elements_on_nodes(nodes)
     el_type = find_element_type_from_list(all_el)
 
     surf_map = {
@@ -139,16 +156,14 @@ def get_surface_from_nodes_on_solid_elements(
     element. A wedge could therefore come out labelled with the wrong face, or with an
     "S6" that does not exist on that element at all.
     """
-    elements = []
+    nodes = set(nodes)
     face_seq_indices = {}
     for el in all_el:
         paralell_face_index = solid_abaqus_face_index(el, nodes)
         if paralell_face_index is None:
             continue
 
-        if el not in elements:
-            face_seq_indices[el] = paralell_face_index
-            elements.append(el)
+        face_seq_indices.setdefault(el, paralell_face_index)
 
     fsets = []
     fset_el_face_indices = []
@@ -157,7 +172,8 @@ def get_surface_from_nodes_on_solid_elements(
         fs = FemSet(f"_{surface_name}_{el.id}_{side_name}", [el])
         if fs.name in fem.sets.elements.keys():
             fs_elem_1 = fem.sets.elements[fs.name]
-            fs_elem_1.add_members([el])
+            if el.id not in fs_elem_1.member_ids:  # a surface of this name was made before: the element is in it
+                fs_elem_1.add_members([el])
         else:
             fs_elem_1 = fem.add_set(fs)
         fsets.append(fs_elem_1)
@@ -169,11 +185,8 @@ def get_surface_from_nodes_on_solid_elements(
 def get_surface_from_nodes_on_shell_elements(
     surface_name: str, all_el: List[Elem], nodes: List[Node], fem: "FEM", shell_positive: bool
 ) -> Surface:
-    elements = []
-    for el in all_el:
-        if elem_has_parallel_face(el, nodes) is None:
-            continue
-        elements.append(el)
+    nodes = set(nodes)
+    elements = [el for el in all_el if elem_has_parallel_face(el, nodes) is not None]
 
     side_name = 1 if shell_positive is True else -1
     fs = fem.add_set(FemSet(f"_{surface_name}_{side_name}", elements))
@@ -279,7 +292,6 @@ def free_face_indices(elements: List[Elem]) -> Union[List[List[int]], None]:
       faces cannot be matched and a face of a listed element next to it would read as free
       when it is not.
     """
-    from ada.fem.shapes.definitions import SolidShapes
     from ada.fem.shapes.solids import solid_abaqus_face_corners
 
     neighbourhood = {}
@@ -332,7 +344,6 @@ def side_node_indices(el_type, side) -> Union[tuple, None]:
     fix: a surface would silently cover the interior of its elements and, for a
     tie or coupling, roughly twice the nodes the deck asked for.
     """
-    from ada.fem.shapes.definitions import ShellShapes, SolidShapes
     from ada.fem.shapes.shells import shell_abaqus_edges
     from ada.fem.shapes.solids import solid_abaqus_faces
 
@@ -546,7 +557,6 @@ def _group_facets(region_name: str, members, side) -> Iterator[Tuple[Union[Surfa
       as whole membership, and a set is not an Abaqus surface entry to apply the rule to.
     """
     from ada.fem.formats import conversion_report
-    from ada.fem.shapes.definitions import ShellShapes, SolidShapes
     from ada.fem.shapes.shells import shell_abaqus_edge_shapes
     from ada.fem.shapes.solids import solid_abaqus_face_shapes, solid_abaqus_faces
 
