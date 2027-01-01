@@ -10,6 +10,8 @@
 // worker's `prepareGlb` would answer for the file with that offset, and the renderer's
 // `loadPreparedGlb` takes it (and nothing else) -- unless `preparedLoads: false`, a module older
 // than that call. `calls.glbBounds` counts the module's reads of a file's box.
+//
+// `lost` is the GPU device's promise of that name: it resolves when the device is lost.
 import type {NativeScene} from "@/viewport/native/nativeScene";
 
 const g = globalThis as unknown as Record<string, unknown>;
@@ -36,7 +38,7 @@ const IDENTITY = Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0,
 const PREPARED_MAGIC = 0x50474c42;
 const PREPARED_BYTES = 8 + 9 * 8;
 
-export function nativeSceneStandIn(firstBox: number[], options: {objectsPerModel?: number; preparedLoads?: boolean} = {}) {
+export function nativeSceneStandIn(firstBox: number[], options: {objectsPerModel?: number; preparedLoads?: boolean; lost?: Promise<{message: string; reason?: string}>} = {}) {
     const heap = new ArrayBuffer(1 << 20);
     const loads: {offset?: number[]}[] = [];
     const calls: Record<string, number> = {};
@@ -128,7 +130,7 @@ export function nativeSceneStandIn(firstBox: number[], options: {objectsPerModel
     const input = {addEventListener: () => {}, removeEventListener: () => {}, setPointerCapture: () => {}};
     const container = {clientWidth: 800, clientHeight: 600};
     const canvas = {width: 800, height: 600, remove: () => {}, getBoundingClientRect: () => ({left: 0, top: 0, width: 800, height: 600})};
-    const device = {lost: new Promise(() => {}), destroy: () => {}};
+    const device = {lost: options.lost ?? new Promise(() => {}), destroy: () => {}};
     const Ctor = Scene as unknown as new (...args: unknown[]) => NativeScene;
     const scene = new Ctor(container, input, canvas, module, renderer, device);
     return {scene, loads, calls, tableReads, prepared, setFileBox: (b: number[]) => void (fileBox = b)};

@@ -10,6 +10,11 @@ export interface SourceViews {
     /** What is hidden and selected in the model loaded from `sourceName`, by object id, or null
      *  when nothing is. Still answers for a model the load in progress has just replaced. */
     capture(sourceName: string): RecordedSourceView | null;
+    /** As `capture`, for the model whose place another one loaded from a source of the same name has just taken:
+     *  never the view of that one. Null as well when it can't be read any more. */
+    captureReplaced(sourceName: string): RecordedSourceView | null;
+    /** Take that model off the screen, if it is still there beside the other. Returns the keys it was listed by. */
+    dropReplaced(sourceName: string): string[];
     /** Hide and select again what `view` names in the model loaded from `sourceName`, once it is
      *  on screen. */
     apply(sourceName: string, view: RecordedSourceView): Promise<void>;
