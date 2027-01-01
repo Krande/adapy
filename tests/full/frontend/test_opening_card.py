@@ -137,6 +137,9 @@ async def test_closed_with_escape_a_file_is_opened_from_the_keyboard(local_viewe
     glb = tmp_path / "boxes.glb"
     await asyncio.to_thread(lambda: _model().to_gltf(glb))
     async with _empty_view(local_viewer) as (page, _):
+        # Playwright catches the file picker only once it was told to, and doesn't wait for that: told only
+        # at the key press that opens the picker, it can come too late on a busy machine.
+        page.on("filechooser", lambda _: None)
         # A dialog over the card has the key first.
         await page.keyboard.press("?")
         dialog = page.get_by_role("dialog")

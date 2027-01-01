@@ -6,6 +6,7 @@ from ifcopenshell.util.placement import get_axis2placement
 
 from ada import Direction, Point
 from ada.api.transforms import Placement
+from ada.core.vector_utils import fast_cross
 from ada.geom.placement import Axis1Placement, Axis2Placement3D
 
 _PARENT_MATRICES: "ContextVar[dict | None]" = ContextVar("parent_matrices", default=None)
@@ -38,7 +39,7 @@ def rigid_axis2placement(placement) -> np.ndarray:
     x = x - z * float(x @ z)
     x = x / np.linalg.norm(x)
     m = np.eye(4)
-    m[:3, 0], m[:3, 1], m[:3, 2], m[:3, 3] = x, np.cross(z, x), z, placement.Location.Coordinates
+    m[:3, 0], m[:3, 1], m[:3, 2], m[:3, 3] = x, fast_cross(z, x), z, placement.Location.Coordinates
     return m
 
 

@@ -5,9 +5,14 @@
 // the browser tells), long tasks, and the viewer's own load phases (`ada-load:*` measures). On stop,
 // each slow frame is given the likeliest cause, and the whole of it is a report to copy or download.
 //
-// Plain numbers and browser APIs only; nothing here draws.
+// Plain numbers, browser APIs and the settings' names only; nothing here draws.
 
+import {nativeMsaaChoice} from "@/state/perfStore";
 import type {AdacppStats} from "@/viewport/adacpp/types";
+
+/** Why a frame changed the samples a pixel, for which the renderer makes its targets again: the camera started
+ *  to move, it came to rest, or the setting was changed. */
+export type TargetsRemade = "move" | "rest" | "setting";
 
 /** One frame's own phases, in ms on the main thread, as the scene measured them. */
 export interface FramePhases {
@@ -32,6 +37,10 @@ export interface FramePhases {
     height: number;
     /** The camera this frame was drawn with (`CameraSample`): what a replay puts back, frame by frame. */
     camera?: CameraSample;
+    /** Samples a pixel it was drawn with, and set when they are not those of the frame before. The targets are
+     *  made again within this frame, so it is the frames after it that come late. Absent in older recordings. */
+    samples?: number;
+    targetsRemade?: TargetsRemade;
     /** performance.now() of the newest camera input when the frame was drawn, and when it was submitted: their
      *  difference is the input's age at submit; the frame's GPU done-signal then adds the rest of the lag. */
     inputAt?: number;
@@ -145,6 +154,13 @@ export interface SettingSegment {
     cpuMean: number | null;
     trianglesDrawn: number | null;
     drawCalls: number | null;
+    /** Frames by the samples a pixel they were drawn with; absent in recordings made before those were kept. */
+    samples?: SampleCounts;
+}
+
+export interface SampleCounts {
+    one: number;
+    four: number;
 }
 
 export interface Recording {
@@ -160,7 +176,7 @@ export interface Recording {
     analysis: Analysis;
 }
 
-export type Cause = "gpu" | "render-cpu" | "prepare-cpu" | "listeners" | "main-thread" | "load" | "gc" | "browser" | "input";
+export type Cause = "gpu" | "render-cpu" | "prepare-cpu" | "listeners" | "main-thread" | "load" | "gc" | "browser" | "input" | "targets made again" | "rest";
 
 export interface SlowFrame {
     index: number;
@@ -383,6 +399,35 @@ function mean(values: number[]): number | null {
     return values.length ? round(values.reduce((a, b) => a + b, 0) / values.length, 3) : null;
 }
 
+/** How many of `frames` had 1 and 4 samples a pixel; null when none says. */
+function sampleCounts(frames: readonly RecordedFrame[]): SampleCounts | null {
+    const known = frames.filter((f) => f.samples !== undefined);
+    if (!known.length) return null;
+    const one = known.filter((f) => f.samples === 1).length;
+    return {one, four: known.length - one};
+}
+
+/** What a frame that came late has to do with the renderer making its targets again, where `cause` is what its
+ *  neighbours alone say. An interval is measured from the frame before, so frame `i` shows what the frame before
+ *  it cost; and with two frames queued on the GPU, what the GPU still had to do for the one before that. */
+function targetsCause(frames: readonly RecordedFrame[], i: number, cause: Cause, cpu: (f: RecordedFrame) => number): {cause: Cause; detail: string} | null {
+    const prev = frames[i - 1];
+    if (!prev) return null;
+    const blame = (f: RecordedFrame) => ({
+        cause: "targets made again" as const,
+        detail: `frame #${f.index} went to ${f.samples} sample${f.samples === 1 ? "" : "s"}: render ${f.renderMs.toFixed(1)}ms, GPU ${f.gpuMs === null ? "–" : `${f.gpuMs.toFixed(1)}ms`}`,
+    });
+    if (prev.targetsRemade && (cause === "gpu" || cause === "render-cpu" || cause === "browser")) return blame(prev);
+    const older = Number.isNaN(prev.intervalMs) ? undefined : frames[i - 2];
+    if (older?.targetsRemade && older.gpuMs !== null && (cause === "gpu" || cause === "browser") && older.start + cpu(older) + older.gpuMs > prev.start + cpu(prev)) return blame(older);
+    // The frame that follows a rest, or ends one, comes late because nothing was to be drawn, not for its own work.
+    const why = frames[i].targetsRemade;
+    if ((why === "move" || why === "rest") && (cause === "browser" || cause === "input")) {
+        return {cause: "rest", detail: why === "rest" ? "the view waited for the camera to rest, then was drawn smoothed" : "the camera was at rest before this frame"};
+    }
+    return null;
+}
+
 /** Each slow frame's likeliest cause, and what the recording adds up to. Exported for tests. */
 export function analyze(frames: RecordedFrame[], mainThread: MainThreadEntry[]): Analysis {
     const inRun = frames.filter((f) => !Number.isNaN(f.intervalMs));
@@ -436,6 +481,8 @@ export function analyze(frames: RecordedFrame[], mainThread: MainThreadEntry[]):
                 ? "no animation-frame callback in the gap: the browser produced no frame (compositor / GPU back-pressure / vsync miss)"
                 : `${f.callbacks - 1} callback(s) drew nothing in the gap`;
         }
+        const targets = targetsCause(frames, i, cause, cpu);
+        if (targets) ({cause, detail} = targets);
         causes[cause] = (causes[cause] ?? 0) + 1;
         slow.push({index: f.index, at: round(f.start), intervalMs: f.intervalMs, cause, detail});
     }
@@ -504,6 +551,7 @@ export function settingSegments(frames: readonly RecordedFrame[], changes: reado
         const gpu = fs.map((f) => f.gpuMs).filter((v): v is number => v !== null).sort((a, b) => a - b);
         const tris = fs.map((f) => f.stats?.trianglesDrawn).filter((v): v is number => typeof v === "number");
         const draws = fs.map((f) => f.stats?.drawCalls).filter((v): v is number => typeof v === "number");
+        const samples = sampleCounts(fs);
         out.push({
             from,
             to,
@@ -516,9 +564,22 @@ export function settingSegments(frames: readonly RecordedFrame[], changes: reado
             cpuMean: mean(fs.map((f) => f.prepareMs + f.flushMs + f.effectsMs + f.renderMs + f.listenersMs)),
             trianglesDrawn: tris.length ? Math.round(tris.reduce((a, b) => a + b, 0) / tris.length) : null,
             drawCalls: draws.length ? Math.round(draws.reduce((a, b) => a + b, 0) / draws.length) : null,
+            ...(samples ? {samples} : {}),
         });
     }
     return out;
+}
+
+const framesBySamples = (s: SampleCounts) => `${s.one} with 1 sample, ${s.four} with 4`;
+
+/** The choice of edge smoothing the recording ran with (and each it was changed to), and what it came to. */
+function smoothingLine(r: Recording): string[] {
+    const samples = sampleCounts(r.frames);
+    if (!samples) return [];
+    const changes = (r.settingChanges ?? []).filter((c) => c.key === "nativeMsaa").map((c) => c.to);
+    const chosen = r.settings && "nativeMsaa" in r.settings ? [r.settings.nativeMsaa, ...changes] : [];
+    const names = chosen.map((v) => nativeMsaaChoice(v).label).join(" → ");
+    return [`edge smoothing (MSAA)${names ? ` ${names}` : ""} · frames: ${framesBySamples(samples)}`];
 }
 
 const fmt = (v: number | null, d = 1) => (v === null ? "–" : v.toFixed(d));
@@ -534,11 +595,12 @@ export function recordingSummary(r: Recording): string {
         `slow frames (>1.5x median) ${a.slow.length} = ${(a.slowShare * 100).toFixed(1)}% · causes: ${Object.entries(a.causes).sort((x, y) => (y[1] ?? 0) - (x[1] ?? 0)).map(([k, v]) => `${k} ${v}`).join(", ") || "none"}`,
         `mean ms/frame: prepare ${fmt(a.phaseMeans.prepareMs, 2)} · flush ${fmt(a.phaseMeans.flushMs, 2)} · effects ${fmt(a.phaseMeans.effectsMs, 2)} · render ${fmt(a.phaseMeans.renderMs, 2)} (cull ${fmt(a.phaseMeans.cullMs, 2)}) · listeners ${fmt(a.phaseMeans.listenersMs, 2)} · gpu ${fmt(a.phaseMeans.gpuMs, 2)}`,
     ];
+    lines.push(...smoothingLine(r));
     if (r.settings) lines.push(`settings at start: ${Object.entries(r.settings).map(([k, v]) => `${k}=${v}`).join(", ")}`);
     if (r.segments && r.segments.length > 1) {
         lines.push("by setting (frames between changes; the first frame after a change is left out of its timing):");
         for (const s of r.segments) {
-            lines.push(`  #${s.from}-${s.to - 1} ${s.change}: ${s.frames} frames · ${fmt(s.fps)} fps · p50 ${fmt(s.intervalP50)} p95 ${fmt(s.intervalP95)} ms · gpu p50 ${fmt(s.gpuP50)} ms · cpu ${fmt(s.cpuMean, 2)} ms · tris ${s.trianglesDrawn ?? "–"} · draws ${s.drawCalls ?? "–"}`);
+            lines.push(`  #${s.from}-${s.to - 1} ${s.change}: ${s.frames} frames · ${fmt(s.fps)} fps · p50 ${fmt(s.intervalP50)} p95 ${fmt(s.intervalP95)} ms · gpu p50 ${fmt(s.gpuP50)} ms · cpu ${fmt(s.cpuMean, 2)} ms · tris ${s.trianglesDrawn ?? "–"} · draws ${s.drawCalls ?? "–"}${s.samples ? ` · ${framesBySamples(s.samples)}` : ""}`);
         }
     }
     const last = r.frames[r.frames.length - 1]?.stats;
