@@ -275,7 +275,7 @@ def _plate_beam_pass(part, options: ClashOptions, *, beams, plates) -> list[_Fou
             out.append(
                 _Found(
                     members=[plate, beam],
-                    centre=_centre_of(plate.poly.origin),
+                    centre=_centre_of(index.frames.point(plate, plate.poly.origin)),
                     landing=beam,
                     origin="plate-beam",
                 )
@@ -287,13 +287,15 @@ def _plate_plate_pass(part, options: ClashOptions, *, beams, plates) -> list[_Fo
     """Plates meeting edge-on or mid-span. Reaches the CAD backend for distances."""
     if not plates or not options.include_plate_joints:
         return []
+    from ada.api.member_frames import MemberFrames
     from ada.core.clash_check import find_edge_connected_perpendicular_plates
 
     # PlateConnections has no `.edges` -- it carries two dicts, `edge_connected` and
     # `mid_span_connected`, each `Plate -> [Plate, ...]` and each recorded from BOTH sides of a
     # pair (`test_plate_checking.py` pins this). Dedup by the unordered pair, or every touching
     # pair would be reported twice.
-    connections = find_edge_connected_perpendicular_plates(plates)
+    frames = MemberFrames()
+    connections = find_edge_connected_perpendicular_plates(plates, frames)
     seen: set[frozenset] = set()
     out = []
     for mapping in (connections.edge_connected, connections.mid_span_connected):
@@ -306,7 +308,7 @@ def _plate_plate_pass(part, options: ClashOptions, *, beams, plates) -> list[_Fo
                 out.append(
                     _Found(
                         members=[pl1, pl2],
-                        centre=_centre_of(pl1.poly.origin),
+                        centre=_centre_of(frames.point(pl1, pl1.poly.origin)),
                         landing=None,
                         origin="plate-plate",
                     )
@@ -374,7 +376,7 @@ def _plate_passes(part, beams, plates, outcome: IdentifyOutcome) -> None:
                 outcome.joints.append(
                     _Found(
                         members=[plate, beam],
-                        centre=_centre_of(plate.poly.origin),
+                        centre=_centre_of(index.frames.point(plate, plate.poly.origin)),
                         landing=beam,
                         origin="plate-beam",
                     )
@@ -384,13 +386,15 @@ def _plate_passes(part, beams, plates, outcome: IdentifyOutcome) -> None:
         outcome.warnings.append(f"plate-to-beam pass failed: {exc}")
 
     try:
+        from ada.api.member_frames import MemberFrames
         from ada.core.clash_check import find_edge_connected_perpendicular_plates
 
         # PlateConnections has no `.edges` -- it carries two dicts, `edge_connected` and
         # `mid_span_connected`, each `Plate -> [Plate, ...]` and each recorded from BOTH sides
         # of a pair (`test_plate_checking.py` pins this). Dedup by the unordered pair, or every
         # touching pair would be reported twice.
-        connections = find_edge_connected_perpendicular_plates(plates)
+        frames = MemberFrames()
+        connections = find_edge_connected_perpendicular_plates(plates, frames)
         seen: set[frozenset] = set()
         for mapping in (connections.edge_connected, connections.mid_span_connected):
             for pl1, others in mapping.items():
@@ -402,7 +406,7 @@ def _plate_passes(part, beams, plates, outcome: IdentifyOutcome) -> None:
                     outcome.joints.append(
                         _Found(
                             members=[pl1, pl2],
-                            centre=_centre_of(pl1.poly.origin),
+                            centre=_centre_of(frames.point(pl1, pl1.poly.origin)),
                             landing=None,
                             origin="plate-plate",
                         )

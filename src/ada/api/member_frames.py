@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Iterable
 
 import numpy as np
 
+from ada.geom.direction import Direction
 from ada.geom.points import Point
 
 if TYPE_CHECKING:
@@ -58,6 +59,23 @@ class MemberFrames:
         if matrix is None:
             return point
         return Point(*(matrix[:3, :3] @ np.asarray(point, dtype=float)[:3] + matrix[:3, 3]))
+
+    def points(self, obj: Any, points: Iterable[Iterable[float]]) -> np.ndarray:
+        """``points``, an (n, 3) array in ``obj``'s frame, in the world."""
+        points = np.asarray(points, dtype=float)
+        matrix = self.matrix(obj)
+        return points if matrix is None else points @ matrix[:3, :3].T + matrix[:3, 3]
+
+    def direction(self, obj: Any, direction: Direction) -> Direction:
+        """``direction``, given in ``obj``'s frame, in the world. Turned (and mirrored) as the body is: a plate's
+        normal still points the way the plate is thickened, which the cross product of its turned edges would not."""
+        matrix = self.matrix(obj)
+        return direction if matrix is None else Direction(*(matrix[:3, :3] @ np.asarray(direction, dtype=float)))
+
+    def same_frame(self, obj1: Any, obj2: Any) -> bool:
+        """Whether both are in one frame, so that their own coordinates can be compared as they are."""
+        m1, m2 = self.matrix(obj1), self.matrix(obj2)
+        return m1 is m2 or (m1 is not None and m2 is not None and np.array_equal(m1, m2))
 
     def ends(self, beam: Beam) -> tuple[Point, Point]:
         """Where ``beam`` starts and ends."""

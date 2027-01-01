@@ -9,6 +9,7 @@ import numpy as np
 
 from ada.api.transforms import EquationOfPlane
 from ada.config import logger
+from ada.geom.direction import Direction
 
 from .utils import Counter
 from .vector_utils import (
@@ -233,43 +234,74 @@ def are_plates_touching(pl1: Plate, pl2: Plate, tol=1e-3) -> bool:
     return plates_min_distance(pl1, pl2, tol) is not None
 
 
-def filter_away_beams_along_plate_edges(pl: Plate, beams: Iterable[Beam]) -> List[Beam]:
-    corners = [tuple(n) for n in pl.poly.points3d]
-    edge_vectors = [seg.direction for seg in pl.poly.segments3d]
+def filter_away_beams_along_plate_edges(
+    pl: Plate, beams: Iterable[Beam], frames: MemberFrames | None = None
+) -> List[Beam]:
+    """``beams`` without the ones that lie along an edge of ``pl``. A beam of another frame than the plate's is
+    compared with it in the world."""
+    from ada.api.member_frames import MemberFrames
+
+    frames = frames or MemberFrames()
+    beams = list(beams)
+    near = {id(bm) for bm in beams if frames.same_frame(pl, bm)}
+    along = _beams_along_edges(
+        [bm for bm in beams if id(bm) in near],
+        [tuple(n) for n in pl.poly.points3d],
+        [seg.direction for seg in pl.poly.segments3d],
+        [n.p for n in pl.nodes],
+        lambda bm: (bm.n1.p, bm.n2.p, bm.xvec),
+        lambda a, b: a == b,
+    )
+    far = [bm for bm in beams if id(bm) not in near]
+    if far:
+        tol = _in_units_of(pl, _FRAME_TOL_M)
+        along |= _beams_along_edges(
+            far,
+            [tuple(p) for p in frames.points(pl, pl.poly.points3d)],
+            [frames.direction(pl, seg.direction) for seg in pl.poly.segments3d],
+            [frames.point(pl, n.p) for n in pl.nodes],
+            lambda bm: (*frames.ends(bm), Direction(*frames.xvec(bm))),
+            lambda a, b: bool(np.allclose(a, b, rtol=0.0, atol=tol)),
+        )
+    return [bm for bm in beams if id(bm) not in along]
+
+
+def _beams_along_edges(beams, corners, edge_vectors, nodes, line_of, same) -> set[int]:
+    """The ids of those of ``beams`` along an edge of the plate that has ``corners``, ``edge_vectors`` and
+    ``nodes``. ``line_of`` gives a beam's ends and axis, ``same`` tells whether two points are one."""
     # filter away all beams with both ends on any of corner points of the plate
-    beams_not_along_plate_edge = []
+    along = set()
 
     # todo: check if beam aligned to the plate edge but exceed the plate edge and will not have a point inside edge
     for bm in beams:
-        t1 = tuple(bm.n1.p)
-        t2 = tuple(bm.n2.p)
+        p1, p2, xvec = line_of(bm)
+        t1 = tuple(p1)
+        t2 = tuple(p2)
         is_aligned_to_one_of_edges = False
         for edge_vec in edge_vectors:
-            if edge_vec.is_equal(bm.xvec):
+            if edge_vec.is_equal(xvec):
                 is_aligned_to_one_of_edges = True
                 break
         is_along_edge = False
         if is_aligned_to_one_of_edges:
-            for n in pl.nodes:
-                if is_between_endpoints(n.p, bm.n1.p, bm.n2.p, incl_endpoints=True):
+            for p in nodes:
+                if is_between_endpoints(p, p1, p2, incl_endpoints=True):
                     is_along_edge = True
                     break
 
         if is_along_edge:
+            along.add(id(bm))
             continue
 
-        if t1 in corners:
-            cindex = corners.index(t1)
-
+        cindex = next((i for i, corner in enumerate(corners) if same(t1, corner)), None)
+        if cindex is not None:
             nextp = corners[0] if cindex == len(corners) - 1 else corners[cindex + 1]
             prevp = corners[cindex - 1]
 
-            if t2 == nextp or t2 == prevp:
-                continue
+            if same(t2, nextp) or same(t2, prevp):
+                along.add(id(bm))
 
-        beams_not_along_plate_edge.append(bm)
-
-    return beams_not_along_plate_edge
+    return along
 
 
 def filter_beams_along_plate_edges(pl: Plate, beams: Iterable[Beam]):
@@ -314,18 +346,22 @@ class BeamMidspanIndex:
 
     Building it is the costly part of the query (a ``Nodes`` container of every beam's mid-span point), so a caller
     asking for many plates against one set of beams builds it once instead of once per plate.
+
+    The points are in the world, by the whole placement of each beam. ``frames`` can be shared with a caller that
+    reads the same members.
     """
 
-    def __init__(self, beams: Iterable[Beam]):
+    def __init__(self, beams: Iterable[Beam], frames: MemberFrames | None = None):
         from ada import Node
         from ada.api.containers import Nodes
+        from ada.api.member_frames import MemberFrames
 
+        self.frames = frames or MemberFrames()
         self.beams = list(beams)
         nid = Counter(1)
         self.mids = {}
         for bm in self.beams:
-            mid = np.asarray(bm.placement.get_absolute_placement().origin + (bm.n2.p + bm.n1.p) / 2, dtype=float)
-            self.mids[id(bm)] = mid
+            self.mids[id(bm)] = np.asarray(self.frames.point(bm, (bm.n2.p + bm.n1.p) / 2), dtype=float)
         self.nodes = Nodes([Node(self.mids[id(bm)], next(nid), refs=[bm]) for bm in self.beams])
         self.reaches = {id(bm): _beam_reach(bm) for bm in self.beams}
         self.widest = max(self.reaches.values(), default=0.0)
@@ -347,6 +383,9 @@ def find_beams_connected_to_plate(
 
     ``index`` is a :class:`BeamMidspanIndex` of ``beams``, for a caller asking this for many plates: built once, it
     keeps the query from rebuilding it per plate. The answer is the same with or without it.
+
+    The plate's box is along the axes of its OWN frame, and a mid-span is taken into that frame: a box along the
+    world's axes round a turned plate would reach far beyond it.
     """
     if index is None:
         index = BeamMidspanIndex(beams)
@@ -363,7 +402,16 @@ def find_beams_connected_to_plate(
     # a container query takes a single box, and padding every beam by the widest section in the
     # model would pull in beams that only a deeper neighbour could have reached.
     coarse = np.array([tol + index.widest] * 3, dtype=float)
-    res = index.nodes.get_by_volume(pmin - coarse, pmax + coarse)
+    lo, hi = pmin - coarse, pmax + coarse
+    matrix = index.frames.matrix(pl)
+    if matrix is not None:
+        # The box along the world's axes that holds the plate's, a little larger, so that rounding drops no candidate.
+        turn, move = matrix[:3, :3], matrix[:3, 3]
+        middle = turn @ ((lo + hi) / 2) + move
+        half = np.abs(turn) @ ((hi - lo) / 2)
+        half += 1e-9 * max(1.0, float(np.abs(middle).max() + half.max()))
+        lo, hi = middle - half, middle + half
+    res = index.nodes.get_by_volume(lo, hi)
 
     all_beams_within = []
     for node in res:
@@ -372,6 +420,11 @@ def find_beams_connected_to_plate(
             mid = mids.get(id(bm))
             if mid is None:
                 continue
+            if matrix is not None:
+                if index.frames.same_frame(pl, bm):
+                    mid = np.asarray((bm.n2.p + bm.n1.p) / 2, dtype=float)
+                else:
+                    mid = np.linalg.solve(turn, mid - move)
             if np.all(mid >= pmin - pad) and np.all(mid <= pmax + pad):
                 all_beams_within.append(bm)
     return all_beams_within
@@ -494,6 +547,66 @@ def _classify_connection(
 #: The touch tolerance of ``plates_min_distance`` (its default ``tol``), the one the plate pairing below asks with.
 _PLATE_TOUCH_TOL = 1e-3
 
+#: Within this [m], points of two members in different frames are one point. A placement's axes are kept to a few
+#: decimals, so a point far out in a turned part is some micrometres from where it was meant to be.
+_FRAME_TOL_M = 1e-5
+
+
+def _in_units_of(obj, metres: float) -> float:
+    """``metres`` in the length unit of ``obj``."""
+    from ada.base.units import Units
+
+    return metres * Units.get_scale_factor(Units.M, obj.units)
+
+
+class _PlateOutlines:
+    """Plates' corners, planes and normals, to compare two plates in one system: the plates' own where they share
+    it, so that a placement of both changes no answer, and the world otherwise."""
+
+    def __init__(self, plates: Iterable[Plate], frames: MemberFrames | None = None):
+        from ada.api.member_frames import MemberFrames
+
+        self.frames = frames or MemberFrames()
+        frame_numbers: dict[bytes | None, int] = {}
+        self._frame: dict[int, int] = {}
+        self._own: dict[int, tuple] = {}
+        self._world: dict[int, tuple] = {}
+        for pl in plates:
+            matrix = self.frames.matrix(pl)
+            # + 0.0: a negative zero is a zero
+            key = None if matrix is None else (matrix + 0.0).tobytes()
+            self._frame[id(pl)] = frame_numbers.setdefault(key, len(frame_numbers))
+            own = (pl.poly.origin, pl.poly.normal, pl.poly.ydir, np.asarray(pl.poly.points3d, dtype=float))
+            self._own[id(pl)] = self._outline(*own)
+            if matrix is None:
+                self._world[id(pl)] = self._own[id(pl)]
+        self.one_frame = len(frame_numbers) < 2
+
+    @staticmethod
+    def _outline(origin, normal, ydir, points) -> tuple[EquationOfPlane, Direction, np.ndarray]:
+        return EquationOfPlane(origin, normal, ydir), normal, points
+
+    def _in_world(self, pl: Plate) -> tuple[EquationOfPlane, Direction, np.ndarray]:
+        known = self._world.get(id(pl))
+        if known is None:
+            frames, poly = self.frames, pl.poly
+            known = self._world[id(pl)] = self._outline(
+                frames.point(pl, poly.origin),
+                frames.direction(pl, poly.normal),
+                frames.direction(pl, poly.ydir),
+                frames.points(pl, poly.points3d),
+            )
+        return known
+
+    def share_frame(self, pl1: Plate, pl2: Plate) -> bool:
+        return self._frame[id(pl1)] == self._frame[id(pl2)]
+
+    def pair(self, pl1: Plate, pl2: Plate) -> tuple[tuple, tuple]:
+        """(plane, normal, corners) of both, in one system."""
+        if self.share_frame(pl1, pl2):
+            return self._own[id(pl1)], self._own[id(pl2)]
+        return self._in_world(pl1), self._in_world(pl2)
+
 
 def _plate_world_boxes(plates: list[Plate], pad: float) -> tuple[np.ndarray, np.ndarray]:
     """World axis-aligned boxes of the plates' solids, grown by ``pad`` -- boxes that hold what
@@ -532,32 +645,27 @@ def _plate_world_boxes(plates: list[Plate], pad: float) -> tuple[np.ndarray, np.
     return lo, hi
 
 
-def find_edge_connected_perpendicular_plates(plates: list[Plate]) -> PlateConnections:
-    """Find all plates that are connected at an edge and are perpendicular to that edge."""
+def find_edge_connected_perpendicular_plates(
+    plates: list[Plate], frames: MemberFrames | None = None
+) -> PlateConnections:
+    """Find all plates that are connected at an edge and are perpendicular to that edge.
+
+    Plates of different frames are compared in the world, with tolerances that are the same length in every unit.
+    Plates that share a frame are compared in it, with the tolerances in the model's unit.
+    """
     # OCC-backend solid build/distance — imported lazily so this module stays
     # importable under a non-OCC CAD backend (e.g. adacpp). See the internal design notes.
     from ada.cad.shape_cache import get_solid_occ
     from ada.core.clash_distance import plates_min_distance
 
     # 1) Precompute every per‐plate bit once
-    pdata: dict[str, dict] = {}
+    pdata: dict[str, Plate] = {}
     for pl in plates:
-        # absolute placement → 3D points
-        place = pl.placement.get_absolute_placement()
-        pts3d = np.asarray(place.origin + pl.poly.points3d, dtype=float)
-
-        # plane equation (unit‐normal) + store
-        eq = EquationOfPlane(pl.poly.origin, pl.poly.normal, pl.poly.ydir)
-
-        pdata[pl.guid] = {
-            "plate": pl,
-            "normal": pl.poly.normal,
-            "eq": eq,
-            "pts": pts3d,
-        }
+        pdata[pl.guid] = pl
 
         # build & cache its solid once
         get_solid_occ(pl)
+    outlines = _PlateOutlines(pdata.values(), frames)
 
     edge_connected: dict[Plate, list[Plate]] = {}
     mid_span_connected: dict[Plate, list[Plate]] = {}
@@ -568,42 +676,39 @@ def find_edge_connected_perpendicular_plates(plates: list[Plate]) -> PlateConnec
     from ada.core.spatial_grid import AabbGrid
 
     entries = list(pdata.items())
-    lo, hi = _plate_world_boxes([d["plate"] for _, d in entries], pad=_PLATE_TOUCH_TOL)
+    touch_tol = _PLATE_TOUCH_TOL
+    if not outlines.one_frame:
+        touch_tol = max(touch_tol, _in_units_of(entries[0][1], _PLATE_TOUCH_TOL))
+    lo, hi = _plate_world_boxes([pl for _, pl in entries], pad=touch_tol)
     grid = AabbGrid(lo, hi)
 
     # 2) *Exact* same nested‐loop + classification as your old code, over the candidates in the same order
-    for i1, (guid1, d1) in enumerate(entries):
-        pl1 = d1["plate"]
-        eq1 = d1["eq"]
-        n1 = d1["normal"]
-        pts1 = d1["pts"]
-
+    for i1, (guid1, pl1) in enumerate(entries):
         cand = grid.candidates(lo[i1], hi[i1])
         cand = cand[np.all((lo[cand] <= hi[i1]) & (lo[i1] <= hi[cand]), axis=1)]
         for i2 in cand:
-            guid2, d2 = entries[i2]
+            guid2, pl2 = entries[i2]
             if guid1 == guid2:
                 continue
 
-            pl2 = d2["plate"]
-            pts2 = d2["pts"]
-            n2 = d2["normal"]
+            (eq1, n1, pts1), (_, n2, pts2) = outlines.pair(pl1, pl2)
+            in_one_frame = outlines.share_frame(pl1, pl2)
+            tol = 1e-6 if in_one_frame else _in_units_of(pl1, _FRAME_TOL_M)
 
             # a) must be perpendicular
             parallel = n1.is_equal(n2)
 
             # b) find intersection‐points of pl2’s corners in pl1’s plane
-            hits = eq1.return_points_in_plane(pts2)
+            hits = eq1.return_points_in_plane(pts2, tol)
             if hits.size == 0:
                 continue
 
             # c) must actually touch
-            if plates_min_distance(pl1, pl2) is None:
+            if plates_min_distance(pl1, pl2, _PLATE_TOUCH_TOL if in_one_frame else touch_tol) is None:
                 continue
 
             # d) of those hits, which lie *strictly inside* pl1?
             #    (we compare against its corner‐points, with a tiny tol)
-            tol = 1e-6
             clears = []
             for pt in hits:
                 if not any(np.allclose(pt, corner, atol=tol) for corner in pts1):
@@ -634,18 +739,20 @@ def find_plates_that_share_only_1_edge(plates) -> dict[Plate, list[Plate]]:
     plates = list(plates)
     edge_connected = dict()
 
+    outlines = _PlateOutlines(plates)
+
     for pl1 in plates:
-        place1 = pl1.placement.get_absolute_placement()
-        eop = EquationOfPlane(pl1.poly.origin, pl1.poly.normal, pl1.poly.ydir)
-        p13d = place1.origin + pl1.poly.points3d
         for pl2 in plates:
             if pl1 == pl2:
                 continue
-            place2 = pl2.placement.get_absolute_placement()
-            p23d = place2.origin + pl2.poly.points3d
-            res = eop.return_points_in_plane(np.asarray(p23d))
+            (eop, _, p13d), (_, _, p23d) = outlines.pair(pl1, pl2)
+            if outlines.share_frame(pl1, pl2):
+                in_plane_tol, corner_tol = 1e-6, 0.0
+            else:
+                in_plane_tol = corner_tol = _in_units_of(pl1, _FRAME_TOL_M)
+            res = eop.return_points_in_plane(p23d, in_plane_tol)
             # pop out the elements in the numpy array res that are rows in p13d
-            res_clear = [r for r in res if not any(np.all(r == p) for p in p13d)]
+            res_clear = [r for r in res if not any(np.all(np.abs(r - p) <= corner_tol) for p in p13d)]
             if len(res_clear) == 2:
                 if pl1 not in edge_connected:
                     edge_connected[pl1] = []

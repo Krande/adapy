@@ -8,8 +8,9 @@ import numpy as np
 from ada.config import Config, logger
 from ada.core.utils import to_real
 from ada.sections.concept import Section
+from ada.sections.profiles import drawn_fillet_radius
 
-from ..plan.profiles import parametric_profile
+from ..plan.profiles import parametric_profile, profile_position
 from ..sections_props import write_profile_section_props
 from ..utils import create_ifcindexpolyline, create_ifcpolyline
 
@@ -64,6 +65,12 @@ def export_beam_section_profile_def(f: ifcopenshell.file, section: Section):
     return profile
 
 
+def _indexed_outline(f: ifcopenshell.file, poly):
+    """An outline as an IfcIndexedPolyCurve, its rounded corners as arcs."""
+    points = [(float(n[0]), float(n[1]), float(n[2])) for n in poly.seg_global_points]
+    return create_ifcindexpolyline(f, points, poly.seg_index)
+
+
 @dataclass
 class ProfileBase:
     section: Section
@@ -76,7 +83,7 @@ class ProfileBase:
 @dataclass
 class _ParametricOrOutline(ProfileBase):
     """An I, T or channel section: the parametric profile ``plan.profiles.parametric_profile``
-    decides on (shared with the native writer), else its outline as a polyline."""
+    decides on (shared with the native writer), else its outline: a polyline, or with arcs where it is rounded."""
 
     def get_ifc_type(self) -> str:
         param = parametric_profile(self.section)
@@ -85,9 +92,16 @@ class _ParametricOrOutline(ProfileBase):
     def get_ifc_props(self, f: ifcopenshell.file) -> dict:
         param = parametric_profile(self.section)
         if param is not None:
-            return dict(param[1])
-        section_profile = self.section.get_section_profile(True)
-        return dict(OuterCurve=create_ifcpolyline(f, section_profile.outer_curve.points2d))
+            props = dict(param[1])
+            position = profile_position(self.section)
+            if position is not None:
+                location = f.create_entity("IfcCartesianPoint", position)
+                props["Position"] = f.create_entity("IfcAxis2Placement2D", location)
+            return props
+        outline = self.section.get_section_profile(True).outer_curve
+        if drawn_fillet_radius(self.section) is not None:
+            return dict(OuterCurve=_indexed_outline(f, outline))
+        return dict(OuterCurve=create_ifcpolyline(f, outline.points2d))
 
 
 @dataclass
@@ -111,6 +125,8 @@ class AngularProfile(ProfileBase):
             logger.debug(f'Export of "{section.type}" profile to parametric IFC profile is not yet added')
 
         section_profile = section.get_section_profile(True)
+        if drawn_fillet_radius(section) is not None:
+            return dict(OuterCurve=_indexed_outline(f, section_profile.outer_curve))
         # A copy: the outline is cached and shared between sections of the same dimensions.
         points2d = list(section_profile.outer_curve.points2d)
         if not points2d[0].is_equal(points2d[-1]):
@@ -200,16 +216,7 @@ class PolyProfile(ProfileBase):
 
     def get_ifc_props(self, f: ifcopenshell.file) -> dict:
         section = self.section
-        opoly = section.poly_outer
-        opoints = [(float(n[0]), float(n[1]), float(n[2])) for n in opoly.seg_global_points]
-        opolyline = create_ifcindexpolyline(f, opoints, opoly.seg_index)
-        if section.poly_inner is None:
-            props = dict(OuterCurve=opolyline)
-        else:
-            ipoly = section.poly_inner
-            ipoints = [(float(n[0]), float(n[1]), float(n[2])) for n in ipoly.seg_global_points]
-            ipolyline = create_ifcindexpolyline(f, ipoints, ipoly.seg_index)
-
-            props = dict(OuterCurve=opolyline, InnerCurves=[ipolyline])
-
+        props = dict(OuterCurve=_indexed_outline(f, section.poly_outer))
+        if section.poly_inner is not None:
+            props["InnerCurves"] = [_indexed_outline(f, section.poly_inner)]
         return props
