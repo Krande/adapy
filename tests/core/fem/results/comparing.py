@@ -54,7 +54,14 @@ def compare_every_way(base, other, fields=None):
         streamed = compare_result_streams(chunks(base), chunks(other), fields=fields, keep_difference=True)
         assert repr(streamed) == repr(whole)
         assert streamed.stats(max_rows=None) == whole.stats(max_rows=None)
-        for attr in ("step_map", "only_in_base", "only_in_other", "steps_only_in_base", "steps_only_in_other"):
+        for attr in (
+            "step_map",
+            "only_in_base",
+            "only_in_other",
+            "steps_only_in_base",
+            "steps_only_in_other",
+            "not_comparable",
+        ):
             assert getattr(streamed, attr) == getattr(whole, attr), attr
         kept, formed = (
             sorted((f.step, f.name, str(f.values.tolist())) for f in c.to_fea_result().results)

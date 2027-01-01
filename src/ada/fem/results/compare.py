@@ -132,6 +132,9 @@ class FEAResultComparison:
     steps_only_in_other: list[float] = field(default_factory=list)
     #: Field names that were asked for and are in neither result.
     fields_not_found: list[str] = field(default_factory=list)
+    #: Fields both have whose values can't be matched, as it isn't known which elements they are of: the
+    #: field's key in base, and why.
+    not_comparable: list[tuple[FieldKey, str]] = field(default_factory=list)
 
     def not_compared(self) -> list[FieldDiff]:
         """The fields both have of which no value was compared: no row (node or element id) is in both,
@@ -150,6 +153,8 @@ class FEAResultComparison:
             return ""
         if not self.step_map:
             return "no step of base is paired with a step of other"
+        if not self.diffs and self.not_comparable:
+            return f"it isn't known which elements the values are of: {self.not_comparable[0][1]}"
         if not self.diffs:
             return "no field is in both at the steps they share"
         if any(d.num_points for d in self.diffs):
@@ -175,7 +180,7 @@ class FEAResultComparison:
                 f", largest: {d.name} step {_step_text(d.step)} {d.components[c]} "
                 f"|diff|={d.max_abs_diff[c]:.4g} (rel {d.rel_diff[c]:.2%})"
             )
-        not_compared = len(self.not_compared())
+        not_compared = len(self.not_compared()) + len(self.not_comparable)
         missing = ""
         if self.steps_only_in_base or self.steps_only_in_other:
             missing = (
@@ -185,12 +190,16 @@ class FEAResultComparison:
         in_base, in_other = self.num_one_sided_values()
         if in_base or in_other:
             missing += f", values only in base={in_base}, values only in other={in_other}"
+        if self.not_comparable:
+            (key, reason), n = self.not_comparable[0], len(self.not_comparable)
+            missing += f", elements unknown={n}: {key[0]} step {_step_text(key[1])}: {reason}"
+            missing += f" (and {n - 1} more)" if n > 1 else ""
         nothing = self.why_nothing_compared()
         if nothing:
             missing += f", NOTHING COMPARED: {nothing}"
         return (
             f"FEAResultComparison(base={self.base.name!r}, other={self.other.name!r}, "
-            f"steps={len(self.step_map)}, compared={len(self.diffs) - not_compared}, differing={len(differing)}, "
+            f"steps={len(self.step_map)}, compared={len(self.diffs) - len(self.not_compared())}, differing={len(differing)}, "
             f"unmatched={len(self.only_in_base) + len(self.only_in_other) + not_compared}{missing}{worst})"
         )
 
@@ -244,6 +253,11 @@ class FEAResultComparison:
         ):
             if without:
                 lines.append(f"  {label:<18}{_summarise_keys([(d.name, d.step, d.elem_type) for d in without])}")
+        by_reason: dict[str, list[FieldKey]] = {}
+        for key, reason in self.not_comparable:
+            by_reason.setdefault(reason, []).append(key)
+        for reason, keys in by_reason.items():
+            lines.append(f"  elements unknown: {_summarise_keys(keys)}, not compared: {reason}")
         if self.fields_not_found:
             lines.append(f"  in neither:       {', '.join(self.fields_not_found)}")
 
@@ -383,6 +397,10 @@ def compare_results(
             comparison.only_in_base.append((name, step, elem_type))
             continue
         paired_other.add(other_key)
+        reason = _why_not_comparable(base_field, other_field)
+        if reason:
+            comparison.not_comparable.append(((name, step, elem_type), reason))
+            continue
         comparison.diffs.append(_field_diff(base_field, other_field))
     mapped_other_steps = set(pairs.values())
     comparison.only_in_other = [k for k in other_fields if k[1] in mapped_other_steps and k not in paired_other]
@@ -537,6 +555,7 @@ class _StreamComparison:
         self.diffs: list[FieldDiff] = []
         self.only_in_base: list[FieldKey] = []
         self.only_in_other: list[FieldKey] = []
+        self.not_comparable: list[tuple[FieldKey, str]] = []
         self.pending_base: dict[FieldKey, object] = {}
         self.pending_other: dict[FieldKey, object] = {}
         self.difference_fields: list = []
@@ -578,6 +597,11 @@ class _StreamComparison:
             self._pair(self.pending_base.pop(key), self.pending_other.pop(key))
 
     def _pair(self, base_field, other_field) -> None:
+        reason = _why_not_comparable(base_field, other_field)
+        if reason:
+            key = (base_field.name, step_key(base_field.step), _elem_type_str(base_field))
+            self.not_comparable.append((key, reason))
+            return
         aligned = _aligned_diff(base_field, other_field, with_diff=self.keep_difference)
         self.diffs.append(_field_diff(base_field, other_field, aligned))
         if self.keep_difference and not _is_property_field(base_field.name):
@@ -601,6 +625,7 @@ class _StreamComparison:
             step_key(step) for key, step in self.other_steps.items() if key not in self.base_steps
         )
         comparison.fields_not_found = _not_found(self.names, self.found)
+        comparison.not_comparable = self.not_comparable
         if self.keep_difference:
             comparison.difference_fields = self.difference_fields + self.property_fields
         return comparison
@@ -709,8 +734,19 @@ def _is_property_field(name: str) -> bool:
 
 
 def _elem_type_str(f) -> str:
+    """The cell type of an element field, and what its points belong to where a type has several sets of them."""
     t = getattr(f, "elem_type", None)
-    return "" if t is None else str(getattr(t, "value", t))
+    cell_type = "" if t is None else str(getattr(t, "value", t))
+    return " ".join(x for x in (cell_type, getattr(f, "point_set", None)) if x)
+
+
+def _why_not_comparable(base_field, other_field) -> str | None:
+    """Why the values of two fields can't be matched, or None when they can."""
+    for side, f in (("base", base_field), ("other", other_field)):
+        problem = f.why_no_rows() if isinstance(f, ElementFieldData) else None
+        if problem:
+            return f"in {side}, {problem}"
+    return None
 
 
 def _group_fields(results, names: list[str] | None = None) -> dict[FieldKey, NodalFieldData | ElementFieldData]:

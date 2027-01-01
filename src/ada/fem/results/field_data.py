@@ -132,15 +132,26 @@ class ElementFieldData(FieldData):
     #: ``[element, point, component]`` (``[element, component]`` or ``[element]`` for one point or value),
     #: and these are the ids of its elements.
     elem_labels: np.ndarray | None = None
+    #: What the points belong to, when a cell type has more than one set of them: a structure element (the
+    #: layers of a shell), a family of integration points. Point 5 of one is not point 5 of another.
+    point_set: str | None = None
+    #: Why a reader could not tell which elements the values are of; None when it could.
+    elements_unknown: str | None = None
+
+    def why_no_rows(self) -> str | None:
+        """Why :meth:`keyed_rows` can't name the element of each value, or None when it can."""
+        if self.elements_unknown is not None:
+            return self.elements_unknown
+        if self.elem_labels is None and np.ndim(self.values) != 2:
+            return f"values of shape {np.shape(self.values)} need elem_labels, the ids of their elements"
+        return None
 
     def keyed_rows(self) -> np.ndarray:
         """``values`` as rows ``[element, point, *components]``, points numbered from 1."""
+        problem = self.why_no_rows()
+        if problem:
+            raise ValueError(f"element field {self.name!r} at step {self.step}: {problem}")
         if self.elem_labels is None:
-            if np.ndim(self.values) != 2:
-                raise ValueError(
-                    f"element field {self.name!r} at step {self.step}: values of shape {np.shape(self.values)} "
-                    "need elem_labels, the ids of their elements"
-                )
             return self.values
         values = np.asarray(self.values)
         n_points = values.shape[1] if values.ndim == 3 else 1

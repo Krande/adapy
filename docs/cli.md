@@ -366,6 +366,8 @@ as `ada view` does.
     table gives the number of such values and the first place for each field,
     step, component and side, and the command exits `1` after showing the rest.
     A place is a node, or an element and its point (integration point or corner).
+    A field of a `.rmed` whose elements the file doesn't tell is listed as not
+    compared, with the reason.
     Infinities are equal when they are the same.
 
 ```bash
