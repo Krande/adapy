@@ -32,8 +32,9 @@ ENV_FEA_BAKE_DIR = "ADA_FEA_SHOW_BAKE_DIR"
 MANIFEST_NAME = "fea.manifest.json"
 # Part of the cache key: bump when a change to the readers or the bake would make an
 # existing cached bake wrong (2: Sesam 3-node beams no longer reordered; 3: a superelement
-# assembly reads every superelement).
-_CACHE_REVISION = 3
+# assembly reads every superelement; 4: the key holds a step's own value. It held the step cut to a
+# whole number, so a bake stored for step 0 may hold the values of step 0.25).
+_CACHE_REVISION = 4
 
 
 def bake_root() -> pathlib.Path:
@@ -47,12 +48,13 @@ def bake_id_for(result: FEAResult, derived: tuple = ()) -> str:
     A result with no file behind it (built or derived in memory, e.g. a comparison's
     difference) cannot be recognised again, so it always gets a fresh bake."""
     from ada.fem.results.artefacts.formats import FEA_BAKE_VERSION
+    from ada.fem.results.field_data import step_key
 
     path = result.results_file_path
     if path is None or not pathlib.Path(path).is_file():
         return uuid.uuid4().hex[:16]
     stat = pathlib.Path(path).stat()
-    fields = sorted({(f.name, int(f.step)) for f in result.results})
+    fields = sorted({(f.name, step_key(f.step)) for f in result.results})
     # The mesh's size too: one file can be read more than one way (one superelement or all).
     n_nodes = len(result.mesh.nodes.identifiers)
     key = repr(

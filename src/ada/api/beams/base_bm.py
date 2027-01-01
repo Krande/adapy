@@ -511,17 +511,11 @@ class Beam(BackendGeom):
 
     @property
     def member_type(self):
-        from ada.core.vector_utils import is_parallel
+        """``Column`` | ``Girder`` | ``Brace``, by the axis in the beam's own frame. In a part that is turned, ask
+        ``ada.api.member_frames.MemberFrames.member_type`` for how the beam stands in the world."""
+        from ada.api.beams.helpers import member_type_of_axis
 
-        xvec = self.xvec
-        if is_parallel(xvec, [0.0, 0.0, 1.0], tol=1e-1):
-            mtype = "Column"
-        elif xvec[2] == 0.0:
-            mtype = "Girder"
-        else:
-            mtype = "Brace"
-
-        return mtype
+        return member_type_of_axis(self.xvec)
 
     @property
     def connection_props(self) -> BeamConnectionProps:

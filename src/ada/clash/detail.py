@@ -10,7 +10,6 @@ between a file, a published node and a group, and that stays with the caller.
 
 from __future__ import annotations
 
-import hashlib
 import time
 from typing import Any, Callable, Mapping
 
@@ -20,12 +19,12 @@ __all__ = [
     "DETAIL_SHARES",
     "DetailReporter",
     "JointNotBuilt",
+    "JointsById",
     "build_detail",
     "build_joint",
     "connection_records",
     "dedup_seams",
     "detail_progress",
-    "found_id",
     "joints_by_id",
     "stage_progress",
     "upload_stage",
@@ -35,23 +34,25 @@ __all__ = [
 DetailProgress = Callable[[int, int], None]
 
 
-def found_id(found) -> str:
-    """The exact formula ``run_clash_check`` stamps a joint's id with -- a documented, deterministic
-    PUBLIC contract (``ada.clash.identify.run_clash_check``'s own docstring), re-derived here so a
-    cached id can be matched back up without ``identify`` exposing an id-taking entrypoint."""
-    from ada.clash.classify import describe_member
+class JointsById(dict):
+    """A model's raw contacts by joint id."""
 
-    names = sorted(describe_member(m).name for m in found.members)
-    return hashlib.sha256("|".join([found.origin, *names]).encode("utf-8")).hexdigest()[:12]
+    def __init__(self, founds: Mapping[str, Any], shared: Mapping[str, int]) -> None:
+        super().__init__(founds)
+        #: Ids that several of these joints would share by their members' names, with how many do: what an
+        #: older result may still name one of them by. They are not keys here.
+        self.shared = dict(shared)
 
 
-def joints_by_id(model, options) -> dict[str, Any]:
+def joints_by_id(model, options) -> JointsById:
     """Identify ``model`` at ``options`` and key the raw contacts by the id the check gave them."""
     from ada.clash.builtin_specs import register_builtin_specs
-    from ada.clash.identify import identify_joints
+    from ada.clash.identify import identify_joints, ids_of
 
     register_builtin_specs()
-    return {found_id(f): f for f in identify_joints(model, options).joints}
+    founds = identify_joints(model, options).joints
+    ids, shared = ids_of(model, founds)
+    return JointsById(dict(zip(ids, founds)), shared)
 
 
 def stage_progress(
@@ -760,6 +761,13 @@ def _build_with(reg, spec_name: str, jid: str, found, gen_options) -> "list[Any]
     except ValueError as exc:
         # The spec's roles do not bind here: as good as a decline for falling through.
         return _Declined(str(exc))
+    placed = _placed_members(pairs)
+    if placed:
+        return (
+            f"{', '.join(placed)}: in a part with a placement, which detailing does not support yet -- a builder "
+            "reads a member's ends in the part's own system and its solid in the model's, and would build the "
+            "detail in neither"
+        )
     built = []
     for i, (landing, incoming) in enumerate(pairs):
         try:
@@ -784,6 +792,15 @@ def _build_with(reg, spec_name: str, jid: str, found, gen_options) -> "list[Any]
         _record_connection(conn, reg.spec.name, landing=landing, incoming=incoming, centre=found.centre)
         built.append(conn)
     return built
+
+
+def _placed_members(pairs) -> list[str]:
+    """The names of the members in ``pairs`` whose own system is not the model's: a placement, theirs or of a
+    part above them, moves or turns them."""
+    from ada.api.member_frames import MemberFrames
+
+    frames = MemberFrames()
+    return sorted({str(m.name) for pair in pairs for m in pair if frames.matrix(m) is not None})
 
 
 def _record_connection(conn, spec_name: str, *, landing, incoming, centre) -> None:

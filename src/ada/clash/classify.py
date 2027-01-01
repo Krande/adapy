@@ -30,6 +30,7 @@ from __future__ import annotations
 from typing import Iterable, Sequence
 
 from ada.api.connections.spec import AngleRange, MemberKind, all_registered
+from ada.api.member_frames import MemberFrames
 from ada.clash.result import JointMember
 
 __all__ = ["ANGLE_BUCKETS", "angle_bucket", "describe_member", "type_key_for", "type_label_for"]
@@ -73,13 +74,14 @@ def _section_family(member) -> str | None:
     return str(value).upper() if value is not None else None
 
 
-def describe_member(member) -> JointMember:
-    """One member, reduced to the terms a type key may use."""
+def describe_member(member, frames: MemberFrames | None = None) -> JointMember:
+    """One member, reduced to the terms a type key may use. Its ``member_type`` is how it stands in the
+    world; ``frames`` keeps the placements resolved over many members of one model."""
     kind = MemberKind.from_ada_type(member)
     member_type = None
     if kind is MemberKind.BEAM:
         try:
-            member_type = member.member_type
+            member_type = (frames or MemberFrames()).member_type(member)
         except Exception:  # noqa: BLE001 - a member whose axis cannot be classified still has a type key
             member_type = None
     return JointMember(

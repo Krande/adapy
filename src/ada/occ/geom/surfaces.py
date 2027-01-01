@@ -9,6 +9,7 @@ from OCC.Core.BRepBuilderAPI import (
     BRepBuilderAPI_MakeEdge,
     BRepBuilderAPI_MakeFace,
     BRepBuilderAPI_MakePolygon,
+    BRepBuilderAPI_MakeVertex,
     BRepBuilderAPI_MakeWire,
     BRepBuilderAPI_Sewing,
 )
@@ -47,7 +48,14 @@ from OCC.Core.TColStd import (
 from OCC.Core.TopAbs import TopAbs_FACE, TopAbs_REVERSED
 from OCC.Core.TopExp import TopExp_Explorer
 from OCC.Core.TopLoc import TopLoc_Location
-from OCC.Core.TopoDS import TopoDS_Compound, TopoDS_Face, TopoDS_Shape, TopoDS_Shell
+from OCC.Core.TopoDS import (
+    TopoDS_Compound,
+    TopoDS_Face,
+    TopoDS_Shape,
+    TopoDS_Shell,
+    TopoDS_Solid,
+    topods,
+)
 
 from ada.cad.exceptions import (  # noqa: F401 — used by lockstep wire build
     UnableToCreateCurveOCCGeom,
@@ -69,49 +77,42 @@ from ada.occ.geom.curves import (
 )
 from ada.occ.utils import point3d, transform_shape_to_pos
 
+#: The distance below which OCCT holds two points for one (its Precision::Confusion).
+_SAME_POINT = 1e-7
+
 
 def make_face_from_poly_loop(poly_loop: PolyLoop) -> TopoDS_Shape:
     wire = make_wire_from_poly_loop(poly_loop)
     return BRepBuilderAPI_MakeFace(wire).Shape()
 
 
-def _loop_newell(loop: PolyLoop):
-    """Newell area-vector of a planar loop — magnitude 2*area, direction the winding normal.
-    Robust for non-convex polygons."""
-    import numpy as np
+def _polygon_face_with_holes(loops: list) -> TopoDS_Face:
+    """A planar face from the xyz points of its loops, the outline and its holes.
 
-    pts = np.asarray([list(p)[:3] for p in loop.polygon], float)
-    n = np.zeros(3)
-    for i in range(len(pts)):
-        n += np.cross(pts[i], pts[(i + 1) % len(pts)])
-    return n
+    The plane is given, not found from the outline: MakeFace finds none for corners that are a little off it, and
+    adding a hole to the face it did not make crashes the process."""
+    from ada.geom.face_sets import polygon_face_loops
+
+    normal, loops = polygon_face_loops(loops, _SAME_POINT)
+    wires = [make_wire_from_poly_loop(PolyLoop(loop)) for loop in loops]
+    mk = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(*loops[0][0]), gp_Dir(*normal.tolist())), wires[0], True)
+    if not mk.IsDone():
+        raise UnableToCreateTesselationFromSolidOCCGeom("could not build a planar face from its outline")
+    for wire in wires[1:]:
+        mk.Add(wire)
+    return mk.Face()
 
 
 def make_planar_face_from_bounds(bounds) -> TopoDS_Shape:
-    """Planar (IfcFace / faceted-brep) face from its ``FaceBound`` list: the first loop is the
-    outer boundary, any further loops are cut as holes. The old faceted-brep path used only
-    ``bounds[0]`` and dropped inner bounds, so a face with an opening (e.g. a basin's rim, whose
-    IfcFaceOuterBound carries an IfcFaceBound hole for the mouth) built as a solid cap.
-
-    A hole wire must wind opposite to the outer for MakeFace to subtract it, and sources are
-    inconsistent about the inner loop's stored direction — so decide per inner loop from its
-    winding relative to the outer normal rather than trusting a fixed convention."""
-    import numpy as np
-
-    outer = bounds[0].bound
-    if not isinstance(outer, PolyLoop):
-        raise NotImplementedError(f"Only PolyLoop bounds supported for Face, not {type(outer)}")
-    onrm = _loop_newell(outer)
-    mk = BRepBuilderAPI_MakeFace(make_wire_from_poly_loop(outer), True)  # True: plane inferred from the wire
-    for fb in bounds[1:]:
-        inner = fb.bound
-        if not isinstance(inner, PolyLoop):
-            raise NotImplementedError(f"Only PolyLoop inner bounds supported for Face, not {type(inner)}")
-        inner_wire = make_wire_from_poly_loop(inner)
-        if float(np.dot(_loop_newell(inner), onrm)) > 0.0:  # inner winds like the outer -> reverse to cut a hole
-            inner_wire.Reverse()
-        mk.Add(inner_wire)
-    return mk.Face()
+    """Planar (IfcFace / faceted-brep) face from its ``FaceBound`` list: an outline, and the holes cut out of it. The
+    bounds may come in any order and a hole may wind either way, see :func:`ada.geom.face_sets.polygon_face_loops`."""
+    for fb in bounds:
+        if not isinstance(fb.bound, PolyLoop):
+            raise NotImplementedError(f"Only PolyLoop bounds supported for Face, not {type(fb.bound)}")
+    if len(bounds) > 1:
+        return _polygon_face_with_holes([[list(point3d(p).Coord()) for p in fb.bound.polygon] for fb in bounds])
+    # True: plane inferred from the wire
+    return BRepBuilderAPI_MakeFace(make_wire_from_poly_loop(bounds[0].bound), True).Face()
 
 
 def make_face_from_indexed_poly_curve_geom(curve: geo_cu.IndexedPolyCurve) -> TopoDS_Shape:
@@ -2062,6 +2063,12 @@ def _add_cfs_faces_to_shell(builder: BRep_Builder, occ_shell: TopoDS_Shell, cfs_
                 raise NotImplementedError(f"Only Plane is implemented for FaceSurface, not {type(face_surface)}")
 
             try:
+                if all(isinstance(fb.bound, PolyLoop) for fb in cfs_face.bounds):
+                    # A faceted face as the native IFC reader states it: its corners tell all of it
+                    face = make_planar_face_from_bounds(cfs_face.bounds)
+                    builder.UpdateFace(face, 1e-6)
+                    builder.Add(occ_shell, face)
+                    continue
                 wire = make_wire_from_edge_loop(cfs_face.bounds[0].bound)
 
                 face_maker = BRepBuilderAPI_MakeFace(occ_face_surface, wire)
@@ -2133,15 +2140,131 @@ def make_shell_from_connected_face_set_geom(cfs: geo_su.ConnectedFaceSet) -> Top
     return occ_shell
 
 
-def make_shell_from_polygonal_face_set_geom(pfs: geo_su.PolygonalFaceSet) -> TopoDS_Shape:
-    """Build an IfcPolygonalFaceSet — a shared point list plus n-gon faces — into a sewn
-    OCC shell. Each face is a planar polygon wire (1-based indices into the point list);
-    sewing stitches the per-face shells along shared edges so a closed set becomes a solidable
-    watertight shell."""
+def _build_closed_face_set_occ(found) -> TopoDS_Shape:
+    """Build closed face-set body(ies) directly into OCC TopoDS_Solid(s) with shared vertices and
+    edges (O(N), no sewing). Outer shells wind outward and cavity shells inward, matching OCC."""
+    from ada.geom.face_sets import oriented_face_loops
+
+    points = found.points
+    builder = BRep_Builder()
+
+    def _build_shell(shell_faces) -> TopoDS_Shell:
+        verts: dict[int, TopoDS_Shape] = {}
+        edges: dict[tuple[int, int], TopoDS_Shape] = {}
+        occ_shell = TopoDS_Shell()
+        builder.MakeShell(occ_shell)
+
+        def _wire(loop: list[int]):
+            wm = BRepBuilderAPI_MakeWire()
+            m = len(loop)
+            for k in range(m):
+                a, b = loop[k], loop[(k + 1) % m]
+                if a == b:
+                    continue
+                if a not in verts:
+                    p = points[a]
+                    verts[a] = BRepBuilderAPI_MakeVertex(gp_Pnt(float(p[0]), float(p[1]), float(p[2]))).Vertex()
+                if b not in verts:
+                    p = points[b]
+                    verts[b] = BRepBuilderAPI_MakeVertex(gp_Pnt(float(p[0]), float(p[1]), float(p[2]))).Vertex()
+                key = (a, b) if a < b else (b, a)
+                edge = edges.get(key)
+                if edge is None:
+                    edge = BRepBuilderAPI_MakeEdge(verts[key[0]], verts[key[1]]).Edge()
+                    edges[key] = edge
+                wm.Add(edge if a < b else topods.Edge(edge.Reversed()))
+            return wm.Wire()
+
+        for face_loops in shell_faces:
+            unit_n, loops = oriented_face_loops(points, face_loops)
+            p0 = points[loops[0][0]]
+            pln = gp_Pln(
+                gp_Pnt(float(p0[0]), float(p0[1]), float(p0[2])),
+                gp_Dir(float(unit_n[0]), float(unit_n[1]), float(unit_n[2])),
+            )
+            face_maker = BRepBuilderAPI_MakeFace(pln, _wire(loops[0]), True)
+            for hole in loops[1:]:
+                face_maker.Add(_wire(hole))
+            if not face_maker.IsDone():
+                raise UnableToCreateTesselationFromSolidOCCGeom("closed face set: could not build planar face")
+            builder.Add(occ_shell, face_maker.Face())
+
+        occ_shell.Closed(True)
+        return occ_shell
+
+    solids = []
+    for body in found.bodies:
+        occ_solid = TopoDS_Solid()
+        builder.MakeSolid(occ_solid)
+        for shell_faces in body.shells:
+            builder.Add(occ_solid, _build_shell(shell_faces))
+        solids.append(occ_solid)
+
+    if len(solids) == 1:
+        return solids[0]
+    comp = TopoDS_Compound()
+    builder.MakeCompound(comp)
+    for solid in solids:
+        builder.Add(comp, solid)
+    return comp
+
+
+def _try_closed_face_set_occ(face_set, name: str = "") -> TopoDS_Shape | None:
+    """When ``face_set`` declares Closed=True, build its solid(s) directly; report and return None
+    (leaving it as an open surface) when it has a gap or cannot bound a solid."""
+    from ada.fem.formats import conversion_report
+    from ada.geom.face_sets import closed_bodies, says_closed
+
+    if not says_closed(face_set):
+        return None
+    found = closed_bodies(face_set)
+    if found.bodies:
+        if found.split:
+            conversion_report.current().approximated(
+                "cad builder",
+                type(face_set).__name__,
+                str(name),
+                f"{found.split} non-planar polygon(s) split into triangles",
+                count=found.split,
+            )
+        if found.cavities_wound_as_bodies:
+            conversion_report.current().note(
+                "cad builder",
+                type(face_set).__name__,
+                str(name),
+                f"{found.cavities_wound_as_bodies} inner shell(s) treated as cavity by containment",
+                count=found.cavities_wound_as_bodies,
+            )
+        return _build_closed_face_set_occ(found)
+    conversion_report.current().approximated(
+        "cad builder",
+        type(face_set).__name__,
+        str(name),
+        f"declared closed, left as open surface: {found.why}",
+    )
+    return None
+
+
+def make_shell_from_polygonal_face_set_geom(pfs: geo_su.PolygonalFaceSet, name: str = "") -> TopoDS_Shape:
+    """Build an IfcPolygonalFaceSet: a TopoDS_Solid (or compound of solids) when it states
+    Closed=True and actually bounds volume(s), else a sewn open shell (keeping face holes)."""
+    if (closed_shape := _try_closed_face_set_occ(pfs, name=name)) is not None:
+        return closed_shape
+
     coords = pfs.coordinates
+    holes = pfs.holes or {}
     sewing = BRepBuilderAPI_Sewing(1e-6)
     n_faces = 0
-    for face_idx in pfs.faces:
+    for idx_face, face_idx in enumerate(pfs.faces):
+        if idx_face in holes:
+            loops = [[list(point3d(coords[i - 1]).Coord()) for i in loop] for loop in (face_idx, *holes[idx_face])]
+            try:
+                sewing.Add(_polygon_face_with_holes(loops))
+            except (ValueError, UnableToCreateTesselationFromSolidOCCGeom) as ex:
+                logger.warning("PolygonalFaceSet: skipping face %s (%s)", face_idx, ex)
+                continue
+            n_faces += 1
+            continue
         poly = BRepBuilderAPI_MakePolygon()
         for i in face_idx:
             poly.Add(point3d(coords[i - 1]))
@@ -2163,11 +2286,12 @@ def make_shell_from_polygonal_face_set_geom(pfs: geo_su.PolygonalFaceSet) -> Top
     return sewing.SewedShape()
 
 
-def make_shell_from_triangulated_face_set_geom(tfs: geo_su.TriangulatedFaceSet) -> TopoDS_Shape:
-    """Build an IfcTriangulatedFaceSet — a shared point list plus flat 1-based index
-    triples — into a sewn OCC shell, same treatment as the polygonal face set. Needed
-    for B-rep exports (STEP/IFC) of mesh-native bodies; tessellation itself takes the
-    direct mesh path and never comes here."""
+def make_shell_from_triangulated_face_set_geom(tfs: geo_su.TriangulatedFaceSet, name: str = "") -> TopoDS_Shape:
+    """Build an IfcTriangulatedFaceSet: a TopoDS_Solid (or compound of solids) when it states
+    Closed=True and actually bounds volume(s), else a sewn open shell."""
+    if (closed_shape := _try_closed_face_set_occ(tfs, name=name)) is not None:
+        return closed_shape
+
     coords = tfs.coordinates
     idx = [int(i) for i in tfs.indices]
     sewing = BRepBuilderAPI_Sewing(1e-6)

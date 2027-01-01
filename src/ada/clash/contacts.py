@@ -136,7 +136,7 @@ def _judged(run: ContactRun, binding: MemberBinding | None, mesh_of: Callable[[]
     def shape_of(k: int):
         if k not in shapes:
             member = binding.member(k) if binding is not None else None
-            found = member_shape(member) if member is not None else None
+            found = member_shape(member, binding.frames) if member is not None else None
             if found is None and k in mesh_of():
                 found = mesh_shape(mesh_of()[k])
             shapes[k] = found
@@ -160,8 +160,11 @@ class MemberBinding:
     part's model only -- the same name in two models is two members."""
 
     def __init__(self, run: ContactRun, model) -> None:
+        from ada.api.member_frames import MemberFrames
         from ada.clash.geometry_source import normalise_label
 
+        #: The bound members' placements, resolved once for all the clashes of the run.
+        self.frames = MemberFrames()
         models = list(model) if isinstance(model, (list, tuple)) else None
         indices: list[dict[str, list[Any]] | None] = []
         # The same index by normalised name (one leading ``/`` optional), asked only on an exact miss:
@@ -239,6 +242,7 @@ def found_for(run: ContactRun, record: ContactRecord, binding: MemberBinding):
             "patches": record.patches,
         },
         float(run.options.get("security_margin", 0.0)),
+        binding.frames,
     )
     # The patches are restated incoming-first there, like the near points and the normal.
     contact = dict(found.contact)
@@ -427,7 +431,9 @@ def annotate_applicable(
             unbound += 1
             records.append(replace(record, applicable=(), roles=roles))
             continue
-        specs = applicable_specs(found.members, landing=found.landing, capability_of=capability_of)
+        specs = applicable_specs(
+            found.members, landing=found.landing, capability_of=capability_of, frames=binding.frames
+        )
         records.append(replace(record, applicable=tuple(s.to_dict() for s in specs), roles=roles))
     provenance = dict(run.provenance)
     provenance["applicability"] = {"resolved": len(records) - unbound, "unbound": unbound}

@@ -610,8 +610,8 @@ def line_load_str(load: LoadLine) -> str:
                 STAGE,
                 "LoadLine",
                 load.name,
-                "a shell edge load is written as the consistent nodal forces of the edges it acts on, linear or quadratic "
-                "(FORCE_NODALE): FORCE_ARETE needs edge cells the mesh does not have",
+                "a load on a shell edge or a three-node beam is written as the consistent nodal forces of the edges it "
+                "acts on, linear or quadratic (FORCE_NODALE): FORCE_ARETE needs edge cells the mesh does not have",
                 n_nodes=sum(len(nodes) for _, nodes, _ in nsets),
             )
     return "{0} = AFFE_CHAR_MECA(\n    MODELE=model,\n{1}\n)".format(concept_name(load, "load"), "\n".join(blocks))

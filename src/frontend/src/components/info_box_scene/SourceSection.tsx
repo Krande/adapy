@@ -7,6 +7,7 @@ import {viewerApi} from "@/services/viewerApi";
 import {useModelState} from "@/state/modelState";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import {formatBytes} from "@/utils/format";
+import {localSourceSize, noStoredSourceNote, useStoredSource} from "@/utils/groups/localSources";
 
 // Human name + schema/version for a source file. Extension gives the format; the schema/version
 // (STEP AP214/AP242, IFC4/IFC2X3, Genie XML) is only in the file HEADER, so we sniff the first few
@@ -64,6 +65,8 @@ function sniffVersion(ext: string, header: string): string | null {
 
 const SourceSection = () => {
     const loadedSourceName = useModelState((s) => s.loadedSourceName);
+    // Null for a copy and for a file from disk: the scope may have another file of that name.
+    const storedName = useStoredSource(loadedSourceName);
     const scope = useScopeStore((s) => s.current);
     const scopePart = scope ? scopeUrlPart(scope) : "";
 
@@ -82,11 +85,11 @@ const SourceSection = () => {
         let cancelled = false;
         setSize(null);
         setVersion(null);
-        if (!loadedSourceName || !scopePart) return;
+        if (!storedName || !scopePart) return;
         (async () => {
             try {
                 const files = await viewerApi.listFiles(scopePart);
-                const hit = files.find((f) => f.key === loadedSourceName);
+                const hit = files.find((f) => f.key === storedName);
                 if (!cancelled) setSize(hit?.size ?? null);
             } catch {
                 /* size is best-effort */
@@ -94,7 +97,7 @@ const SourceSection = () => {
             // Only text-header formats carry a sniffable schema/version.
             if ([".step", ".stp", ".ifc", ".xml"].includes(ext)) {
                 try {
-                    const {buf} = await viewerApi.getBlobRange(scopePart, loadedSourceName, 0, 8192);
+                    const {buf} = await viewerApi.getBlobRange(scopePart, storedName, 0, 8192);
                     const text = new TextDecoder("utf-8", {fatal: false}).decode(buf);
                     if (!cancelled) setVersion(sniffVersion(ext, text));
                 } catch {
@@ -105,18 +108,18 @@ const SourceSection = () => {
         return () => {
             cancelled = true;
         };
-    }, [loadedSourceName, scopePart, ext]);
+    }, [storedName, scopePart, ext]);
 
     const faceRegionsSupported = boolOptionSupported(ext, "glb", "face_regions", serializerSel);
     const faceRegionsOn = faceRegions && faceRegionsSupported;
     const hasFaceRegionsOpt = boolOptionFor(ext, "glb", "face_regions") !== null;
 
     const reconvert = useCallback(async () => {
-        if (!loadedSourceName || reconverting) return;
+        if (!storedName || reconverting) return;
         setReconverting(true);
         setMsg("re-converting…");
         try {
-            const derivedKey = await convertWithSelection(scopePart, loadedSourceName, "glb", {
+            const derivedKey = await convertWithSelection(scopePart, storedName, "glb", {
                 selection: serializerSel,
                 extraOptions: faceRegionsOn ? {face_regions: true} : undefined,
                 reconvert: true,
@@ -124,18 +127,20 @@ const SourceSection = () => {
             const {clearScene} = await import("@/utils/scene/handlers/clear_scene");
             await clearScene({reason: "re-convert", keepQueuedLoads: true, keepProcedural: true});
             const {overlay_file_in_scene} = await import("@/utils/scene/handlers/overlay_file_in_scene");
-            await overlay_file_in_scene(loadedSourceName, derivedKey, {scope: scopePart});
+            await overlay_file_in_scene(storedName, derivedKey, {scope: scopePart});
             setMsg("loaded fresh conversion");
         } catch (e) {
             setMsg(`failed: ${e instanceof Error ? e.message : String(e)}`);
         } finally {
             setReconverting(false);
         }
-    }, [loadedSourceName, reconverting, scopePart, serializerSel, faceRegionsOn]);
+    }, [storedName, reconverting, scopePart, serializerSel, faceRegionsOn]);
 
     if (!loadedSourceName) {
         return <div className="text-sm text-gray-400 px-1 py-2">No source model loaded.</div>;
     }
+
+    const shownSize = storedName ? size : localSourceSize(loadedSourceName);
 
     return (
         <div className="text-sm px-1 py-1 space-y-1">
@@ -146,40 +151,47 @@ const SourceSection = () => {
                 <span className="truncate" title={loadedSourceName}>
                     {loadedSourceName}
                 </span>
-                <span className="text-gray-400">Size</span>
-                <span>{formatBytes(size, {maxUnit: "MB"})}</span>
+                {(storedName || shownSize !== null) && (
+                    <>
+                        <span className="text-gray-400">Size</span>
+                        <span>{formatBytes(shownSize, {maxUnit: "MB"})}</span>
+                    </>
+                )}
             </div>
 
-            <div className="pt-1 border-t border-gray-700">
-                <div className="text-gray-400 mb-1">Re-convert</div>
-                <SerializerTessellatorSelect
-                    ext={ext}
-                    target="glb"
-                    value={serializerSel}
-                    onChange={setSerializerSel}
-                    disabled={reconverting}
-                    compact
-                />
-                {hasFaceRegionsOpt && (
-                    <label className="flex items-center gap-1 mt-1">
-                        <input
-                            type="checkbox"
-                            checked={faceRegions}
-                            disabled={reconverting || !faceRegionsSupported}
-                            onChange={(e) => setFaceRegions(e.target.checked)}
-                        />
-                        <span className={faceRegionsSupported ? "" : "text-gray-500"}>Clickable surfaces</span>
-                    </label>
-                )}
-                <button
-                    className="mt-1 w-full rounded-sm px-2 py-1 bg-blue-700 hover:bg-blue-600 disabled:opacity-50 text-gray-100"
-                    disabled={reconverting}
-                    onClick={reconvert}
-                >
-                    {reconverting ? "re-converting…" : "Re-convert"}
-                </button>
-                {msg && <div className="mt-1 text-xs text-gray-400">{msg}</div>}
-            </div>
+            {!storedName && <p className="pt-1 border-t border-gray-700 text-gray-400">{noStoredSourceNote(loadedSourceName, "converted again")}</p>}
+            {storedName && (
+                <div className="pt-1 border-t border-gray-700">
+                    <div className="text-gray-400 mb-1">Re-convert</div>
+                    <SerializerTessellatorSelect
+                        ext={ext}
+                        target="glb"
+                        value={serializerSel}
+                        onChange={setSerializerSel}
+                        disabled={reconverting}
+                        compact
+                    />
+                    {hasFaceRegionsOpt && (
+                        <label className="flex items-center gap-1 mt-1">
+                            <input
+                                type="checkbox"
+                                checked={faceRegions}
+                                disabled={reconverting || !faceRegionsSupported}
+                                onChange={(e) => setFaceRegions(e.target.checked)}
+                            />
+                            <span className={faceRegionsSupported ? "" : "text-gray-500"}>Clickable surfaces</span>
+                        </label>
+                    )}
+                    <button
+                        className="mt-1 w-full rounded-sm px-2 py-1 bg-blue-700 hover:bg-blue-600 disabled:opacity-50 text-gray-100"
+                        disabled={reconverting}
+                        onClick={reconvert}
+                    >
+                        {reconverting ? "re-converting…" : "Re-convert"}
+                    </button>
+                    {msg && <div className="mt-1 text-xs text-gray-400">{msg}</div>}
+                </div>
+            )}
         </div>
     );
 };

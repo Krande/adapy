@@ -1,11 +1,14 @@
 import React, {useEffect, useRef, useState} from "react";
 
-import {feedbackApi, type FeedbackLogItem} from "@/services/api/feedback";
+import {feedbackApi, type FeedbackLogItem, type ShareSummary} from "@/services/api/feedback";
 import {useIsAdmin} from "@/state/role";
 import {CATEGORIES, STATUS_TONE, statusWords, TONE_CLASS} from "@/utils/feedback/feedbackModel";
 import {failureSentence, requestFailure} from "@/utils/feedback/sendFailure";
+import {useShareJobs} from "@/utils/feedback/shareUploads";
 
 import {ACTION_CLASS, ALERT_CLASS, LINK_CLASS} from "./feedbackStyles";
+import {ShareLine} from "./ShareLine";
+import {ShareProgress} from "./ShareProgress";
 
 // My feedback: what the user sent, and the failures their conversions reported on their own, each
 // with the status its issue has on the tracker. Every row has the same places: status, title, issue;
@@ -36,9 +39,11 @@ export interface FeedbackLogListProps {
     /** What went wrong with an item's attachment, by the item's id. */
     assetProblems?: Readonly<Record<string, string>>;
     onSendFeedback?: () => void;
+    /** The sharing of an item was stopped here; without it none can be. */
+    onShare?: (id: string, share: ShareSummary) => void;
 }
 
-export const FeedbackLogList: React.FC<FeedbackLogListProps> = ({items, everyone, onOpenAsset, assetProblems = {}, onSendFeedback}) => {
+export const FeedbackLogList: React.FC<FeedbackLogListProps> = ({items, everyone, onOpenAsset, assetProblems = {}, onSendFeedback, onShare}) => {
     if (!items.length) {
         return (
             <div className="space-y-2 text-sm text-gray-300" data-feedback-log-empty="">
@@ -104,6 +109,8 @@ export const FeedbackLogList: React.FC<FeedbackLogListProps> = ({items, everyone
                                     ))}
                                 </div>
                             )}
+                            {it.share && <ShareLine id={it.id} title={it.title} share={it.share} mine={!everyone} onShare={onShare && ((s) => onShare(it.id, s))} />}
+                            <ShareProgress report={it.id} unfinished />
                             {assetProblems[it.id] && (
                                 <p role="alert" className={ALERT_CLASS} data-asset-problem="">
                                     {assetProblems[it.id]}
@@ -139,6 +146,23 @@ export const FeedbackLogTab: React.FC<{onSendFeedback: () => void}> = ({onSendFe
             live = false;
         };
     }, [all, attempt]);
+    // A shared file arrived, or was given up: how often it was opened and what is there is read again.
+    const onItsWay = useShareJobs((s) => s.jobs.filter((j) => ["waiting", "uploading", "copying"].includes(j.state)).length);
+    const before = useRef(onItsWay);
+    useEffect(() => {
+        const less = onItsWay < before.current;
+        before.current = onItsWay;
+        if (!less) return;
+        let live = true;
+        feedbackApi.log(all).then(
+            (log) => live && setState((s) => (s.items ? {items: log.items, error: null} : s)),
+            () => undefined, // what is shown stays
+        );
+        return () => {
+            live = false;
+        };
+    }, [onItsWay, all]);
+    const onShare = (id: string, share: ShareSummary) => setState((s) => ({...s, items: s.items && s.items.map((it) => (it.id === id ? {...it, share} : it))}));
     const open = (id: string, name: string) => {
         setAssetProblems(({[id]: _, ...rest}) => rest);
         void feedbackApi
@@ -172,7 +196,7 @@ export const FeedbackLogTab: React.FC<{onSendFeedback: () => void}> = ({onSendFe
                     </button>
                 </div>
             ) : state.items ? (
-                <FeedbackLogList items={state.items} everyone={all} onOpenAsset={open} assetProblems={assetProblems} onSendFeedback={onSendFeedback} />
+                <FeedbackLogList items={state.items} everyone={all} onOpenAsset={open} assetProblems={assetProblems} onSendFeedback={onSendFeedback} onShare={onShare} />
             ) : (
                 <p role="status" className="text-sm text-gray-300">
                     Loading…
