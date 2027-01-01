@@ -108,7 +108,7 @@ def to_fem(assembly: Assembly, name, analysis_dir, metadata=None, model_data_onl
         # not in the model; the sidecar maps the offset nodes back for the SIN conversion.
         ecc = eccentric_mesh(p)
         filename = (analysis_dir / name).with_suffix(".med")
-        write_to_med(name, p, filename, cells, ecc)
+        med_cells = write_to_med(name, p, filename, cells, ecc)
         sidecar = ecc_sidecar_path(analysis_dir / name)
         if ecc is not None:
             ecc.dump(sidecar)
@@ -130,7 +130,7 @@ def to_fem(assembly: Assembly, name, analysis_dir, metadata=None, model_data_onl
             assembly,
             (analysis_dir / name).with_suffix(".adapy_fem.json"),
             shell_pressures=case_shell_pressures(all_steps(assembly), p),
-            statics=statics_payload(assembly, p, skins, discretes, ecc),
+            statics=statics_payload(assembly, p, skins, discretes, med_cells, ecc),
         )
 
         if model_data_only:
@@ -352,6 +352,8 @@ def write_to_med(name, part: Part, filename, skins=None, ecc: EccentricMesh | No
 
     ``skins``: extra cells and their groups (:mod:`.write_skins`, :mod:`.write_masses`), kept off the model.
     ``ecc``: the eccentric beams' offset nodes (:mod:`.write_eccentricity`), written into the mesh.
+
+    Returns the cells of the file, as :func:`.write_med.med_elements` does.
     """
 
     with h5py.File(filename, "w") as f:
@@ -382,9 +384,8 @@ def write_to_med(name, part: Part, filename, skins=None, ecc: EccentricMesh | No
 
         # Elements (mailles in French) and element sets
         if skins is None:
-            med_elements(part, time_step, profile, families, ecc=ecc)
-        else:
-            med_elements(part, time_step, profile, families, skins.elements, skins.sets, ecc=ecc)
+            return med_elements(part, time_step, profile, families, ecc=ecc)
+        return med_elements(part, time_step, profile, families, skins.elements, skins.sets, ecc=ecc)
 
 
 def _write_mesh_presets(f, mesh_name):
