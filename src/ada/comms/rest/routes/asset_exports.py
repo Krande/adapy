@@ -967,7 +967,6 @@ async def api_search_export_request_trees(
 
 @router.get("/scopes/{scope}/assets/search/export/request-trees/{run_id}")
 async def api_search_export_request_trees_run(
-    scope: str,
     run_id: str,
     request: Request,
     scope_obj: Scope = Depends(scope_from_path),
@@ -975,10 +974,10 @@ async def api_search_export_request_trees_run(
 ) -> JSONResponse:
     """A tree request started from this scope, with its items' live progress -- what the toast
     polls. Only a collection request of THIS scope: the sweep reads behind it are an admin's."""
-    from .asset_sweeps import COLLECTION_REQUEST, sweep_with_progress
+    from .asset_sweeps import COLLECTION_REQUEST, sweep_of_scope
 
-    run = await sweep_with_progress(ctx, require_pool(request), run_id)
-    if run is None or run.get("job") != COLLECTION_REQUEST or run.get("scope") != scope:
+    run = await sweep_of_scope(ctx, require_pool(request), run_id, scope_obj)
+    if run is None or run.get("job") != COLLECTION_REQUEST:
         raise HTTPException(status_code=404, detail="no such tree request in this scope")
     return JSONResponse(run)
 
