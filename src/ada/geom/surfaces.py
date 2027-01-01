@@ -285,11 +285,17 @@ class CircleProfileDef(ProfileDef):
 class TriangulatedFaceSet:
     """
     IFC4x3 (https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/HTML/lexical/IfcTriangulatedFaceSet.htm)
+
+    ``closed`` is what the source says: True that the triangles bound a body, False that they do not, None nothing.
+    A CAD backend builds a solid of one that says so and is (:func:`ada.geom.face_sets.closed_bodies`), else a surface.
+    ``precision`` is the distance, in the unit of the coordinates, below which the source holds two points for one.
     """
 
     coordinates: list[Point]
     normals: list[Direction]
     indices: list[int]
+    closed: bool | None = None
+    precision: float | None = None
 
 
 @dataclass(slots=True)
@@ -300,11 +306,16 @@ class PolygonalFaceSet:
     The compact sibling of :class:`TriangulatedFaceSet`: an indexed mesh whose faces are
     arbitrary planar polygons (n-gons) rather than triangles. Each face is a list of 1-based
     indices into the shared ``coordinates`` list (matching IFC's ``IfcIndexedPolygonalFace``).
+
+    ``closed`` and ``precision`` are those of :class:`TriangulatedFaceSet`. ``holes`` has the loops cut out of a face,
+    by the position of the face in ``faces`` (``IfcIndexedPolygonalFaceWithVoids``); None when no face has one.
     """
 
     coordinates: list[Point]
     faces: list[list[int]]
-    closed: bool = True
+    closed: bool | None = True
+    holes: dict[int, list[list[int]]] | None = None
+    precision: float | None = None
 
 
 @dataclass(slots=True)

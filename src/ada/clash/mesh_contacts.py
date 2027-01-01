@@ -260,8 +260,10 @@ def find_member_contacts(
     Each member is tessellated (``mesh_of(member)``, default :func:`member_mesh`) and measured on its
     convex hull. The width criterion judges by the members' own sections and ends
     (``contact_criteria.member_shape``)."""
+    from ada.api.member_frames import MemberFrames
     from ada.clash.convex_contact import found_from_contact
 
+    frames = MemberFrames()
     measured: list[Any] = []
     meshes: list[np.ndarray] = []
     skipped: list[str] = []
@@ -274,7 +276,7 @@ def find_member_contacts(
         meshes.append(np.asarray(verts, dtype=float).reshape(-1, 3))
 
     def shape_of(k: int) -> MemberShape | None:
-        return member_shape(measured[k]) or mesh_shape(meshes[k])
+        return member_shape(measured[k], frames) or mesh_shape(meshes[k])
 
     result = find_mesh_contacts(
         meshes,
@@ -289,7 +291,7 @@ def find_member_contacts(
         logger.warning(f"clash: no contact measured between {measured[i].name!r} and {measured[j].name!r}: {reason}")
     found = []
     for c in result.contacts:
-        f = found_from_contact(measured, c.engine_dict(), security_margin)
+        f = found_from_contact(measured, c.engine_dict(), security_margin, frames)
         f.contact = ClashContact.from_dict(f.contact)
         found.append(f)
     return MemberContacts(found=found, members=measured, mesh=result, skipped=skipped)

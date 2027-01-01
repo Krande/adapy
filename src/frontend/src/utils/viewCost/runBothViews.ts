@@ -19,7 +19,7 @@ import type {ColoredObject, ViewMeasurer} from "@/viewport/api/viewMeasurer";
 import {workLeftBehind} from "@/viewport/api/workLeftBehind";
 import {measureView, nextFrame, pause} from "./measureView";
 import {VIEW_NAMES, type BothViews, type ViewCost} from "./types";
-import {lostBySwitch, whyNotHandedOver} from "./whyNotHandedOver";
+import {lostBySwitch, whyCopiesLost, whyNotHandedOver} from "./whyNotHandedOver";
 
 const BACKEND: Readonly<Record<ViewportKind, RenderBackend>> = {three: "three", native: "adacpp-native"};
 const other = (kind: ViewportKind): ViewportKind => (kind === "three" ? "native" : "three");
@@ -260,6 +260,10 @@ export async function measureBothViews(controller: AbortController, onProgress: 
         measurer = null;
 
         if (!why) {
+            // Its sharing may have ended while the first view was measured: then it stays on the screen.
+            const lostCopy = await whyCopiesLost();
+            signal.throwIfAborted();
+            if (lostCopy) throw new NotMeasured(lostCopy);
             part(second, "Loading the model");
             switching = true;
             drawForNow(BACKEND[second]);
