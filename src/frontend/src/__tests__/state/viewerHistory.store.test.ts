@@ -6,6 +6,7 @@ import {
   describeViewerAction,
   diffSets,
   sameSelection,
+  StepProblem,
   useViewerHistoryStore,
   VIEWER_HISTORY_LIMIT,
   type ViewerHistoryEntry,
@@ -283,3 +284,21 @@ test("a reset starts the count over, and a failure the other way does not count"
   await st().pending;
   assert.deepEqual(labels(st().future), ["gone"]);
 });
+
+const clash = (name: string) => new StepProblem(`Another model named ${name} is open: remove it first.`);
+const SEVERAL: [string, unknown[], string][] = [
+  ["two problems the user can solve", [clash("a.glb"), clash("b.glb")], "Another model named a.glb is open: remove it first. Another model named b.glb is open: remove it first. "],
+  ["one of them, and a failure of another kind", [new Error("load failed"), clash("a.glb")], "Another model named a.glb is open: remove it first. "],
+  ["the same one twice", [clash("a.glb"), clash("a.glb")], "Another model named a.glb is open: remove it first. "],
+  ["three", ["a", "b", "c"].map(clash), "Another model named a is open: remove it first. Another model named b is open: remove it first. There is 1 more problem. "],
+  ["many", ["a", "b", "c", "d", "e"].map(clash), "Another model named a is open: remove it first. Another model named b is open: remove it first. There are 3 more problems. "],
+  ["none", [new Error("load failed"), new Error("no space")], ""],
+];
+for (const [what, errors, why] of SEVERAL) {
+  test(`a step over several models that fails with ${what}`, async () => {
+    st().record({ label: "remove 5 models", undo: () => Promise.reject(new AggregateError(errors, "load failed")), redo: () => {} });
+    st().undo();
+    await st().pending;
+    assert.equal(notice(), `Could not undo: remove 5 models. ${why}You can try Undo again.`);
+  });
+}

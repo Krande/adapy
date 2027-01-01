@@ -94,6 +94,13 @@ def _blob_url(cfg: UploadConfig, project_slug: str, rel_key: str) -> str:
     return f"{cfg.base_url}{_scope_path(project_slug)}/blobs/{_key_path(rel_key)}"
 
 
+def _said(body: str) -> str:
+    """What an error answer says."""
+    from ada_cli._http import error_text
+
+    return error_text(body)
+
+
 def _put_blob_direct(
     client: Client,
     cfg: UploadConfig,
@@ -116,7 +123,7 @@ def _put_blob_direct(
             },
         )
     if resp.status_code >= 400:
-        raise RuntimeError(f"upload failed for {rel_key}: {resp.status_code} {resp.text}")
+        raise RuntimeError(f"upload failed for {rel_key}: {resp.status_code} {_said(resp.text)}")
 
 
 def _put_blob_presigned(
@@ -146,7 +153,7 @@ def _put_blob_presigned(
         json={"key": rel_key},
     )
     if presign_resp.status_code >= 400:
-        raise RuntimeError(f"presign failed for {rel_key}: " f"{presign_resp.status_code} {presign_resp.text}")
+        raise RuntimeError(f"presign failed for {rel_key}: {presign_resp.status_code} {_said(presign_resp.text)}")
     presigned_url = presign_resp.json()["url"]
 
     size = file_path.stat().st_size
@@ -172,7 +179,7 @@ def _put_blob_presigned(
     )
     if complete_resp.status_code >= 400:
         raise RuntimeError(
-            f"upload-complete failed for {rel_key}: " f"{complete_resp.status_code} {complete_resp.text}"
+            f"upload-complete failed for {rel_key}: {complete_resp.status_code} {_said(complete_resp.text)}"
         )
 
 
@@ -208,7 +215,7 @@ def _put_json_direct(
         },
     )
     if resp.status_code >= 400:
-        raise RuntimeError(f"upload failed for {rel_key}: {resp.status_code} {resp.text}")
+        raise RuntimeError(f"upload failed for {rel_key}: {resp.status_code} {_said(resp.text)}")
 
 
 _SIDECAR_SUFFIX = ".build.json"

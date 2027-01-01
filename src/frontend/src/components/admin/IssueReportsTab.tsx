@@ -7,12 +7,16 @@ import {
     SEQUENCE_ASSET,
     type IssueReport,
     type IssueReportListRow,
+    type AdminReportShare,
     type ReportedModel,
 } from "@/services/api/issueReports";
-import {reportViewerUrl} from "@/hooks/reportLink";
+import {notePressed, reportViewerUrl} from "@/hooks/reportLink";
 import {hide} from "@/layout/reveal";
+import type {SharedFile} from "@/services/api/feedback";
 import {modelName} from "@/utils/feedback/modelChoice";
-import {canOpen, ENGINE_WORDS, stateInWords, whyNoneOpens} from "@/utils/feedback/reportedModels";
+import {canOpen, copiesOver, copyInWords, copyOf, ENGINE_WORDS, sourceOf, stateInWords, whyNoneOpens} from "@/utils/feedback/reportedModels";
+import {sizeInWords, timeInWords} from "@/utils/feedback/shareWords";
+import {ShareLine} from "../feedback/ShareLine";
 
 // Admin > Reports: the issues users reported from the viewer (Help > Report an issue), newest first.
 // An entry shows the user's account, the action trail that led up to it, console errors, versions,
@@ -50,21 +54,49 @@ export const ReportedModels: React.FC<{
     opening: boolean;
     problem: string | null;
     onOpen: () => void;
-}> = ({models, engine, opening, problem, onOpen}) => {
-    const none = whyNoneOpens(models);
+    /** What the reporter shares of them. */
+    share?: AdminReportShare | null;
+    /** The copy (its id) being downloaded. */
+    downloading?: string | null;
+    onDownload?: (file: SharedFile) => void;
+}> = ({models, engine, opening, problem, onOpen, share = null, downloading = null, onDownload}) => {
+    const none = whyNoneOpens(models, share);
     const theirs = typeof engine === "string" ? ENGINE_WORDS[engine] : undefined;
     return (
         <div className="space-y-2 text-xs" data-reported-models="">
             <ul className="space-y-1">
-                {models.map((m, i) => (
-                    <li key={`${m.path}-${i}`} data-model-state={m.state} className="[overflow-wrap:anywhere]">
-                        <span className="font-semibold" title={m.path}>
-                            {modelName(m)}
-                        </span>{" "}
-                        <span className={m.state === "ok" ? "text-green-300" : canOpen(m) ? "text-amber-300" : "text-red-300"}>{stateInWords(m)}.</span>
-                        {m.path !== modelName(m) && <div className="text-gray-400">{m.path}</div>}
-                    </li>
-                ))}
+                {models.map((m, i) => {
+                    const copy = copyOf(m, share);
+                    return (
+                        <li key={`${m.path}-${i}`} data-model-state={m.state} data-model-source={sourceOf(m, copy) ?? "none"} className="space-y-1 [overflow-wrap:anywhere]">
+                            <span className="font-semibold" title={m.path}>
+                                {modelName(m)}
+                            </span>{" "}
+                            <span className={m.state === "ok" ? "text-green-300" : canOpen(m) ? "text-amber-300" : "text-red-300"}>{stateInWords(m)}.</span>
+                            {m.path !== modelName(m) && <div className="text-gray-400">{m.path}</div>}
+                            {copy && (
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-shared-copy="">
+                                    <span className="min-w-0 text-green-300">
+                                        {copyInWords(m, copy)}
+                                        {copy.size !== null && <span className="text-gray-400"> {sizeInWords(copy.size)}.</span>}
+                                    </span>
+                                    {onDownload && (
+                                        <button
+                                            type="button"
+                                            className="min-h-6 rounded-sm bg-gray-700 px-2 py-1 hover:bg-gray-600 disabled:text-gray-400 pointer-coarse:min-h-11"
+                                            disabled={downloading !== null}
+                                            aria-label={`Download the copy of ${copy.name}`}
+                                            onClick={() => onDownload(copy)}
+                                            data-download-copy=""
+                                        >
+                                            {downloading === copy.id ? "Downloading…" : "Download the copy"}
+                                        </button>
+                                    )}
+                                </div>
+                            )}
+                        </li>
+                    );
+                })}
             </ul>
             {theirs && <p className="text-gray-400">Seen with the {theirs} engine.</p>}
             <button
@@ -79,13 +111,35 @@ export const ReportedModels: React.FC<{
             </button>
             {none && (models.length > 0 || !problem) && (
                 <p id="reported-models-why" className="text-gray-300">
-                    {models.length === 1 ? "The only model can't be opened." : none}
+                    {models.length === 1 && !copiesOver(share) ? "The only model can't be opened." : none}
                 </p>
             )}
-            {problem && (
+            {problem && problem !== none && (
                 <p role="alert" className="text-red-300">
                     {problem}
                 </p>
+            )}
+        </div>
+    );
+};
+
+/** How a report's sharing stands, "Stop sharing", and who opened a copy and when. */
+export const ReportSharing: React.FC<{id: string; title: string; share: AdminReportShare; onStopped: () => void}> = ({id, title, share, onStopped}) => {
+    const names = new Map(share.files.map((f) => [f.id, f.name]));
+    return (
+        <div className="space-y-2 text-xs" data-report-sharing="">
+            <ShareLine id={id} title={title} share={share} mine={false} onShare={onStopped} />
+            {share.openings.length > 0 && (
+                <ul className="max-h-48 space-y-1 overflow-y-auto" aria-label="Openings of the shared models" data-share-openings={share.openings.length}>
+                    {share.openings.map((o) => (
+                        <li key={o.id} className="[overflow-wrap:anywhere]">
+                            <span className="text-gray-100">{o.user_name || o.user_sub}</span> {o.kind === "download" ? "downloaded" : "opened"} {names.get(o.file) ?? "a file"},{" "}
+                            <time dateTime={o.at} className="text-gray-400">
+                                {timeInWords(o.at)}
+                            </time>
+                        </li>
+                    ))}
+                </ul>
             )}
         </div>
     );
@@ -100,7 +154,9 @@ export const IssueReportDetail: React.FC<{
     onRepost: () => void;
     /** What the report says of the models in words (`ReportedModels`), above the data itself. */
     models?: React.ReactNode;
-}> = ({report, screenshotUrl, onDownload, onReplay, onRepost, models}) => {
+    /** What its reporter shares (`ReportSharing`). */
+    sharing?: React.ReactNode;
+}> = ({report, screenshotUrl, onDownload, onReplay, onRepost, models, sharing}) => {
     const seq = report.assets[SEQUENCE_ASSET];
     return (
         <div className="space-y-4 text-sm" data-report={report.id}>
@@ -140,6 +196,7 @@ export const IssueReportDetail: React.FC<{
                 </Section>
             )}
             {models && <Section title="Models and view">{models}</Section>}
+            {sharing && <Section title="Shared with the admins">{sharing}</Section>}
             <Section title={`Action trail (${report.trail.length})`}>
                 {report.trail.length ? (
                     <ol className="list-decimal pl-5 text-xs">
@@ -205,6 +262,8 @@ const IssueReportsTab: React.FC<{initialReportId?: string; embedded?: boolean}> 
     const [error, setError] = useState<string | null>(null);
     const [linkable, setLinkable] = useState(true);
     const [models, setModels] = useState<ReportedModel[]>([]);
+    const [share, setShare] = useState<AdminReportShare | null>(null);
+    const [downloading, setDownloading] = useState<string | null>(null);
     const [opening, setOpening] = useState(false);
     const [openProblem, setOpenProblem] = useState<string | null>(null);
 
@@ -224,9 +283,14 @@ const IssueReportsTab: React.FC<{initialReportId?: string; embedded?: boolean}> 
         setReport(null);
         setScreenshotUrl(null);
         setModels([]);
+        setShare(null);
         setOpenProblem(null);
         if (!selected) return;
         let live = true;
+        issueReportsApi
+            .share(selected)
+            .then((s) => live && setShare(s))
+            .catch((e) => live && setOpenProblem(`Whether a copy is shared is not known: ${String(e?.message ?? e)}`));
         issueReportsApi
             .models(selected)
             .then((r) => live && setModels(r.models))
@@ -272,10 +336,38 @@ const IssueReportsTab: React.FC<{initialReportId?: string; embedded?: boolean}> 
 
     const shown = useRef(selected);
     useEffect(() => void (shown.current = selected), [selected]);
+    /** What is shared, and who opened it, read again after something was done with it. */
+    const readShare = (id: string) =>
+        issueReportsApi
+            .share(id)
+            .then((s) => shown.current === id && setShare(s))
+            .catch((e) => console.warn("[IssueReportsTab] what is shared could not be read again", e));
+    const downloadCopy = (file: SharedFile) => {
+        if (!report) return;
+        const id = report.id;
+        setDownloading(file.id);
+        setOpenProblem(null);
+        void import("@/utils/feedback/sharedCopy")
+            .then(async ({downloadSharedCopy, whyCopyFailed}) => {
+                try {
+                    await downloadSharedCopy(id, file);
+                } catch (err) {
+                    const why = await whyCopyFailed(id, file.name, err, "download");
+                    if (shown.current === id) setOpenProblem(why);
+                }
+            })
+            .finally(() => {
+                setDownloading(null);
+                void readShare(id);
+            });
+    };
     /** In the viewer in place; from a page of its own, the viewer on an address with the report's id alone. */
     const openAsReported = () => {
         if (!report) return;
-        if (!embedded) return window.location.assign(reportViewerUrl(report.id));
+        if (!embedded) {
+            notePressed(report.id);
+            return window.location.assign(reportViewerUrl(report.id));
+        }
         const id = report.id;
         setOpening(true);
         setOpenProblem(null);
@@ -288,7 +380,10 @@ const IssueReportsTab: React.FC<{initialReportId?: string; embedded?: boolean}> 
                 if (opened && window.innerWidth < 640) hide("core:admin");
             })
             .catch((e) => shown.current === id && setOpenProblem(String(e?.message ?? e)))
-            .finally(() => setOpening(false));
+            .finally(() => {
+                setOpening(false);
+                void readShare(id);
+            });
     };
 
     const repost = () =>
@@ -337,9 +432,10 @@ const IssueReportsTab: React.FC<{initialReportId?: string; embedded?: boolean}> 
                         onRepost={repost}
                         models={
                             (models.length > 0 || openProblem) && (
-                                <ReportedModels models={models} engine={report.env.renderer} opening={opening} problem={openProblem} onOpen={openAsReported} />
+                                <ReportedModels models={models} engine={report.env.renderer} opening={opening} problem={openProblem} onOpen={openAsReported} share={share} downloading={downloading} onDownload={downloadCopy} />
                             )
                         }
+                        sharing={share && <ReportSharing id={report.id} title={report.summary} share={share} onStopped={() => void readShare(report.id)} />}
                     />
                 ) : (
                     <p className="text-sm text-gray-400">{selected ? "Loading…" : "Pick a report."}</p>

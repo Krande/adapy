@@ -7,8 +7,10 @@ import {sortProjectsAmong} from "@/utils/sortProjects";
 // One scope the user is browsing right now. Mirrors the backend's
 // /api/me response.
 export interface ScopeOption {
-    kind: "shared" | "user" | "project" | "corpus" | "providers";
-    // 'me' for user-scope; null for shared and the provider store; the corpus slug for corpus.
+    // "report": one opening of a shared copy (utils/feedback/sharedCopy.ts), never one to browse.
+    kind: "shared" | "user" | "project" | "corpus" | "providers" | "report";
+    // 'me' for user-scope; null for shared and the provider store; the corpus slug for corpus;
+    // "<report id>.<opening id>" for a report's copy.
     id: string | null;
     name: string;
 }
@@ -53,7 +55,11 @@ export const useScopeStore = create<ScopeState>()(
         (set) => ({
             current: null,
             available: [],
-            setCurrent: (s) => set({current: s}),
+            setCurrent: (s) => {
+                // A report's copy is read by its opening alone: there is nothing to list or to store there.
+                if (s.kind === "report") return console.warn("[scopeStore] a report's shared copy is no scope to browse");
+                set({current: s});
+            },
             setAvailable: (given, preferred) =>
                 set((prev) => {
                     const xs = sortScopeOptions(given);
@@ -101,6 +107,7 @@ export function scopeUrlPart(s: ScopeOption | null): string {
     if (s.kind === "user") return "user:me"; // server resolves 'me' to the caller's sub
     if (s.kind === "corpus") return `corpus:${s.id}`; // admin-only, gated server-side
     if (s.kind === "providers") return PROVIDER_STORE_SCOPE; // admin-only, gated server-side
+    if (s.kind === "report") return `report:${s.id}`;
     return `project:${s.id}`;
 }
 
@@ -114,5 +121,6 @@ export function scopeFromUrlPart(part: string): ScopeOption {
     if (kind === "corpus") return {kind: "corpus", id: id ?? null, name: id ?? "corpus"};
     if (part === PROVIDER_STORE_SCOPE) return {kind: "providers", id: null, name: PROVIDER_STORE_LABEL};
     if (kind === "project") return {kind: "project", id: id ?? null, name: id ?? "project"};
+    if (kind === "report") return {kind: "report", id: id ?? null, name: "Shared with a report"};
     return {kind: "shared", id: null, name: "Shared"};
 }

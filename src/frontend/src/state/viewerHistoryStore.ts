@@ -43,6 +43,11 @@ interface ViewerHistoryState {
     /** The label of the last entry undone or redone, and which way -- for a brief hint. An async one
      *  is named once it is done, a failed one not at all. */
     lastApplied: {readonly direction: "undo" | "redo"; readonly label: string; readonly at: number} | null;
+    /** The step added last, as its own object each time; null after a reset. `past` alone does not say it: a
+     *  failed undo or redo changes that too. */
+    lastRecorded: {readonly entry: ViewerHistoryEntry} | null;
+    /** The undo or redo that failed last, as its own object each time; null after a reset. */
+    lastFailed: {readonly direction: "undo" | "redo"; readonly label: string} | null;
     /** Add a new action. Ignored while applying; clears what could be redone. */
     record: (entry: ViewerHistoryEntry) => void;
     /** Undo the latest action; returns it, or null when there is nothing to undo, one is still
@@ -59,9 +64,27 @@ const isPromise = (v: unknown): v is Promise<void> => !!v && typeof (v as Promis
 
 type Direction = "undo" | "redo";
 
+/** A step that failed for a reason the user can do something about: `message` is a sentence that says it. */
+export class StepProblem extends Error {}
+
+/** How many of the problems of a step over several models are told in full. */
+const PROBLEMS_TOLD = 2;
+
+/** What the user can do about `e`: the sentence of each `StepProblem` in it, once, and only how many more there
+ *  are beyond the first ones. Ends with a space unless there is none. */
+function problemsText(e: unknown): string {
+    const errors: unknown[] = e instanceof AggregateError ? e.errors : [e];
+    const sentences = [...new Set(errors.filter((err) => err instanceof StepProblem).map((err) => err.message))];
+    const more = sentences.length - PROBLEMS_TOLD;
+    const told = sentences.slice(0, PROBLEMS_TOLD);
+    if (more > 0) told.push(more === 1 ? "There is 1 more problem." : `There are ${more} more problems.`);
+    return told.map((sentence) => `${sentence} `).join("");
+}
+
 /** What the user is told of a step that failed the first time. */
-function failedText(direction: Direction, label: string): string {
-    return `Could not ${direction}: ${label}. You can try ${direction === "undo" ? "Undo" : "Redo"} again.`;
+function failedText(direction: Direction, label: string, e: unknown): string {
+    const why = problemsText(e);
+    return `Could not ${direction}: ${label}. ${why}You can try ${direction === "undo" ? "Undo" : "Redo"} again.`;
 }
 
 /** What the user is told of a step that failed again and was left out; `more`: there are steps beyond it. */
@@ -98,15 +121,16 @@ export const useViewerHistoryStore = create<ViewerHistoryState>()((set, get) => 
         const failed = (e: unknown): Partial<ViewerHistoryState> => {
             console.warn(`viewer history: ${direction} "${entry.label}" failed`, e);
             if (forgotten()) return {};
+            const lastFailed = {direction, label: entry.label};
             if (failedOnce[direction] !== entry) {
                 failedOnce[direction] = entry;
-                showNotice(failedText(direction, entry.label), {stay: true});
-                return {past: s.past, future: s.future};
+                showNotice(failedText(direction, entry.label, e), {stay: true});
+                return {past: s.past, future: s.future, lastFailed};
             }
             delete failedOnce[direction];
             const rest = from.slice(0, -1);
             showNotice(skippedText(direction, entry.label, rest.length > 0), {stay: true});
-            return direction === "undo" ? {past: rest, future: s.future} : {past: s.past, future: rest};
+            return direction === "undo" ? {past: rest, future: s.future, lastFailed} : {past: s.past, future: rest, lastFailed};
         };
         set({applying: true});
         let result: void | Promise<void> = undefined;
@@ -139,16 +163,18 @@ export const useViewerHistoryStore = create<ViewerHistoryState>()((set, get) => 
         applying: false,
         pending: null,
         lastApplied: null,
+        lastRecorded: null,
+        lastFailed: null,
         record: (entry) => {
             if (get().applying) return;
-            set((s) => ({past: [...s.past, entry].slice(-VIEWER_HISTORY_LIMIT), future: []}));
+            set((s) => ({past: [...s.past, entry].slice(-VIEWER_HISTORY_LIMIT), future: [], lastRecorded: {entry}}));
         },
         undo: () => apply("undo"),
         redo: () => apply("redo"),
         reset: () => {
             resets += 1;
             forgetFailures();
-            set({past: [], future: [], lastApplied: null});
+            set({past: [], future: [], lastApplied: null, lastRecorded: null, lastFailed: null});
         },
     };
 });

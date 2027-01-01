@@ -6,7 +6,7 @@ import {sourceOrigin} from "@/hooks/fileUrlSync";
 import {useCellBuilderStore} from "@/state/cellBuilderStore";
 import {useModelState} from "@/state/modelState";
 import {useServerInfoStore} from "@/state/serverInfoStore";
-import {isLocalSource, localSourceSize} from "@/utils/groups/localSources";
+import {isLocalSource, localSourceSize, useSourceMarks} from "@/utils/groups/localSources";
 import {readSceneRecord, recordedSourceName} from "@/utils/scene/sceneRecord";
 
 import type {ModelRef} from "./modelChoice";
@@ -78,6 +78,7 @@ export function openModels(): ModelRef[] {
 export function useOpenModels(): ModelRef[] {
     useModelState((s) => s.loadedSourceNames);
     useModelState((s) => s.loadedSourceName);
+    useSourceMarks();
     // (a listing tells which of them are stored)
     useServerInfoStore((s) => s.serverFileObjects);
     useCellBuilderStore((s) => s.active);

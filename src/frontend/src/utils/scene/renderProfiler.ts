@@ -340,8 +340,10 @@ class RenderProfiler {
             }
             const {useModelState} = await import("@/state/modelState");
             const {useScopeStore, scopeUrlPart} = await import("@/state/scopeStore");
+            const {hasNoStoredSource} = await import("@/utils/groups/localSources");
             const key = useModelState.getState().loadedSourceName;
-            if (!key) return; // nothing loaded — no model to attribute to
+            // nothing loaded, or nothing stored under that name — no model to attribute to
+            if (!key || hasNoStoredSource(key)) return;
             const scope = scopeUrlPart(useScopeStore.getState().current);
             const gr = (() => {
                 try {

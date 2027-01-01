@@ -12,6 +12,7 @@ import {useSectionStore} from "@/state/sectionStore";
 import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
 import {createViewerRuntime, mountViewerRuntime} from "@/state/viewerRuntime";
+import {markLocalSource, noteSharedCopy, noteStoredSource, shownSource, STORED_SOURCE} from "@/utils/groups/localSources";
 import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 import {BUILT_IN_MODEL} from "@/utils/scene/builtInModel";
 import {bindModelHistory, type ModelHistoryDeps} from "@/utils/scene/modelHistory";
@@ -90,10 +91,21 @@ beforeEach(() => {
     useSectionStore.setState({planes: [], activeId: null});
     reloadable = true;
     offline.clear();
+    noteStoredSource("a.glb");
     viewFails = false;
     useNoticeToastStore.getState().dismiss();
     loads.length = 0;
     hist().reset();
+});
+
+test("a copy shared with a report is no step, loaded or removed", () => {
+    noteSharedCopy("a.glb", true);
+    // (as describeLoadedModel answers for a copy)
+    reloadable = false;
+    addModel("a.glb");
+    deps.unload("a.glb");
+    assert.deepEqual(hist().past, []);
+    noteSharedCopy("a.glb", false);
 });
 
 test("loading a model is one step: undo removes it, redo loads it again", async () => {
@@ -298,4 +310,97 @@ test("a model that can't be loaded again from where it came is named, and holds 
     await settle();
     assert.equal(notice(), "dropped.glb cannot be loaded again from here. Open its file again.");
     assert.equal(hist().future.length, 0);
+});
+
+// A stored file, a file from disk and a shared copy, all named "a.glb".
+
+const A = "a.glb";
+/** The load of one of them finishing. A file from disk is marked before, with what it replaces still there. */
+function open(kind: "stored" | "disk" | "copy"): void {
+    if (kind === "disk") markLocalSource(A, 8, {name: A} as File);
+    if (useModelState.getState().loadedSourceNames.has(A)) deps.unload(A);
+    if (kind === "stored") noteStoredSource(A);
+    else noteSharedCopy(A, kind === "copy");
+    addModel(A);
+}
+const undo = async () => (undoViewerAction(), await settle());
+const redo = async () => (redoViewerAction(), await settle());
+const steps = () => hist().past.map((e) => e.label);
+const CLASH = "Could not undo: remove a.glb. Another model named a.glb is open: remove it first. You can try Undo again.";
+
+test("a file from disk that was removed is not replaced by the stored file of its name", async () => {
+    noteStoredSource(A);
+    open("disk");
+    deps.unload(A);
+    assert.deepEqual(steps(), ["load a.glb"], "its removal can't be undone");
+    await undo();
+    assert.deepEqual([inScene(), loads], [[], []]);
+    assert.equal(notice(), "a.glb was opened from your computer and cannot be loaded again from here. Open its file again.");
+    useNoticeToastStore.getState().dismiss();
+    await redo();
+    assert.deepEqual([inScene(), loads], [[], []]);
+    assert.match(notice()!, /cannot be loaded again from here/);
+});
+
+test("a shared copy that was removed is not replaced by the stored file of its name", async () => {
+    noteStoredSource(A);
+    open("copy");
+    deps.unload(A);
+    assert.equal(undoViewerAction(), null, "no step, loaded or removed");
+    assert.deepEqual([inScene(), loads], [[], []]);
+});
+
+for (const kind of ["disk", "copy"] as const) {
+    test(`a stored file whose name a ${kind} model has now: kept once, skipped the second time`, async () => {
+        addModel("first.glb");
+        open("stored");
+        deps.unload(A);
+        open(kind);
+        if (kind === "disk") useViewerHistoryStore.setState((s) => ({past: s.past.slice(0, -1)})); // its own load step
+        const there = shownSource(A), before = steps();
+        assert.deepEqual(before, ["load first.glb", "load a.glb", "remove a.glb"]);
+        await undo();
+        assert.equal(notice(), CLASH);
+        assert.deepEqual(steps(), before);
+        await undo();
+        assert.match(notice()!, /^Could not undo again, so this step was skipped: remove a\.glb\./);
+        assert.deepEqual(steps(), ["load first.glb", "load a.glb"]);
+        await undo();
+        assert.deepEqual([inScene(), loads, shownSource(A)], [[A, "first.glb"], [], there], "the load undone is not this model's");
+    });
+
+    test(`once the ${kind} model is removed, the stored file comes back`, async () => {
+        open("stored");
+        deps.unload(A);
+        open(kind);
+        if (kind === "disk") useViewerHistoryStore.setState((s) => ({past: s.past.slice(0, -1)}));
+        await undo();
+        deps.unload(A);
+        noteStoredSource(A); // as its load does
+        await undo();
+        assert.deepEqual([inScene(), loads, steps()], [[A], [A], ["load a.glb"]]);
+    });
+}
+
+test("a stored file replaced by one from disk of its name is the one an undo brings back", async () => {
+    open("stored");
+    open("disk");
+    assert.deepEqual(steps(), ["load a.glb", "remove a.glb", "load a.glb"]);
+    await undo();
+    assert.deepEqual(inScene(), []);
+    noteStoredSource(A); // as its load does
+    await undo();
+    assert.deepEqual([inScene(), loads, shownSource(A)], [[A], [A], STORED_SOURCE]);
+});
+
+test("a second file from disk of one name is not the first one", async () => {
+    open("disk");
+    deps.unload(A);
+    open("disk");
+    await undo();
+    assert.deepEqual(inScene(), []);
+    open("disk");
+    useViewerHistoryStore.setState((s) => ({past: s.past.slice(0, -1)}));
+    await undo();
+    assert.deepEqual(inScene(), [A], "the load of the first is undone, and the one on screen stays");
 });

@@ -78,8 +78,10 @@ export async function startRecording(
         useViewerHistoryStore.subscribe((s, prev) => {
             if (s.lastApplied && s.lastApplied !== prev.lastApplied) {
                 b.action(`${s.lastApplied.direction}: ${s.lastApplied.label}`, s.lastApplied.direction === "undo" ? "undone" : "done");
-            } else if (!s.applying && s.past !== prev.past && s.past.length && s.past[s.past.length - 1] !== prev.past[prev.past.length - 1]) {
-                b.action(s.past[s.past.length - 1].label);
+            } else if (s.lastRecorded && s.lastRecorded !== prev.lastRecorded) {
+                b.action(s.lastRecorded.entry.label);
+            } else if (s.lastFailed && s.lastFailed !== prev.lastFailed) {
+                b.note(`${s.lastFailed.direction} failed: ${s.lastFailed.label}`);
             }
             set({events: b.events.length});
         }),
