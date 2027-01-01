@@ -1,10 +1,11 @@
 // What the stats panel of the three.js-free viewport says in text: its numbers, and what Copy stats puts on the
 // clipboard.
 import {nativeMsaaChoice, usePerfStore} from "@/state/perfStore";
-import type {AdacppStats} from "@/viewport/adacpp/types";
+import type {PanelCounters} from "./cullCounts";
 import type {FrameSummary} from "./frameStats";
 
-export const count = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : `${n}`);
+/** null: not known. */
+export const count = (n: number | null) => (n === null ? "–" : n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : `${n}`);
 export const ms = (v: number | null) => (v === null ? "–" : v.toFixed(v < 10 ? 2 : 1));
 export const samplesText = (n: number) => `${n} sample${n === 1 ? "" : "s"}`;
 
@@ -18,7 +19,7 @@ export interface FrameRates {
 export interface PanelStats {
     summary: FrameSummary | null;
     rates: FrameRates | null;
-    counters: AdacppStats | null;
+    counters: PanelCounters | null;
     heap: number | null;
     /** Samples a pixel of the frame drawn last. */
     samples: number;
@@ -33,7 +34,7 @@ export function statsText({summary: s, rates, counters, heap, samples, environme
     ];
     if (rates) lines.push(`raf ${rates.callbacks.toFixed(0)} · drawn ${rates.drawn.toFixed(0)} · moves ${rates.moves.toFixed(0)} /s`);
     if (counters) {
-        lines.push(`tris ${counters.trianglesDrawn} / ${counters.trianglesTotal} · clusters ${counters.clustersDrawn} / ${counters.clustersTotal} (occluded ${counters.clustersOccluded})`);
+        lines.push(`tris ${counters.trianglesDrawn ?? "–"} / ${counters.trianglesTotal} · clusters ${counters.clustersDrawn ?? "–"} / ${counters.clustersTotal} (occluded ${counters.clustersOccluded ?? "–"})`);
         lines.push(`draws ${counters.drawCalls} · cull ${counters.cullMs.toFixed(2)} ms · gpu-culled ${counters.gpuCulled} · instances ${counters.instances} · geometries ${counters.geometries}`);
     }
     lines.push(`edge smoothing (MSAA) ${nativeMsaaChoice(usePerfStore.getState().nativeMsaa).label} · last frame ${samplesText(samples)}`);

@@ -60,20 +60,25 @@ def find_beam_joints(beams: Sequence[Any], out_of_plane_tol: float, point_tol: f
     """The compiled pass, over adapy `Beam` objects.
 
     Returns one dict per joint with the member INDICES into ``beams`` (not the objects: the caller
-    owns those and the boundary should not try to), the contact centre and the angle.
+    owns those and the boundary should not try to), the contact centre and the angle. The ends go in
+    and the centres come out in world coordinates, wherever the beams' parts are placed.
     """
     import adacpp.cad  # noqa: PLC0415 - guarded by available()
 
+    from ada.api.member_frames import MemberFrames
+
+    frames = MemberFrames()
+    ends = [frames.ends(bm) for bm in beams]
     rows = [
         (
             str(getattr(bm, "name", "") or ""),
             str(getattr(bm, "guid", "") or ""),
-            tuple(float(v) for v in bm.n1.p[:3]),
-            tuple(float(v) for v in bm.n2.p[:3]),
+            tuple(float(v) for v in n1[:3]),
+            tuple(float(v) for v in n2[:3]),
             _reach(bm),
             _family(bm),
         )
-        for bm in beams
+        for bm, (n1, n2) in zip(beams, ends)
     ]
     logger.debug(f"clash: native beam pass over {len(rows)} beams")
     return adacpp.cad.find_beam_joints(rows, out_of_plane_tol=out_of_plane_tol, point_tol=point_tol)

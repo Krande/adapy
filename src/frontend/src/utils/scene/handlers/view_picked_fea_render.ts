@@ -3,6 +3,7 @@ import {runtime} from "@/runtime/config";
 import {capabilities} from "@/services/capabilities";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import {useModelState} from "@/state/modelState";
+import {noteStoredSource} from "@/utils/groups/localSources";
 import {replace_model} from "./update_scene_from_message";
 
 /**
@@ -41,6 +42,7 @@ export async function view_picked_fea_render(
         const group = await replace_model({url});
         const ms = useModelState.getState();
         ms.setModelUrl(url, SceneOperations.REPLACE);
+        noteStoredSource(sourceName);
         ms.setLoadedSourceName(sourceName);
         // Register the loaded group AFTER setLoadedSourceName (which clears
         // loadedSourceGroups) so the FEA result mesh gets a working visibility

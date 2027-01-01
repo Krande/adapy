@@ -27,6 +27,8 @@ from .reader_utils import (
 )
 from .section_place import (
     CENTRED,
+    HALF_TURN,
+    ProfilePlace,
     SectionOnLine,
     beam_line,
     node_line_shift,
@@ -87,10 +89,10 @@ def import_ifc_beam(ifc_elem, name, ifc_store: IfcStore) -> Beam:
     # is unreliable: a swept beam's axis is an IfcIndexedPolyCurve, not an IfcPolyline.)
     body_type = body_solid.is_a()
     if body_type == "IfcFixedReferenceSweptAreaSolid":
-        known = _place_in(ifc_store, body_solid.SweptArea, sec)
-        if not _on_path(sec, known):
+        place = _place_on_path(sec, _place_in(ifc_store, body_solid.SweptArea, sec).place)
+        if place not in (CENTRED, HALF_TURN):
             raise ValueError("a swept beam cannot state where its profile is")
-        beam = import_polyline_beam(ifc_elem, axis, name, sec, mat, ifc_store)
+        beam = import_polyline_beam(ifc_elem, axis, name, sec, mat, ifc_store, upside_down=place == HALF_TURN)
     else:
         # IfcExtrudedAreaSolid (straight) or IfcExtrudedAreaSolidTapered (→ BeamTapered)
         beam = import_straight_beam(ifc_elem, axis, name, sec, mat, ifc_store, body_solid)
@@ -123,16 +125,17 @@ def half_space_from_ifc(half_space, name: str, world: np.ndarray | None = None):
     )
 
 
-def _on_path(sec, known: SectionOnLine) -> bool:
-    """Whether a swept or tapered beam with the section ``sec`` is drawn with its profile where the file has it: a channel
-    with its centroid on the path (``geom_beams.profile_on_path``), any other section with its origin there"""
+def _place_on_path(sec, place: ProfilePlace) -> ProfilePlace:
+    """Where a curved or a tapered beam has its path in the profile that ``sec`` has the ``place`` in, turned as ``sec``
+    is: a channel has its centroid there (``geom_beams.profile_on_path``), any other section its origin. ``CENTRED`` or
+    ``HALF_TURN`` where the file sweeps the profile along that path."""
     if sec.type != BaseTypes.CHANNEL:
-        return known.place == CENTRED
+        return place
     from ada.api.beams.justification import section_centroid_offset_local
 
-    place = known.place
-    _, x, y = section_centroid_offset_local(sec)
-    return place.cos > 1 - 1e-9 and float(np.hypot(place.x + x, place.y + y)) <= 1e-5 * sec.h
+    _, x, y = map(float, section_centroid_offset_local(sec))
+    place = place.moved(x, y)  # in the axes of the section, which a half turn has the other way
+    return place._replace(x=0.0, y=0.0) if float(np.hypot(place.x, place.y)) <= 1e-5 * sec.h else place
 
 
 def _place_in(ifc_store: IfcStore, profile_def, sec) -> SectionOnLine:
@@ -190,7 +193,9 @@ def import_straight_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore, bo
     if tapered:
         end_sec = import_section_from_ifc(body_solid.EndSweptArea, units=ifc_store.assembly.units)
         at_end = end_sec, _place_in(ifc_store, body_solid.EndSweptArea, end_sec)
-        if not (sec.type == end_sec.type and _on_path(sec, known) and _on_path(*at_end)):
+        on_path = _place_on_path(sec, known.place)
+        other_kind = BaseTypes.CHANNEL in (sec.type, end_sec.type) and sec.type != end_sec.type
+        if other_kind or on_path not in (CENTRED, HALF_TURN) or _place_on_path(end_sec, at_end[1].place) != on_path:
             raise ValueError("a tapered beam cannot state where its profiles are")
     line = beam_line(sec, known, position.location, ref_dir, local_y, along, stated_axis(ends, along), at_end)
     p1, p2 = line.start, line.end
@@ -250,14 +255,7 @@ def import_revolved_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore, bo
         _warn_where_axis_differs(name, axis, _Arc.of(origin, foot, rot_axis, angle))
 
     # The beam runs where the origin of its section does, which is not always the origin of the file's profile
-    place = _place_in(ifc_store, body_solid.SweptArea, sec).place
-    if sec.type == BaseTypes.CHANNEL:
-        from ada.api.beams.justification import section_centroid_offset_local
-
-        _, x, y = map(float, section_centroid_offset_local(sec))
-        place = place.moved(x, y)  # a channel has its centroid there (``geom_beams.profile_on_path``)
-        if float(np.hypot(place.x, place.y)) <= 1e-5 * sec.h:
-            place = place._replace(x=0.0, y=0.0)
+    place = _place_on_path(sec, _place_in(ifc_store, body_solid.SweptArea, sec).place)
     origin = origin + place.x * profile_x + place.y * profile_y
     profile_x = place.cos * profile_x + place.sin * profile_y
     arc = _Arc.of(origin, foot, rot_axis, angle)
@@ -397,9 +395,10 @@ def _warn_where_axis_differs(name, axis, arc: _Arc) -> None:
         )
 
 
-def import_polyline_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore) -> Beam:
+def import_polyline_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore, upside_down: bool = False) -> Beam:
     """A beam swept along a multi-point polyline directrix (IfcFixedReferenceSweptAreaSolid) →
-    BeamSweep. The Axis polyline is the sweep curve (written from beam.curve)."""
+    BeamSweep. The Axis polyline is the sweep curve (written from beam.curve). ``upside_down``: its section is turned by
+    half a turn in the profile of the body."""
     from ada import BeamSweep
     from ada.api.curves import CurvePoly2d
 
@@ -432,11 +431,12 @@ def import_polyline_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore) ->
             t0 = sample_directrix(curve)[1][0]
             up = np.cross(t0, np.asarray(fixed_ref.DirectionRatios, dtype=float))
             if float(np.linalg.norm(up)) > 1e-9:
-                up_kw = dict(up=tuple(float(c) for c in up / np.linalg.norm(up)))
+                up = (-up if upside_down else up) / np.linalg.norm(up)
+                up_kw = dict(up=tuple(float(c) for c in up))
     else:
         curve = CurvePoly2d.from_3d_points(coords)
 
-    return BeamSweep(
+    beam = BeamSweep(
         name,
         curve=curve,
         sec=sec,
@@ -446,3 +446,6 @@ def import_polyline_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore) ->
         units=ifc_store.assembly.units,
         **up_kw,
     )
+    if upside_down and not up_kw:
+        beam.up = Direction(*(-np.asarray(beam.up, dtype=float)))
+    return beam

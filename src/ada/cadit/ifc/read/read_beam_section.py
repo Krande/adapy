@@ -66,9 +66,8 @@ def place_in_profile(profile_def, sec: Section):
 
     from .section_place import (
         CENTRED,
-        offset_of_outline,
+        place_of_outline,
         place_of_section,
-        profile_measures,
         report_left_out,
         stated_position,
     )
@@ -83,7 +82,7 @@ def place_in_profile(profile_def, sec: Section):
         from ada.cadit.ifc.read.geom.surfaces import arbitrary_closed_profile_def
 
         outline = arbitrary_closed_profile_def(profile_def)
-        return CENTRED.moved(*offset_of_outline(sec, *profile_measures(outline.outer_curve, outline.inner_curves)))
+        return place_of_outline(sec, outline.outer_curve, outline.inner_curves)
 
     ifc_class = profile_def.is_a()
     dimensions = profile_def.get_info(recursive=False)

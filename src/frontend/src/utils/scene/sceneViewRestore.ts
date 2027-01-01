@@ -19,6 +19,7 @@ import {loadedSourceGroups} from "@/state/modelState";
 import {requestRender} from "@/state/perfStore";
 import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
+import {isSharedCopy} from "@/utils/groups/localSources";
 import type {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 
 import {compactVisibility, planSourceView, type RecordedSourceView, type RecordedView} from "./sceneRecord";
@@ -65,11 +66,13 @@ export function captureSourceView(group: THREE.Object3D): RecordedSourceView | n
     return out.hidden || out.shown || out.selected ? out : null;
 }
 
-/** The view of what is loaded now, or null when nothing is hidden or selected. */
+/** The view of what is loaded now, or null when nothing is hidden or selected. A report's shared copy is
+ *  left out: nothing of it is kept in the browser. */
 export function captureView(): RecordedView | null {
     const sources: Record<string, RecordedSourceView> = {};
     const nameOf = new Map<THREE.Object3D, string>();
     for (const [name, group] of loadedSourceGroups.entries()) {
+        if (isSharedCopy(name)) continue;
         nameOf.set(group, name);
         const vis = visibilityOf(group);
         if (vis) sources[name] = vis;

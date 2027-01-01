@@ -349,6 +349,7 @@ def mesh_items(geometry) -> list[dict] | None:
                 "kind": "triangulated",
                 "coordinates": [(float(p[0]), float(p[1]), float(p[2])) for p in geometry.coordinates],
                 "faces": [idx[i : i + 3] for i in range(0, len(idx), 3)],
+                "closed": geometry.closed,
             }
         ]
     if isinstance(geometry, geo_su.PolygonalFaceSet):
@@ -357,7 +358,7 @@ def mesh_items(geometry) -> list[dict] | None:
                 "kind": "polygonal",
                 "coordinates": [(float(p[0]), float(p[1]), float(p[2])) for p in geometry.coordinates],
                 "faces": [[int(i) - 1 for i in face] for face in geometry.faces],
-                "closed": bool(geometry.closed),
+                "closed": geometry.closed,
             }
         ]
     return None

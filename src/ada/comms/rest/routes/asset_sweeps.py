@@ -117,6 +117,7 @@ import os
 import re
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -1674,6 +1675,25 @@ async def sweep_with_progress(ctx: RestContext, pool, run_id: str) -> dict | Non
             item["job_status"] = snap.status
             item["stage"] = (snap.payload or {}).get("stage")
             item["progress"] = (snap.payload or {}).get("progress")
+    return run
+
+
+async def _started_from(pool, run: dict) -> Scope | None:
+    """The scope a run was started from (:func:`start_sweep`'s ``scope``), resolved for its requester as
+    an address is for its caller: ``user:me`` is the requester's own scope, and a project is named by its
+    id or its slug. None when the row names no scope there is."""
+    try:
+        return await _scope_of(pool, run.get("scope") or "", SimpleNamespace(sub=run.get("requested_by")))
+    except (HTTPException, ValueError):
+        return None
+
+
+async def sweep_of_scope(ctx: RestContext, pool, run_id: str, scope_obj: Scope) -> dict | None:
+    """:func:`sweep_with_progress` for a run started from ``scope_obj``; None for any other. The one
+    question behind every read of a request by the scope that made it (trees, bounds, attributes)."""
+    run = await sweep_with_progress(ctx, pool, run_id)
+    if run is None or await _started_from(pool, run) != scope_obj:
+        return None
     return run
 
 
