@@ -1169,10 +1169,18 @@ def _without_collinear_points(points, radius_dict: dict, tol: float = 1e-9, len_
 def segments3d_from_points3d(
     points: list[Point | Iterable], radius=None, radius_dict=None, angle_tol=1e-1, len_tol=1e-3
 ) -> list[LineSegment | ArcSegment]:
+    """The straight legs between ``points``, with a fillet at each corner: of ``radius`` at all of them, or as
+    ``radius_dict`` gives by the index of the point.
+
+    A point the path runs straight on through is left out. Where the path turns by less than ``angle_tol`` (radians)
+    the two legs meet without a fillet.
+    """
     from ada.api.curves import ArcSegment, LineSegment
 
     if isinstance(radius_dict, dict) and radius_dict:
         points, radius_dict = _without_collinear_points(points, radius_dict, len_tol=len_tol)
+    elif radius_dict is None and radius is not None:
+        points, _ = _without_collinear_points(points, {}, len_tol=len_tol)
 
     prelim_segments = line_segments3d_from_points3d(points)
 
@@ -1200,10 +1208,10 @@ def segments3d_from_points3d(
                     seg1.p1 = prev_seg.p1.copy()
 
         if seg1.direction.is_parallel(seg2.direction, angle_tol):
-            if seg1.p1.is_equal(prev_seg.p1) and seg1.p2.is_equal(prev_seg.p2):
-                continue
-            else:
+            # No fillet. The leg after the point is a segment of its own, which the next corner is made from
+            if prev_seg is None or not prev_seg.p2.is_equal(seg1.p2):
                 segments.append(LineSegment(seg1.p1.copy(), seg1.p2.copy()))
+            segments.append(LineSegment(seg2.p1.copy(), seg2.p2.copy()))
             continue
 
         if not seg1.p2.is_equal(seg2.p1):

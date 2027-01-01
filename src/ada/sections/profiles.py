@@ -7,7 +7,7 @@ from ada.config import get_logger
 from ada.core.utils import roundoff as rd
 from ada.sections.categories import BaseTypes
 
-from .concept import Section, SectionParts
+from .concept import SECTION_DIMENSIONS, Section, SectionParts
 
 logger = get_logger()
 
@@ -64,7 +64,7 @@ build_props = dict(origin=(0, 0, 0), xdir=(1, 0, 0), normal=(0, 0, 1))
 #: units), never on the section object: sections parsed from one string share a GlobalId, and a unit
 #: conversion scales a section's dimensions in place, so an object-keyed cache handed a model the
 #: outline another model's (or the same section's unconverted) dimensions had built.
-_OUTLINE_KEYS = ("type", "units", "h", "w_top", "w_btn", "t_w", "t_ftop", "t_fbtn", "r", "r_inner", "wt")
+_OUTLINE_KEYS = ("type", "units", *SECTION_DIMENSIONS)
 
 _OUTLINES: dict[tuple, SectionProfile] = {}
 

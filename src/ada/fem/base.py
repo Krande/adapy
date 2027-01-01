@@ -5,6 +5,7 @@ from itertools import chain
 from typing import TYPE_CHECKING, Dict, Iterable, List, Literal, Union
 
 from ada.api.containers import Nodes
+from ada.base.units import Units
 from ada.config import logger
 
 from .containers import FemElements, FemSections, FemSets
@@ -87,6 +88,7 @@ class FEM:
     interface_nodes: List[Union[Node, InterfaceNode]] = field(init=False, default_factory=list)
 
     _options: FemOptions = field(default=None, init=False)
+    _units: Units = field(default=None, init=False, repr=False)
 
     def __post_init__(self):
         self.nodes.parent = self
@@ -97,6 +99,19 @@ class FEM:
         # (``Assembly.read_fem``) could not add a single one of them.
         self.ref_sets.parent = self
         self.ref_points.parent = self
+
+    @property
+    def units(self) -> Units:
+        """The unit of the mesh: its part's, or the one the part had when the mesh was made if that has changed since.
+        A mesh is not converted with its part."""
+        if self._units is not None:
+            return self._units
+        return Units.M if self.parent is None else self.parent.units
+
+    def keep_units(self, units: Units) -> None:
+        """State that the mesh is in ``units``, whatever its part is set to. The unit stated first stays."""
+        if self._units is None:
+            self._units = units
 
     def add_elem(self, elem: Elem) -> Elem:
         elem.parent = self

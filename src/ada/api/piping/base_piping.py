@@ -80,8 +80,8 @@ class Pipe(BackendGeom):
         wt = self.section.wt
         r = self.section.r
         d = r * 2
-        w_tol = 0.125 if self.units == Units.M else 125
-        cor_tol = 0.003 if self.units == Units.M else 3
+        w_tol = 0.125  # the mill tolerance, a part of the wall thickness
+        cor_tol = 0.003 * Units.get_scale_factor(Units.M, self.units)
         corr_t = (wt - (wt * w_tol)) - cor_tol
         d -= 2.0 * corr_t
 
@@ -113,17 +113,19 @@ class Pipe(BackendGeom):
 
     @units.setter
     def units(self, value):
+        """Converts the segments there are rather than building them again: a pipe read from a file has only its two
+        ends as points."""
         if isinstance(value, str):
             value = Units.from_str(value)
         if value != self._units:
-            self.n1.units = value
-            self.n2.units = value
-            self.section.units = value
-            self.material.units = value
-            for p in self.points:
-                p.units = value
-            self._segments = build_pipe_segments_alt(self)
+            scale_factor = Units.get_scale_factor(self._units, value)
+            for obj in (self.n1, self.n2, *self.points, self.section, self.material, *self._booleans):
+                obj.units = value
+            for segment in self._segments or ():
+                segment.units = value
+            self._placement = self._placement.with_scaled_origin(scale_factor)
             self._units = value
+            self._geometry_changed()
 
     def __repr__(self):
         points = [x.p.tolist() for x in self.points]
@@ -131,19 +133,46 @@ class Pipe(BackendGeom):
 
     @staticmethod
     def from_segments(name: str, segments: list[PipeSegStraight | PipeSegElbow]) -> Pipe:
-        points = list(chain.from_iterable([(Node(x.p1), Node(x.p2)) for x in segments]))
         seg0 = segments[0]
+        points = list(chain.from_iterable([(Node(x.p1, units=x.units), Node(x.p2, units=x.units)) for x in segments]))
         seg0_section = seg0.section
         seg0_material = seg0.material
 
-        pipe = Pipe(name, points, seg0_section, seg0_material)
+        pipe = Pipe(name, points, seg0_section, seg0_material, units=seg0.units)
         for i, seg in enumerate(segments):
             pipe.segments[i].guid = seg.guid
 
         return pipe
 
 
-class PipeSegStraight(BackendGeom):
+class _PipeSegment(BackendGeom):
+    """What the two kinds of segment share."""
+
+    @property
+    def units(self):
+        return self._units
+
+    @units.setter
+    def units(self, value):
+        if isinstance(value, str):
+            value = Units.from_str(value)
+        if value != self._units:
+            scale_factor = Units.get_scale_factor(self._units, value)
+            for obj in (*self._nodes(), self.section, self.material, *self._booleans):
+                obj.units = value
+            self._placement = self._placement.with_scaled_origin(scale_factor)
+            self._scale_bend(scale_factor)
+            self._units = value
+            self._geometry_changed()
+
+    def _nodes(self) -> list[Node]:
+        return [self.p1, self.p2]
+
+    def _scale_bend(self, scale_factor: float) -> None:
+        """The lengths only an elbow has."""
+
+
+class PipeSegStraight(_PipeSegment):
     def __init__(
         self, name, p1, p2, section, material, parent=None, guid=None, metadata=None, units=Units.M, color=None
     ):
@@ -208,7 +237,7 @@ class PipeSegStraight(BackendGeom):
         return f"PipeSegStraight({self.name}, p1={self.p1}, p2={self.p2}, section={self.section.name})"
 
 
-class PipeSegElbow(BackendGeom):
+class PipeSegElbow(_PipeSegment):
     def __init__(
         self,
         name,
@@ -274,6 +303,15 @@ class PipeSegElbow(BackendGeom):
     @parent.setter
     def parent(self, value):
         self._parent = value
+
+    def _nodes(self) -> list[Node]:
+        return [self.p1, self.p2, self.p3]
+
+    def _scale_bend(self, scale_factor: float) -> None:
+        self.bend_radius *= scale_factor
+        self._arc_seg = self._arc_seg.scaled(scale_factor)
+        self._xvec1 = Direction(*(self.p2.p - self.p1.p))
+        self._xvec2 = Direction(*(self.p3.p - self.p2.p))
 
     @property
     def xvec1(self):
