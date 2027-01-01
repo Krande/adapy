@@ -8,11 +8,14 @@ import {addCapture, addImageFiles} from "@/utils/feedback/addImages";
 import {keepFeedbackDraft} from "@/utils/feedback/draftKeeper";
 import {isEmptyDraft, useFeedbackConfig, useFeedbackDraft, type DraftKeeping} from "@/utils/feedback/draftStore";
 import {attachmentsProblem, base64Bytes, DEFAULT_LIMITS, missingFeedbackFields} from "@/utils/feedback/feedbackModel";
+import {modelName} from "@/utils/feedback/modelChoice";
+import {openModels} from "@/utils/feedback/openModels";
 import {startRecording, useRecording} from "@/utils/feedback/recording";
 import {startWindowCapture} from "@/utils/feedback/windowCapture";
 import {canCaptureWindow, setWindowCaptureState, windowCaptureState} from "@/utils/feedback/windowCaptureState";
 import {failureSentence, type RequestFailure} from "@/utils/feedback/sendFailure";
 import {isSending, resetSend, sendFeedback, traceText, useFeedbackSend} from "@/utils/feedback/sendFeedback";
+import {shareState} from "@/utils/feedback/shareChoice";
 import {traceSummary} from "@/utils/feedback/traceBuilder";
 import {activeViewport} from "@/viewport/api/viewportApi";
 import {dragCarriesFiles, dragDepthStep, type DragDepthEvent} from "@/utils/fileDrop/dropLogic";
@@ -23,6 +26,7 @@ import {FeedbackAbout} from "./FeedbackAbout";
 import {FeedbackForm} from "./FeedbackForm";
 import {FeedbackLogTab} from "./FeedbackLog";
 import {ALERT_CLASS, NOTE_CLASS} from "./feedbackStyles";
+import {ShareProgress} from "./ShareProgress";
 import {MarkupEditor, type MarkupHandle, type Stroke} from "./MarkupEditor";
 
 export {FeedbackForm} from "./FeedbackForm";
@@ -264,6 +268,13 @@ const FeedbackPanel: React.FC<{onClose: () => void; tab?: FeedbackTab; category?
             setTimeout(() => focus("[data-feedback-problem]"));
             return;
         }
+        // A file from disk that is ticked and no longer here: never left out without a word.
+        const toPick = shareState(draft.about, openModels(), draft.shared, config?.share).toPick;
+        if (toPick.length) {
+            setProblems([`Not sent yet: pick ${modelName(toPick[0])} again, or don't share it.`]);
+            setTimeout(() => focus("[data-share-pick] button"));
+            return;
+        }
         sendButton.current?.focus();
         void sendFeedback();
     };
@@ -339,9 +350,12 @@ const FeedbackPanel: React.FC<{onClose: () => void; tab?: FeedbackTab; category?
         body = <FeedbackLogTab onSendFeedback={() => setTab("send")} />;
     } else if (view === "sent" && send.phase === "sent") {
         body = (
-            <p role="status" tabIndex={-1} className="text-gray-200 outline-hidden" data-feedback-sent="">
-                Thank you. It was stored as <span className="font-mono">{send.id.slice(0, 8)}</span>; follow its status under My feedback.
-            </p>
+            <div className="space-y-3">
+                <p role="status" tabIndex={-1} className="text-gray-200 outline-hidden" data-feedback-sent="">
+                    Thank you. It was stored as <span className="font-mono">{send.id.slice(0, 8)}</span>; follow its status under My feedback.
+                </p>
+                <ShareProgress report={send.id} />
+            </div>
         );
         footer = (
             <>
@@ -397,7 +411,9 @@ const FeedbackPanel: React.FC<{onClose: () => void; tab?: FeedbackTab; category?
                     <FeedbackAbout
                         choice={draft.about}
                         hasPictures={draft.images.length > 0 || (draft.category === "bug" && !!draft.video)}
-                        onChange={(about) => draft.set({about})}
+                        share={config!.share}
+                        shared={draft.shared}
+                        onChange={(about, shared) => draft.set({about, shared})}
                     />
                 }
                 problems={problems}

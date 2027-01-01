@@ -11,6 +11,7 @@ import {
 import { localArtefactStore } from "@/services/compute/localArtefactStore";
 import { downloadBasename } from "@/services/compute/proceduralIo";
 import {
+  answerError,
   ApiError,
   authedFetch,
   groupKeysByRelativeParent,
@@ -340,7 +341,7 @@ export const filesApi = {
         headers: { "Content-Type": "application/octet-stream" },
       });
       if (!r.ok) {
-        throw new ApiError(`putBlob(${key})`, r.status, await readDetail(r));
+        throw answerError(`putBlob(${key})`, r.status, r.statusText, await readDetail(r));
       }
       return;
     }
@@ -365,13 +366,7 @@ export const filesApi = {
           if (xhr.status >= 200 && xhr.status < 300) {
             resolve();
           } else {
-            reject(
-              new ApiError(
-                `putBlob(${key}) failed: ${xhr.status}`,
-                xhr.status,
-                xhr.responseText || "",
-              ),
-            );
+            reject(answerError(`putBlob(${key})`, xhr.status, xhr.statusText, xhr.responseText || ""));
           }
         });
         xhr.addEventListener("error", () =>
@@ -566,13 +561,16 @@ export const filesApi = {
   async completeUpload(
     scope: ScopeUrl,
     key: string,
+    /** The key its URL was asked for, where that one was refused at the end and the file goes to
+     * `key` instead: the server still has it. */
+    uploadedAs?: string,
   ): Promise<{ key: string; size: number }> {
     const r = await authedFetch(
       `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/upload-complete`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ key }),
+        body: JSON.stringify({ key, uploaded_as: uploadedAs }),
       },
     );
     return jsonOrThrow(r, `completeUpload(${key})`);

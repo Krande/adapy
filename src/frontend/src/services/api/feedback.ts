@@ -24,6 +24,88 @@ export interface FeedbackConfig {
     /** The notes go to the tracker too (a private repository); the title always does. */
     notes_to_tracker?: boolean;
     limits?: FeedbackLimits;
+    /** Whether copies of the models can be shared with the admins; absent on a server without it. */
+    share?: ShareConfig;
+}
+
+// ── Sharing copies of a report's models with the admins (ada.comms.rest.routes.report_shares) ──
+
+export interface ShareConfig {
+    enabled: boolean;
+    /** Why not: `off`, `full`, `no_database`, `feedback_off`. */
+    reason?: string | null;
+    /** The files of one report together. */
+    max_bytes?: number;
+    max_files?: number;
+    /** How a file from disk is sent. */
+    upload?: "direct" | "stream";
+    /** How long a copy is kept: after the report's issue was closed, and after the report at the latest. */
+    kept_days?: {after_closing: number; at_most: number};
+}
+
+/** One wanted copy: `model` is the index in the body's `models`; `size` is a local file's. */
+export interface ShareWish {
+    model: number;
+    size?: number;
+}
+
+export type ShareFileState = "copying" | "uploading" | "shared" | "failed";
+
+/** What became of one wanted copy when the report was sent. */
+export interface ShareAnswer {
+    model: number | null;
+    id: string | null;
+    state: ShareFileState;
+    reason: string | null;
+    upload: {via: "direct" | "stream"; method: string; url: string; expires_in: number; complete?: string} | null;
+}
+
+export interface SharedFile {
+    id: string;
+    model: number;
+    name: string;
+    size: number | null;
+    state: ShareFileState;
+    reason: string | null;
+    /** `viewer`: as any model; `glb`: only what a conversion to GLB shows; `download`: not in the viewer;
+     *  null: it is not there. */
+    opens: "viewer" | "glb" | "download" | null;
+}
+
+export interface ShareSummary {
+    /** It goes on, with a file that is there or on its way. */
+    shared: boolean;
+    files_shared: number;
+    files_waiting: number;
+    expires_at: string | null;
+    ended_at: string | null;
+    ended_by: "reporter" | "admin" | null;
+    end_reason: "withdrawn" | "issue_closed" | "expired" | null;
+    deleted: boolean;
+    /** By others than the reporter. */
+    opened: {count: number; last_at: string | null};
+}
+
+export interface ReportShare extends ShareSummary {
+    files: SharedFile[];
+}
+
+/** What reads an opened copy, for 12 hours. */
+export interface OpenedCopy {
+    scope: string;
+    key: string;
+    name: string;
+    opens: "viewer" | "glb" | "download";
+    expires_at: string;
+}
+
+export interface ShareSettings {
+    enabled: boolean;
+    max_bytes: number;
+    total_bytes: number;
+    used_bytes: number;
+    /** The most `max_bytes` can be. */
+    max_bytes_limit: number;
 }
 
 export interface FeedbackModelRef {
@@ -55,6 +137,8 @@ export interface FeedbackBody {
     trace?: string;
     /** base64 WebM / MP4. */
     video?: string;
+    /** The models to share with the admins, by their place in `models`. */
+    share?: ShareWish[];
 }
 
 export type StatusCode =
@@ -89,6 +173,8 @@ export interface FeedbackLogItem {
     post_status?: string;
     attachments?: string[];
     occurrences?: number;
+    /** null: nothing was shared. */
+    share?: ShareSummary | null;
     issue: {number: number; state: string; url: string | null; labels: string[]; status: FeedbackStatus} | null;
     status: FeedbackStatus;
 }
@@ -108,6 +194,9 @@ export interface FeedbackAdminSettings {
 }
 
 const base = () => runtime.apiBase();
+const shareUrl = (id: string) => `${base()}/feedback/${encodeURIComponent(id)}/share`;
+/** Where a shared file is sent as a stream (PUT). */
+export const shareFileUrl = (id: string, file: string) => `${shareUrl(id)}/files/${encodeURIComponent(file)}`;
 
 /** What a server without the Feedback routes answers. */
 const NO_ROUTE = [404, 405, 501];
@@ -126,7 +215,7 @@ export const feedbackApi = {
         return jsonOrThrow(r, "feedback settings");
     },
 
-    async file(body: FeedbackBody): Promise<{id: string; created_at: string}> {
+    async file(body: FeedbackBody): Promise<{id: string; created_at: string; share?: ShareAnswer[]}> {
         const r = await authedFetch(`${base()}/feedback`, {
             method: "POST",
             headers: {"Content-Type": "application/json"},
@@ -156,6 +245,43 @@ export const feedbackApi = {
         const r = await authedFetch(`${base()}/feedback/${encodeURIComponent(id)}/assets/${encodeURIComponent(name)}`);
         if (!r.ok) throw await refused(r, "attachment not read");
         return r.blob();
+    },
+
+    async share(id: string): Promise<ReportShare> {
+        return jsonOrThrow(await authedFetch(shareUrl(id)), "what is shared");
+    },
+
+    /** End it: the copies are deleted. For the reporter or an admin. */
+    async endShare(id: string): Promise<ReportShare> {
+        return jsonOrThrow(await authedFetch(shareUrl(id), {method: "DELETE"}), "stopping the sharing");
+    },
+
+    /** Open a copy. Each call is recorded: on a press only, never to look. */
+    async openShared(id: string, file: string, kind: "view" | "download"): Promise<OpenedCopy> {
+        const r = await authedFetch(`${shareFileUrl(id, file)}/open`, {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({kind}),
+        });
+        return jsonOrThrow(r, "opening the shared copy");
+    },
+
+    /** The upload by link is done: the server takes the file in. */
+    async completeShared(id: string, file: string): Promise<SharedFile> {
+        return jsonOrThrow(await authedFetch(`${shareFileUrl(id, file)}/complete`, {method: "POST"}), "completing the upload");
+    },
+
+    async adminShareSettings(): Promise<ShareSettings> {
+        return jsonOrThrow(await authedFetch(`${base()}/admin/feedback/share-settings`), "sharing settings");
+    },
+
+    async adminSetShare(change: Partial<Pick<ShareSettings, "enabled" | "max_bytes" | "total_bytes">>): Promise<ShareSettings> {
+        const r = await authedFetch(`${base()}/admin/feedback/share-settings`, {
+            method: "PUT",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify(change),
+        });
+        return jsonOrThrow(r, "sharing settings");
     },
 
     async adminSettings(): Promise<FeedbackAdminSettings> {

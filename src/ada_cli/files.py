@@ -255,7 +255,7 @@ def cmd_upload(args: argparse.Namespace) -> int:
         print(f"not a file: {src}", file=sys.stderr)
         return 2
 
-    from ada_cli._http import Client
+    from ada_cli._http import Client, error_text
 
     base_url, token, scope = _config(args)
     key = (args.key or src.name).strip().lstrip("/")
@@ -274,7 +274,7 @@ def cmd_upload(args: argparse.Namespace) -> int:
             if url_resp.status_code != 503:  # 503 = local backend can't presign; fall through
                 if url_resp.status_code >= 400:
                     print(
-                        f"upload-url failed: {url_resp.status_code} {url_resp.text}",
+                        f"upload-url failed: {url_resp.status_code} {error_text(url_resp.text)}",
                         file=sys.stderr,
                     )
                     return 1
@@ -321,9 +321,11 @@ def cmd_upload(args: argparse.Namespace) -> int:
                 )
                 if done.status_code >= 400:
                     print(
-                        f"upload-complete failed: {done.status_code} {done.text}",
+                        f"upload-complete failed: {done.status_code} {error_text(done.text)}",
                         file=sys.stderr,
                     )
+                    if done.status_code == 409:
+                        print("Run it again with another KEY; the file is then sent again.", file=sys.stderr)
                     return 1
                 print(f"  uploaded {src} -> {scope}/{key} ({done.json().get('size', size)} bytes)")
                 return 0
@@ -335,7 +337,7 @@ def cmd_upload(args: argparse.Namespace) -> int:
                 headers={**_auth(token), "Content-Length": str(size)},
             )
         if resp.status_code >= 400:
-            print(f"upload failed: {resp.status_code} {resp.text[:200]}", file=sys.stderr)
+            print(f"upload failed: {resp.status_code} {error_text(resp.text)[:500]}", file=sys.stderr)
             return 1
         print(f"  uploaded {src} -> {scope}/{key} ({size} bytes)")
         return 0

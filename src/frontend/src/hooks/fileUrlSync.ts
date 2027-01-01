@@ -9,6 +9,7 @@ import {
     type FileLink,
     type SourceOrigin,
 } from "@/hooks/fileLink";
+import {isSharedCopy} from "@/utils/groups/localSources";
 import {noteOwnLink} from "@/utils/openedByRunLink";
 
 export type {FileLink} from "@/hooks/fileLink";
@@ -77,6 +78,8 @@ function followModels(names: ReadonlySet<string>): void {
     // (a reload takes the models out first: they come back from where they were)
     const fresh = new Map<string, SourceOrigin>(reloads > 0 ? origins : []);
     for (const name of names) {
+        // A file of that name may be listed here: the copy is another one, and nothing links to it.
+        if (isSharedCopy(name)) continue;
         const known = origins.get(name);
         if (known) fresh.set(name, known);
         else if (expected?.file === name) fresh.set(name, {scope: expected.scope, linkable: true, listed: false, derived: expected.derived});

@@ -12,7 +12,9 @@ here imports a format handler.
 from __future__ import annotations
 
 import asyncio
+import gzip
 import time
+import zlib
 from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any
@@ -192,7 +194,9 @@ async def write_run(storage, scope: Scope, record: dict) -> None:
 
 
 async def read_run(storage, scope: Scope, run_id: str) -> dict | None:
-    """The run's record, or None when there is none (or ``run_id`` is not a run id)."""
+    """The run's record, or None when there is none (or ``run_id`` is not a run id). Raises
+    :class:`RunRecordError` for one that is there and damaged, its compressed bytes included; any other
+    error is the storage's."""
     try:
         key = run_record_key(run_id)
     except ValueError:
@@ -201,6 +205,8 @@ async def read_run(storage, scope: Scope, run_id: str) -> dict | None:
         return parse_run_record(await storage.get_bytes(scope, key))
     except (FileNotFoundError, KeyError):
         return None
+    except (gzip.BadGzipFile, EOFError, zlib.error) as exc:
+        raise RunRecordError(f"not readable: {exc}") from exc
 
 
 async def deleted_run_ids(storage, scope: Scope) -> set[str]:

@@ -34,11 +34,17 @@ from starlette.background import BackgroundTask
 
 from ada.config import logger
 from ada.simulation.interfaces import SIMULATION_DOMAINS
-from ada.simulation.runs import TERMINAL_STATUSES, RunRecordError, parse_run_record
+from ada.simulation.runs import (
+    TERMINAL_STATUSES,
+    RunRecordError,
+    parse_run_record,
+    run_prefix,
+)
 
 from .config import SimulationRemote
 from .scope import Scope
 from .simulation_runs import _provider_entry, _sorted, write_run
+from .storage import check_key
 
 __all__ = ["SimulationRelay", "merge_providers", "relay_of"]
 
@@ -49,6 +55,8 @@ PROVIDERS_TTL_S = 10.0
 CONNECT_TIMEOUT_S = 10.0
 READ_TIMEOUT_S = 60.0
 
+#: What of a read's query the remote is given: the range, where a proxy drops the header.
+_RANGE_PARAMS = ("range_start", "range_end")
 #: Headers of the remote's artefact answer that are passed on to the viewer: what a ranged read needs.
 _PASS_HEADERS = ("content-range", "content-encoding", "content-length", "accept-ranges", "content-type")
 
@@ -106,8 +114,27 @@ class SimulationRelay:
             raise self._fail(what, f"HTTP {r.status_code} {_detail(r)}")
         return r
 
-    def _scope_path(self) -> str:
-        return f"/api/scopes/{quote(self.remote.scope, safe='')}"
+    def _scope_path(self, scope: str | None = None) -> str:
+        return f"/api/scopes/{quote(scope or self.remote.scope, safe='')}"
+
+    def _blob_path(self, key: str, scope: str | None = None) -> str:
+        """The remote's blob route for ``key``, checked as the storage here checks its own keys
+        (:func:`.storage.check_key`)."""
+        return f"{self._scope_path(scope)}/blobs/{quote(check_key(key.lstrip('/')), safe='/')}"
+
+    def _remote_run(self, record: dict) -> tuple[str, str]:
+        """``(scope, run id)`` of a relayed run on the remote, as its record says; a 502 for a record
+        whose words could not be a scope and a run id, so that nothing is asked on them."""
+        remote = record.get("remote")
+        scope, run_id = (remote.get("scope"), remote.get("run_id")) if isinstance(remote, dict) else (None, None)
+        try:
+            if not isinstance(scope, str) or not scope:
+                raise ValueError("no scope")
+            check_key(scope)
+            run_prefix(run_id)
+        except ValueError as exc:
+            raise self._fail("reading the run", "its record does not say where the run is") from exc
+        return scope, run_id
 
     # -- providers -----------------------------------------------------------------------------
 
@@ -164,7 +191,7 @@ class SimulationRelay:
                 raise HTTPException(status_code=404, detail=f"no input file at {key!r}") from exc
             await self._call(
                 "PUT",
-                f"{self._scope_path()}/blobs/{quote(key, safe='/')}",
+                self._blob_path(key),
                 what=f"uploading {key}",
                 content=data,
                 headers={"Content-Type": "application/octet-stream"},
@@ -200,11 +227,11 @@ class SimulationRelay:
         ``remote_error`` saying why it is stale (a listing)."""
         if record.get("status") in TERMINAL_STATUSES:
             return {**record, "cancel_requested": False}
-        remote = record["remote"]
         try:
+            remote_scope, run_id = self._remote_run(record)
             r = await self._call(
                 "GET",
-                f"/api/scopes/{quote(remote['scope'], safe='')}/simulations/{remote['run_id']}",
+                f"{self._scope_path(remote_scope)}/simulations/{run_id}",
                 what="reading the run",
                 ok=(200,),
             )
@@ -220,10 +247,10 @@ class SimulationRelay:
 
     async def cancel(self, storage, scope: Scope, record: dict) -> dict:
         """Ask the remote to stop the run: ``{"run", "cancelled"}`` as its cancel route answers."""
-        remote = record["remote"]
+        remote_scope, run_id = self._remote_run(record)
         r = await self._call(
             "POST",
-            f"/api/scopes/{quote(remote['scope'], safe='')}/simulations/{remote['run_id']}/cancel",
+            f"{self._scope_path(remote_scope)}/simulations/{run_id}/cancel",
             what="cancelling the run",
             ok=(200,),
         )
@@ -248,15 +275,26 @@ class SimulationRelay:
         """The remote's bytes of ``key`` (an artefact of a relayed run), as it answers: its status
         (206 / 416 for a range), ``Content-Range``, ``Content-Encoding`` and body, streamed through
         undecoded. The range arrives as the header or as ``range_start`` / ``range_end``; both are
-        passed on."""
-        remote = record["remote"]
-        path = f"/api/scopes/{quote(remote['scope'], safe='')}/blobs/{quote(key.lstrip('/'), safe='/')}"
+        passed on, and so is ``of`` (the file a picture is wanted for). Nothing else of the query is.
+
+        The remote is asked only for the run's own files: a key the storage would refuse is refused
+        here as there (``InvalidKey``, a 400), one outside the run's directory is a 404, and the remote
+        hears of neither."""
+        remote_scope, run_id = self._remote_run(record)
+        path = self._blob_path(key, remote_scope)
+        params = {k: request.query_params[k] for k in _RANGE_PARAMS if k in request.query_params}
+        of = (request.query_params.get("of") or "").strip().lstrip("/")
+        if of:
+            params["of"] = check_key(of)
+        for name in (key.lstrip("/"), of):
+            if name and not name.startswith(run_prefix(run_id)):
+                raise HTTPException(status_code=404, detail=f"not a file of this run: {name}")
         headers: dict[str, str] = {}
         if request.headers.get("range"):
             headers["Range"] = request.headers["range"]
         client = self._client()
         try:
-            req = client.build_request("GET", path, params=dict(request.query_params), headers=headers)
+            req = client.build_request("GET", path, params=params, headers=headers)
             upstream = await client.send(req, stream=True)
         except httpx.HTTPError as exc:
             await client.aclose()

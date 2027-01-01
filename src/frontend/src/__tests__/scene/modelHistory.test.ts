@@ -11,6 +11,7 @@ import {useSectionStore} from "@/state/sectionStore";
 import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
 import {createViewerRuntime, mountViewerRuntime} from "@/state/viewerRuntime";
+import {noteSharedCopy} from "@/utils/groups/localSources";
 import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 import {BUILT_IN_MODEL} from "@/utils/scene/builtInModel";
 import {bindModelHistory, type ModelHistoryDeps} from "@/utils/scene/modelHistory";
@@ -81,6 +82,16 @@ beforeEach(() => {
     reloadable = true;
     loads.length = 0;
     hist().reset();
+});
+
+test("a copy shared with a report is no step, loaded or removed", () => {
+    noteSharedCopy("a.glb", true);
+    // (as describeLoadedModel answers for a copy)
+    reloadable = false;
+    addModel("a.glb");
+    deps.unload("a.glb");
+    assert.deepEqual(hist().past, []);
+    noteSharedCopy("a.glb", false);
 });
 
 test("loading a model is one step: undo removes it, redo loads it again", async () => {
