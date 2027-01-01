@@ -387,20 +387,19 @@ async def _start_target_sweep(
     return JSONResponse(run, status_code=202)
 
 
-async def _target_sweep_run(ctx: RestContext, pool, scope: str, run_id: str, target: str) -> JSONResponse:
-    """A ``sweep_target: <target>`` sweep started from ``scope``, with live progress; 404 otherwise."""
-    from .asset_sweeps import sweep_with_progress
+async def _target_sweep_run(ctx: RestContext, pool, scope_obj: Scope, run_id: str, target: str) -> JSONResponse:
+    """A ``sweep_target: <target>`` sweep started from ``scope_obj``, with live progress; 404 otherwise."""
+    from .asset_sweeps import sweep_of_scope
 
-    run = await sweep_with_progress(ctx, pool, run_id)
+    run = await sweep_of_scope(ctx, pool, run_id, scope_obj)
     settings = (run or {}).get("settings") or {}
-    if run is None or run.get("scope") != scope or settings.get(BOUNDS_SETTING) != target:
+    if run is None or settings.get(BOUNDS_SETTING) != target:
         raise HTTPException(status_code=404, detail=f"no such {target} request in this scope")
     return JSONResponse(run)
 
 
 @router.get("/scopes/{scope}/assets/bounds/request/{run_id}")
 async def api_asset_bounds_request_run(
-    scope: str,
     run_id: str,
     request: Request,
     scope_obj: Scope = Depends(scope_from_path),
@@ -408,8 +407,7 @@ async def api_asset_bounds_request_run(
 ) -> JSONResponse:
     """A bounds request started from this scope, with its items' live progress -- what the viewer
     polls. Only a bounds sweep of THIS scope: other sweep reads are an admin's."""
-    del scope_obj
-    return await _target_sweep_run(ctx, require_pool(request), scope, run_id, BOUNDS_TARGET)
+    return await _target_sweep_run(ctx, require_pool(request), scope_obj, run_id, BOUNDS_TARGET)
 
 
 @router.get("/scopes/{scope}/assets/attributes/request")
@@ -442,15 +440,13 @@ async def api_asset_attributes_request(
 
 @router.get("/scopes/{scope}/assets/attributes/request/{run_id}")
 async def api_asset_attributes_request_run(
-    scope: str,
     run_id: str,
     request: Request,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     """An attributes request started from this scope, with its items' live progress."""
-    del scope_obj
-    return await _target_sweep_run(ctx, require_pool(request), scope, run_id, ATTRIBUTES_TARGET)
+    return await _target_sweep_run(ctx, require_pool(request), scope_obj, run_id, ATTRIBUTES_TARGET)
 
 
 @router.get("/scopes/{scope}/assets/search/node")

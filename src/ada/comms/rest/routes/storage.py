@@ -22,12 +22,20 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from ada.config import logger
 
 from .. import auth as auth_module
-from .. import pending_uploads
+from .. import pending_uploads, waiting_uploads
 from ..auth import User
 from ..converters.keys import is_file_sidecar_key
 from ..derived_cache import file_meta_usable
 from ..overview_requests import ask_for_overviews_of_keys
 from ..presign import PresignOverridesUnavailable
+from ..replacing import (
+    ReplaceRefused,
+    Write,
+    ask,
+    check_may_write,
+    may_write,
+    one_writer,
+)
 from ..scope import Scope
 from ..storage import InvalidKey, Storage
 from ..storage_ops import (
@@ -300,11 +308,26 @@ def _run_id_of_key(key: str) -> str | None:
     return parts[1]
 
 
+#: Tells an administrator that the record of the run whose file this is can't be read.
+DAMAGED_RUN_HEADER = "X-Ada-Warning"
+_DAMAGED_RUN = "the record of this simulation run is damaged"
+
+
 async def _require_run_access(
     ctx: RestContext, request: Request, user: User, scope_obj: Scope, key: str
 ) -> dict | None:
-    """403 (``plugin_access_off``) for a file of a run of a scope-gated provider that is not turned on
-    for ``user`` here (``plugin_access.RunAccess``); the run's record when the key is a run's, else None."""
+    """Refuses a file of a run ``user`` may not see here; the run's record when the key is a run's, else None.
+
+    * The record names a scope-gated provider that is not turned on: 403 ``plugin_access_off``
+      (``plugin_access.RunAccess``).
+    * The record is damaged, so who may see the run can't be told: 403, but for an administrator, who
+      gets None and is told (:func:`_run_warning`).
+    * The storage did not answer: 503, for everybody.
+    * There is no record: None, a file like any other of the scope. A run's record is written before its
+      first file and deleted after its last, so this is no run's file -- but for a run that was deleted
+      while it was going, whose worker may still write: 404, as the run itself is."""
+    from ada.simulation.runs import RunRecordError, deleted_key
+
     from ..plugin_access import RunAccess
     from ..simulation_runs import read_run
 
@@ -312,13 +335,38 @@ async def _require_run_access(
     if run_id is None:
         return None
     try:
+        marker = deleted_key(run_id)
+    except ValueError:
+        return None  # not a run's id, so not a run's directory
+    try:
         record = await read_run(ctx.storage, scope_obj, run_id)
-    except Exception:  # noqa: BLE001 - an unreadable record names no provider: the file is served as before
+        deleted = record is None and await ctx.storage.exists(scope_obj, marker)
+    except RunRecordError as exc:
+        logger.warning("the record of simulation run %s in %s is damaged: %s", run_id, scope_obj.prefix(), exc)
+        if not user.is_admin:
+            raise HTTPException(
+                status_code=403,
+                detail=f"{_DAMAGED_RUN}, so its files can't be opened; an administrator can look at it",
+            ) from exc
+        request.state.run_warning = _DAMAGED_RUN
         return None
+    except Exception as exc:  # noqa: BLE001 - no answer is no permission
+        logger.warning("the record of simulation run %s in %s was not read: %s", run_id, scope_obj.prefix(), exc)
+        raise HTTPException(
+            status_code=503, detail="the storage did not answer for this simulation run; try again"
+        ) from exc
+    if deleted:
+        raise HTTPException(status_code=404, detail=f"not found: {key}")
     if record is None:
         return None
     (await RunAccess.load(optional_pool(request), user, scope_obj)).require(record)
     return record
+
+
+def _run_warning(request: Request) -> dict[str, str]:
+    """The header that tells an administrator of a damaged run record; empty for everything else."""
+    warning = getattr(request.state, "run_warning", None)
+    return {DAMAGED_RUN_HEADER: warning} if warning else {}
 
 
 @router.get("/scopes/{scope}/blobs/{key:path}")
@@ -331,7 +379,6 @@ async def api_scope_blob_get(
 ) -> Response:
     from ..converter import is_derived_key, is_simulation_key
     from ..simulation_relay import relay_of
-    from ..simulation_runs import read_run
 
     storage = ctx.storage
     _reject_preference_key(key)
@@ -339,12 +386,8 @@ async def api_scope_blob_get(
     record = await _require_run_access(ctx, request, user, scope_obj, key)
     # An artefact of a run handed off to a remote Ada Studio is read from the remote, ranges and all.
     relay = relay_of(request)
-    if relay is not None and is_simulation_key(key):
-        if record is None:
-            run_id = key.lstrip("/").split("/")[1] if key.lstrip("/").count("/") >= 2 else None
-            record = await read_run(storage, scope_obj, run_id) if run_id else None
-        if record is not None and record.get("remote"):
-            return await relay.proxy_blob(record, key, request)
+    if relay is not None and record is not None and record.get("remote") and is_simulation_key(key):
+        return await relay.proxy_blob(record, key, request)
     # A granted provider dataset's blob -- a delivery's mesh ``url``, a build's derived key -- is
     # read from the provider store through THIS scope's route, so the viewer never names the store
     # (``provider_store.resolve_blob``: the grant AND the store's copy, else the scope's own). The
@@ -379,13 +422,14 @@ async def api_scope_blob_get(
         if served is not None:
             if not is_derived_key(key):
                 await ctx.audit(request, user, scope_obj, "download", key=key, status="ok")
+            served.headers.update(_run_warning(request))
             return watched(served, request, scope_obj)
         # else: fall through to whole-object stream (gzipped/un-rangeable)
 
     try:
         result = await storage.open_stream(read_scope, key)
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=404, detail=str(exc), headers=_run_warning(request)) from exc
     except InvalidKey:
         raise  # a 400 (app.py), not a server fault
     except Exception as exc:
@@ -396,7 +440,7 @@ async def api_scope_blob_get(
     # would drown the log.
     if not is_derived_key(key):
         await ctx.audit(request, user, scope_obj, "download", key=key, status="ok")
-    headers: dict[str, str] = {}
+    headers: dict[str, str] = _run_warning(request)
     if result.content_encoding:
         # See storage.py: gzipped sources/derived round-trip via
         # Content-Encoding so the browser auto-decompresses. A gzip-at-rest
@@ -509,25 +553,37 @@ async def api_scope_blob_put(
     data = await request.body()
     if not data:
         raise HTTPException(status_code=400, detail="empty body")
-    if is_fea_object_key(clean) and not is_fea_object_asset_key(clean):
-        stored_bytes, unpacked_count = await _import_fea_object_upload(storage, scope_obj, clean, data)
-        await ctx.audit(request, user, scope_obj, "upload", key=clean, status="ok")
-        return JSONResponse({"key": clean, "size": stored_bytes, "unpacked_assets": unpacked_count}, status_code=201)
-    try:
-        await storage.put_bytes(
-            scope_obj,
-            clean,
-            data,
-            content_encoding=content_encoding_for(clean),
-        )
-    except InvalidKey:
-        raise  # a 400 (app.py), not a server fault
-    except Exception as exc:
-        logger.exception("blob upload failed for %s", clean)
-        await ctx.audit(request, user, scope_obj, "upload", key=clean, status="error", error=str(exc))
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    # Asked with the body read: a refusal sent before it reaches a browser as a broken connection.
+    async with may_write(storage, optional_pool(request), user, scope_obj, clean) as write:
+        if is_fea_object_key(clean) and not is_fea_object_asset_key(clean):
+            stored_bytes, unpacked_count = await _import_fea_object_upload(storage, scope_obj, clean, data)
+            await write.stored()
+            await ctx.audit(request, user, scope_obj, "upload", key=clean, status="ok")
+            return JSONResponse(
+                {
+                    "key": clean,
+                    "size": stored_bytes,
+                    "unpacked_assets": unpacked_count,
+                    "replaced": write.replaces,
+                },
+                status_code=201,
+            )
+        try:
+            written = await storage.put_bytes(
+                scope_obj,
+                clean,
+                data,
+                content_encoding=content_encoding_for(clean),
+            )
+        except InvalidKey:
+            raise  # a 400 (app.py), not a server fault
+        except Exception as exc:
+            logger.exception("blob upload failed for %s", clean)
+            await ctx.audit(request, user, scope_obj, "upload", key=clean, status="error", error=str(exc))
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        await write.stored(written)
     await ctx.audit(request, user, scope_obj, "upload", key=clean, status="ok")
-    return JSONResponse({"key": clean, "size": len(data)}, status_code=201)
+    return JSONResponse({"key": clean, "size": len(data), "replaced": write.replaces}, status_code=201)
 
 
 async def _import_fea_object_upload(
@@ -748,14 +804,14 @@ async def api_scope_keys_rename(
     return JSONResponse(result)
 
 
-async def rename_with_status(storage: Storage, scope_obj: Scope, old_key: str, new_key: str) -> dict:
+async def rename_with_status(storage: Storage, scope_obj: Scope, old_key: str, new_key: str, pool=None) -> dict:
     """Run a single cascade rename, mapping helper failures to HTTP errors.
 
     Shared with the (still-closure) admin rename route — see the module
     docstring.
     """
     live_keys = {f.key for f in await storage.list(scope_obj)}
-    result = await rename_key_cascade(storage, scope_obj, old_key, new_key, live_keys)
+    result = await rename_key_cascade(storage, scope_obj, old_key, new_key, live_keys, pool)
     if "reason" in result:
         reason = result["reason"]
         if reason == "source not found":
@@ -795,6 +851,9 @@ async def api_scope_derived_put(
     used in place of a conversion. Optional ``warning``, repeated: what the result lacks of its
     source, kept for whoever opens the stored copy.
 
+    A stored copy that is current is replaced by an administrator or whoever stored it (``replacing``);
+    one that can't be used, by anybody.
+
     A STEP file that names a writer known to leave files without readable solids is refused with 415
     (``step_result_check``): a page loaded before its writer was taken out of use can still send one.
     """
@@ -802,6 +861,7 @@ async def api_scope_derived_put(
     from ..derived_cache import (
         SourceReplaced,
         drop_takeoff_sidecar,
+        is_usable,
         store_result,
         uploaded_from,
         warnings_entry,
@@ -869,9 +929,15 @@ async def api_scope_derived_put(
         await drop_takeoff_sidecar(storage, scope_obj, derived_key)
         return await storage.put_bytes(scope_obj, derived_key, data)
 
+    async def _current() -> bool:
+        return await is_usable(storage, scope_obj, source, derived_key)
+
     told = warnings_entry(request.query_params.getlist("warning"))
     try:
-        await store_result(storage, scope_obj, source, derived_key, made_from, _put, extra=told)
+        async with may_write(storage, optional_pool(request), user, scope_obj, derived_key, current=_current) as write:
+            await write.stored(await store_result(storage, scope_obj, source, derived_key, made_from, _put, extra=told))
+    except HTTPException:
+        raise
     except SourceReplaced as exc:
         raise changed from exc
     except Exception as exc:
@@ -946,7 +1012,10 @@ async def api_scope_upload_url(
     """Mint a presigned PUT URL for a too-large-to-buffer upload.
 
     The browser PUTs the raw file directly to the object store
-    and then calls /upload-complete. We don't compress on the way
+    and then calls /upload-complete. The URL is for a place where the
+    file waits (``waiting_uploads``), not for its key: nothing stored
+    is touched until /upload-complete has asked again whether the user
+    may write there. Refused here already when they may not. We don't compress on the way
     in (the URL is opaque to us once issued), so the file lands
     uncompressed; the read path still works because get_bytes /
     stream_to_path sniff the gzip magic, not the metadata.
@@ -995,8 +1064,11 @@ async def api_scope_upload_url(
         and not await is_accepted_source(ctx.queue, ctx.worker_registry, key)
     ):
         raise HTTPException(status_code=415, detail=f"unsupported file type: {key}")
+    await check_may_write(storage, optional_pool(request), user, scope_obj, key)
+    at = waiting_uploads.waiting_key(scope_obj, user, key)
     try:
-        url = await storage.presigned_put_url(scope_obj, key, expires_in_seconds=UPLOAD_URL_TTL_SECONDS)
+        await waiting_uploads.begin(storage, at, key)
+        url = await storage.presigned_put_url(Scope.waiting_uploads(), at, expires_in_seconds=UPLOAD_URL_TTL_SECONDS)
     except Exception as exc:
         logger.exception("presign failed for %s", key)
         raise HTTPException(status_code=500, detail=f"presign failed: {exc}") from exc
@@ -1035,14 +1107,22 @@ async def api_scope_upload_complete(
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
-    """Finalise a presigned-URL upload: confirm the object exists,
-    write the audit row, and (best-effort) enqueue auto-conversion.
+    """Finalise a presigned-URL upload: move the object that waits to
+    its key and write the audit row.
+
+    Body: ``{"key": ..., "uploaded_as"?: ...}``. Asks once more whether
+    the user may write the key: a file that came to lie there since the
+    URL was handed out stays, and this answers 409. The upload then
+    waits on for a day: ``key`` can be another one, and ``uploaded_as``
+    the key its URL was asked for. For whoever may replace the file,
+    ``replaced`` says that one was there. Asked again after it
+    succeeded, it answers the same; after a move that failed, it goes on.
 
     Mirrors the post-upload behavior of the regular PUT endpoint —
     if you change one, change the other. The browser is responsible
     for calling this once the direct PUT to the object store
-    succeeds; if it doesn't, the file lands but no audit / convert
-    happens (storage list still surfaces it).
+    succeeds; if it doesn't, the file never gets to its key and is
+    deleted after a day.
     """
     from ..converter import (
         is_derived_key,
@@ -1078,21 +1158,53 @@ async def api_scope_upload_complete(
         and not await is_accepted_source(ctx.queue, ctx.worker_registry, key)
     ):
         raise HTTPException(status_code=415, detail=f"unsupported file type: {key}")
-    meta = await ctx.storage.head(scope_obj, key)
-    if meta is None:
-        raise HTTPException(status_code=404, detail=f"object not found at {key}; was the PUT successful?")
-    # Only now — head() confirms the object is there, which is the closest
-    # this process gets to "the PUT actually finished". Left pending on a
-    # 404 above: an upload that failed or is still mid-flight must keep
-    # blocking jobs against this key, not clear the gate on the strength of
-    # a failed finalise call.
-    pending_uploads.mark_complete(scope_obj, key)
-    size = meta["size"]
-    if is_fea_object_key(key) and not is_fea_object_asset_key(key):
-        raw_bytes = await ctx.storage.get_bytes(scope_obj, key)
-        size, _ = await _import_fea_object_upload(ctx.storage, scope_obj, key, raw_bytes)
+    uploaded_as = (body.get("uploaded_as") or key).strip().lstrip("/")
+    storage, pool, waiting = ctx.storage, optional_pool(request), Scope.waiting_uploads()
+    at = waiting_uploads.waiting_key(scope_obj, user, uploaded_as)
+    try:
+        async with one_writer(scope_obj, key):
+            if await storage.head(waiting, at) is None:
+                answer = await waiting_uploads.earlier_answer(storage, pool, user, at, scope_obj, key)
+                if answer is None:
+                    raise HTTPException(
+                        status_code=404, detail=f"object not found at {uploaded_as}; was the PUT successful?"
+                    )
+                pending_uploads.mark_complete(scope_obj, uploaded_as)
+                return JSONResponse(answer, status_code=201)
+            # Only now — head() confirms the object is there, which is the closest
+            # this process gets to "the PUT actually finished". Left pending on a
+            # 404 above: an upload that failed or is still mid-flight must keep
+            # blocking jobs against this key, not clear the gate on the strength of
+            # a failed finalise call.
+            pending_uploads.mark_complete(scope_obj, uploaded_as)
+            replaced = await waiting_uploads.broke_off(storage, pool, at, scope_obj, key)
+            if replaced is not None:
+                write = Write(storage, pool, user, scope_obj, key, replaced)
+                size = await waiting_uploads.moved(storage, scope_obj, key, write)
+            else:
+                write = await ask(storage, pool, user, scope_obj, key)
+                if is_fea_object_key(key) and not is_fea_object_asset_key(key):
+                    raw_bytes = await storage.get_bytes(waiting, at)
+                    size, _ = await _import_fea_object_upload(storage, scope_obj, key, raw_bytes)
+                    await write.stored()
+                else:
+                    size = await waiting_uploads.move(storage, at, scope_obj, key, write)
+            answer = {"key": key, "size": size, "replaced": write.replaces}
+            await waiting_uploads.ended(storage, at, scope_obj, key, answer)
+    except (InvalidKey, ReplaceRefused):
+        raise  # the file waits on: it can still be stored under another key
+    except HTTPException as exc:
+        if exc.status_code == 400:  # not a file to keep, under any key
+            await waiting_uploads.drop_waiting(storage, at)
+        raise
+    except Exception as exc:
+        logger.exception("upload could not be moved to %s", key)
+        await ctx.audit(request, user, scope_obj, "upload", key=key, status="error", error=str(exc))
+        raise HTTPException(
+            status_code=500, detail=f"{key} could not be stored; the upload is kept, so it can be ended again"
+        ) from exc
     await ctx.audit(request, user, scope_obj, "upload", key=key, status="ok")
-    return JSONResponse({"key": key, "size": size}, status_code=201)
+    return JSONResponse(answer, status_code=201)
 
 
 @router.post("/scopes/{scope}/upload-progress")
@@ -1195,6 +1307,7 @@ async def api_scope_download_url(
     meta = await storage.head(read_scope, key)
     if meta is None:
         raise HTTPException(status_code=404, detail=f"object not found at {key}")
+    warning = _run_warning(request).get(DAMAGED_RUN_HEADER)
     ttl = download_url_ttl(body.get("expires_in_seconds"))
     response_headers: dict[str, str] | None = None
     disposition: str | None = None
@@ -1232,6 +1345,8 @@ async def api_scope_download_url(
             # an attachment checks this before navigating: a server that ignored the request
             # (an older one) returns None, and the page would otherwise open the file in place.
             "content_disposition": disposition,
+            # Only for an administrator, and only when the run's record can't be read.
+            **({"warning": warning} if warning else {}),
         }
     )
 

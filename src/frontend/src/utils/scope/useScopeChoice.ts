@@ -41,4 +41,5 @@ export const SCOPE_KIND_LABEL: Readonly<Record<ScopeOption["kind"], string>> = {
     project: "Project",
     corpus: "Corpus",
     providers: "Providers",
+    report: "Report",
 };

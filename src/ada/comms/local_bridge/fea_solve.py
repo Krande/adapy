@@ -9,6 +9,7 @@ import json
 import pathlib
 import tempfile
 import uuid
+from urllib.error import HTTPError
 from urllib.parse import quote
 
 from .actions import ActionContext, ActionError, LocalAction
@@ -316,8 +317,13 @@ def _run_fea_solve(params: dict, ctx: ActionContext) -> dict:
                 f"/api/scopes/{enc_scope}/fea/objects",
                 {"key": fea_object_key, "append_run": new_run_records},
             )
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - the results are stored all the same
+            from ada_cli._http import error_text
+
+            why = error_text(exc.read().decode("utf-8", "replace")) if isinstance(exc, HTTPError) else str(exc)
+            note = f"The solver runs are not listed on {fea_object_key}: {why}"
+            results["warnings"] = [*results["warnings"], note]
+            ctx.progress(note)
 
     ctx.progress("FEA solve & result upload completed.", fraction=1.0)
     return results

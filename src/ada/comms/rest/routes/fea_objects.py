@@ -11,7 +11,7 @@
     at ``key``. A new object gets its id here; an existing one keeps its id, and its ``revision``
     goes up when the settings, interactive ``fea_setup``, or mesh change. ``append_run`` records one
     or more solver executions (with result file keys such as ``.odb`` / ``.rmed`` / ``.sin``) on the
-    object without bumping ``revision``.
+    object without bumping ``revision``. Saving over an object asks as an upload does (``replacing``).
     Returns ``{"key", "object", "changed"}``.
 
 ``POST /scopes/{scope}/fea/objects/export``
@@ -31,8 +31,9 @@ from fastapi.responses import JSONResponse, Response
 from .. import auth as auth_module
 from ..auth import User
 from ..browser_jobs import job_fields
+from ..replacing import ask, one_writer, rewritten
 from ..scope import Scope
-from .deps import RestContext, rest_context, scope_from_path
+from .deps import RestContext, optional_pool, rest_context, scope_from_path
 
 router = APIRouter()
 
@@ -226,6 +227,17 @@ async def api_fea_object_save(
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
+    """Make an object or change one. Who may: :mod:`..replacing`. A solver run that is not in the object yet is
+    anybody's to add (``append_run`` and nothing else): it replaces nothing, and the object stays its
+    uploader's."""
+    key = _check_key(body.get("key"))
+    async with one_writer(scope_obj, key):  # from the read on: of two runs added at once, both are kept
+        obj, changed = await _save_object(body, key, optional_pool(request), scope_obj, user, ctx)
+    await ctx.audit(request, user, scope_obj, "fea_object_save", key=key, status="ok")
+    return JSONResponse({"key": key, "object": obj.to_dict(), "changed": changed})
+
+
+async def _save_object(body: dict, key: str, pool, scope_obj: Scope, user: User, ctx: RestContext):
     from ada.simulation.fea_object import (
         MESH_FORMATS,
         FeaAnalysis,
@@ -236,7 +248,7 @@ async def api_fea_object_save(
         FeaSourceCadRef,
     )
 
-    key = _check_key(body.get("key"))
+    before = await ctx.storage.head(scope_obj, key)
     existing = await _read_object(ctx, scope_obj, key)
 
     append_raw = body.get("append_run")
@@ -302,6 +314,7 @@ async def api_fea_object_save(
                 except Exception:  # noqa: BLE001
                     pass
 
+    added = None
     name = str(body.get("name") or (existing.name if existing else pathlib.PurePosixPath(key).stem)).strip()
     try:
         if existing is None:
@@ -337,15 +350,32 @@ async def api_fea_object_save(
             changed = True
 
         if append_raw is not None:
-            to_add = append_raw if isinstance(append_raw, list) else [append_raw]
-            for item in to_add:
-                obj = obj.with_run(FeaSolverRunRecord.from_dict(item))
+            added = [
+                FeaSolverRunRecord.from_dict(r) for r in (append_raw if isinstance(append_raw, list) else [append_raw])
+            ]
+            for run in added:
+                obj = obj.with_run(run)
             changed = True
     except FeaAnalysisError as exc:
         raise HTTPException(status_code=400, detail=f"invalid FEA object: {exc}") from None
-    await ctx.storage.put_bytes(scope_obj, key, obj.dumps().encode("utf-8"))
-    await ctx.audit(request, user, scope_obj, "fea_object_save", key=key, status="ok")
-    return JSONResponse({"key": key, "object": obj.to_dict(), "changed": changed})
+    data = obj.dumps().encode("utf-8")
+    if only_append_run and _new_runs(existing, added):
+        await rewritten(pool, scope_obj, key, before, await ctx.storage.put_bytes(scope_obj, key, data))
+    else:
+        write = await ask(ctx.storage, pool, user, scope_obj, key)
+        await write.stored(await ctx.storage.put_bytes(scope_obj, key, data))
+    return obj, changed
+
+
+def _new_runs(existing, added) -> bool:
+    """None of ``added`` would replace a run of the object: a run is told by its id. One that is there with all
+    it says, but for the time, is the same request again."""
+
+    def said(run) -> dict:
+        return run.to_dict() | {"created_at": None}
+
+    there = {r.id: said(r) for r in existing.runs}
+    return all(there.get(r.id, said(r)) == said(r) for r in added)
 
 
 @router.post("/scopes/{scope}/fea/objects/export")
