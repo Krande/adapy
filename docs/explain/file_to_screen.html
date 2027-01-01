@@ -209,7 +209,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
         {"say": "The object store.", "proof": ["src/ada/comms/rest/storage.py::Storage"]}
       ],
       "kept": [
-        {"say": "Under the scope and the file's own key, here `shared/{rec:steps.upload.stored.key}`. A new upload to the same key replaces it.", "proof": ["src/ada/comms/rest/storage.py::Storage.put_bytes", "src/ada/comms/rest/scope.py::Scope"]},
+        {"say": "Under the scope and the file's own key, here `shared/{rec:steps.upload.stored.key}`. A new upload to the same key replaces it, if it comes from an administrator or from whoever uploaded the file.", "proof": ["src/ada/comms/rest/replacing.py::check_may_write", "src/ada/comms/rest/storage.py::Storage.put_bytes", "src/ada/comms/rest/scope.py::Scope"]},
         {"say": "A GLB made from the old file stays, but it is not used any more. It makes way when the file is converted again.", "proof": ["src/ada/comms/rest/derived_cache.py::result_state", "src/ada/comms/rest/derived_cache.py::make_way", "src/ada/comms/rest/derived_cache.py::store_result"]}
       ]
     },

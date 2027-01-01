@@ -4,6 +4,7 @@
 import { runtime } from "@/runtime/config";
 
 import { authedFetch, jsonOrThrow, readDetail } from "./client";
+import type { ReportShare } from "./feedback";
 
 export interface TrailStep {
     label: string;
@@ -61,6 +62,8 @@ export interface IssueReport extends Omit<IssueReportListRow, "trail_len" | "con
 
 /** A model a report refers to, and whether this admin can open it now. */
 export interface ReportedModel {
+    /** Its place in the report's list: a shared copy names it (`SharedFile.model`). */
+    index?: number;
     kind: "stored" | "local" | "other";
     path: string;
     state: "ok" | "changed" | "gone" | "refused";
@@ -70,6 +73,11 @@ export interface ReportedModel {
     scope?: string;
     /** The server could not read its version when the report came in. */
     unverified?: boolean;
+}
+
+/** What is shared with a report, and every opening of it, newest first. */
+export interface AdminReportShare extends ReportShare {
+    openings: {id: string; file: string; user_sub: string; user_name: string | null; kind: "view" | "download"; at: string; last_at: string}[];
 }
 
 /** A report the server held back: the fields it lacks. */
@@ -115,6 +123,13 @@ export const issueReportsApi = {
     async models(id: string): Promise<{models: ReportedModel[]}> {
         const r = await authedFetch(`${base()}/admin/issue-reports/${encodeURIComponent(id)}/models`);
         return jsonOrThrow(r, "the report's models");
+    },
+
+    /** What its reporter shares with the admins; null when nothing was. */
+    async share(id: string): Promise<AdminReportShare | null> {
+        const r = await authedFetch(`${base()}/admin/issue-reports/${encodeURIComponent(id)}/share`);
+        if (r.status === 404) return null;
+        return jsonOrThrow(r, "what is shared with the report");
     },
 
     /** An attachment's bytes (screenshot, sequence, or the whole record). */

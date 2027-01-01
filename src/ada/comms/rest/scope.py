@@ -13,6 +13,8 @@ Four tiers, each mapped to a stable prefix in the bucket:
                               opening (:mod:`.routes.report_scope`).
 * ``report_incoming``       — uploads on their way into such a copy. Nobody
                               reads it.
+* ``waiting_uploads``       — large uploads on their way to their key
+                              (:mod:`.waiting_uploads`). Nobody opens it.
 * ``providers``             — the provider store: provider data kept once,
                               whatever scope a job ran from. Admin-only
                               directly; other scopes read it through grants.
@@ -33,14 +35,14 @@ from typing import Literal, Optional
 
 from .auth import User
 
-ScopeKind = Literal["shared", "project", "user", "corpus", "providers", "report", "report_incoming"]
+ScopeKind = Literal["shared", "project", "user", "corpus", "providers", "report", "report_incoming", "waiting_uploads"]
 
 _UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 #: The ids of the kinds whose bytes no listing may reach: exactly these, so that none can climb out.
 _STRICT_IDS = {"report": re.compile(f"{_UUID}/{_UUID}"), "report_incoming": re.compile(_UUID)}
 
 #: Kinds that name exactly one scope and carry no id.
-_SINGLETON_KINDS = ("shared", "providers")
+_SINGLETON_KINDS = ("shared", "providers", "waiting_uploads")
 
 
 @dataclass(frozen=True)
@@ -75,6 +77,8 @@ class Scope:
             return f"corpus/{self.id}"
         if self.kind == "providers":
             return "providers"
+        if self.kind == "waiting_uploads":
+            return "waiting_uploads"
         if self.kind == "report":
             return f"report_copies/{self.id}"
         if self.kind == "report_incoming":
@@ -103,6 +107,8 @@ class Scope:
         correct-looking data in the wrong place is worse than an error, so this
         refuses.
         """
+        if self.kind == "waiting_uploads":
+            raise ValueError("waiting uploads have no wire form: only the end of an upload reads one")
         if self.kind in _SINGLETON_KINDS:
             return self.kind
         if self.kind in ("project", "corpus"):
@@ -143,6 +149,10 @@ class Scope:
         change feed) lives, whichever scope a job was started from. Nobody reads it directly
         except an admin; a scope reads it through a grant (``db/provider_grants.py``)."""
         return cls(kind="providers")
+
+    @classmethod
+    def waiting_uploads(cls) -> "Scope":
+        return cls(kind="waiting_uploads")
 
     @classmethod
     def project(cls, project_id: str) -> "Scope":

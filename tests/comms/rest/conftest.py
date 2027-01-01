@@ -111,3 +111,23 @@ def site(tmp_path, running_client):
     from .report_share_site import running_site
 
     yield from running_site(tmp_path, running_client)
+
+
+@pytest.fixture
+def plain(tmp_path, running_client, monkeypatch):
+    """A server without a database, for the uploads of several users (``upload_site.Uploads``)."""
+    from .upload_site import sign_addresses, started
+
+    sign_addresses(monkeypatch)
+    return started(tmp_path, running_client, "").as_("first")
+
+
+@pytest.fixture(params=["shared", "project"])
+def ruled(request, tmp_path, running_client, monkeypatch):
+    """The same with a database, in each kind of scope that several people write to."""
+    from .upload_site import POSTGRES_URL, ruled_site, sign_addresses
+
+    if not POSTGRES_URL:
+        pytest.skip("ADA_TEST_POSTGRES_URL not set")
+    sign_addresses(monkeypatch)
+    yield from ruled_site(tmp_path, running_client, request.param)

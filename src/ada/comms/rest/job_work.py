@@ -9,8 +9,9 @@ carries: which pool serves a spec, what the provenance says about where it ran, 
 source is already on local disk.
 
 THE CHECK AND THE DETAIL READ A SOURCE THE SAME WAY (:func:`read_members_model`). A joint's id is a
-hash of its members' names, and a detail can only find the joints a check found if it reads the
-same members. An IFC read by another reader names its members otherwise.
+hash of its members' names, and of its place where several joints share those, and a detail can only
+find the joints a check found if it reads the same members. An IFC read by another reader names its
+members otherwise.
 
 Stdlib-only at import: the browser imports this through ``wasm_jobs``, the API imports that.
 """
@@ -21,6 +22,7 @@ import hashlib
 import json
 import pathlib
 import tempfile
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -194,6 +196,7 @@ def clash_detail(
     from ada.clash import ClashOptions, ClashResultError, parse_clash_result
     from ada.clash.builtin_specs import register_builtin_specs
     from ada.clash.detail import build_detail, detail_progress, joints_by_id
+    from ada.clash.joint_ids import unclear_ids_message
 
     opts = _options(claim)
     joint_ids = [str(j) for j in (opts.get("joint_ids") or [])]
@@ -220,6 +223,12 @@ def clash_detail(
         with tempfile.TemporaryDirectory(prefix="ada_detail_") as tmp:
             key = str(claim.get("source_key") or cached.source_key or "")
             by_id = joints_by_id(read_members_model(_source_path(claim, storage, ctx, pathlib.Path(tmp), key)), options)
+    listed = Counter(j.id for j in cached.joints)
+    # Ids made of the names alone, which an older result gave to several joints (or to one of several that this
+    # version finds): building any of them would be a guess.
+    unclear = [jid for jid in joint_ids if jid in by_id.shared or listed[jid] > 1]
+    if unclear:
+        raise ClashDetailError(unclear_ids_message(unclear))
     absent = [jid for jid in joint_ids if jid not in by_id]
     if absent:
         raise ClashDetailError(

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 if TYPE_CHECKING:
     from ada import Beam, Plate
+    from ada.api.member_frames import MemberFrames
 
 
 class MemberRole(Enum):
@@ -63,7 +64,9 @@ class MemberCriteria:
     angle_range: AngleRange | None = None
     predicate: Callable[[dict[MemberRole, Any]], bool] | None = None
 
-    def matches_single(self, member: Beam | Plate) -> bool:
+    def matches_single(self, member: Beam | Plate, frames: MemberFrames | None = None) -> bool:
+        """Whether ``member`` has the kind, section and axis classification asked for. The classification is how
+        the member stands in the world; ``frames`` keeps the placements resolved over many calls."""
         from ada import Beam, Plate
 
         if self.kind is not None and MemberKind.from_ada_type(member) is not self.kind:
@@ -80,12 +83,18 @@ class MemberCriteria:
         if self.member_types is not None:
             wanted = {t.upper() for t in self.member_types}
             try:
-                member_type = member.member_type
+                member_type = _world_member_type(member, frames)
             except Exception:  # noqa: BLE001 - a member whose axis cannot be classified matches no type
                 return False
             if member_type is None or str(member_type).upper() not in wanted:
                 return False
         return True
+
+
+def _world_member_type(member: Beam | Plate, frames: MemberFrames | None) -> str:
+    from ada.api.member_frames import MemberFrames
+
+    return (frames or MemberFrames()).member_type(member)
 
 
 SampleSynth = Callable[
