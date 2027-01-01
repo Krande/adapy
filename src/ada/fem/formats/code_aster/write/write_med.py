@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 import h5py
 import numpy as np
@@ -33,17 +33,39 @@ def _mass_or_spring_attach_id(el) -> int:
     return int(el.nodes[0].id)
 
 
-def cell_node_ids(el) -> list[int]:
-    """The node ids of ``el``'s MED cell: one for a point mass or grounded spring, two for a two-node spring, the
-    element's own in MED order otherwise."""
-    el_type = getattr(el, "type", None)
+def _two_node_spring_ids(el) -> list[int]:
+    nodes = list(getattr(el, "nodes", None) or el.members)
+    return [int(nodes[0].id), int(nodes[-1].id)]
+
+
+def _own_node_ids(el) -> list[int]:
+    return [int(n.id) for n in el.nodes]
+
+
+def _node_ids_of(el_type) -> Callable[[object], list[int]]:
+    """What gives the node ids of the MED cell of an element of ``el_type``: one for a point mass or grounded spring,
+    two for a two-node spring, the element's own in MED order otherwise."""
     if el_type == shape_def.SpringTypes.SPRING2:
-        nodes = list(getattr(el, "nodes", None) or el.members)
-        return [int(nodes[0].id), int(nodes[-1].id)]
+        return _two_node_spring_ids
     if isinstance(el_type, (shape_def.MassTypes, shape_def.SpringTypes)):
-        return [_mass_or_spring_attach_id(el)]
+        return lambda el: [_mass_or_spring_attach_id(el)]
     # MED orders SEG3 (end, end, mid) where native is (end, mid, end); every other shape MED carries matches native.
-    return [int(n.id) for n in CODE_ASTER_ORDER.nodes_to_format(el_type, list(el.nodes))]
+    if CODE_ASTER_ORDER.to_format(el_type) is None:
+        return _own_node_ids
+    return lambda el: [int(n.id) for n in CODE_ASTER_ORDER.nodes_to_format(el_type, list(el.nodes))]
+
+
+def cells_node_ids(elements: list, ecc: EccentricMesh | None = None) -> list[list[int]]:
+    """The node ids of the MED cell of each of ``elements``, on the offset nodes ``ecc`` has for eccentric beams."""
+    out = []
+    of_type, node_ids = None, None  # neighbours are mostly of one type: what it needs is asked when it changes
+    for el in elements:
+        el_type = getattr(el, "type", None)
+        if node_ids is None or el_type is not of_type:
+            of_type, node_ids = el_type, _node_ids_of(el_type)
+        ids = node_ids(el)
+        out.append(ids if ecc is None else ecc.element_nodes(int(el.id), ids))
+    return out
 
 
 def element_groups(part: Part, extra=()) -> list[tuple[object, list]]:
@@ -86,7 +108,7 @@ def med_elements(
     extra_elements=(),
     extra_sets=(),
     ecc: EccentricMesh | None = None,
-):
+) -> dict[str, tuple[list[int], np.ndarray]]:
     """
     Add the following ['FAM', 'NOD', 'NUM'] to the 'MAI' group
 
@@ -94,12 +116,10 @@ def med_elements(
 
     ``ecc``: the eccentric beams' offset nodes (:mod:`.write_eccentricity`); their elements are written on those
     instead of the mesh nodes they share with the shells.
+
+    Returns what it wrote of each MED type: the elements' ids and their cells' node ids, in the order of the file.
     """
-
-    def node_ids(el_) -> list[int]:
-        ids = cell_node_ids(el_)
-        return ids if ecc is None else ecc.element_nodes(int(el_.id), ids)
-
+    written = {}
     elements_group = time_step.create_group("MAI")
     elements_group.attrs.create("CGT", 1)
 
@@ -109,7 +129,7 @@ def med_elements(
         # Per element: a group may hold several adapy types of one MED type (element_groups). A point mass or
         # grounded spring attaches to one node, read from ``.members`` (a Mass / Spring) or ``.nodes`` (the plain Elem
         # a cross-format reader makes) by _mass_or_spring_attach_id.
-        cells = np.array([node_ids(el) for el in elements])
+        cells = np.array(cells_node_ids(elements, ecc))
         if cells.ndim == 2 and cells.shape[1] == 1:
             cells = cells[:, 0]
 
@@ -130,13 +150,16 @@ def med_elements(
         nod.attrs.create("NBR", len(cells))
 
         # Node Numbering is necessary for proper handling of
-        num = med_cells.create_dataset("NUM", data=[int(el.id) for el in elements])
+        el_ids = [int(el.id) for el in elements]
+        num = med_cells.create_dataset("NUM", data=el_ids)
         num.attrs.create("CGT", 1)
         num.attrs.create("NBR", len(cells))
+        written[med_type] = (el_ids, cells)
 
     # Add Element sets
     if len(part.fem.elsets.keys()) > 0 or extra_sets:
         _add_cell_sets(elements_group, part, families, extra_elements, extra_sets)
+    return written
 
 
 def med_nodes(part: "Part", time_step, profile, families, ecc: EccentricMesh | None = None):

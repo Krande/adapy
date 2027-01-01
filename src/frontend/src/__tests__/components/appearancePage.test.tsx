@@ -50,12 +50,33 @@ test("WebGPU: the effects can be used, and its own edge and sharpness settings a
     const html = page(AppearanceOptions);
     for (const id of EFFECTS) assert.doesNotMatch(control(html, id), / disabled=""/, id);
     assert.doesNotMatch(html, /appearance-renderer-note/);
-    assert.ok(control(html, "native-edges") && control(html, "native-edges-load") && control(html, "smooth-while-moving"));
+    assert.ok(control(html, "native-edges") && control(html, "native-edges-load") && control(html, "edge-smoothing"));
     assert.equal(control(html, "geometry-edges"), "", "it has no effect there");
     // The strengths wait for what they belong to.
     assert.match(control(html, "bloom-strength"), / disabled=""/);
     A.useAppearanceStore.getState().setBloom(true);
     assert.doesNotMatch(control(page(AppearanceOptions), "bloom-strength"), / disabled=""/);
+});
+
+test("edge smoothing reads the same in Options and in the stats panel's knobs, with the hint of what is chosen", async () => {
+    usePerfStore.setState({renderBackend: "adacpp-native"});
+    const {Knobs} = await import("@/viewport/native/NativeStatsKnobs");
+    const {samplesText, statsText} = await import("@/viewport/native/statsText");
+    const {NATIVE_MSAA_CHOICES} = await import("@/state/perfStore");
+    for (const {value, label, hint} of NATIVE_MSAA_CHOICES) {
+        usePerfStore.getState().setNativeMsaa(value);
+        for (const [html, name] of [[page(AppearanceOptions), "Edge smoothing"], [page(Knobs), "Edge smoothing (MSAA)"]] as const) {
+            assert.ok(html.includes(`>${name}<`), name);
+            const select = html.slice(html.indexOf('data-option="edge-smoothing"')).split("</select>")[0];
+            assert.deepEqual([...select.matchAll(/>([^<>]+)<\/option>/g)].map((m) => m[1]), ["Off", "When still", "Always"]);
+            assert.match(select, new RegExp(`selected="">${label}<`));
+            assert.ok(html.includes(`>${hint}</span>`), hint);
+        }
+        const text = statsText({summary: null, rates: null, counters: null, heap: null, samples: 1, environment: {}});
+        assert.ok(text.includes(`edge smoothing (MSAA) ${label} · last frame 1 sample\n`), text);
+    }
+    assert.equal(samplesText(4), "4 samples");
+    usePerfStore.getState().setNativeMsaa("still");
 });
 
 test("WebGPU chosen but not available: said, without a button that can't help", () => {

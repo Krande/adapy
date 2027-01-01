@@ -66,16 +66,33 @@ def section_profile_record(section: Section, parametric: bool = False) -> dict |
     section's parameter bag (``sections_props.section_param_props``) attached; None for a section
     type that writer has no profile for. ``parametric``: the installed adacpp reads a parametric
     profile (writer records >= 2), so an I / T / channel section is written as the parametric
-    profile ``plan.profiles.parametric_profile`` decides on, as the ifcopenshell writer does."""
-    from ada.cadit.ifc.plan.profiles import parametric_profile
+    profile ``plan.profiles.parametric_profile`` decides on, as the ifcopenshell writer does. One with a ``Position``
+    needs an adacpp that reads entity values (writer records >= 4), and is written from its outline without."""
+    from ada.cadit.ifc.native_caps import writer_records_version
+    from ada.cadit.ifc.plan.profiles import parametric_profile, profile_position
     from ada.cadit.ifc.sections_props import ADA_SECTION_PSET, section_param_props
     from ada.sections.categories import BaseTypes
+    from ada.sections.profiles import drawn_fillet_radius
+
+    def indexed(poly) -> dict:
+        pts = [tuple(float(c) for c in p[:3]) for p in poly.seg_global_points]
+        segs = [("arc" if len(i) == 3 else "line", tuple(int(k) for k in i)) for i in poly.seg_index]
+        return {"kind": "indexed", "points": pts, "segments": segs}
 
     st = section.type
     rec: dict = {"kind": "curves", "name": section.name, "inners": []}
     param = parametric_profile(section) if parametric else None
+    position = profile_position(section) if param is not None else None
+    if position is not None and writer_records_version() < 4:
+        param = None
     if param is not None:
-        rec = {"kind": "parametric", "ifc_class": param[0], "name": section.name, "attributes": dict(param[1])}
+        attributes = dict(param[1])
+        if position is not None:
+            location = {"ifc_class": "IfcCartesianPoint", "attributes": {"Coordinates": position}}
+            attributes["Position"] = {"ifc_class": "IfcAxis2Placement2D", "attributes": {"Location": location}}
+        rec = {"kind": "parametric", "ifc_class": param[0], "name": section.name, "attributes": attributes}
+    elif drawn_fillet_radius(section) is not None:
+        rec["outer"] = indexed(section.get_section_profile(True).outer_curve)
     elif st in (BaseTypes.IPROFILE, BaseTypes.TPROFILE, BaseTypes.CHANNEL, BaseTypes.FLATBAR):
         rec["outer"] = _polyline(section.get_section_profile(True).outer_curve.points2d)
     elif st == BaseTypes.ANGULAR:
@@ -85,12 +102,6 @@ def section_profile_record(section: Section, parametric: bool = False) -> dict |
         rec["outer"] = _polyline(prof.outer_curve.points2d, close=True)
         rec["inners"] = [_polyline(prof.inner_curve.points2d, close=True)]
     elif st == BaseTypes.POLY:
-
-        def indexed(poly) -> dict:
-            pts = [tuple(float(c) for c in p[:3]) for p in poly.seg_global_points]
-            segs = [("arc" if len(i) == 3 else "line", tuple(int(k) for k in i)) for i in poly.seg_index]
-            return {"kind": "indexed", "points": pts, "segments": segs}
-
         rec["outer"] = indexed(section.poly_outer)
         if section.poly_inner is not None:
             rec["inners"] = [indexed(section.poly_inner)]
