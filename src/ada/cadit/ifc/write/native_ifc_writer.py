@@ -443,8 +443,8 @@ def native_write_ifc(
     (``[{"name", "reason"}]``)."""
     import adacpp
 
-    from ada.base.units import Units
     from ada.cadit.ifc.native_caps import writer_records_version
+    from ada.cadit.ifc.plan.units import ifc_unit_scale
     from ada.cadit.ngeom.export import NativeExportUnsupported, whole_or_nothing
 
     records, skipped, plan = _shape_records(assembly, schema=schema)
@@ -471,7 +471,7 @@ def native_write_ifc(
             more,
         )
 
-    unit_scale = 0.001 if assembly.units == Units.MM else 1.0
+    unit_scale = ifc_unit_scale(assembly.units)
     with whole_or_nothing(pathlib.Path(out_path)) as tmp:
         if hasattr(adacpp.cad, "stream_ngeom_to_ifc"):
             kwargs = {}

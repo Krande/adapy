@@ -6,7 +6,6 @@ from ada.api.curves import CurvePoly2d
 from ada.api.primitives.base import Shape
 from ada.base.units import Units
 from ada.cad import ShapeHandle
-from ada.config import Config
 from ada.core.utils import Counter
 from ada.geom import Geometry
 from ada.geom.direction import Direction
@@ -51,7 +50,7 @@ class BoolHalfSpace(Shape):
         if value != self._units:
             scale_factor = Units.get_scale_factor(self._units, value)
             self.placement = self.placement.with_scaled_origin(scale_factor)
-            tol = Config().general_mmtol if value == "mm" else Config().general_mtol
+            tol = Units.get_general_point_tol(value)
             self.poly.scale(scale_factor, tol)
             self._units = value
             self._convert_booleans(value)
