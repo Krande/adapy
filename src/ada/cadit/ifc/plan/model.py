@@ -33,6 +33,7 @@ from ada.cadit.ifc.plan.classes import (
 from ada.cadit.ifc.plan.mirrored import body_geometry, is_mirrored, local_point
 from ada.cadit.ifc.plan.places import body_transforms, carried_primitive
 from ada.config import logger
+from ada.geom import Geometry
 from ada.geom.mirror import MIRROR, mirror_item, right_handed
 from ada.geom.scaling import scale_geometry
 
@@ -535,17 +536,20 @@ class ExportOpening:
     #: The primitive, where the first transform of the geometry it cuts puts it (``plan.places``).
     primitive: Any = None
     scale: float = 1.0
+    #: Set by a writer that wrote circles or arcs of it as polygons.
+    sampled: bool = False
+
+    def geometry(self) -> Geometry:
+        """The opening's solid in the frame ``placement`` states."""
+        geometry = body_geometry(self.primitive or self.boolean.primitive)
+        return scale_geometry(geometry, self.scale) if self.scale != 1.0 else geometry
 
     def blob(self) -> bytes:
-        """The opening's solid as an NGEOM blob in the frame ``placement`` states."""
+        """That solid as an NGEOM blob. adacpp writes the circles and arcs in one as polygons."""
         from ada.cadit.ngeom.serialize import _Encoder
 
         enc = _Encoder()
-        geometry = body_geometry(self.primitive or self.boolean.primitive)
-        if self.scale != 1.0:
-            geometry = scale_geometry(geometry, self.scale)
-        idx = enc.root(geometry)
-        return bytes(enc.finish([(idx, self.name)]))
+        return bytes(enc.finish([(enc.root(self.geometry()), self.name)]))
 
 
 @dataclass
@@ -564,6 +568,8 @@ class ExportProduct(PlanObject):
     mirrored: bool = False
     #: True when an ``IfcBeamType`` of the object's section types it.
     typed_by_section: bool = False
+    #: Set by a writer that wrote circles or arcs of its body as polygons.
+    sampled: bool = False
 
 
 @dataclass

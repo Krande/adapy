@@ -20,7 +20,8 @@ The record (lengths in model units, the file states the unit)::
                  "inners": [curve], "radius", "wall_thickness", "properties": {set: {k: v}}},
      "extrusion": {"origin", "axis", "ref", "direction", "depth"},
      "cuts": [{"origin", "normal", "xdir", "agreement"}],        # in the order applied
-     "openings": [{"name", "guid", "blob": NGEOM bytes, "placement": 16 floats}],  # other booleans
+     "openings": [{"name", "guid", "blob": NGEOM bytes, "placement": 16 floats}],  # other booleans; a round one has
+                  # a "body" instead of the blob, and becomes a product of its own before adacpp gets it
      "material": {"name", "category", "properties_name", "properties": [(name, value, type)]},
      "psets": {set: {k: v}}, "color": rgba | None}
 
@@ -167,16 +168,24 @@ def _extrusion(eas) -> dict:
 
 def opening_records(product) -> list[dict] | None:
     """A plan product's openings (``plan.model.ExportOpening``) as the writer records them: each
-    with the boolean's own GlobalId, its solid as an NGEOM blob, placed by the primitive's world matrix
-    (of a mirrored one: ``plan.mirrored``). None when an opening's solid does not encode."""
+    with the boolean's own GlobalId, its solid as an NGEOM ``blob``, or as the ``body`` keys of a product, pickled,
+    where the blob would make a polygon of it (``exact_bodies``), placed by the primitive's world matrix (of a mirrored one:
+    ``plan.mirrored``). None when an opening's solid does not encode."""
+    import pickle
+
+    from ada.cadit.ifc.write.exact_bodies import body_form
+
     out = []
     for op in product.openings:
         try:
-            blob = op.blob()
+            form = body_form(op.geometry(), op.name)
         except Exception as exc:  # noqa: BLE001 - not encodable: leave the object to its solid
             logger.debug(f"native IFC writer: opening {op.name} of {product.name} not encodable ({exc})")
             return None
-        out.append({"name": op.name, "guid": op.guid, "blob": blob, "placement": list(op.placement)})
+        op.sampled = form.sampled
+        # Pickled: the keys are some 30 objects for each hole, held until the whole model is described
+        solid = {"body": pickle.dumps(form.keys, pickle.HIGHEST_PROTOCOL)} if form.keys else {"blob": form.blob}
+        out.append({"name": op.name, "guid": op.guid, **solid, "placement": op.placement})
     return out
 
 
