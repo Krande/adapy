@@ -280,9 +280,8 @@ def _place_for(member: dict, sec):
 
     from .section_place import (
         CENTRED,
-        offset_of_outline,
+        place_of_outline,
         place_of_section,
-        profile_measures,
         report_left_out,
     )
 
@@ -294,7 +293,7 @@ def _place_for(member: dict, sec):
         if by_adapy:
             return CENTRED
         voids = [c for c in map(_geo_curve, member.get("inner_curves") or ()) if c is not None]
-        return CENTRED.moved(*offset_of_outline(sec, *profile_measures(curve, voids)))
+        return place_of_outline(sec, curve, voids)
     ptype = (member.get("profile_type") or "").upper()
     params = member.get("profile_params") or {}
     if by_adapy and not params:
@@ -391,6 +390,7 @@ def _beam_from(member: dict, mat=None, places: dict | None = None):
     import numpy as np
 
     from ada import Beam
+    from ada.sections.categories import BaseTypes
 
     name = _member_name(member)
     sec = _section_for(member)
@@ -406,7 +406,11 @@ def _beam_from(member: dict, mat=None, places: dict | None = None):
         length = float(np.linalg.norm(axis))
         if length < 1e-9:
             return None  # a zero-length member is not one; it would divide by zero downstream
-        return Beam(name, p1, p2, sec, mat=mat, up=_beam_up(member, axis / length), guid=guid)
+        up = _beam_up(member, axis / length)
+        if up is not None and sec.type == BaseTypes.TPROFILE and member.get("outer_curve"):
+            # a T with its flange below its web is read as one with it on top, turned
+            up = up * _place_in(member, sec, places)[0].cos
+        return Beam(name, p1, p2, sec, mat=mat, up=up, guid=guid)
 
     from ada.api.transforms import Placement
     from ada.cadit.ifc.read.section_place import CENTRED, beam_line
@@ -624,7 +628,11 @@ def members_from_jsonl(jsonl: str | pathlib.Path) -> Iterator[dict]:
 
 
 def members_to_part(members: Iterable[dict], name: str = "ifc_members"):
-    """One flat `Part` from member RECORDS, whatever produced them.
+    """One `Part` from member RECORDS, whatever produced them: flat, but for names that repeat.
+
+    A part holds one beam (or plate) of a name and returns the one it has for the next, while names repeat
+    freely between the storeys and assemblies of a file. So the second member of a name goes into a sub-part,
+    the third into another: every member is there, under its own name.
 
     Split from `ifc_members_to_part` so the mapping has exactly one implementation across the
     three ways a scan arrives: the adacpp binding on a worker, a JSONL file written by the wasm
@@ -639,6 +647,8 @@ def members_to_part(members: Iterable[dict], name: str = "ifc_members"):
     from ada import Part
 
     part = Part(name)
+    holders = [part]
+    named: dict[str, int] = {}
     skipped: dict[str, int] = {}
     materials: dict[str, object] = {}
     places: dict[tuple, object] = {}
@@ -660,7 +670,11 @@ def members_to_part(members: Iterable[dict], name: str = "ifc_members"):
             # answers every question THIS reader exists for. Only the take-off cares, and it
             # checks `materials_are_complete` before trusting the mass it computes.
             unstated += 1
-        part.add_object(obj)
+        nth = named.get(obj.name, 0)
+        named[obj.name] = nth + 1
+        if nth == len(holders):
+            holders.append(part.add_part(Part(f"{name} ({nth + 1})")))
+        holders[nth].add_object(obj)
     if skipped:
         # Counted per class rather than logged per product: a plant has thousands of products that
         # are neither beam nor plate, and one line per product would bury the run.

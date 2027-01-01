@@ -16,9 +16,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from ada_cli import _http
-from ada_cli import viewer as cli_viewer
-from ada_cli.main import main
+_http = pytest.importorskip("ada_cli._http")  # not beside the packaged tests
+
+from ada_cli import viewer as cli_viewer  # noqa: E402
+from ada_cli.main import main  # noqa: E402
 
 SCOPE = "project:demo"
 
@@ -236,6 +237,47 @@ def test_files_upload_error_statuses(server, tmp_path, capsys, route, message):
     assert message in capsys.readouterr().err
 
 
+REFUSED = {"detail": "blob.bin is stored already. Store it under another name.", "code": "file_not_yours"}
+
+
+@pytest.mark.parametrize("asked", ["upload-url", "upload-complete"])
+def test_files_upload_tells_a_refusal_in_its_own_words(server, tmp_path, capsys, asked):
+    src = tmp_path / "blob.bin"
+    src.write_bytes(b"abc")
+    server.json("POST", f"/api/scopes/{SCOPE}/upload-url", {"url": f"{server.url}/s3/put"})
+    server.raw("PUT", "/s3/put", b"")
+    server.json("POST", f"/api/scopes/{SCOPE}/{asked}", REFUSED, status=409)
+    assert main(["files", "upload", str(src)]) == 1
+    err = capsys.readouterr().err
+    assert f"{asked} failed: 409 {REFUSED['detail']}\n" in err
+    assert ("sent again" in err) == (asked == "upload-complete")
+
+
+def test_files_upload_via_api_tells_a_refusal_in_its_own_words(server, tmp_path, capsys):
+    src = tmp_path / "blob.bin"
+    src.write_bytes(b"abc")
+    server.json("POST", f"/api/scopes/{SCOPE}/upload-url", {}, status=503)
+    server.json("PUT", f"/api/scopes/{SCOPE}/blobs/blob.bin", REFUSED, status=409)
+    assert main(["files", "upload", str(src)]) == 1
+    assert f"upload failed: 409 {REFUSED['detail']}\n" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "body, text",
+    [
+        ('{"detail": "a sentence"}', "a sentence"),
+        ('{"detail": {"code": "x", "message": "a sentence"}}', "a sentence"),
+        ('{"detail": [{"loc": ["body"]}]}', '{"detail": [{"loc": ["body"]}]}'),
+        ('{"detail": ""}', '{"detail": ""}'),
+        ("[1]", "[1]"),
+        ("<html>", "<html>"),
+        ("", ""),
+    ],
+)
+def test_error_text_is_the_sentence_or_the_body(body, text):
+    assert _http.error_text(body) == text
+
+
 def test_files_delete(server, capsys):
     server.raw("DELETE", f"/api/scopes/{SCOPE}/blobs/a.glb", b"")
     server.raw("DELETE", f"/api/scopes/{SCOPE}/blobs/b.glb", b"gone", status=410)
@@ -297,6 +339,15 @@ def test_build_upload_error_status_raises_as_before(server, tmp_path):
     out, _ = _build_output(tmp_path)
     server.raw("PUT", "/api/scopes/project:demo/blobs/versions/feat__x/abc123/model.glb", b"too big", status=413)
     with pytest.raises(RuntimeError, match="upload failed for versions/feat__x/abc123/model.glb: 413 too big"):
+        _upload.upload_output_dir(out, "demo", _upload.UploadConfig.from_env())
+
+
+def test_build_upload_tells_a_refusal_in_its_own_words(server, tmp_path):
+    from ada.build import _upload
+
+    out, _ = _build_output(tmp_path)
+    server.json("PUT", "/api/scopes/project:demo/blobs/versions/feat__x/abc123/model.glb", REFUSED, status=409)
+    with pytest.raises(RuntimeError, match=f"model.glb: 409 {REFUSED['detail']}$"):
         _upload.upload_output_dir(out, "demo", _upload.UploadConfig.from_env())
 
 

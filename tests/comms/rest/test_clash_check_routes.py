@@ -250,6 +250,38 @@ def test_clash_detail_with_unknown_joint_id_is_404(client_and_scope, ifc_source_
     assert r.status_code == 404, r.text
 
 
+def test_a_result_stored_by_older_rules_is_not_served_for_a_new_check(client_and_scope, ifc_source_key, monkeypatch):
+    """The version of the check's rules is in the key a result is kept under: a result computed by others stays
+    where it is, and the model is checked again."""
+    from ada.comms.rest.routes import clash_check as routes
+
+    client, _ = client_and_scope
+    monkeypatch.setattr(routes, "CHECK_RULES", routes.CHECK_RULES - 1)
+    _, old_key = _run_check(client, ifc_source_key)
+    monkeypatch.undo()
+
+    body = {"source_key": ifc_source_key, "options": {"include_plate_joints": False}}
+    again = client.post(f"/api/scopes/{SCOPE}/clash-check", json=body).json()
+    assert again["cached"] is False
+    assert again["derived_key"] != old_key
+    _wait_done(client, again["job_id"])
+    assert _read_blob(client, SCOPE, old_key)["counts"]["joints"] == 1
+
+
+def test_clash_detail_refuses_an_id_that_names_several_joints_of_the_result(client_and_scope, ifc_source_key):
+    client, scope_dir = client_and_scope
+    result, _ = _run_check(client, ifc_source_key)
+    joint = result["joints"][0]
+    result["joints"].append({**joint, "centre": [20.0, 0.0, 0.0]})
+    key = _stage(scope_dir, "_derived/clash/older/result.json", json.dumps(result).encode("utf-8"))
+    r = client.post(
+        f"/api/scopes/{SCOPE}/clash-detail",
+        json={"result_key": key, "joint_ids": [joint["id"]], "spec": "builtin.girder_gusset"},
+    )
+    assert r.status_code == 409, r.text
+    assert joint["id"] in r.json()["detail"] and "Run the clash check again" in r.json()["detail"]
+
+
 def test_clash_detail_for_an_out_of_tree_spec_is_501_in_this_queueless_harness(client_and_scope, ifc_source_key):
     """No queue in this harness, so ``clash_detail``'s LOCAL engine is the only path, and it can
     only ever serve a spec THIS process has registered (the built-ins). A spec that would arrive

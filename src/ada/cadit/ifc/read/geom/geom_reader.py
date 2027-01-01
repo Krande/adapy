@@ -1,3 +1,4 @@
+from dataclasses import replace
 from typing import TYPE_CHECKING, Union
 
 import ifcopenshell
@@ -197,14 +198,21 @@ def _merge_face_sets(geoms: list) -> GEOM:
     if geoms and all(isinstance(g, geo_su.PolygonalFaceSet) for g in geoms):
         coordinates: list = []
         faces: list[list[int]] = []
+        holes: dict[int, list[list[int]]] = {}
         offset = 0
-        closed = True
         for g in geoms:
+            for k, loops in (g.holes or {}).items():
+                holes[len(faces) + k] = [[i + offset for i in loop] for loop in loops]
             faces.extend([[i + offset for i in face] for face in g.faces])
             coordinates.extend(g.coordinates)
             offset += len(g.coordinates)
-            closed = closed and g.closed
-        return geo_su.PolygonalFaceSet(coordinates=coordinates, faces=faces, closed=closed)
+        return geo_su.PolygonalFaceSet(
+            coordinates=coordinates,
+            faces=faces,
+            closed=_all_closed(geoms),
+            holes=holes or None,
+            precision=geoms[0].precision,
+        )
     if geoms and all(isinstance(g, geo_su.TriangulatedFaceSet) for g in geoms):
         coordinates = []
         normals: list = []
@@ -215,9 +223,21 @@ def _merge_face_sets(geoms: list) -> GEOM:
             coordinates.extend(g.coordinates)
             normals.extend(g.normals)
             offset += len(g.coordinates)
-        return geo_su.TriangulatedFaceSet(coordinates=coordinates, normals=normals, indices=indices)
+        return geo_su.TriangulatedFaceSet(
+            coordinates=coordinates,
+            normals=normals,
+            indices=indices,
+            closed=_all_closed(geoms),
+            precision=geoms[0].precision,
+        )
     kinds = ", ".join(sorted({type(g).__name__ for g in geoms})) or "empty"
     raise NotImplementedError(f"multi-item mapped representation with non-mergeable items ({kinds})")
+
+
+def _all_closed(face_sets: list) -> bool | None:
+    """What several face sets say together of being closed: True or False only when no one of them says less."""
+    said = {g.closed for g in face_sets}
+    return False if False in said else None if None in said else True
 
 
 def mapped_instance_group(prod_def: ifcopenshell.entity_instance):
@@ -296,16 +316,13 @@ def _transform_geometry(geom: GEOM, matrix) -> GEOM:
         q = m @ np.array([float(p[0]), float(p[1]), float(p[2]), 1.0])
         return Point(q[0], q[1], q[2])
 
+    precision = getattr(geom, "precision", None) and geom.precision * scale
     if isinstance(geom, geo_su.PolygonalFaceSet):
-        return geo_su.PolygonalFaceSet(
-            coordinates=[xf(p) for p in geom.coordinates], faces=geom.faces, closed=geom.closed
-        )
+        return replace(geom, coordinates=[xf(p) for p in geom.coordinates], precision=precision)
     if isinstance(geom, geo_su.TriangulatedFaceSet):
         rn = rot / scale  # pure rotation for the normals
         normals = [Direction(*(rn @ np.asarray([n[0], n[1], n[2]], float))) for n in geom.normals]
-        return geo_su.TriangulatedFaceSet(
-            coordinates=[xf(p) for p in geom.coordinates], normals=normals, indices=geom.indices
-        )
+        return replace(geom, coordinates=[xf(p) for p in geom.coordinates], normals=normals, precision=precision)
     if isinstance(geom, geo_so.SweptDiskSolid):
         return geo_so.SweptDiskSolid(
             directrix=_transform_curve(geom.directrix, xf, rot / scale, scale),

@@ -353,10 +353,14 @@ class _Mirror:
         if isinstance(s, su.TriangulatedFaceSet):
             idx = np.asarray(s.indices, dtype=int).reshape(-1, 3)[:, [0, 2, 1]]
             points, normals = [mirror_point(p) for p in s.coordinates], [_dir(n) for n in s.normals]
-            return su.TriangulatedFaceSet(points, normals, [int(i) for i in idx.ravel()])
+            return replace(s, coordinates=points, normals=normals, indices=[int(i) for i in idx.ravel()])
         # a PolygonalFaceSet
+        holes = s.holes and {i: [list(reversed(loop)) for loop in loops] for i, loops in s.holes.items()}
         return replace(
-            s, coordinates=[mirror_point(p) for p in s.coordinates], faces=[list(reversed(f)) for f in s.faces]
+            s,
+            coordinates=[mirror_point(p) for p in s.coordinates],
+            faces=[list(reversed(f)) for f in s.faces],
+            holes=holes,
         )
 
     def _face(self, face):

@@ -401,6 +401,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 report_post_loop(app.state.db_pool),
                 name="report-post",
             )
+        # Large uploads that were never ended (waiting_uploads.py).
+        app.state.waiting_uploads_task = None
+        if storage.supports_presigned_uploads:
+            from .waiting_uploads import waiting_uploads_loop
+
+            app.state.waiting_uploads_task = asyncio.create_task(waiting_uploads_loop(storage), name="waiting-uploads")
         # Stale-worker GC. A pod that crashes / scales down can leave its registry entry behind
         # (unregister_worker is best-effort); without pruning these accumulate and pollute the
         # capability matrix. Drop entries unseen for WORKER_PRUNE_AFTER_S (2 days), checked hourly.
@@ -473,6 +479,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "staging_retention_task",
             "report_share_task",
             "report_post_task",
+            "waiting_uploads_task",
             "worker_prune_task",
             "worker_registry_task",
             "job_cleanup_task",
@@ -526,6 +533,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def _invalid_key(_request, exc: InvalidKey) -> JSONResponse:
         # A key that could leave its scope on a filesystem store (storage.check_key): the caller's mistake.
         return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+    from .replacing import ReplaceRefused, refusal_response
+
+    app.add_exception_handler(ReplaceRefused, refusal_response)
 
     app.add_middleware(_RequestChoices)
 

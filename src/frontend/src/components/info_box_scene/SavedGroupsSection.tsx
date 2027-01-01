@@ -46,7 +46,7 @@ import {
   type SavedGroup,
 } from "@/utils/groups/savedGroups";
 import { hasUnrecordedSources, memberSourceLines } from "@/utils/groups/groupSourceRefs";
-import { isLocalSource } from "@/utils/groups/localSources";
+import { hasNoStoredSource } from "@/utils/groups/localSources";
 import { useIsAdmin } from "@/state/role";
 
 const BTN =
@@ -58,7 +58,7 @@ const BTN_PRIMARY =
 const CreateGroupForm: React.FC<{ scope: string; onDone: () => void }> = ({ scope, onDone }) => {
   const captured = useMemo(() => captureSelection(), []);
   const localCount = useMemo(
-    () => captured.members.filter((m) => m.target.kind === "file" && isLocalSource(m.target.source_key)).length,
+    () => captured.members.filter((m) => m.target.kind === "file" && hasNoStoredSource(m.target.source_key)).length,
     [captured],
   );
   const [name, setName] = useState("");

@@ -10,6 +10,7 @@ from ada.fem.common import Amplitude, Csys, FemBase
 from ada.fem.constants import GRAVITY
 from ada.fem.exceptions.model_definition import UnsupportedLoadType
 from ada.fem.sets import FemSet
+from ada.fem.shapes.definitions import LineShapes
 from ada.fem.surfaces import Surface
 
 if TYPE_CHECKING:
@@ -408,12 +409,17 @@ class LoadPoint(Load):
         )
 
 
+#: How far from halfway between its end nodes an element's (or edge's) middle node may lie, as a fraction of the
+#: length, for the consistent nodal loads of a straight one to be its own.
+STRAIGHT_TOL = 1e-6
+
+
 @dataclass(frozen=True)
 class LineLoadSegment:
     """One element's share of a distributed line load: force per unit length, in global components.
 
     On a beam element (``edge`` is ``None``) the load acts along the element's axis from end 1 (its first node) to
-    end 2, over the stretch that leaves ``l1`` unloaded at end 1 and ``l2`` at end 2; ``q1`` is the intensity at the
+    end 2 (its last: a three-node beam lists end, middle, end), over the stretch that leaves ``l1`` unloaded at end 1 and ``l2`` at end 2; ``q1`` is the intensity at the
     start of that stretch and ``q2`` at its end, and it varies linearly in between. This is Sesam's BELOAD1
     (``L1``, ``L2`` and the intensities at the load's own start and end points, as GeniE writes them: a partial
     line load 1.3..2.9 m on 0.5 m elements gave L1 = 0.3 and L2 = 0.1 on the two end elements).
@@ -431,12 +437,31 @@ class LineLoadSegment:
 
     def ends(self) -> tuple[np.ndarray, np.ndarray]:
         """The positions of the element end (or edge end) the segment's ``l1`` and ``l2`` count from."""
+        a, b = self.end_nodes()
+        return np.asarray(a.p, dtype=float), np.asarray(b.p, dtype=float)
+
+    def end_nodes(self) -> tuple[Node, Node]:
+        """The nodes at the element's two ends, or at the two corners its edge runs between."""
         nodes = self.elem.nodes
         if self.edge is None:
-            return np.asarray(nodes[0].p, dtype=float), np.asarray(nodes[1].p, dtype=float)
-        corners = _corner_count(self.elem)
-        a, b = nodes[self.edge - 1], nodes[self.edge % corners]
-        return np.asarray(a.p, dtype=float), np.asarray(b.p, dtype=float)
+            return nodes[0], nodes[-1]
+        return nodes[self.edge - 1], nodes[self.edge % _corner_count(self.elem)]
+
+    def middle_node(self) -> Node | None:
+        """The node between the two end nodes, or ``None`` on a two-node beam and a first-order edge."""
+        if self.edge is not None:
+            return edge_midside_node(self.elem, self.edge)
+        return self.elem.nodes[1] if self.elem.type == LineShapes.LINE3 else None
+
+    def middle_node_offset(self) -> float:
+        """How far the middle node lies from halfway between the two end nodes; 0 without one. An offset up to
+        :data:`STRAIGHT_TOL` times the length is taken as none."""
+        mid = self.middle_node()
+        if mid is None:
+            return 0.0
+        a, b = self.ends()
+        off = float(np.linalg.norm(np.asarray(mid.p, dtype=float) - 0.5 * (a + b)))
+        return off if off > STRAIGHT_TOL * float(np.linalg.norm(b - a)) else 0.0
 
     def loaded_ends(self) -> tuple[np.ndarray, np.ndarray]:
         """The start and end point of the loaded stretch."""
@@ -519,26 +544,31 @@ class LoadLine(Load):
         eight elements, ``*Dload PZ, -1000`` and ``*Cload -250/-500`` at the nodes gave the same mid-span
         deflection to all eight printed digits (-2.3587535E-04).
 
-        On the edge of a second-order shell (6-, 7-, 8- or 9-node: :func:`edge_midside_node`) the edge interpolates
-        quadratically through its midside node, and the forces go to its three nodes with ``N_a = (1 - x)(1 - 2x)``,
+        A three-node beam, and the edge of a second-order shell (6-, 7-, 8- or 9-node: :func:`edge_midside_node`),
+        interpolates quadratically through its middle node, and the forces go to its three nodes with ``N_a = (1 - x)(1 - 2x)``,
         ``N_m = 4x(1 - x)`` and ``N_b = x(2x - 1)``: a uniform ``q`` over the edge gives ``qL/6, 4qL/6, qL/6``. The two
-        end nodes alone would load the midside node with nothing, which the element does not take as the same load.
-        The midside node must lie halfway along the edge (a straight edge, as every edge a line load is put on is);
-        otherwise the shape functions above are not the element's and the segment is refused.
+        end nodes alone would load the middle node with nothing, which the element does not take as the same load.
+        The middle node must lie halfway between the ends (a straight element or edge, as every one a line load is put
+        on is); otherwise the shape functions above are not the element's and the segment is refused.
         """
         a, b = seg.ends()
         length = float(np.linalg.norm(b - a))
         x1, x2 = seg.l1 / length, 1.0 - seg.l2 / length
         q1, q2 = np.asarray(seg.q1, dtype=float), np.asarray(seg.q2, dtype=float)
-        mid = None if seg.edge is None else edge_midside_node(seg.elem, seg.edge)
+        mid = seg.middle_node()
         if mid is None:
 
             def shapes(x):
                 return (1 - x, x)
 
         else:
-            off = float(np.linalg.norm(np.asarray(mid.p, dtype=float) - 0.5 * (a + b)))
-            if off > 1e-6 * length:
+            off = seg.middle_node_offset()
+            if off > 0.0:
+                if seg.edge is None:
+                    raise ValueError(
+                        f"line load on beam element {seg.elem.id}: its middle node {mid.id} is {off:.3g} from halfway "
+                        f"between its ends; the consistent nodal loads of a curved beam element are not written"
+                    )
                 raise ValueError(
                     f"line load on edge {seg.edge} of element {seg.elem.id}: its midside node {mid.id} is {off:.3g} "
                     f"from the middle of the edge; the consistent nodal loads of a curved edge are not written"
@@ -556,13 +586,8 @@ class LoadLine(Load):
             q = q1 * (1 - t) + q2 * t
             for f, n in zip(forces, shapes(x1 + t * span)):
                 f += w * jac * q * n
-        if seg.edge is None:
-            nodes = [seg.elem.nodes[0], seg.elem.nodes[1]]
-        else:
-            corners = _corner_count(seg.elem)
-            n_a, n_b = seg.elem.nodes[seg.edge - 1], seg.elem.nodes[seg.edge % corners]
-            nodes = [n_a, n_b] if mid is None else [n_a, mid, n_b]
-        return list(zip(nodes, forces))
+        n_a, n_b = seg.end_nodes()
+        return list(zip([n_a, n_b] if mid is None else [n_a, mid, n_b], forces))
 
     @staticmethod
     def summed_nodal_loads(segments: Iterable[LineLoadSegment]) -> list[tuple[Node, np.ndarray]]:
@@ -593,6 +618,11 @@ class LoadLine(Load):
         """
         if seg.edge is not None:
             raise ValueError("a shell edge segment has no beam (Hermite) form")
+        if seg.middle_node() is not None:
+            raise ValueError(
+                f"line load on element {seg.elem.id}: end forces with end moments (Hermite) are those of a two-node "
+                f"beam, and it has a middle node; its consistent nodal forces are LoadLine.nodal_loads"
+            )
         a, b = seg.ends()
         length = float(np.linalg.norm(b - a))
         axis = (b - a) / length
@@ -612,16 +642,18 @@ class LoadLine(Load):
             out_b[:3] += w * jac * (q_ax * s + q_tr * (3 * s**2 - 2 * s**3))
             out_a[3:] += w * jac * m * length * (s - 2 * s**2 + s**3)
             out_b[3:] += w * jac * m * length * (s**3 - s**2)
-        return [(seg.elem.nodes[0], out_a), (seg.elem.nodes[1], out_b)]
+        n_a, n_b = seg.end_nodes()
+        return [(n_a, out_a), (n_b, out_b)]
 
     @staticmethod
     def summed_beam_nodal_loads(segments: Iterable[LineLoadSegment], hermite) -> list[tuple[Node, np.ndarray]]:
         """Six-component nodal loads of ``segments``, summed per node and sorted by node id: :meth:`hermite_nodal_loads`
-        for a segment whose element ``hermite(elem)`` says is a two-node Euler-Bernoulli beam, :meth:`nodal_loads`
-        (forces, no moments) for the rest."""
+        for a segment whose element ``hermite(elem)`` says is an Euler-Bernoulli beam, :meth:`nodal_loads` (forces, no
+        moments) for the rest -- a three-node beam among them whatever ``hermite`` says: its own shape functions are
+        quadratic, and the writers' notes say that such a load is written as forces."""
         nodal: dict = {}
         for seg in segments:
-            if seg.edge is None and hermite(seg.elem):
+            if seg.edge is None and seg.middle_node() is None and hermite(seg.elem):
                 pairs = LoadLine.hermite_nodal_loads(seg)
             else:
                 pairs = [(n, np.concatenate([f, np.zeros(3)])) for n, f in LoadLine.nodal_loads(seg)]
