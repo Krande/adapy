@@ -308,11 +308,26 @@ def _run_id_of_key(key: str) -> str | None:
     return parts[1]
 
 
+#: Tells an administrator that the record of the run whose file this is can't be read.
+DAMAGED_RUN_HEADER = "X-Ada-Warning"
+_DAMAGED_RUN = "the record of this simulation run is damaged"
+
+
 async def _require_run_access(
     ctx: RestContext, request: Request, user: User, scope_obj: Scope, key: str
 ) -> dict | None:
-    """403 (``plugin_access_off``) for a file of a run of a scope-gated provider that is not turned on
-    for ``user`` here (``plugin_access.RunAccess``); the run's record when the key is a run's, else None."""
+    """Refuses a file of a run ``user`` may not see here; the run's record when the key is a run's, else None.
+
+    * The record names a scope-gated provider that is not turned on: 403 ``plugin_access_off``
+      (``plugin_access.RunAccess``).
+    * The record is damaged, so who may see the run can't be told: 403, but for an administrator, who
+      gets None and is told (:func:`_run_warning`).
+    * The storage did not answer: 503, for everybody.
+    * There is no record: None, a file like any other of the scope. A run's record is written before its
+      first file and deleted after its last, so this is no run's file -- but for a run that was deleted
+      while it was going, whose worker may still write: 404, as the run itself is."""
+    from ada.simulation.runs import RunRecordError, deleted_key
+
     from ..plugin_access import RunAccess
     from ..simulation_runs import read_run
 
@@ -320,13 +335,38 @@ async def _require_run_access(
     if run_id is None:
         return None
     try:
+        marker = deleted_key(run_id)
+    except ValueError:
+        return None  # not a run's id, so not a run's directory
+    try:
         record = await read_run(ctx.storage, scope_obj, run_id)
-    except Exception:  # noqa: BLE001 - an unreadable record names no provider: the file is served as before
+        deleted = record is None and await ctx.storage.exists(scope_obj, marker)
+    except RunRecordError as exc:
+        logger.warning("the record of simulation run %s in %s is damaged: %s", run_id, scope_obj.prefix(), exc)
+        if not user.is_admin:
+            raise HTTPException(
+                status_code=403,
+                detail=f"{_DAMAGED_RUN}, so its files can't be opened; an administrator can look at it",
+            ) from exc
+        request.state.run_warning = _DAMAGED_RUN
         return None
+    except Exception as exc:  # noqa: BLE001 - no answer is no permission
+        logger.warning("the record of simulation run %s in %s was not read: %s", run_id, scope_obj.prefix(), exc)
+        raise HTTPException(
+            status_code=503, detail="the storage did not answer for this simulation run; try again"
+        ) from exc
+    if deleted:
+        raise HTTPException(status_code=404, detail=f"not found: {key}")
     if record is None:
         return None
     (await RunAccess.load(optional_pool(request), user, scope_obj)).require(record)
     return record
+
+
+def _run_warning(request: Request) -> dict[str, str]:
+    """The header that tells an administrator of a damaged run record; empty for everything else."""
+    warning = getattr(request.state, "run_warning", None)
+    return {DAMAGED_RUN_HEADER: warning} if warning else {}
 
 
 @router.get("/scopes/{scope}/blobs/{key:path}")
@@ -339,7 +379,6 @@ async def api_scope_blob_get(
 ) -> Response:
     from ..converter import is_derived_key, is_simulation_key
     from ..simulation_relay import relay_of
-    from ..simulation_runs import read_run
 
     storage = ctx.storage
     _reject_preference_key(key)
@@ -347,12 +386,8 @@ async def api_scope_blob_get(
     record = await _require_run_access(ctx, request, user, scope_obj, key)
     # An artefact of a run handed off to a remote Ada Studio is read from the remote, ranges and all.
     relay = relay_of(request)
-    if relay is not None and is_simulation_key(key):
-        if record is None:
-            run_id = key.lstrip("/").split("/")[1] if key.lstrip("/").count("/") >= 2 else None
-            record = await read_run(storage, scope_obj, run_id) if run_id else None
-        if record is not None and record.get("remote"):
-            return await relay.proxy_blob(record, key, request)
+    if relay is not None and record is not None and record.get("remote") and is_simulation_key(key):
+        return await relay.proxy_blob(record, key, request)
     # A granted provider dataset's blob -- a delivery's mesh ``url``, a build's derived key -- is
     # read from the provider store through THIS scope's route, so the viewer never names the store
     # (``provider_store.resolve_blob``: the grant AND the store's copy, else the scope's own). The
@@ -387,13 +422,14 @@ async def api_scope_blob_get(
         if served is not None:
             if not is_derived_key(key):
                 await ctx.audit(request, user, scope_obj, "download", key=key, status="ok")
+            served.headers.update(_run_warning(request))
             return watched(served, request, scope_obj)
         # else: fall through to whole-object stream (gzipped/un-rangeable)
 
     try:
         result = await storage.open_stream(read_scope, key)
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=404, detail=str(exc), headers=_run_warning(request)) from exc
     except InvalidKey:
         raise  # a 400 (app.py), not a server fault
     except Exception as exc:
@@ -404,7 +440,7 @@ async def api_scope_blob_get(
     # would drown the log.
     if not is_derived_key(key):
         await ctx.audit(request, user, scope_obj, "download", key=key, status="ok")
-    headers: dict[str, str] = {}
+    headers: dict[str, str] = _run_warning(request)
     if result.content_encoding:
         # See storage.py: gzipped sources/derived round-trip via
         # Content-Encoding so the browser auto-decompresses. A gzip-at-rest
@@ -1271,6 +1307,7 @@ async def api_scope_download_url(
     meta = await storage.head(read_scope, key)
     if meta is None:
         raise HTTPException(status_code=404, detail=f"object not found at {key}")
+    warning = _run_warning(request).get(DAMAGED_RUN_HEADER)
     ttl = download_url_ttl(body.get("expires_in_seconds"))
     response_headers: dict[str, str] | None = None
     disposition: str | None = None
@@ -1308,6 +1345,8 @@ async def api_scope_download_url(
             # an attachment checks this before navigating: a server that ignored the request
             # (an older one) returns None, and the page would otherwise open the file in place.
             "content_disposition": disposition,
+            # Only for an administrator, and only when the run's record can't be read.
+            **({"warning": warning} if warning else {}),
         }
     )
 

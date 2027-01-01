@@ -212,6 +212,42 @@ def test_a_mapped_curve_is_no_solid(model, tmp_path):
     assert [f.keyword for f in report.findings] == ["solids"]
 
 
+def test_closed_face_set_with_gap_is_not_treated_as_lost_solid(model, tmp_path):
+    pts = model.add(
+        "IfcCartesianPointList3D",
+        [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)],
+    )
+    # Only 3 of the 4 faces of a tetrahedron: declared Closed=True, but has a gap
+    gapped = model.add("IfcTriangulatedFaceSet", pts, None, True, [(1, 3, 2), (1, 2, 4), (1, 4, 3)])
+    model.product(model.shape(gapped))
+    (tmp_path / "out.stp").write_text("#1=SHELL_BASED_SURFACE_MODEL('',(#2));")
+    with conversion_report.collect() as report:
+        check.check_ifc_to_step(model.f, tmp_path / "out.stp")
+    assert [f.keyword for f in report.findings] == ["solids"]
+
+
+def test_face_colours_and_textures_are_reported(model, tmp_path):
+    pts = model.add(
+        "IfcCartesianPointList3D",
+        [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)],
+    )
+    tfs = model.add("IfcTriangulatedFaceSet", pts, None, True, [(1, 3, 2), (1, 2, 4), (1, 4, 3), (2, 3, 4)])
+    clist = model.add("IfcColourRgbList", [RED, GREEN])
+    model.add("IfcIndexedColourMap", tfs, 1.0, clist, [1, 1, 1, 2])
+    tex = model.add("IfcImageTexture", True, True, "DIFFUSE", None, None, "t.png")
+    tlist = model.add("IfcTextureVertexList", [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)])
+    model.add("IfcIndexedTriangleTextureMap", [tex], tfs, tlist, [(1, 2, 3)] * 4)
+    model.product(model.shape(tfs))
+
+    path = tmp_path / "out.stp"
+    path.write_text(f"#1=MANIFOLD_SOLID_BREP('',#2);\n#10=COLOUR_RGB('',{RED[0]},{RED[1]},{RED[2]});\n")
+    with conversion_report.collect() as report:
+        check.check_ifc_to_step(model.f, path)
+    keywords = {f.keyword for f in report.findings}
+    assert "face colours" in keywords
+    assert "textures" in keywords
+
+
 # -- a file compressed with gzip under a plain name -------------------------------------------------- #
 @pytest.mark.parametrize("compress", [bytes, gzip.compress], ids=["plain", "gzip"])
 @pytest.mark.parametrize("chunk", [5, 13, 1 << 20])

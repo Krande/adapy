@@ -844,7 +844,7 @@ class FEAResult:
     def compare(
         self,
         other: FEAResult,
-        step_map: dict[int, int] | None = None,
+        step_map: dict[float, float] | None = None,
         fields: list[str] | None = None,
         check_mesh: bool = True,
     ) -> FEAResultComparison:
@@ -853,7 +853,9 @@ class FEAResult:
         Meant for the same model run with different loads and/or boundary conditions.
 
         :param other: The result to compare against this one (differences are ``other - self``).
-        :param step_map: ``{step in self: step in other}``. Default pairs steps with the same number.
+        :param step_map: ``{step in self: step in other}``. Default pairs steps with the same value: whole
+            numbers (load cases, modes) when they are equal, times also when only their last digits differ
+            (``ada.fem.results.compare._pair_steps``). A step without a counterpart is listed in the comparison.
         :param fields: Only compare these field names. Default compares every field both have.
         :param check_mesh: Raise ValueError unless node ids/coordinates and element ids/connectivity match.
         :return: A comparison with a summary repr, ``stats()`` for a table of the differences and

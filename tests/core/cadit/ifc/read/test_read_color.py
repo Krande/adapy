@@ -246,3 +246,81 @@ def test_a_file_object_changed_between_two_reads_has_its_new_colours(tmp_path):
     for item in f.by_type("IfcStyledItem"):
         f.remove(item)
     assert tuple(_read(f).color)[:3] != pytest.approx((1.0, *RGB[1:]))
+
+
+# ----------------------------------------------------------------------------------------------- colours of the faces
+def _face_colours(styles: bool, maps: bool) -> ifcopenshell.file:
+    """Products of one triangle each, which differ in whether they have a style and a colour map"""
+    f = ifcopenshell.file(schema="IFC4")
+    point = f.create_entity("IfcCartesianPoint", (0.0, 0.0, 0.0))
+
+    def triangle(rgb=None):
+        corners = f.create_entity("IfcCartesianPointList3D", [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)])
+        item = f.create_entity("IfcTriangulatedFaceSet", Coordinates=corners, CoordIndex=[(1, 2, 3)])
+        if maps and rgb:
+            colours = f.create_entity("IfcColourRgbList", [rgb])
+            f.create_entity("IfcIndexedColourMap", MappedTo=item, Colours=colours, ColourIndex=[1])
+        return item
+
+    def styled(item, *shadings):
+        if styles:
+            f.create_entity("IfcStyledItem", item, [f.create_entity("IfcSurfaceStyle", None, "BOTH", shadings)])
+        return item
+
+    def product(name, item, kind="Tessellation"):
+        body = f.create_entity("IfcShapeRepresentation", None, "Body", kind, [item])
+        shape = f.create_entity("IfcProductDefinitionShape", None, None, [body])
+        f.create_entity("IfcBuildingElementProxy", ifcopenshell.guid.new(), None, name, Representation=shape)
+        return body
+
+    shading = f.create_entity("IfcSurfaceStyleShading", f.create_entity("IfcColourRgb", None, 0.1, 0.2, 0.3))
+    no_colour = f.create_entity("IfcSurfaceStyleWithTextures", [f.create_entity("IfcBlobTexture", True, True)])
+    product("none", triangle())
+    source = product("map", triangle((0.5, 0.0, 0.0)))
+    product("style and map", styled(triangle((0.6, 0.0, 0.0)), shading))
+    product("style without a colour, and map", styled(triangle((0.7, 0.0, 0.0)), no_colour))
+    origin = f.create_entity("IfcAxis2Placement3D", point)
+    target = f.create_entity("IfcCartesianTransformationOperator3D", None, None, point)
+    mapped = f.create_entity("IfcMappedItem", f.create_entity("IfcRepresentationMap", origin, source), target)
+    product("map behind a mapped item", mapped, "MappedRepresentation")
+    return f
+
+
+@pytest.mark.parametrize("maps", [False, True], ids=["no maps", "maps"])
+@pytest.mark.parametrize("styles", [False, True], ids=["no styles", "styles"])
+def test_face_colours_are_the_same_looked_up_once_or_one_by_one(styles, maps):
+    from ada.cadit.ifc.read.read_color import styles_looked_up_once
+
+    f = _face_colours(styles, maps)
+    expected = {
+        "none": None,
+        "map": (0.5, 0.0, 0.0) if maps else None,
+        "style and map": (0.1, 0.2, 0.3) if styles else (0.6, 0.0, 0.0) if maps else None,
+        "style without a colour, and map": (0.7, 0.0, 0.0) if maps else None,
+        "map behind a mapped item": (0.5, 0.0, 0.0) if maps else None,
+    }
+    assert expected == _colours(f)
+    with styles_looked_up_once():
+        assert expected == _colours(f)
+
+
+@pytest.mark.parametrize("schema", ["IFC2X3", "IFC4", "IFC4X3"])
+def test_products_of_a_file_without_colours_are_not_walked(schema, monkeypatch):
+    from ada.cadit.ifc.read.read_color import styles_looked_up_once
+
+    f = _every_kind_of_style(schema)
+    for item in f.by_type("IfcStyledItem"):
+        f.remove(item)
+    walked = []
+    original = ifcopenshell.file.traverse
+
+    def counted(self, *args, **kwargs):
+        walked.append(args)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(ifcopenshell.file, "traverse", counted)
+    with styles_looked_up_once():
+        assert set(_colours(f).values()) == {None}
+    assert walked == []
+    _colours(f)
+    assert walked, "outside the scope the file may change, and each product is walked"

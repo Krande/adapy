@@ -2,7 +2,7 @@
 spec's builder (``clash_detail``) -- Decision 10's hand-off from identification to a generator.
 
 SAME SOURCE, SAME OPTIONS, SAME IDS. A joint's id is a hash of its contact's member names and its
-origin pass (``ada.clash.identify.run_clash_check``'s own documented contract), so re-running
+origin pass, and of its place where several joints share those (``ada.clash.joint_ids``), so re-running
 ``identify_joints`` against the same source with the same ``ClashOptions`` reproduces exactly the
 ids the cached result carries -- nothing about a selection has to be stored between the two calls
 beyond the ids themselves and the options that made them.
@@ -29,7 +29,7 @@ import traceback as tb_module
 import asyncpg
 
 from ada.clash import ClashOptions, ClashResultError, parse_clash_result
-from ada.clash.detail import found_id, upload_stage
+from ada.clash.detail import upload_stage
 from ada.config import logger
 
 from .. import job_work
@@ -47,9 +47,6 @@ from .registry import JobContext, SourceFormatHandler, SyntheticFormatHandler
 
 CLASH_DETAIL_KIND = "clash_detail"
 CLASH_DETAIL_GROUP_KIND = "clash_detail_group"
-
-#: Kept under its old name: the formula now lives in ``ada.clash.detail``, beside the loop that uses it.
-_found_id = found_id
 
 
 def _options_from(raw: dict) -> ClashOptions:
