@@ -52,6 +52,9 @@ export interface FileTreeListProps {
     fileMenuItems: (f: ServerFileEntry, displayName: string) => KebabMenuItem[];
     versionFileMenuItems: (f: ServerFileEntry) => KebabMenuItem[];
     folderMenuItems: (path: string, fileCount: number, isPending: boolean) => KebabMenuItem[];
+    /** How many models a folder's "Load all" would bring in. */
+    folderLoadCount: (path: string) => number;
+    onLoadFolder: (path: string) => void;
     openCtxMenu: (e: CtxEvent, items: KebabMenuItem[], header?: React.ReactNode) => void;
     selection: Set<string>;
     onRowSelectToggle: (name: string, shiftKey?: boolean) => void;
@@ -87,7 +90,7 @@ const FileTreeList: React.FC<FileTreeListProps> = (props) => {
         listScrollRef, onListKeyDown, handleDropOnFolder, showRootDropStrip, newFolderAt,
         setNewFolderAt, onCreateFolder, proceduralByName, sourceByModel, activeProcedural, openProceduralModel,
         isProceduralLoaded, toggleProceduralLoaded, proceduralMenuItems, fileMenuItems,
-        versionFileMenuItems, folderMenuItems, openCtxMenu, selection, onRowSelectToggle,
+        versionFileMenuItems, folderMenuItems, folderLoadCount, onLoadFolder, openCtxMenu, selection, onRowSelectToggle,
         toggleSelection, focusedKey, setFocusedKey, viewingName, loadedSourceNames, conversionJobs,
         expandedName, setExpandedName, onToggle, setPickerName, queuedLoadNames, canMutate,
         onDragStartFile, onDragEndFile, uploadFilesTo, draggingKeys, setDraggingFolder, renaming,
@@ -319,6 +322,8 @@ const FileTreeList: React.FC<FileTreeListProps> = (props) => {
                                                 fileCount={total}
                                                 isPending={isPending}
                                                 loadedCount={loadedCount}
+                                                loadAllCount={expanded ? folderLoadCount(node.path) : 0}
+                                                onLoadAll={() => onLoadFolder(node.path)}
                                                 onToggle={() => {
                                                     setFocusedKey(`folder:${node.path}`);
                                                     toggleFolder(node.path);

@@ -251,6 +251,9 @@ export function buildFileMenuItems(
 export interface FolderMenuContext {
     canMutate: boolean;
     fileCount: number;
+    /** The models anywhere under the folder that aren't in the scene, and their load. */
+    loadCount?: number;
+    onLoadAll?: () => void;
     onRename?: () => void;
     onMoveInto?: () => void;
     onNewSubfolder?: () => void;
@@ -399,6 +402,17 @@ export function buildFolderMenuItems(
     ctx: FolderMenuContext,
 ): KebabMenuItem[] {
     const items: KebabMenuItem[] = [];
+    if (ctx.onLoadAll) {
+        items.push({
+            key: "load-all",
+            label: ctx.loadCount ? `Load all (${ctx.loadCount})` : "Load all",
+            disabled: !ctx.loadCount,
+            title: ctx.loadCount
+                ? "Loads every model under this folder, subfolders included. Results that replace the scene are left out."
+                : "Everything here that can be added to the scene is in it.",
+            onClick: ctx.onLoadAll,
+        });
+    }
     // Uploading is allowed in every scope the user can read, so
     // "Upload here…" stays available even when canMutate is off.
     if (ctx.onUploadHere) {

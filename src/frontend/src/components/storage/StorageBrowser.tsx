@@ -126,12 +126,15 @@ export const StorageBody: React.FC<StorageBodyProps> = ({
     const queueEnqueue = useLoadQueueStore((s) => s.enqueue);
     const removeQueuedLoad = useLoadQueueStore((s) => s.removeQueued);
     const viewingName = loadCurrent?.name ?? null;
-    const queuedLoadNames = useMemo(() => new Set(loadQueued.map((t) => t.name)), [loadQueued]);
+    const queuedLoadNames = useMemo(() => new Set([
+        ...loadQueued.flatMap((t) => t.bulk?.names ?? [t.name]),
+        ...(loadCurrent?.bulk?.names ?? []).filter((n) => !loadedSourceNames.has(n)),
+    ]), [loadQueued, loadCurrent, loadedSourceNames]);
     const scopeKey = scopeUrlPart(currentScope);
     const rowLoads = useRowLoads({enabled: rowLoadProgress, scopeKey, viewingName, queuedLoadNames});
     const enqueueLoad: typeof queueEnqueue = rowLoadProgress
         ? (task) => {
-            rowLoads.beforeEnqueue(task.name);
+            for (const name of task.bulk?.names ?? [task.name]) rowLoads.beforeEnqueue(name);
             queueEnqueue(task);
         }
         : queueEnqueue;
@@ -295,7 +298,7 @@ export const StorageBody: React.FC<StorageBodyProps> = ({
         refreshProceduralModels, applyProceduralName, mutations, unloadIfLoaded, moveKeysWithProgress,
         alertError, setPicker, bulkBusy, setBulkBusy,
     });
-    const {onToggle, onLoadStreamer, onLoadSelected, onUnloadSelected, onDeleteSelected, onMoveSelected, onHideAll} = bulk;
+    const {onToggle, onLoadStreamer, onLoadSelected, onLoadFolder, folderLoadCount, onUnloadSelected, onDeleteSelected, onMoveSelected, onHideAll} = bulk;
 
     const selectionFor = (name: string): SelectionMenuContext | undefined => {
         if (selectionActions !== "rowMenu" || !selection.has(name)) return undefined;
@@ -323,7 +326,7 @@ export const StorageBody: React.FC<StorageBodyProps> = ({
         selection, canMutate, loadedSourceNames, viewingName, placementItems, runFolderMove,
         moveKeysWithProgress, uploadFilesTo, onToggle, onLoadStreamer, onDownloadFile, setRenaming,
         onMoveSingleToFolder, onDeleteFile, uploadTargetRef, fileInputRef, setNewFolderAt,
-        setExpandedFolders, onMoveFolderInto, onDeleteFolder, onConvert,
+        setExpandedFolders, onMoveFolderInto, onDeleteFolder, onConvert, onLoadFolder, folderLoadCount,
         cancelLoadFor: rowLoadProgress ? rowLoads.cancelFor : undefined,
         dismissLoadFor: rowLoadProgress ? rowLoads.dismissFor : undefined,
         selectionFor: selectionActions === "rowMenu" ? selectionFor : undefined,
@@ -476,6 +479,8 @@ export const StorageBody: React.FC<StorageBodyProps> = ({
                 fileMenuItems={dnd.fileMenuItems}
                 versionFileMenuItems={dnd.versionFileMenuItems}
                 folderMenuItems={dnd.folderMenuItems}
+                folderLoadCount={folderLoadCount}
+                onLoadFolder={onLoadFolder}
                 openCtxMenu={openCtxMenu}
                 selection={selection}
                 onRowSelectToggle={onRowSelectToggle}

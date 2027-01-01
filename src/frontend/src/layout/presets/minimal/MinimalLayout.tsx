@@ -10,7 +10,7 @@
 //     never moves (a phone's sheets rise from above the tab bar);
 //   * a selection bar at the bottom of the canvas while something is selected;
 //   * chips on the canvas for the state that is on: a section, measuring, the selection, what is hidden;
-//   * a quiet card in the middle of an empty canvas, to open a model.
+//   * a quiet card in the middle of an empty canvas, to open a model, until it is closed.
 
 import React from "react";
 import {useShallow} from "zustand/react/shallow";
@@ -73,6 +73,8 @@ import {
   type MinimalElement,
 } from "./elements";
 import {CloseIcon, HideRailIcon, MINIMAL_ICONS, MoreIcon, ShowRailIcon} from "./icons";
+import {EmptyCard} from "./EmptyCard";
+import {useEmptyCardStore} from "./emptyCardStore";
 import {ScopePill, ScopeRow} from "./ScopePicker";
 import {OpenChoices, useServerOpen} from "./OpenChoices";
 import {PropertiesPanel} from "./PropertiesPanel";
@@ -698,18 +700,16 @@ function EmptyState() {
   const {sheet, setSheet} = useSheet();
   const {env} = useLayout();
   const serverOpen = useServerOpen(env.restMode === true);
+  const closed = useEmptyCardStore((s) => s.closed);
   useCommandsVersion();
-  if (hasContent || proceduralActive) return null;
+  if (hasContent || proceduralActive || closed) return null;
   // The rail's Open sheet shows the same choices: one at a time.
   if (serverOpen && sheet === "open") return null;
   const open = openCommandId();
   const palette = coreShortcutKeys(C.commandPalette) ?? "Ctrl+K";
   return (
     <div className="pointer-events-none absolute inset-0 z-[4] flex items-center justify-center p-4" data-testid="minimal-empty">
-      <div
-        className={`${CARD} pointer-events-auto flex ${serverOpen ? "max-h-full w-96 overflow-y-auto" : "w-80"} max-w-full flex-col items-center gap-3 px-6 py-6 text-center`}
-      >
-        <div className="text-lg font-semibold">Ada Studio</div>
+      <EmptyCard title="Ada Studio" className={`${CARD} ${serverOpen ? "w-96" : "w-80"}`}>
         {serverOpen ? (
           <OpenChoices phone={phone} onChosen={() => {}} openStorage={() => openStorageSheet(setSheet)} />
         ) : (
@@ -748,7 +748,7 @@ function EmptyState() {
             </button>
           </div>
         )}
-      </div>
+      </EmptyCard>
     </div>
   );
 }
