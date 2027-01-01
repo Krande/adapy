@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from enum import Enum
 from typing import TYPE_CHECKING
 
@@ -146,4 +147,10 @@ class SectionCat:
 
     @classmethod
     def is_strong_axis_symmetric(cls, section: Section) -> bool:
-        return section.w_top == section.w_btn and section.t_ftop == section.t_fbtn
+        """Whether the two flanges are the same. One that is not stated is as the top one, and a difference of less
+        than a millionth is that of numbers calculated from coordinates or kept in single precision."""
+
+        def same(top, bottom) -> bool:
+            return bottom is None or top == bottom or math.isclose(top, bottom, rel_tol=1e-6)
+
+        return same(section.w_top, section.w_btn) and same(section.t_ftop, section.t_fbtn)

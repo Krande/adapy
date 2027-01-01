@@ -23,6 +23,9 @@ export interface FolderRowProps {
      * the row-level eye marker up the tree so collapsed folders still
      * show where the loaded models live. */
     loadedCount?: number;
+    /** Models under this folder that aren't in the scene: with any, the row has a "Load all". */
+    loadAllCount?: number;
+    onLoadAll?: () => void;
     onToggle: () => void;
     /** Shared with the right-click context menu — built once by the
      * parent so kebab and context menu never diverge. Empty array
@@ -51,6 +54,8 @@ const FolderRow: React.FC<FolderRowProps> = ({
     fileCount,
     isPending,
     loadedCount,
+    loadAllCount,
+    onLoadAll,
     onToggle,
     menuItems,
     onOpenContextMenu,
@@ -145,6 +150,20 @@ const FolderRow: React.FC<FolderRowProps> = ({
                         <span className="text-[10px] tabular-nums">{loadedCount}</span>
                     )}
                 </span>
+            )}
+            {(loadAllCount ?? 0) > 0 && onLoadAll && !renaming && (
+                <button
+                    type="button"
+                    className="shrink-0 text-white text-xs px-2 py-1 rounded-sm min-h-[36px] sm:min-h-0 cursor-pointer bg-blue-700 hover:bg-blue-600 active:bg-blue-800"
+                    title={`Load the ${loadAllCount} model${loadAllCount === 1 ? "" : "s"} under this folder that ${loadAllCount === 1 ? "isn't" : "aren't"} in the scene`}
+                    aria-label={`Load all ${loadAllCount} models in folder ${folder.name}`}
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        onLoadAll();
+                    }}
+                >
+                    Load all
+                </button>
             )}
             <span className="text-[10px] text-gray-400 shrink-0">
                 {isPending ? "empty" : fileCount}

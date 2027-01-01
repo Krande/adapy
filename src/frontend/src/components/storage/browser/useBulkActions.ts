@@ -7,6 +7,8 @@ import {unload_any_source} from "@/utils/scene/handlers/unload_any_source";
 import {clearScene} from "@/utils/scene/handlers/clear_scene";
 import {canOpenInScene} from "@/utils/scene/fileKinds";
 import {confirmDialog} from "@/plugins/dialogs";
+import type {LoadTask} from "@/state/loadQueueStore";
+import {folderLoadTargets, loadTasksFor} from "./bulkTargets";
 import type {useStorageMutations} from "../useStorageMutations";
 import type {FolderPicker} from "./useUploads";
 
@@ -22,7 +24,7 @@ export function useBulkActions(p: {
     selection: Set<string>;
     clearSelection: () => void;
     loadedSourceNames: ReadonlySet<string>;
-    enqueueLoad: (t: {name: string; streamer?: boolean}) => void;
+    enqueueLoad: (t: LoadTask) => void;
     removeQueuedLoad: (name: string) => void;
     queuedLoadNames: Set<string>;
     viewingName: string | null;
@@ -80,13 +82,9 @@ export function useBulkActions(p: {
         enqueueLoad({name, streamer: true});
     };
 
-    // Bulk "show all" — overlay every file currently absent from the
-    // scene. Sequential (not parallel) because overlay_file_in_scene
-    // shares loader state and races corrupt the scene; the per-row
-    // viewingName indicator follows along so the user sees progress.
-    // Apply load/unload to the multi-selection set. Sequential
-    // because overlay_file_in_scene shares loader state and races
-    // would corrupt the scene; we do want to load even
+    // Apply load/unload to the multi-selection set. Several files load as one
+    // bulk load (bulkTargets.ts), which the queue runs like any other load, so
+    // nothing else touches the scene meanwhile; we do want to load even
     // already-loaded items (no-op overlay) and unload already-hidden
     // items (no-op unload) so the user gets a predictable result
     // regardless of the per-row state mix.
@@ -94,7 +92,7 @@ export function useBulkActions(p: {
         const targets = files.filter((f) =>
             selection.has(f.name) && !loadedSourceNames.has(f.name) &&
             canOpenInScene(f.name));
-        for (const f of targets) enqueueLoad({name: f.name});
+        for (const t of loadTasksFor(targets.map((f) => f.name), scopeKey)) enqueueLoad(t);
         // Models load through their own path (a compiled result, not a source
         // blob), but the button means the same thing, so a mixed selection
         // loads both. The last one ticked ends up active, which matches what
@@ -106,6 +104,22 @@ export function useBulkActions(p: {
             }
         })();
         clearSelection();
+    };
+    /** What a folder's "Load all" would bring in: files, and models drawn by the builder. */
+    const folderTargets = (folder: string) => ({
+        files: folderLoadTargets(files.map((f) => f.name), folder, loadedSourceNames, (n) => proceduralByName.has(n)),
+        models: [...proceduralByName.values()].filter((m) => m.name.startsWith(`${folder}/`) && !isProceduralLoaded(m)),
+    });
+    const onLoadFolder = (folder: string) => {
+        const {files: names, models} = folderTargets(folder);
+        for (const t of loadTasksFor(names, scopeKey, folder)) enqueueLoad(t);
+        void (async () => {
+            for (const m of models) await toggleProceduralLoaded(m, true);
+        })();
+    };
+    const folderLoadCount = (folder: string): number => {
+        const {files: names, models} = folderTargets(folder);
+        return names.length + models.length;
     };
     const onUnloadSelected = () => {
         if (bulkBusy !== null) return;
@@ -228,6 +242,8 @@ export function useBulkActions(p: {
         onToggle,
         onLoadStreamer,
         onLoadSelected,
+        onLoadFolder,
+        folderLoadCount,
         onUnloadSelected,
         splitSelection,
         onDeleteSelected,

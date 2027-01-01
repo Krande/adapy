@@ -156,6 +156,15 @@ def _section_from_curves(member: dict, name, params: dict | None):
     return section_from_polyline(outer_pts, inner_pts[0] if inner_pts else None, name=name, params=params)
 
 
+def _refuse_unstated_profile(member: dict) -> None:
+    """Raises ValueError where the scan names the profile of ``member`` and not where its outline is: one of a class the
+    installed adacpp does not know, or knows by its dimensions only. The name of the profile, or its dimensions, would
+    give a section, and nothing its place."""
+    ptype = (member.get("profile_type") or "").upper()
+    if ptype and not (member.get("outline") or member.get("outer_curve")):
+        raise ValueError(f"the scan does not say where the {ptype} is")
+
+
 def _section_for(member: dict):
     """The member's section, in the order the ifcopenshell reader resolves one
     (``read_beam_section.import_section_from_ifc``), so the two readers agree on the same file:
@@ -163,7 +172,7 @@ def _section_for(member: dict):
     1. the adapy parameter bag on the profile (``ADA_SectionParameters``) -- exact for every type;
        a POLY section's bag holds only the scalars its curves cannot state (a hollow section's
        wall), and its shape is still read from the curves;
-    2. a parametric IFC profile (I, T, U, circular hollow), from its stated dimensions;
+    2. a parametric IFC profile, from its stated dimensions (``section_place.section_of_dimensions``);
     3. the profile's curves, arcs kept, recognised as a parametric section or kept as POLY;
     4. the profile name, through adapy's section-string parser;
     5. the sampled outline, as a POLY section -- for a profile none of the above can read.
@@ -176,6 +185,8 @@ def _section_for(member: dict):
         section_from_param_dict,
     )
     from ada.sections.categories import BaseTypes
+
+    from .section_place import is_by_dimensions, section_of_dimensions
 
     name = member.get("profile_name") or None
     unit_scale = float(member.get("unit_scale") or 1.0)
@@ -195,43 +206,8 @@ def _section_for(member: dict):
 
     ptype = (member.get("profile_type") or "").upper()
     pp = member.get("profile_params") or {}
-    if ptype == "IFCISHAPEPROFILEDEF" and pp:
-        return Section(
-            name=name,
-            sec_type=Section.TYPES.IPROFILE,
-            h=pp.get("OverallDepth"),
-            w_top=pp.get("OverallWidth"),
-            w_btn=pp.get("OverallWidth"),
-            t_w=pp.get("WebThickness"),
-            t_ftop=pp.get("FlangeThickness"),
-            t_fbtn=pp.get("FlangeThickness"),
-            r=pp.get("FilletRadius"),
-            sec_str=name,
-        )
-    if ptype == "IFCTSHAPEPROFILEDEF" and pp:
-        return Section(
-            name=name,
-            sec_type=Section.TYPES.TPROFILE,
-            h=pp.get("Depth"),
-            w_top=pp.get("FlangeWidth"),
-            w_btn=pp.get("WebThickness"),
-            t_w=pp.get("WebThickness"),
-            t_ftop=pp.get("FlangeThickness"),
-            t_fbtn=pp.get("FlangeThickness"),
-        )
-    if ptype == "IFCUSHAPEPROFILEDEF" and pp:
-        return Section(
-            name=name,
-            sec_type=Section.TYPES.CHANNEL,
-            h=pp.get("Depth"),
-            w_top=pp.get("FlangeWidth"),
-            w_btn=pp.get("FlangeWidth"),
-            t_w=pp.get("WebThickness"),
-            t_ftop=pp.get("FlangeThickness"),
-            t_fbtn=pp.get("FlangeThickness"),
-        )
-    if ptype == "IFCCIRCLEHOLLOWPROFILEDEF" and pp:
-        return Section(name=name, sec_type="TUB", r=pp.get("Radius"), wt=pp.get("WallThickness"))
+    if is_by_dimensions(ptype) and pp:
+        return section_of_dimensions(ptype, pp, name)
 
     sec = _section_from_curves(member, name, None)
     if sec is not None:
@@ -257,31 +233,144 @@ def _section_for(member: dict):
     )
 
 
-def _world_placement(member: dict):
-    """The product's world placement as an ``ada`` ``Placement``, in metres, or None when the file
-    states none. The double-precision matrix where the scan reports one."""
+#: The direction of the first edge of the outline the scan gives for a profile, in the profile's own system
+_FIRST_EDGE = {
+    "IFCUSHAPEPROFILEDEF": (1.0, 0.0),
+    "IFCRECTANGLEPROFILEDEF": (1.0, 0.0),
+    "IFCROUNDEDRECTANGLEPROFILEDEF": (1.0, 0.0),
+    "IFCRECTANGLEHOLLOWPROFILEDEF": (1.0, 0.0),
+    "IFCISHAPEPROFILEDEF": (0.0, 1.0),
+    "IFCTSHAPEPROFILEDEF": (0.0, 1.0),
+}
+
+
+def _stated_position(member: dict, ptype: str, params: dict):
+    """The ``Position`` of a parametric profile (``section_place.ProfilePlace``). The scan does not name it, but its
+    outline is at that place. Raises ValueError where the outline does not tell."""
     import numpy as np
 
+    from .section_place import centred_box, stated_position
+
+    pts = np.asarray([tuple(p)[:2] for p in member.get("outline") or ()], dtype=float)
+    box = centred_box(ptype, params)
+    size = max(box[2] - box[0], box[3] - box[1])
+    if len(pts) < 3:
+        raise ValueError(f"the scan does not say where the {ptype} is")
+    if "Radius" in params:
+        return stated_position(pts.mean(axis=0), (1.0, 0.0), size)  # corners evenly spaced on the circle
+    if ptype not in _FIRST_EDGE:
+        raise ValueError(f"the scan does not say where the {ptype} is")
+    edge, (a, b) = pts[1] - pts[0], _FIRST_EDGE[ptype]
+    xdir = np.array([a * edge[0] + b * edge[1], a * edge[1] - b * edge[0]])
+    xdir = xdir / np.linalg.norm(xdir)
+    ydir = np.array([-xdir[1], xdir[0]])
+    along = np.column_stack([pts @ xdir, pts @ ydir])
+    lo, hi = along.min(axis=0), along.max(axis=0)
+    if not np.allclose(hi - lo, (box[2] - box[0], box[3] - box[1]), rtol=0, atol=1e-6 * size):
+        raise ValueError(f"the outline the scan gives is not that of the {ptype}")
+    middle = (lo + hi) / 2
+    return stated_position(middle[0] * xdir + middle[1] * ydir, xdir, size)
+
+
+def _place_for(member: dict, sec):
+    """Where the origin of ``sec`` is in the plane the member's profile is swept from, as the ifcopenshell reader has it
+    (``read_beam_section.place_in_profile``)."""
+    from ada.cadit.ifc.sections_props import ADA_SECTION_PSET
+    from ada.sections.categories import BaseTypes
+
+    from .section_place import (
+        CENTRED,
+        offset_of_outline,
+        place_of_section,
+        profile_measures,
+        report_left_out,
+    )
+
+    by_adapy = bool((member.get("profile_properties") or {}).get(ADA_SECTION_PSET))
+    if sec.type == BaseTypes.POLY:
+        return CENTRED  # of the points of the file, which are where the profile is
+    curve = _geo_curve(member.get("outer_curve"))
+    if curve is not None:
+        if by_adapy:
+            return CENTRED
+        voids = [c for c in map(_geo_curve, member.get("inner_curves") or ()) if c is not None]
+        return CENTRED.moved(*offset_of_outline(sec, *profile_measures(curve, voids)))
+    ptype = (member.get("profile_type") or "").upper()
+    params = member.get("profile_params") or {}
+    if by_adapy and not params:
+        return CENTRED
+    place = place_of_section(sec, ptype, params, _stated_position(member, ptype, params), by_adapy)
+    if not by_adapy:
+        report_left_out(sec, ptype, params)
+    return place
+
+
+def _place_in(member: dict, sec, places: dict | None):
+    """:func:`_place_for` and the ``node_line_shift`` of ``sec``, worked out once in ``places`` for a profile that many
+    members share."""
+    from .section_place import node_line_shift
+
+    if places is None:
+        return _place_for(member, sec), node_line_shift(sec)
+    key = _profile_key(member)
+    if key not in places:
+        try:
+            places[key] = _place_for(member, sec), node_line_shift(sec)
+        except ValueError as exc:
+            places[key] = exc
+    if isinstance(places[key], ValueError):
+        raise ValueError(str(places[key]))
+    return places[key]
+
+
+def _profile_key(member: dict) -> tuple:
+    """All of a record that its section, and the place of that in the profile, are read from."""
+    curve = member.get("outer_curve") or {}
+    return (
+        member.get("profile_type"),
+        member.get("profile_name"),
+        member.get("unit_scale"),
+        tuple(map(tuple, member.get("outline") or ())),
+        tuple((member.get("profile_params") or {}).items()),
+        repr(member.get("profile_properties") or None),
+        repr((curve, member.get("inner_curves"))) if curve else None,
+    )
+
+
+def _world_placement(member: dict):
+    """The product's world placement as an ``ada`` ``Placement``, in metres, or None when the file
+    states none."""
     from ada.api.transforms import Placement
+
+    m4 = _placement_matrix(member)
+    return None if m4 is None else Placement.from_4x4_matrix(m4)
+
+
+def _placement_matrix(member: dict) -> "np.ndarray | None":
+    """The product's world placement as a 4x4 matrix in metres, the double-precision one where the scan reports it."""
+    import numpy as np
 
     raw = member.get("placement_d") or member.get("placement")
     if raw is None or len(raw) != 16:
         return None
     m4 = np.asarray(list(raw), dtype=float).reshape(4, 4).T  # column-major -> row-major
     m4[:3, 3] *= float(member.get("unit_scale") or 1.0)
-    return Placement.from_4x4_matrix(m4)
+    return m4
 
 
-def _half_spaces(member: dict, name: str) -> list:
+def _half_spaces(member: dict, name: str, world: "np.ndarray | None" = None) -> list:
     """The scanned half-space cuts as the ``BoolHalfSpace`` primitives the writer made them from
     (``read_beams.half_space_from_ifc``): plane location and axis, and the agreement flag as
-    ``flip``. In the product's local frame, which is the frame the member is built in."""
+    ``flip``. In the product's local frame, which is the frame the member is built in, or moved by ``world``."""
     from ada import BoolHalfSpace
+
+    def placed(v, w: float) -> list[float]:
+        return [float(c) for c in (v if world is None else (world @ [*v, w])[:3])]
 
     return [
         BoolHalfSpace(
-            origin=[float(c) for c in cut["origin"]],
-            normal=[float(c) for c in cut["normal"]],
+            origin=placed(cut["origin"], 1.0),
+            normal=placed(cut["normal"], 0.0),
             flip=bool(cut["agreement"]),
             name=f"{name}_cut{i}",
         )
@@ -293,7 +382,7 @@ def _member_name(member: dict) -> str:
     return member.get("name") or member.get("guid") or f"member_{member.get('id')}"
 
 
-def _beam_from(member: dict, mat=None):
+def _beam_from(member: dict, mat=None, places: dict | None = None):
     """A ``Beam`` the way the ifcopenshell reader builds one from a straight extrusion
     (``read_beams.import_straight_beam``): the node line in the product's LOCAL frame -- the
     extrusion's position, moved by the section centroid's offset -- the full object placement as
@@ -319,25 +408,32 @@ def _beam_from(member: dict, mat=None):
             return None  # a zero-length member is not one; it would divide by zero downstream
         return Beam(name, p1, p2, sec, mat=mat, up=_beam_up(member, axis / length), guid=guid)
 
-    from ada.api.beams.justification import no_offset_node_line_local
+    from ada.api.transforms import Placement
+    from ada.cadit.ifc.read.section_place import CENTRED, beam_line
     from ada.core.vector_utils import calc_yvec, unit_vector
 
     extrude_dir = unit_vector(np.asarray(member["normal"], dtype=float))
     ref_dir = unit_vector(np.asarray(member["xdir"], dtype=float))
     local_y = calc_yvec(ref_dir, extrude_dir)
-    p1 = np.asarray(member["origin"], dtype=float)
-    # the node line of a beam that states no offset (``geom_beam_no_offset_reference``)
-    shift = float(no_offset_node_line_local(sec, strict=False)[2])
-    if shift != 0.0:
-        p1 = p1 + shift * np.asarray(local_y, dtype=float)
-    p2 = p1 + extrude_dir * float(member["depth"])
+    # the node line of a beam that states no offset (``geom_beam_no_offset_reference``), or the file's own
+    place, shift = _place_in(member, sec, places)
+    line = beam_line(sec, place, shift, member["origin"], ref_dir, local_y)
+    p1, p2 = line.start, line.start + np.asarray(extrude_dir, dtype=float) * float(member["depth"])
+    up = local_y if place == CENTRED else line.up
 
     extra = {}
-    placement = _world_placement(member)
-    if placement is not None:
-        extra["placement"] = placement
-    beam = Beam(name, p1, p2, sec=sec, mat=mat, up=local_y, guid=guid, **extra)
-    for cut in _half_spaces(member, name):
+    placed, world = _placement_matrix(member), None
+    if line.eccentricity is not None:
+        # in world coordinates, as the ifcopenshell reader has such a beam
+        world = np.eye(4) if placed is None else placed
+        rot = world[:3, :3]
+        extra = {"e1": rot @ line.eccentricity, "e2": rot @ line.eccentricity}
+        p1, p2 = (rot @ p + world[:3, 3] for p in (p1, p2))
+        up = rot @ up
+    elif placed is not None:
+        extra["placement"] = Placement.from_4x4_matrix(placed)
+    beam = Beam(name, p1, p2, sec=sec, mat=mat, up=up, guid=guid, **extra)
+    for cut in _half_spaces(member, name, world):
         beam.add_boolean(cut)
     return beam
 
@@ -421,15 +517,18 @@ def member_metadata(member: dict) -> dict:
     return out
 
 
-def member_object(member: dict, materials: dict | None = None):
+def member_object(member: dict, materials: dict | None = None, places: dict | None = None):
     """The ``Beam`` or ``Plate`` one scanned member record maps to, with its material and property
-    sets, or None for a record that is neither (or that cannot be read as one)."""
+    sets, or None for a record that is neither, or whose body is no extrusion the scan reads. Raises ValueError for one
+    with a profile whose section or place is not known from the scan. ``materials`` and ``places`` keep, for the members
+    of one file, what they share: their materials, and where their sections are in their profiles."""
     materials = materials if materials is not None else {}
     cls = (member.get("ifc_class") or "").upper()
     if cls not in _BEAM_CLASSES and cls not in _PLATE_CLASSES:
         return None
+    _refuse_unstated_profile(member)
     mat = _material_for(member, materials)
-    obj = _beam_from(member, mat) if cls in _BEAM_CLASSES else _plate_from(member, mat)
+    obj = _beam_from(member, mat, places) if cls in _BEAM_CLASSES else _plate_from(member, mat)
     if obj is None:
         return None
     obj.metadata = member_metadata(member)
@@ -532,18 +631,28 @@ def members_to_part(members: Iterable[dict], name: str = "ifc_members"):
     build in a browser, and a scan handed over from somewhere else entirely. The records are the
     same shape in all three by construction (adacpp holds its two builds to it), and a second
     mapping here would be the place that quietly stopped being true.
+
+    Raises ValueError where a beam or a plate has a profile the records do not give, or not its place: a model without
+    that member, or with it somewhere else, looks like a complete one. A beam or a plate whose body is no straight
+    extrusion is left out, and reported (``conversion_report``).
     """
     from ada import Part
 
     part = Part(name)
     skipped: dict[str, int] = {}
     materials: dict[str, object] = {}
+    places: dict[tuple, object] = {}
     unstated = 0
     for member in members:
         cls = (member.get("ifc_class") or "").upper()
-        obj = member_object(member, materials)
+        try:
+            obj = member_object(member, materials, places)
+        except ValueError as exc:
+            raise ValueError(f"{cls} {_member_name(member)!r}: {exc}") from exc
         if obj is None:
             skipped[cls or "?"] = skipped.get(cls or "?", 0) + 1
+            if cls in _BEAM_CLASSES or cls in _PLATE_CLASSES:
+                _report_left_out(cls, _member_name(member))
             continue
         if not (member.get("material") or "").strip():
             # Left on the object's own default rather than counted as a failure: a clash check
@@ -562,10 +671,39 @@ def members_to_part(members: Iterable[dict], name: str = "ifc_members"):
     return part
 
 
+def _report_left_out(ifc_class: str, name: str) -> None:
+    from ada.fem.formats import conversion_report
+
+    why = "left out of the members read: its body is no straight extrusion the member scan gives"
+    conversion_report.current().omitted("native member reader", ifc_class, name, why)
+
+
 def _has_members(part) -> bool:
     from ada import Beam, Plate
 
     return any(True for _ in part.get_all_physical_objects(by_type=(Beam, Plate)))
+
+
+def _members_or_error(src_path: str | pathlib.Path) -> tuple:
+    """The members of an IFC, or None where another reader has to read the file, and the error of a scan that failed.
+    What was found on the way is reported only with the members: else the report of the other reader has it twice."""
+    from ada.fem.formats import conversion_report
+
+    with conversion_report.collect() as findings:
+        try:
+            part = ifc_members_to_part(src_path, name=pathlib.Path(src_path).stem or "ifc_members")
+        except Exception as exc:  # noqa: BLE001 - a native read that fails is not a failed job
+            return None, exc
+    # EMPTY IS NOT AN ANSWER HERE. A file the scan could not make sense of reads as zero
+    # members, and so does a file that genuinely has none -- the two are indistinguishable
+    # from this side, and the caller would be told "this source has no beams or plates",
+    # which is a confident wrong answer for the first case. The full reader is the
+    # authority on which it is, so an empty native read defers to it. The cost lands only
+    # on sources that really carry no members, which pay one read to say so.
+    if not _has_members(part):
+        return None, None
+    conversion_report.current().absorb(findings)
+    return part, None
 
 
 def load_members_or_model(src_path: str | pathlib.Path, ext: str, fallback):
@@ -583,19 +721,12 @@ def load_members_or_model(src_path: str | pathlib.Path, ext: str, fallback):
     """
     ext = (ext or "").lower()
     if ext in (".ifc", ".ifcxml") and native_members_available():
-        try:
-            part = ifc_members_to_part(src_path, name=pathlib.Path(src_path).stem or "ifc_members")
-        except Exception as exc:  # noqa: BLE001 - a native read that fails is not a failed job
-            logger.warning(f"native member read of {src_path} failed ({exc}); falling back to the full reader")
+        part, error = _members_or_error(src_path)
+        if part is not None:
+            return part
+        if error is not None:
+            logger.warning(f"native member read of {src_path} failed ({error}); falling back to the full reader")
         else:
-            # EMPTY IS NOT AN ANSWER HERE. A file the scan could not make sense of reads as zero
-            # members, and so does a file that genuinely has none -- the two are indistinguishable
-            # from this side, and the caller would be told "this source has no beams or plates",
-            # which is a confident wrong answer for the first case. The full reader is the
-            # authority on which it is, so an empty native read defers to it. The cost lands only
-            # on sources that really carry no members, which pay one read to say so.
-            if _has_members(part):
-                return part
             logger.info(f"native member read of {src_path} found no members; deferring to the full reader")
     return fallback(pathlib.Path(src_path), ext)
 
@@ -631,12 +762,10 @@ def native_takeoff_part(src_path: str | pathlib.Path, ext: str):
     """
     if (ext or "").lower() not in (".ifc", ".ifcxml") or not native_members_available():
         return None
-    try:
-        part = ifc_members_to_part(src_path, name=pathlib.Path(src_path).stem or "ifc_members")
-    except Exception as exc:  # noqa: BLE001 - a take-off is never a reason to fail a conversion
-        logger.info(f"native take-off read of {src_path} failed ({exc}); falling back")
-        return None
-    if not _has_members(part):
+    part, error = _members_or_error(src_path)
+    if part is None:
+        if error is not None:
+            logger.info(f"native take-off read of {src_path} failed ({error}); falling back")
         return None
     if not materials_are_complete(part):
         logger.info(f"native take-off of {src_path} skipped: the file states no material for some members")

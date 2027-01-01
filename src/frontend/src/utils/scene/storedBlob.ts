@@ -104,15 +104,15 @@ export type StoredModelSource =
 
 /** `read` the stored model `key` of `scope` from where a load of it takes it: the bytes this browser holds, else the
  *  stored blob. The one way for the load itself and for the look whether it could be loaded again. `published`: it is
- *  part of a publish, whose refused link is final. */
+ *  part of a publish, whose refused link is final. `prefetched`: it may have been downloaded ahead, as a publish's is. */
 export async function readStoredModel<T>(
-    {scope, key, published}: {scope: string; key: string; published?: boolean},
+    {scope, key, published, prefetched}: {scope: string; key: string; published?: boolean; prefetched?: boolean},
     read: (from: StoredModelSource) => Promise<T>,
     options: Omit<ReadStoredBlobOptions, "refusalIsFinal"> = {},
 ): Promise<T | undefined> {
     const held = localDerivedBytes(scope, key);
     if (held) return options.stopped?.() ? undefined : await read({transport: "held", bytes: held});
-    if (published) {
+    if (published || prefetched) {
         const url = capabilities.files.blobUrl(scope, key);
         if (await peekPrefetchedModel(url)) return options.stopped?.() ? undefined : await read({transport: "prefetched", url});
     }
