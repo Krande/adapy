@@ -25,6 +25,7 @@ import {FolderPicker, useUploads} from "./browser/useUploads";
 import {useProceduralModels} from "./browser/useProceduralModels";
 import {useFileOps} from "./browser/useFileOps";
 import DownloadFeaObjectDialog from "./browser/DownloadFeaObjectDialog";
+import UpAxisDialog from "./browser/UpAxisDialog";
 import type {ScopeUrl} from "@/services/api/client";
 import {BulkBusy, useBulkActions} from "./browser/useBulkActions";
 import {useDragAndMenus} from "./browser/useDragAndMenus";
@@ -248,7 +249,7 @@ export const StorageBody: React.FC<StorageBodyProps> = ({
     const {
         renaming, setRenaming, feaDownloadKey, setFeaDownloadKey, onDownloadFile, alertError, opNote, moveKeysWithProgress,
         onMoveSingleToFolder, runFolderMove, onMoveFolderInto, onRenameFolderCommit,
-        onRenameFileCommit, unloadIfLoaded, onDeleteFile, onDeleteFolder, onCreateFolder,
+        onRenameFileCommit, unloadIfLoaded, onDeleteFile, onDeleteFolder, onCreateFolder, upAxisKeys, setUpAxisKeys, onUpAxisPicked,
     } = fileOps;
 
     // ── Keyboard navigation over the visible (regular) tree ────────
@@ -327,6 +328,7 @@ export const StorageBody: React.FC<StorageBodyProps> = ({
         moveKeysWithProgress, uploadFilesTo, onToggle, onLoadStreamer, onDownloadFile, setRenaming,
         onMoveSingleToFolder, onDeleteFile, uploadTargetRef, fileInputRef, setNewFolderAt,
         setExpandedFolders, onMoveFolderInto, onDeleteFolder, onConvert, onLoadFolder, folderLoadCount,
+        onUpAxis: setUpAxisKeys,
         cancelLoadFor: rowLoadProgress ? rowLoads.cancelFor : undefined,
         dismissLoadFor: rowLoadProgress ? rowLoads.dismissFor : undefined,
         selectionFor: selectionActions === "rowMenu" ? selectionFor : undefined,
@@ -526,6 +528,9 @@ export const StorageBody: React.FC<StorageBodyProps> = ({
                 setPicker={setPicker}
                 existingFolderPaths={existingFolderPaths}
             />
+            {upAxisKeys && (
+                <UpAxisDialog keys={upAxisKeys} onClose={() => setUpAxisKeys(null)} onPick={(up) => void onUpAxisPicked(upAxisKeys, up)} />
+            )}
             {feaDownloadKey && (
                 <DownloadFeaObjectDialog
                     scope={scopeKey as ScopeUrl}

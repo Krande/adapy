@@ -10,6 +10,7 @@ const {getViewerRuntime} = await import("@/state/viewerRuntime");
 const {createThreeMeasurer} = await import("@/viewport/api/threeMeasurer");
 const {createNativeMeasurer} = await import("@/viewport/native/nativeMeasurer");
 const {nativeSceneStandIn} = await import("../fixtures/nativeSceneStandIn");
+const {usePerfStore} = await import("@/state/perfStore");
 const {CustomBatchedMesh} = await import("@/utils/mesh_select/CustomBatchedMesh");
 const {setModelVisible} = await import("@/layout/sceneInfoActions");
 const {setSourceOffset} = await import("@/utils/scene/handlers/model_translate");
@@ -151,7 +152,7 @@ test("WebGPU: parts, picture size, samples, camera and the pause are as before",
     };
     const scene = {
         paused: false, invalidate() {}, elements: {view: {}}, cameraSample: () => eye, applyCameraSample: (e: string) => void (eye = e),
-        drawingParts: () => ({renderer, module: {_malloc: () => 16, _free() {}, HEAPF32: heap}, canvas, edges: [1], faces: [2], grid: [3], samples}),
+        drawingParts: () => ({renderer, module: {_malloc: () => 16, _free() {}, HEAPF32: heap}, canvas, edges: [1], faces: [2], grid: [3], samples: 4}),
         frameCounters: {drawn: 0}, modelTriangles: 9, drawMeasuredOutline: () => ({draws: 0, triangles: 0}),
     };
     const state = () => ({matrices: [...matrices].sort(([a], [b]) => a - b).map(([id, m]) => [id, [...m]]), canvas: {...canvas}, samples, eye, size, paused: scene.paused});
@@ -173,6 +174,33 @@ test("WebGPU: parts, picture size, samples, camera and the pause are as before",
     m.apply("no-edges");
     m.dispose(); // in the middle of a part
     assert.deepEqual(state(), before);
+});
+
+test("WebGPU: a measurement draws with the samples of the chosen edge smoothing, and gives back the viewport's own", () => {
+    const {nativeMsaa} = usePerfStore.getState();
+    let samples = 4, sceneSamples = 4;
+    const renderer = {setSampleCount: (n: number) => void (samples = n) as unknown, cameraOrbit() {}};
+    const scene = {paused: false, invalidate() {}, elements: {view: {}}, cameraSample: () => "home", applyCameraSample() {}, drawingParts: () => ({renderer, module: {}, canvas: {}, edges: [], faces: [], grid: [], samples: sceneSamples})};
+    try {
+        for (const [choice, moving, resting] of [["off", 1, 1], ["still", 1, 4], ["always", 4, 4]] as const) {
+            usePerfStore.getState().setNativeMsaa(choice);
+            samples = sceneSamples = resting;
+            const m = createNativeMeasurer(scene as unknown as NativeScene);
+            assert.deepEqual(m.samples(), {moving, resting}, choice);
+            m.hold();
+            assert.equal(samples, moving, choice);
+            m.apply("four-samples")();
+            assert.equal(samples, moving, `${choice}, after the variant`);
+            m.apply("four-samples");
+            m.dispose(); // in the middle of it
+            assert.deepEqual([samples, scene.paused], [resting, false], choice);
+        }
+        usePerfStore.getState().setNativeMsaa("off");
+        const fixed = {...scene, drawingParts: () => ({...scene.drawingParts(), renderer: {}})};
+        assert.deepEqual(createNativeMeasurer(fixed as unknown as NativeScene).samples(), {moving: 4, resting: 4}, "a renderer that has 4 only");
+    } finally {
+        usePerfStore.getState().setNativeMsaa(nativeMsaa);
+    }
 });
 
 test("three.js: what loading the models again would lose is named, and nothing once it is undone", async () => {

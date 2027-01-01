@@ -10,7 +10,9 @@ import re
 
 import pytest
 from PIL import ImageChops
-from playwright.async_api import Page, async_playwright
+from playwright.async_api import Page
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from playwright.async_api import async_playwright
 
 import ada
 
@@ -52,6 +54,12 @@ PARTS = [
 ]
 VIEW_STATE = "document.documentElement.dataset.nativeViewport"
 STORED_SETTINGS = "localStorage.getItem('ada-perf')"
+# Whether the measurement's part of the Settings window says a text; the last it said is kept for a failure.
+SAYS = """(text) => {
+    const part = document.querySelector('[data-testid="measure-views"]');
+    if (part) window.__measurementSaid = part.innerText;
+    return !!part && part.innerText.includes(text);
+}"""
 
 
 def _glb(tmp_path) -> bytes:
@@ -116,11 +124,14 @@ async def _performance_options(page: Page):
     return part
 
 
-async def _reaches(page: Page, part, text: str, seconds: float = RUN_SECONDS) -> None:
-    async def said():
-        return text in await part.inner_text()
-
-    await _until(page, said, f"{text!r} in the measurement", seconds)
+async def _reaches(page: Page, text: str, seconds: float = RUN_SECONDS) -> None:
+    """Wait until the measurement says `text`. Looked at in the page, every frame: some stages are over in a
+    few tenths of a second, which looks from outside can miss."""
+    try:
+        await page.wait_for_function(SAYS, arg=text, polling="raf", timeout=seconds * 1000)
+    except PlaywrightTimeoutError as exc:
+        last = await page.evaluate("window.__measurementSaid")
+        raise AssertionError(f"timed out waiting for {text!r} in the measurement, which last said {last!r}") from exc
 
 
 async def _still_view(page: Page):
@@ -156,7 +167,7 @@ async def test_both_views_are_measured_and_the_users_own_comes_back(local_viewer
         before, stored = await _still_view(page), await page.evaluate(STORED_SETTINGS)
 
         await part.get_by_role("button", name="Measure both views").click()
-        await _reaches(page, part, f"View 2 of 2: {NAMES[OTHER[backend]]}")
+        await _reaches(page, f"View 2 of 2: {NAMES[OTHER[backend]]}")
         assert await page.evaluate(STORED_SETTINGS) == stored, "the view shown for a while was stored"
         result = page.get_by_test_id("measure-result")
         await result.wait_for(timeout=RUN_SECONDS * 1000)
@@ -188,19 +199,19 @@ async def test_a_measurement_cut_short_leaves_the_users_view(local_viewer, tmp_p
         part = await _performance_options(page)
         before, stored = await _still_view(page), await page.evaluate(STORED_SETTINGS)
         await part.get_by_role("button", name="Measure both views").click()
-        await _reaches(page, part, f"View 2 of 2: {NAMES[OTHER[backend]]}\nAs it is")
+        await _reaches(page, f"View 2 of 2: {NAMES[OTHER[backend]]}\nAs it is")
         assert await page.evaluate(VIEW_STATE) == NATIVE_STATE[OTHER[backend]]
 
         if how == "cancel":
             await part.get_by_role("button", name="Cancel").click()
-            await _reaches(page, part, "Cancelled. Your view is unchanged.", 60)
+            await _reaches(page, "Cancelled. Your view is unchanged.", 60)
             assert await page.evaluate(VIEW_STATE) == NATIVE_STATE[backend]
             assert ImageChops.difference(before, await _still_view(page)).getbbox() is None
         elif how == "reload":
             await page.reload()
             await _on_screen(page, backend)
             part = await _performance_options(page)
-            await _reaches(page, part, "The measurement was interrupted. Your view is unchanged.", 20)
+            await _reaches(page, "The measurement was interrupted. Your view is unchanged.", 20)
             assert await part.get_by_role("button", name="Measure both views again").is_enabled()
         else:
             await page.close()
@@ -252,7 +263,7 @@ async def test_section_planes_cut_both_views_and_stay(local_viewer, tmp_path, ba
         assert 0 < model_pixels(before) < whole / 3
 
         await part.get_by_role("button", name="Measure both views").click()
-        await _reaches(page, part, f"View 2 of 2: {NAMES[OTHER[backend]]}\nAs it is")
+        await _reaches(page, f"View 2 of 2: {NAMES[OTHER[backend]]}\nAs it is")
         # Without faces or with the background alone there is nothing to see: the most of the pictures counts.
         most = 0
         while "View 2 of 2" in (said := await part.inner_text()) and "Turning" not in said and "Zooming" not in said:
@@ -298,7 +309,7 @@ async def test_what_the_other_view_would_not_show_keeps_the_one_on_screen(local_
             groups = await page.evaluate("window.__scenes.flatMap((s) => s.children).map((o) => o.uuid).join()")
             before = await _still_view(page)
             await part.get_by_role("button", name="Measure both views").click()
-            await _reaches(page, part, "View 1 of")
+            await _reaches(page, "View 1 of")
             await page.get_by_test_id("measure-result").wait_for(timeout=RUN_SECONDS * 1000)
             assert f"Only three.js (WebGL) was measured. adacpp WebGPU was not: {why}" in await part.inner_text()
             assert await part.get_by_role("region").count() == 1
@@ -417,10 +428,10 @@ async def test_a_renderer_chosen_while_three_is_measured_is_no_lost_view(local_v
             pytest.skip("this Chromium offers no WebGPU adapter")
         part = await _performance_options(page)
         await part.get_by_role("button", name="Measure both views").click()
-        await _reaches(page, part, f"View 1 of 2: {NAMES['three']}\nWithout")
+        await _reaches(page, f"View 1 of 2: {NAMES['three']}\nWithout")
         # The three.js view leaves the page, and its context with it, under a measurement that listens for its loss.
         await page.get_by_role("combobox").filter(has_text="adacpp WebGPU").first.select_option("adacpp-native")
-        await _reaches(page, part, "Stopped: you chose a renderer.", 60)
+        await _reaches(page, "Stopped: you chose a renderer.", 60)
         assert "lost" not in await part.inner_text()
         await _on_screen(page, NATIVE)
 
@@ -449,10 +460,10 @@ async def test_on_a_phone_it_is_started_stopped_and_copied_by_tapping(local_view
         part = await _performance_options(page)
         await _fits_a_finger(page, part)
         await part.get_by_role("button", name="Measure both views").tap()
-        await _reaches(page, part, "As it is")
+        await _reaches(page, "As it is")
         await _fits_a_finger(page, part)
         await part.get_by_role("button", name="Cancel").tap()
-        await _reaches(page, part, "Cancelled. Your view is unchanged.", 60)
+        await _reaches(page, "Cancelled. Your view is unchanged.", 60)
 
         await part.get_by_role("button", name="Measure both views").tap()
         await page.get_by_test_id("measure-result").wait_for(timeout=RUN_SECONDS * 1000)

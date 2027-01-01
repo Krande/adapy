@@ -5,7 +5,6 @@ from contextvars import ContextVar
 import ifcopenshell
 import numpy as np
 
-from ada.config import logger
 from ada.core.utils import flatten
 from ada.geom import curves as geo_cu
 from ada.geom import surfaces as geo_su
@@ -66,6 +65,8 @@ def _parameterized_profile_def(ifc_entity: ifcopenshell.entity_instance) -> geo_
         return rectangle_profile_def(ifc_entity)
     elif ifc_entity.is_a("IfcUShapeProfileDef"):
         return u_shape_profile_def(ifc_entity)
+    elif ifc_entity.is_a("IfcLShapeProfileDef"):
+        return l_shape_profile_def(ifc_entity)
     else:
         raise NotImplementedError(f"Geometry type {ifc_entity.is_a()} not implemented")
 
@@ -194,6 +195,17 @@ def u_shape_profile_def(ifc_entity: ifcopenshell.entity_instance) -> geo_su.Arbi
     return _outline(ifc_entity, lower + [(x, -y, *rest) for x, y, *rest in reversed(lower)])
 
 
+def l_shape_profile_def(ifc_entity: ifcopenshell.entity_instance) -> geo_su.ArbitraryProfileDef:
+    """IfcLShapeProfileDef -> ArbitraryProfileDef, about the middle of its bounding box, with the heel at the lower left"""
+    from ada.cadit.ifc.read.section_place import angle_dimensions
+
+    of = angle_dimensions(ifc_entity.get_info(recursive=False))
+    x, y, t = of["w_btn"] / 2, of["h"] / 2, of["t_w"]
+    fillet, edge = of["r"] or 0.0, ifc_entity.EdgeRadius or 0.0
+    corners = [(-x, -y), (x, -y), (x, t - y, edge), (t - x, t - y, fillet), (t - x, y, edge), (-x, y)]
+    return _outline(ifc_entity, corners)
+
+
 def arbitrary_closed_profile_def(ifc_entity: ifcopenshell.entity_instance) -> geo_su.ArbitraryProfileDef:
     outer_curve = get_curve(ifc_entity.OuterCurve)
 
@@ -210,28 +222,26 @@ def arbitrary_closed_profile_def(ifc_entity: ifcopenshell.entity_instance) -> ge
 
 
 def _outline(ifc_entity: ifcopenshell.entity_instance, corners: list[tuple]) -> geo_su.ArbitraryProfileDef:
-    """A profile by its corners, ``(x, y)`` or ``(x, y, radius)``, each radius an exact arc."""
+    """A profile by its corners, ``(x, y)`` or ``(x, y, radius)``, each radius an exact arc. What is not drawn is
+    reported."""
     from ada.api.curves import CurvePoly2d
+    from ada.fem.formats import conversion_report
+    from ada.sections.profiles import radii_fit
 
-    for name in ("FlangeSlope", "WebSlope", "BottomFlangeSlope", "TopFlangeSlope"):
-        if getattr(ifc_entity, name, None):
-            logger.warning(f"{ifc_entity.is_a()} #{ifc_entity.id()}: {name} is not read, the flange or web is straight")
-    if not _radii_fit(corners):
-        logger.warning(f"{ifc_entity.is_a()} #{ifc_entity.id()}: its radii do not fit its edges, the corners are sharp")
+    def not_drawn(why: str, **measure) -> None:
+        subject = ifc_entity.ProfileName or f"#{ifc_entity.id()}"
+        conversion_report.current().approximated("IFC reader", ifc_entity.is_a(), subject, why, **measure)
+
+    for name in ("FlangeSlope", "WebSlope", "BottomFlangeSlope", "TopFlangeSlope", "LegSlope"):
+        if slope := getattr(ifc_entity, name, None):
+            not_drawn(f"{name} is not read, the flange, web or leg is straight", **{name: slope})
+    if not radii_fit(corners):
+        not_drawn("its radii do not fit its edges, the corners are sharp")
         corners = [c[:2] for c in corners]
     return geo_su.ArbitraryProfileDef(
         profile_type=geo_su.ProfileType.from_str(ifc_entity.ProfileType),
         outer_curve=CurvePoly2d([c if len(c) == 3 and c[2] else c[:2] for c in corners]).curve_geom(),
         profile_name=ifc_entity.ProfileName,
-    )
-
-
-def _radii_fit(corners: list[tuple]) -> bool:
-    """Whether each edge between two corners, all of them right angles, has room for the radii at its ends."""
-    radii = [c[2] if len(c) == 3 else 0.0 for c in corners]
-    return min(radii) >= 0.0 and all(
-        radii[i - 1] + radii[i] <= math.dist(corners[i - 1][:2], corners[i][:2]) * (1.0 + 1e-9)
-        for i in range(len(corners))
     )
 
 
@@ -244,21 +254,10 @@ def _i_corners(h, tw, top: tuple, bottom: tuple) -> list[tuple]:
 
 
 def asymmetric_i_shape_profile_def(ifc_entity: ifcopenshell.entity_instance) -> geo_su.ArbitraryProfileDef:
+    from ada.cadit.ifc.read.section_place import asymmetric_i_flanges
+
     info = ifc_entity.get_info(recursive=False)
-
-    def flange(which: str, old: str) -> tuple:
-        """In IFC2X3 the bottom flange has the names of the symmetric profile, and the top one may be without a
-        thickness: it is then that of the bottom one."""
-        thickness = info.get(f"{which}FlangeThickness") or info.get("FlangeThickness") or info["BottomFlangeThickness"]
-        fillet = info.get(f"{which}FlangeFilletRadius", info.get(old))
-        return (
-            info.get(f"{which}FlangeWidth") or info["OverallWidth"],
-            thickness,
-            fillet or 0.0,
-            info.get(f"{which}FlangeEdgeRadius") or 0.0,
-        )
-
-    top, bottom = flange("Top", ""), flange("Bottom", "FilletRadius")
+    top, bottom = asymmetric_i_flanges(info)
     return _outline(ifc_entity, _i_corners(info["OverallDepth"], info["WebThickness"], top, bottom))
 
 

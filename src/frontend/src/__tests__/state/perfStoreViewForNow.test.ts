@@ -6,7 +6,7 @@ import {test} from "node:test";
 await import("../fixtures/panelRealm");
 
 const memory = new Map<string, string>();
-const STORED = JSON.stringify({version: 3, state: {renderBackend: "three", antialias: false}});
+const STORED = JSON.stringify({version: 4, state: {renderBackend: "three", antialias: false}});
 memory.set("ada-perf", STORED);
 let writes = 0;
 const globals = globalThis as unknown as Record<string, unknown>;
