@@ -1489,17 +1489,19 @@ class Part(BackendGeom):
         """
         For all beams in a Assembly get all beams touching or within the beam. Essentially a clash check is performed
         and it returns a dictionary of all beam ids and the touching beams. A margin to the beam volume can be included.
+        The volumes are compared in world coordinates, where the placements of the parts put the beams.
 
         :param margins: Add margins to the volume box (equal in all directions). Input is in meters. Can be negative.
         :return: A map generator for the list of beams and resulting intersecting beams
         """
+        from ada.api.member_frames import MemberFrames
         from ada.core.clash_check import basic_intersect_all
 
         all_parts = self.get_all_subparts() + [self]
         all_beams = [bm for p in all_parts for bm in p.beams]
         all_bm_containers = [p.beams for p in all_parts]
 
-        return iter(basic_intersect_all(all_beams, margins, all_bm_containers))
+        return iter(basic_intersect_all(all_beams, margins, all_bm_containers, MemberFrames()))
 
     def move_all_mats_and_sec_here_from_subparts(self):
         for p in self.get_all_subparts():

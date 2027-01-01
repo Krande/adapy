@@ -525,7 +525,11 @@ def members_from_jsonl(jsonl: str | pathlib.Path) -> Iterator[dict]:
 
 
 def members_to_part(members: Iterable[dict], name: str = "ifc_members"):
-    """One flat `Part` from member RECORDS, whatever produced them.
+    """One `Part` from member RECORDS, whatever produced them: flat, but for names that repeat.
+
+    A part holds one beam (or plate) of a name and returns the one it has for the next, while names repeat
+    freely between the storeys and assemblies of a file. So the second member of a name goes into a sub-part,
+    the third into another: every member is there, under its own name.
 
     Split from `ifc_members_to_part` so the mapping has exactly one implementation across the
     three ways a scan arrives: the adacpp binding on a worker, a JSONL file written by the wasm
@@ -536,6 +540,8 @@ def members_to_part(members: Iterable[dict], name: str = "ifc_members"):
     from ada import Part
 
     part = Part(name)
+    holders = [part]
+    named: dict[str, int] = {}
     skipped: dict[str, int] = {}
     materials: dict[str, object] = {}
     unstated = 0
@@ -551,7 +557,11 @@ def members_to_part(members: Iterable[dict], name: str = "ifc_members"):
             # answers every question THIS reader exists for. Only the take-off cares, and it
             # checks `materials_are_complete` before trusting the mass it computes.
             unstated += 1
-        part.add_object(obj)
+        nth = named.get(obj.name, 0)
+        named[obj.name] = nth + 1
+        if nth == len(holders):
+            holders.append(part.add_part(Part(f"{name} ({nth + 1})")))
+        holders[nth].add_object(obj)
     if skipped:
         # Counted per class rather than logged per product: a plant has thousands of products that
         # are neither beam nor plate, and one line per product would bury the run.

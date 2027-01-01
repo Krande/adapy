@@ -21,9 +21,10 @@ from .vector_utils import (
 if TYPE_CHECKING:
     from ada import Assembly, Beam, Part, Pipe, PipeSegStraight, Plate, PrimCyl
     from ada.api.containers import Beams
+    from ada.api.member_frames import MemberFrames
 
 
-def basic_intersect(bm: Beam, margins, all_beam_containers: list[Beams]):
+def basic_intersect(bm: Beam, margins, all_beam_containers: list[Beams], frames: MemberFrames | None = None):
     """Beams whose volume could touch ``bm``'s -- the candidate set a cross-check then decides on.
 
     BOX AGAINST BOX, not box against endpoints. ``Beams.get_beams_within_volume`` indexes beams by
@@ -33,11 +34,14 @@ def basic_intersect(bm: Beam, margins, all_beam_containers: list[Beams]):
     were never a joint however plainly they met. Any filter here only has to ADMIT every pair that
     could touch -- the decision is made downstream and is exact -- so it costs nothing to be
     generous and it costs a real joint to be clever.
+
+    The boxes are in the beams' own frames, or with ``frames`` in the world -- what beams of different
+    parts need.
     """
     if bm.section.type == "gensec":
         return bm, []
     try:
-        vol = bm.bbox().minmax
+        vol = _box_of(bm, frames)
     except ValueError as e:
         logger.error(f"Intersect bbox skipped: {e}\n{traceback.format_exc()}")
         return None
@@ -50,7 +54,7 @@ def basic_intersect(bm: Beam, margins, all_beam_containers: list[Beams]):
         if other is bm or other == bm:
             return False
         try:
-            o_lo, o_hi = other.bbox().minmax
+            o_lo, o_hi = _box_of(other, frames)
         except ValueError:
             return True  # a beam whose box cannot be built is offered rather than dropped
         return all(lo[k] <= float(o_hi[k]) + pad and float(o_lo[k]) - pad <= hi[k] for k in range(3))
@@ -59,19 +63,26 @@ def basic_intersect(bm: Beam, margins, all_beam_containers: list[Beams]):
     return bm, beams
 
 
-def _beam_box(bm: Beam):
-    """``bm.bbox().minmax`` as two float lists, or None when the box cannot be built."""
+def _box_of(bm: Beam, frames: MemberFrames | None):
+    """``bm``'s box in its own frame, or in the world with ``frames``."""
+    return bm.bbox().minmax if frames is None else frames.box(bm)
+
+
+def _beam_box(bm: Beam, frames: MemberFrames | None):
+    """:func:`_box_of` as two float lists, or None when the box cannot be built."""
     try:
-        o_lo, o_hi = bm.bbox().minmax
+        o_lo, o_hi = _box_of(bm, frames)
     except ValueError:
         return None
     return [float(v) for v in o_lo], [float(v) for v in o_hi]
 
 
-def basic_intersect_all(beams: Iterable[Beam], margins, all_beam_containers: list[Beams]) -> list[tuple[Beam, list]]:
+def basic_intersect_all(
+    beams: Iterable[Beam], margins, all_beam_containers: list[Beams], frames: MemberFrames | None = None
+) -> list[tuple[Beam, list]]:
     """``basic_intersect`` for every beam of ``beams`` at once: the same pairs, in the same order, as
-    ``[r for r in (basic_intersect(bm, margins, all_beam_containers) for bm in beams) if r]``, with each candidate
-    set a list.
+    ``[r for r in (basic_intersect(bm, margins, all_beam_containers, frames) for bm in beams) if r]``, with each
+    candidate set a list.
 
     ``basic_intersect`` tests a beam against every beam of the containers, which is quadratic in the size of the
     model: 16 000 beams make 256 million box tests in Python. Here the boxes are binned in a grid
@@ -86,7 +97,7 @@ def basic_intersect_all(beams: Iterable[Beam], margins, all_beam_containers: lis
     o_lo = np.full((n, 3), -np.inf)
     o_hi = np.full((n, 3), np.inf)
     for j, other in enumerate(others):
-        box = _beam_box(other)
+        box = _beam_box(other, frames)
         if box is not None:  # a beam whose box cannot be built is offered rather than dropped
             o_lo[j], o_hi[j] = box
     grid_lo = np.where(np.isfinite(o_lo), o_lo - pad, -np.inf)
@@ -99,7 +110,7 @@ def basic_intersect_all(beams: Iterable[Beam], margins, all_beam_containers: lis
             results.append((bm, []))
             continue
         try:
-            vol = bm.bbox().minmax
+            vol = _box_of(bm, frames)
         except ValueError as e:
             logger.error(f"Intersect bbox skipped: {e}\n{traceback.format_exc()}")
             continue
@@ -116,14 +127,19 @@ def basic_intersect_all(beams: Iterable[Beam], margins, all_beam_containers: lis
 
 
 def beam_cross_check(bm1: Beam, bm2: Beam, outofplane_tol=0.1):
-    """Calculate intersection of beams and return point, s, t"""
+    """Calculate intersection of beams and return point, s, t.
+
+    The nodes are taken as they are, in each beam's own frame: the two beams must share one. For beams of
+    different parts, see ``frames`` of :func:`are_beams_connected`."""
+    return _cross_check(bm1, bm2, (bm1.n1.p, bm1.n2.p), (bm2.n1.p, bm2.n2.p), outofplane_tol)
+
+
+def _cross_check(bm1: Beam, bm2: Beam, ends1, ends2, outofplane_tol):
     p_check = is_parallel
     i_check = intersect_calc
     v_len = vector_length
-    a = bm1.n1.p
-    b = bm1.n2.p
-    c = bm2.n1.p
-    d = bm2.n2.p
+    a, b = ends1
+    c, d = ends2
 
     ab = b - a
     cd = d - c
@@ -144,15 +160,26 @@ def beam_cross_check(bm1: Beam, bm2: Beam, outofplane_tol=0.1):
     return ab_, s, t
 
 
-def are_beams_connected(bm1: Beam, beams: List[Beam], out_of_plane_tol, point_tol, nodes, nmap) -> None:
+def are_beams_connected(
+    bm1: Beam, beams: List[Beam], out_of_plane_tol, point_tol, nodes, nmap, frames: MemberFrames | None = None
+) -> None:
+    """Record in ``nodes`` and ``nmap`` (node to beams) where ``bm1`` meets each of ``beams``.
+
+    With ``frames`` the beams are compared, and the nodes placed, in world coordinates. Without, in the beams' own
+    frames, which all of them then have to share."""
     # TODO: Function should be renamed, or return boolean. Unclear what the function does at the moment
     from ada import Node
 
+    def ends_of(bm: Beam):
+        return (bm.n1.p, bm.n2.p) if frames is None else frames.ends(bm)
+
+    ends1 = ends_of(bm1)
     for bm2 in beams:
         if bm1 == bm2:
             continue
 
-        res = beam_cross_check(bm1, bm2, out_of_plane_tol)
+        ends2 = ends_of(bm2)
+        res = _cross_check(bm1, bm2, ends1, ends2, out_of_plane_tol)
         if res is None:
             continue
         point, s, t = res
@@ -167,7 +194,7 @@ def are_beams_connected(bm1: Beam, beams: List[Beam], out_of_plane_tol, point_to
             # tolerance apart, far beyond `point_tol`, so the two never merge and ONE physical
             # contact is registered as TWO joints. Computed here rather than in `beam_cross_check`,
             # whose `s`/`t` callers (the joint detailers) want the point on a specific member.
-            cd_ = bm2.n1.p + t * (bm2.n2.p - bm2.n1.p)
+            cd_ = ends2[0] + t * (ends2[1] - ends2[0])
             new_node = Node((point + cd_) / 2.0)
             n = nodes.add(new_node, point_tol=point_tol)
             if n not in nmap.keys():
