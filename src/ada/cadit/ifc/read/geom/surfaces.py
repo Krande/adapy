@@ -316,18 +316,39 @@ def triangulated_face_set(ifc_entity: ifcopenshell.entity_instance) -> geo_su.Tr
         indices=flatten(ifc_entity.CoordIndex),
         # Normals is OPTIONAL in the schema (flat shading when absent).
         normals=[Direction(*x) for x in ifc_entity.Normals or []],
+        closed=ifc_entity.Closed,
+        precision=_stated_precision(ifc_entity),
     )
 
 
 def polygonal_face_set(ifc_entity: ifcopenshell.entity_instance) -> geo_su.PolygonalFaceSet:
-    # Each IfcIndexedPolygonalFace carries 1-based CoordIndex into the shared point list.
-    # IfcIndexedPolygonalFaceWithVoids (a subtype) additionally has InnerCoordIndices — not
-    # yet represented; its outer loop still reads correctly here.
+    # Each IfcIndexedPolygonalFace carries 1-based CoordIndex into the shared point list, and the subtype
+    # IfcIndexedPolygonalFaceWithVoids the loops of its holes as well.
+    faces, holes = [], {}
+    for i, face in enumerate(ifc_entity.Faces):
+        faces.append(list(face.CoordIndex))
+        if face.is_a("IfcIndexedPolygonalFaceWithVoids"):
+            holes[i] = [list(loop) for loop in face.InnerCoordIndices]
     return geo_su.PolygonalFaceSet(
         coordinates=[Point(*x) for x in ifc_entity.Coordinates.CoordList],
-        faces=[list(face.CoordIndex) for face in ifc_entity.Faces],
-        closed=bool(ifc_entity.Closed) if ifc_entity.Closed is not None else True,
+        faces=faces,
+        # OPTIONAL, without a default: a file that leaves it out says nothing of it.
+        closed=ifc_entity.Closed,
+        holes=holes or None,
+        precision=_stated_precision(ifc_entity),
     )
+
+
+def _stated_precision(item: ifcopenshell.entity_instance) -> float | None:
+    """The precision of the context that ``item`` is represented in, or the finest of the file when that is not told
+    by the item itself (an operand of a boolean). None when none is stated."""
+    f = item.file
+    contexts = [r.ContextOfItems for r in f.get_inverse(item) if r.is_a("IfcRepresentation")]
+    # A subcontext derives its precision from its parent
+    contexts = [getattr(c, "ParentContext", None) or c for c in contexts]
+    contexts = contexts or f.by_type("IfcGeometricRepresentationContext", include_subtypes=False)
+    stated = [c.Precision for c in contexts if getattr(c, "Precision", None)]
+    return min((p for p in stated if p > 0.0), default=None)
 
 
 def rectangle_profile_def(ifc_entity: ifcopenshell.entity_instance) -> geo_su.RectangleProfileDef:
