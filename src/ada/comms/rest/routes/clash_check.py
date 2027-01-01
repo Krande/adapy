@@ -37,6 +37,7 @@ from ada.clash.group import (
 )
 from ada.clash.options import ClashOptions
 from ada.clash.result import ClashResultError, parse_clash_result
+from ada.clash.sidecar import files_of_group
 
 from .. import auth as auth_module
 from .. import clash_details
@@ -49,7 +50,7 @@ from ..queue import capability_token
 from ..scope import Scope
 from .clash_access import require_source
 from .deps import RestContext, optional_pool, rest_context, scope_from_path
-from .run_access import kept, require_keys
+from .run_access import require_keys
 
 router = APIRouter()
 
@@ -898,6 +899,8 @@ def _result_source(result_key: str, result) -> dict:
     if isinstance(group, dict) and group.get("name"):
         out["target"] = {"kind": "group", "name": str(group["name"])}
         out["label"] = str(group["name"])
+        # What its record is asked about by: the result that lists the members is a temporary file.
+        out["files"] = files_of_group(group)
     elif prov.get("collection") and prov.get("subject"):
         out["target"] = {"kind": "node", "collection": str(prov["collection"]), "subject": str(prov["subject"])}
         out["label"] = str(prov["subject"])
@@ -925,13 +928,19 @@ async def api_clash_detail_models(
     convex-contact run, each with what it was made from, its spec, how it ended (``status``: queued,
     running, done, error or cancelled), its counts once done, and the ``glb_key`` to load it by."""
     limit = max(1, min(int(limit), clash_details.KEEP))
-    models = await clash_details.list_models(ctx.storage, scope_obj, ctx.jobs, limit=limit, pool=optional_pool(request))
 
-    async def seen(model: dict) -> dict:
-        await require_source(ctx, request, user, scope_obj, model.get("source"))
-        return model
+    async def shown(record: dict) -> bool:
+        try:
+            await require_source(ctx, request, user, scope_obj, record.get("source"))
+        except HTTPException as exc:
+            if exc.status_code not in (403, 404):
+                raise
+            return False
+        return True
 
-    return JSONResponse({"models": await kept(models, seen)})
+    pool = optional_pool(request)
+    models = await clash_details.list_models(ctx.storage, scope_obj, ctx.jobs, limit=limit, pool=pool, shown=shown)
+    return JSONResponse({"models": models})
 
 
 @router.get("/scopes/{scope}/clash-detail/models/{detail_id}")
@@ -954,12 +963,16 @@ async def api_clash_detail_model(
     from .. import clash_inspect
 
     _require_detail_id(detail_id)
-    found = await clash_details.read_model(ctx.storage, scope_obj, ctx.jobs, detail_id, pool=optional_pool(request))
-    if found is None:
+    stored = await clash_details.read_record(ctx.storage, scope_obj, detail_id)
+    if stored is None:
         raise HTTPException(status_code=404, detail=f"no detail model {detail_id!r}")
-    record, stats = found
-    source = record.get("source") or {}
+    source = stored.get("source") or {}
+    # Asked before how it ended is stored in its record.
     run = await require_source(ctx, request, user, scope_obj, source)
+    pool = optional_pool(request)
+    record, stats = await clash_details.read_model(
+        ctx.storage, scope_obj, ctx.jobs, detail_id, pool=pool, record=stored
+    )
     if run is None and source.get("kind") == "run" and source.get("run_key"):
         try:
             run = parse_run(await ctx.storage.get_bytes(scope_obj, str(source["run_key"])))

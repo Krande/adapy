@@ -141,6 +141,17 @@ def _has(headers: Mapping[str, str], name: str) -> bool:
     return any(k.lower() == name.lower() for k in headers)
 
 
+def error_text(body: str) -> str:
+    """What an error answer says: the sentence in the API's ``{"detail": ...}``, else the body as it is."""
+    try:
+        detail = _json.loads(body)["detail"]
+    except (ValueError, KeyError, TypeError):
+        return body
+    if isinstance(detail, dict):
+        detail = detail.get("message")
+    return detail if isinstance(detail, str) and detail else body
+
+
 class Response:
     """A whole response: ``status_code``, ``headers``, ``content`` (decoded bytes), ``text``, ``json()``."""
 

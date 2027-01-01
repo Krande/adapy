@@ -1,10 +1,12 @@
 import {request_list_of_files_from_server} from "@/utils/server_info/handlers/request_list_of_files_from_server";
 import {ensureBakedFeaManifest, ensureConvertedGlb} from "@/services/conversion";
 import {runtime} from "@/runtime/config";
+import {storeAskingName} from "@/services/anotherName";
 import {capabilities} from "@/services/capabilities";
 import type {ScopeUrl} from "@/services/viewerApi";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import {useOptionsStore} from "@/state/optionsStore";
+import {storedKey} from "@/utils/fileDrop/dropLogic";
 import {acceptedSourceExts, extOf} from "./sourceExts";
 
 // Mirror the server's _DIRECT_UPLOAD_THRESHOLD_BYTES. The server is
@@ -123,33 +125,22 @@ export function uploadAcceptAttr(): string {
     return acceptedSourceExts().join(",");
 }
 
-/**
- * Upload a user-picked file to the viewer's storage backend under the
- * caller's current scope, then refresh the file list. Non-GLB uploads
- * also enqueue a conversion job so the file is ready to view by the
- * time the user clicks it.
- */
-export async function uploadFile(
-    file: File,
-    opts?: {
-        autoConvert?: boolean;
-        onProgress?: (loaded: number, total: number) => void;
-        /** Override the scope for this upload. Defaults to whatever
-         * the user has selected in the scope picker. */
-        scope?: ScopeUrl;
-        /** Destination folder prefix within the scope; the file lands
-         * at `<folder>/<file.name>`. */
-        folder?: string;
-    },
-): Promise<void> {
-    const folder = opts?.folder?.replace(/^\/+|\/+$/g, "");
-    const key = folder ? `${folder}/${file.name}` : file.name;
-    const ext = extOf(key);
-    if (!acceptedSourceExts().includes(ext)) {
-        throw new Error(`unsupported file type: ${ext || "(no extension)"}`);
-    }
+interface UploadOptions {
+    autoConvert?: boolean;
+    onProgress?: (loaded: number, total: number) => void;
+    /** Override the scope for this upload. Defaults to whatever
+     * the user has selected in the scope picker. */
+    scope?: ScopeUrl;
+    /** Destination folder prefix within the scope; the file lands
+     * at `<folder>/<file.name>`. */
+    folder?: string;
+}
 
-    const scope = opts?.scope ?? scopeUrlPart(useScopeStore.getState().current);
+/** Send the bytes of `file` to `key`. `onSent`: a large file's bytes are with the server, whether or not
+ * it then takes them at `key`. */
+async function sendFile(
+    scope: ScopeUrl, key: string, file: File, opts: UploadOptions | undefined, onSent: () => void,
+): Promise<void> {
     if (file.size > DIRECT_UPLOAD_THRESHOLD_BYTES) {
         // Hand the bytes straight to the object store via a presigned
         // URL. If the server side can't presign (LocalStore), it 503s
@@ -179,10 +170,41 @@ export async function uploadFile(
         await putToPresignedUrl(
             presigned.url, file, heartbeatingOnProgress, presigned.content_encoding,
         );
+        onSent();
         await capabilities.files.completeUpload(scope, key);
     } else {
         await capabilities.files.putBlob(scope, key, file, {onProgress: opts?.onProgress});
     }
+}
+
+/**
+ * Upload a user-picked file to the viewer's storage backend under the
+ * caller's current scope, then refresh the file list. Non-GLB uploads
+ * also enqueue a conversion job so the file is ready to view by the
+ * time the user clicks it.
+ *
+ * Where another user's file has the name, the user is asked for another
+ * one. Returns the key the file was stored at.
+ */
+export async function uploadFile(file: File, opts?: UploadOptions): Promise<string> {
+    const ext = extOf(file.name);
+    if (!acceptedSourceExts().includes(ext)) {
+        throw new Error(`unsupported file type: ${ext || "(no extension)"}`);
+    }
+
+    const scope = opts?.scope ?? scopeUrlPart(useScopeStore.getState().current);
+    let sentAs: string | null = null;
+    const key = await storeAskingName(
+        file.name,
+        async (name) => {
+            const at = storedKey(opts?.folder, name);
+            // Refused after a large file was sent: it goes to its other name without being sent again.
+            if (sentAs) await capabilities.files.completeUpload(scope, at, sentAs);
+            else await sendFile(scope, at, file, opts, () => void (sentAs = at));
+            return at;
+        },
+        (entered) => (extOf(entered) === ext ? entered : `${entered}${ext}`),
+    );
     await request_list_of_files_from_server();
 
     // Default OFF: an upload no longer auto-spawns a GLB conversion. An explicit
@@ -205,4 +227,5 @@ export async function uploadFile(
             console.warn("auto-convert after upload failed", err);
         });
     }
+    return key;
 }

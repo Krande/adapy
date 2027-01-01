@@ -31,8 +31,10 @@ from .. import db as db_module
 from .. import local_queue
 from ..auth import User
 from ..converters.keys import PREFERENCES_PREFIX
+from ..local_jobs import registry
 from ..scope import Scope
 from .deps import RestContext, rest_context
+from .run_access import kept, require_local_job
 
 router = APIRouter()
 
@@ -134,11 +136,30 @@ def _view() -> dict[str, Any]:
     }
 
 
+async def _seen_view(ctx: RestContext, request: Request, user: User) -> dict[str, Any]:
+    """:func:`_view` without the jobs on a run the caller may not see."""
+
+    async def seen(line: dict) -> dict:
+        job = registry.get(line["job_id"])
+        if job is not None:
+            scope = Scope(kind=job.scope_kind, id=job.scope_id)  # type: ignore[arg-type]
+            await require_local_job(ctx, request, user, scope, job)
+        return line
+
+    view = _view()
+    return {**view, **{what: await kept(view[what], seen) for what in ("running", "queued")}}
+
+
 @router.get("/local/jobs")
-async def api_local_jobs(ctx: RestContext = Depends(rest_context)) -> JSONResponse:
-    """The limits in force, the machine's cores, and what is running and queued now."""
+async def api_local_jobs(
+    request: Request,
+    ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
+) -> JSONResponse:
+    """The limits in force, the machine's cores, and what is running and queued now, without the jobs on
+    a simulation run the caller may not see."""
     _require_local(ctx)
-    return JSONResponse(_view())
+    return JSONResponse(await _seen_view(ctx, request, user))
 
 
 @router.put("/local/jobs/settings")
@@ -172,4 +193,4 @@ async def api_local_jobs_settings(
     }
     await write_stored(ctx.storage, pool, stored, updated_by=user.sub)
     local_queue.queue.configure(limits)
-    return JSONResponse(_view())
+    return JSONResponse(await _seen_view(ctx, request, user))

@@ -340,7 +340,6 @@ const SequencesTab: React.FC = () => {
     const busy = useSequences((s) => s.busy);
     const error = useSequences((s) => s.error);
     useEffect(() => watchScopeSequences(), []);
-    const refusal = sequenceWriteRefusal();
     return (
         <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-auto p-1 text-xs text-gray-100" data-sequences-tab="true">
             <RecordBar />
@@ -358,13 +357,13 @@ const SequencesTab: React.FC = () => {
             {stored.length ? (
                 <ul className="rounded border border-gray-700" aria-label="Sequences">
                     {stored.map((s) => (
-                        <SequenceRow key={s.key} entry={s} refusal={refusal} />
+                        <SequenceRow key={s.key} entry={s} refusal={sequenceWriteRefusal("change")} />
                     ))}
                 </ul>
             ) : (
                 <div className="px-1 py-2 text-gray-500">No sequences in this scope yet. ● Record makes one; a saved one is kept in animated-sequences/.</div>
             )}
-            <LoadedSequence refusal={refusal} />
+            <LoadedSequence refusal={sequenceWriteRefusal("add")} />
         </div>
     );
 };

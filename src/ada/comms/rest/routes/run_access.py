@@ -69,18 +69,19 @@ def _parts(key: str) -> list[str]:
 
 
 def run_id_of_key(key: str) -> str | None:
-    """The run a storage key belongs to: ``_simulations/<run id>/...``, what was made from such a file
-    (also a result of a result), and a plugin's own result for a model file
-    (``_derived/<plugin>/.../file/<key>/...``). None for any other key."""
+    """The run a storage key belongs to: ``_simulations/<run id>/...``, what was made from such a file,
+    and a plugin's own result for one (``_derived/<plugin>/.../file/<key>/...``). What a result was made
+    from may be a result itself, of either form and to any depth. None for any other key."""
     parts = _parts(key)
-    made = 0
-    while made < len(parts) and parts[made] in _MADE_FROM:
-        made += 1
-    rest = parts[made:]
-    for at, part in enumerate(rest):
-        if part == _RUNS and (at == 0 or (made and rest[at - 1] == "file")):
-            run_id = rest[at + 1] if at + 2 < len(rest) else ""
+    made = False
+    begins = True  # a key begins at this part: the whole one, or that of the file a result was made from
+    for at, part in enumerate(parts):
+        if begins and part == _RUNS:
+            run_id = parts[at + 1] if at + 2 < len(parts) else ""
             return run_id if run_id and not run_id.startswith("_") else None
+        result = begins and part in _MADE_FROM
+        made = made or result
+        begins = result or (made and part == "file")
     return None
 
 
@@ -118,7 +119,7 @@ def run_keys_in(*values: Any) -> dict[str, str]:
             key = "/".join(parts[1:] if parts[0] == "file" else parts)
             run_id = run_id_of_key(key)
             if run_id is not None:
-                found.setdefault(run_id, key[key.index(f"{_RUNS}/") :])
+                found.setdefault(run_id, key)
     return found
 
 
@@ -162,14 +163,14 @@ async def require_keys(ctx: RestContext, request: Request, user: User, scope: Sc
 
 
 async def require_runs(ctx: RestContext, request: Request, user: User, scope: Scope, run_ids: Iterable[str]) -> None:
-    """:func:`require_keys` for runs named by id. One whose record is gone is left to the route, which
-    says what becomes of it."""
+    """:func:`require_keys` for runs named by id, or by a document stored before a run was deleted. One
+    whose record is gone is left to the route, which says what becomes of it."""
     if getattr(request.app.state, "db_pool", None) is None:
         return
 
     async def ask(run_id: str) -> None:
         try:
-            await run_record(ctx, request, user, scope, f"{_RUNS}/{run_id}/run.json")
+            await run_record(ctx, request, user, scope, run_file(run_id))
         except HTTPException as exc:
             if exc.status_code != 404:
                 raise
@@ -208,8 +209,9 @@ async def only_visible(
 
 
 async def hidden_runs(ctx: RestContext, request: Request, user: User, scope: Scope, keys: Iterable[str]) -> set[str]:
-    """The runs among those of ``keys`` the caller may not see, for a listing of files: the switches are
-    read once, and the record of a run that has ended only the first time (``simulation_runs.SETTLED``).
+    """The runs among those of ``keys`` the caller may not see, for a listing: the switches are read once,
+    the record of a run that has ended only the first time (``simulation_runs.SETTLED``), and a run the
+    request has asked about already is not asked about again.
 
     Files with no record belong to no provider and are not hidden. A damaged record hides its run from
     everybody but an administrator, and one the storage does not hand over hides it from everybody."""
@@ -220,9 +222,17 @@ async def hidden_runs(ctx: RestContext, request: Request, user: User, scope: Sco
 
     pool = getattr(request.app.state, "db_pool", None)
     runs = {run_id for run_id in map(run_id_of_key, keys) if run_id is not None} if pool is not None else set()
-    if not runs:
-        return set()
-    access = await RunAccess.load(pool, user, scope)
+    asked = getattr(request.state, "run_access", None) or {}
+    answers = getattr(request.state, "hidden_runs", None)
+    if answers is None:
+        answers = request.state.hidden_runs = {}
+    for run_id in runs:
+        answer = asked.get((scope.prefix(), run_id))
+        if answer is not None and answer.done():
+            refused = answer.exception()
+            answers[(scope.prefix(), run_id)] = refused is not None and getattr(refused, "status_code", 0) != 404
+    unasked = sorted(run_id for run_id in runs if (scope.prefix(), run_id) not in answers)
+    access = await RunAccess.load(pool, user, scope) if unasked else None
     gate = asyncio.Semaphore(_RECORDS_AT_ONCE)
 
     async def hidden(run_id: str) -> bool:
@@ -243,8 +253,20 @@ async def hidden_runs(ctx: RestContext, request: Request, user: User, scope: Sco
             SETTLED.keep(scope, record)
         return not access.allows(record)
 
-    ordered = sorted(runs)
-    return {run_id for run_id, no in zip(ordered, await asyncio.gather(*map(hidden, ordered))) if no}
+    for run_id, no in zip(unasked, await asyncio.gather(*map(hidden, unasked))):
+        answers[(scope.prefix(), run_id)] = no
+    return {run_id for run_id in runs if answers[(scope.prefix(), run_id)]}
+
+
+def run_file(run_id: str) -> str:
+    """A key of a run that is known by its id."""
+    return f"{_RUNS}/{run_id}/run.json"
+
+
+async def require_local_job(ctx: RestContext, request: Request, user: User, scope: Scope, job) -> None:
+    """:func:`require_keys` for what a job kept on this server (``local_jobs.LocalJob``) was given and
+    what it writes, as for a queued one."""
+    await require_keys(ctx, request, user, scope, job.derived_key, job.run_keys)
 
 
 async def _json_body(request: Request) -> Any:

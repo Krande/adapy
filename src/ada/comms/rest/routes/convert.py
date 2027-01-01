@@ -48,7 +48,7 @@ from .report_scope import (
     refuse_when_full,
     scope_with_reports,
 )
-from .run_access import require_keys
+from .run_access import require_keys, require_local_job
 
 router = APIRouter()
 
@@ -377,7 +377,7 @@ async def api_convert_status(
             local_scope = _job_scope_of(local.scope_kind, local.scope_id)
             if not await scope_can_access(user, local_scope, getattr(request.app.state, "db_pool", None)):
                 raise HTTPException(status_code=403, detail="forbidden")
-            await require_keys(ctx, request, user, local_scope, local.derived_key)
+            await require_local_job(ctx, request, user, local_scope, local)
         return JSONResponse(local.as_json())
     # An in-process id this registry does not hold is one an earlier server
     # started: the registry dies with its process. A page that remembered it

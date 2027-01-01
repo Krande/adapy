@@ -245,7 +245,7 @@ for (const [mode, what] of [["cut", "breaks off midway"], ["refuse", "is refused
 }
 
 test("the server refusing the link is the answer: the blob route is not asked, nothing is loaded", async () => {
-    for (const status of [401, 403, 404]) {
+    for (const status of [401, 403, 404, 410]) {
         linkStatus = status;
         await assert.rejects(loadNode(deps(), SCOPE, REF, mesh), new RegExp(`^Error: loading the model failed: ${status} .*not for you`));
     }

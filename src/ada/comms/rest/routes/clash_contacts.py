@@ -53,7 +53,7 @@ from ..derived_cache import is_recorded, result_state
 from ..job_transport import JobRequest
 from ..scope import Scope
 from ..storage_ops import derived_source_of
-from .clash_access import measured_on, visible_lines
+from .clash_access import visible_lines
 from .clash_check import _route_with_reader, _spec_capability
 from .deps import RestContext, optional_pool, rest_context, scope_from_path
 from .run_access import require_keys
@@ -157,7 +157,7 @@ async def _read_run(ctx: RestContext, request: Request, user: User, scope_obj: S
         run = parse_run(raw)
     except SidecarError as exc:
         raise HTTPException(status_code=502, detail=f"{key}: {exc}") from exc
-    await require_keys(ctx, request, user, scope_obj, *measured_on(run))
+    await require_keys(ctx, request, user, scope_obj, run.files())
     return run
 
 
@@ -196,7 +196,7 @@ async def _latest_line(ctx: RestContext, request: Request, user: User, scope_obj
             raise HTTPException(status_code=502, detail=f"unreadable clash run index: {exc}") from exc
     else:
         lines = await _all_index_lines(ctx, scope_obj)
-    seen = await visible_lines(ctx, request, user, scope_obj, lines, target=target, limit=1)
+    seen = await visible_lines(ctx, request, user, scope_obj, lines, limit=1)
     if not seen:
         what = "this target" if target is not None else "this scope"
         raise HTTPException(status_code=404, detail=f"no clash run for {what}")
@@ -362,7 +362,7 @@ async def api_clash_contacts_list(
         runs = parse_index(raw)
     except (SidecarError, json.JSONDecodeError) as exc:
         raise HTTPException(status_code=502, detail=f"unreadable clash run index: {exc}") from exc
-    runs = await visible_lines(ctx, request, user, scope_obj, runs, target=target_obj)
+    runs = await visible_lines(ctx, request, user, scope_obj, runs)
     return JSONResponse({"target": target_obj, "runs": runs})
 
 
@@ -587,6 +587,7 @@ async def api_clash_contacts_detail(
                 "kind": "run",
                 "run_key": key,
                 "target": dict(run.target),
+                "files": run.files(),
                 "label": run.label(),
                 **({"geometry_provider": provider} if provider else {}),
             },

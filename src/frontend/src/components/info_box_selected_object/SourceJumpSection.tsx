@@ -6,6 +6,7 @@ import {searchExportApi, type FileMeta} from '@/services/api/searchExport';
 import {useViewerStores} from '@/state/AdaViewerContext';
 import {scopeUrlPart} from '@/state/scopeStore';
 import {ancestorChain, buildTreeIndices} from '@/utils/tree_view/treeGraph';
+import {hasNoStoredSource} from '@/utils/groups/localSources';
 import {revealInSourceScope} from '@/utils/tree_view/revealInSourceScope';
 import {RequestDesignGeometryButton} from '@/components/viewer/RequestDesignGeometryButton';
 
@@ -41,9 +42,9 @@ function recordFor(scope: string, modelKey: string, file: string): Promise<FileM
     return p;
 }
 
-/** A stored file the record endpoint can answer for -- not a published asset view. */
+/** A stored file the record endpoint can answer for -- not a published asset view, a shared copy or a file from disk. */
 function isStoredFile(sourceName: string | null | undefined): sourceName is string {
-    return !!sourceName && !sourceName.startsWith('assets:') && /\.(ifc|glb|step|stp)$/i.test(sourceName);
+    return !!sourceName && !sourceName.startsWith('assets:') && !hasNoStoredSource(sourceName) && /\.(ifc|glb|step|stp)$/i.test(sourceName);
 }
 
 const SourceJumpSection: React.FC = () => {

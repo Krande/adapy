@@ -22,6 +22,7 @@ import type {FeaManifest} from "@/services/viewerApi";
 import {useModelSessionStore, type FeaSessionHandle} from "@/state/modelSession";
 import {useModelState} from "@/state/modelState";
 import {getViewerRuntime, waitForViewerScene} from "@/state/viewerRuntime";
+import {noteStoredSource} from "@/utils/groups/localSources";
 import {isNativeViewportActive} from "@/viewport/native/nativeModel";
 import {addThreeModelBox} from "@/utils/scene/threeModelBox";
 import {replace_model} from "@/utils/scene/handlers/update_scene_from_message";
@@ -97,6 +98,7 @@ export async function openFeaSession(args: {
         });
         const ms = useModelState.getState();
         ms.setModelUrl(url, SceneOperations.REPLACE);
+        noteStoredSource(sourceName);
         ms.setLoadedSourceName(sourceName);
         // Register the loaded group AFTER setLoadedSourceName (which clears
         // loadedSourceGroups) so the FEA result mesh gets a working visibility

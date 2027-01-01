@@ -6,7 +6,11 @@ asked with what the document says (``routes.clash_access``, ``routes.element_lin
 from __future__ import annotations
 
 import asyncio
+import gzip
+import io
 import json
+import time
+import zipfile
 from unittest.mock import AsyncMock
 
 import pytest
@@ -18,7 +22,7 @@ from ada.assoc.keys import file_key, key_ancestors  # noqa: E402
 from ada.assoc.records import LinkRow  # noqa: E402
 from ada.clash.result import ClashResult  # noqa: E402
 from ada.clash.sidecar import group_geometry_sha256  # noqa: E402
-from ada.comms.rest import clash_details, local_jobs  # noqa: E402
+from ada.comms.rest import clash_details, local_jobs, simulation_runs  # noqa: E402
 from ada.comms.rest.assoc_links import link_store  # noqa: E402
 from ada.comms.rest.routes import element_links  # noqa: E402
 from ada.comms.rest.scope import Scope  # noqa: E402
@@ -32,7 +36,9 @@ from .test_run_file_access import (  # noqa: E402, F401 -- fixtures
     API,
     SCOPE,
     _contacts,
+    _counted,
     _files,
+    _forget,
     _turn_on,
     member,
     server,
@@ -110,36 +116,87 @@ def test_the_lists_of_runs_ask_with_what_a_group_run_was_measured_on(server):
     assert _listed(server) == seen
 
 
+def _lines_without_files(server) -> None:
+    """The index lines as they were stored before they said what was measured."""
+    for path in (server.store_root / SCOPE / "_clash").glob("*/index.json"):
+        raw = path.read_bytes()
+        doc = json.loads(gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw)
+        path.write_text(
+            json.dumps({**doc, "runs": [{k: v for k, v in r.items() if k != "files"} for r in doc["runs"]]})
+        )
+
+
 @pytest.mark.parametrize("left", [None, b"{"])
-def test_a_group_run_whose_document_is_gone_or_damaged_is_left_out(server, left):
+def test_a_line_that_lacks_what_was_measured_is_left_out_when_its_document_is_gone_or_damaged(server, left):
     _turn_on(server)
     _store_group_run(server, "r1", "models/a.ifc", 1)
     path = server.store_root / SCOPE / _store_group_run(server, "r2", "models/a.ifc", 2)
     path.unlink() if left is None else path.write_bytes(left)
+    _lines_without_files(server)
     seen = {"recent": ["r1"], "runs": ["r1"], "latest": "r1", "latest of the group": "r1", "joints": "r1"}
     assert _listed(server) == seen
 
 
-def test_only_a_group_run_is_read_to_list_it(server, monkeypatch):
+FILE = {"kind": "file", "source_key": "models/a.ifc"}
+NODE = {"kind": "node", "collection": "plant", "subject": "zone"}
+
+
+def _store_run(server, run_id: str, target: dict, glb: str, minute: int) -> str:
+    """Stores a run on ``target`` that measured ``glb``; its key."""
+    doc = {**_contacts(target), "run_id": run_id, "created_at": f"2026-01-01T00:{minute:02d}:00Z"}
+    doc["geometry"]["key"] = glb
+    r = server.post(f"{API}/clash-contacts/runs", json={"run": doc, "annotate": False})
+    assert r.status_code == 200, r.text
+    return r.json()["run_key"]
+
+
+@pytest.mark.parametrize("stored", ["with files", "without files"])
+@pytest.mark.parametrize("target", [FILE, NODE])
+def test_a_run_that_measured_a_runs_glb_is_asked_about_by_it(server, target, stored):
     _turn_on(server)
-    file = {"kind": "file", "source_key": "models/a.ifc"}
-    node = {"kind": "node", "collection": "plant", "subject": "zone"}
-    for target in (file, node):
-        r = server.post(f"{API}/clash-contacts/runs", json={"run": _contacts(target), "annotate": False})
-        assert r.status_code == 200, r.text
-    group = _store_group_run(server, "r2", "models/a.ifc", 2)
+    hidden = _store_run(server, "r2", target, f"_derived/{server.run_key}.glb", 2)
+    _store_run(server, "r1", target, "_derived/models/a.ifc.glb", 1)
+    source = {"kind": "run", "run_key": hidden, "target": target, "label": "x"}
+    if stored == "with files":
+        source["files"] = [f"_derived/{server.run_key}.glb"]
+    else:
+        _lines_without_files(server)
+    detail_id = _store_detail(server, source)
+    of_target = {"target": json.dumps(target)}
+
+    def listed() -> list:
+        get = lambda path, **params: server.get(f"{API}/clash-contacts/{path}", params=params).json()  # noqa: E731
+        lists = [get("recent")["runs"], get("runs", **of_target)["runs"]]
+        latest = [get("latest")["run"], get("latest", **of_target)["run"]]
+        models = server.get(f"{API}/clash-detail/models").json()["models"]
+        return [[r["run_id"] for r in runs] for runs in (*lists, latest)] + [[m["detail_id"] for m in models]]
+
+    assert listed() == [["r2", "r1"], ["r2", "r1"], ["r2", "r2"], [detail_id]]
+    server.switches.rows.clear()
+    assert _refused(server.get(f"{API}/clash-contacts/run", params={"key": hidden}))
+    assert listed() == [["r1"], ["r1"], ["r1", "r1"], []]
+    url = f"{API}/clash-detail/models/{detail_id}"
+    assert _refused(server.get(url)) and _refused(server.delete(url))
+
+
+def test_a_runs_document_is_read_once_and_only_for_a_line_that_lacks_what_was_measured(server, monkeypatch):
+    _turn_on(server)
+    runs = [_store_run(server, "r0", FILE, "_derived/models/a.ifc.glb", 0)]
+    runs.append(_store_run(server, "r1", NODE, "_derived/plant/zone.glb", 1))
+    runs.append(_store_group_run(server, "r2", "models/a.ifc", 2))
     reads = _reads(server, monkeypatch)
 
     def documents(path, **params) -> list[str]:
         reads.clear()
         assert server.get(f"{API}/clash-contacts/{path}", params=params).status_code == 200
-        return [k for k in reads if k.startswith("_clash/") and not k.endswith("/index.json")]
+        return sorted(k for k in reads if k.startswith("_clash/") and not k.endswith("/index.json"))
 
-    assert documents("recent") == [group]
-    assert documents("latest") == [group]
-    for target in (file, node):
-        assert documents("runs", target=json.dumps(target)) == []
-        assert documents("latest", target=json.dumps(target)) == []
+    assert documents("recent") == documents("latest") == documents("runs", **GROUP) == []
+    _lines_without_files(server)
+    assert documents("latest") == runs[2:]
+    assert documents("recent") == sorted(runs[:2])
+    assert documents("recent") == documents("runs", target=json.dumps(FILE)) == []
+    server.app.state.clash_runs_measured.clear()
     server.app.state.db_pool = None
     assert documents("recent") == []
 
@@ -147,14 +204,14 @@ def test_only_a_group_run_is_read_to_list_it(server, monkeypatch):
 # --- detail models made from a group -------------------------------------------------------------
 
 
-def _store_detail(server, source: dict) -> str:
+def _store_detail(server, source: dict, status: str = "done") -> str:
     paths = clash_details.DetailPaths(clash_details.new_detail_id())
     record = clash_details.make_record(
         paths, spec="s", capability=None, source=source, joint_ids=[], options={}, job_id=None
     )
     path = server.store_root / SCOPE / paths.record
     path.parent.mkdir(parents=True)
-    path.write_text(json.dumps({**record, "status": "done"}))
+    path.write_text(json.dumps({**record, "status": status}))
     return paths.detail_id
 
 
@@ -199,6 +256,30 @@ def test_a_detail_model_of_a_group_run_that_is_gone_is_an_administrators(server,
     member()
     assert server.get(url).json()["models"] == []
     assert server.get(f"{url}/{detail_id}").status_code == server.delete(f"{url}/{detail_id}").status_code == 403
+
+
+def test_the_newest_detail_models_seen_are_listed_and_no_other_is_read_or_written(server, monkeypatch):
+    _turn_on(server)
+    record = lambda detail_id: clash_details.DetailPaths(detail_id).record  # noqa: E731
+    ids = []
+    for name in ("models/a.ifc", "models/b.ifc", server.run_key):
+        target = {"kind": "file", "source_key": name}
+        ids.append(_store_detail(server, {"kind": "result", "target": target, "label": "x"}, status="queued"))
+        time.sleep(0.002)  # an id says when, to the millisecond
+    server.switches.rows.clear()
+    hidden = server.store_root / SCOPE / record(ids[2])
+    before = hidden.read_bytes()
+    reads = _reads(server, monkeypatch)
+    url = f"{API}/clash-detail/models"
+    models = server.get(url, params={"limit": 1}).json()["models"]
+    assert [m["detail_id"] for m in models] == [ids[1]]
+    assert record(ids[0]) not in reads
+    assert _refused(server.get(f"{url}/{ids[2]}"))
+    # How it ended is not stored for a caller who may not see it, and is for one who may.
+    assert hidden.read_bytes() == before
+    _turn_on(server)
+    assert server.get(f"{url}/{ids[2]}").status_code == 200
+    assert hidden.read_bytes() != before
 
 
 # --- the links of elements -----------------------------------------------------------------------
@@ -296,6 +377,111 @@ def test_a_subject_is_made_where_the_source_of_its_model_is_seen(linked):
     assert _refused(linked.post(f"{API}/elements/subjects", json={"cks": ["2" * 16]}))
 
 
+SIM_CK = "3" * 16
+
+
+def _sim_row(key: str, run_id: str, ck: str, status: str) -> LinkRow:
+    doc = f"_simulations/{run_id}/run.json"
+    data = {"run_id": run_id, "status": status, "provider": "p", "subject_key": "_clash/subjects/a.json"}
+    return LinkRow("sim_run", key, doc, anc=tuple(key_ancestors(key)), ck=ck, data=data)
+
+
+@pytest.fixture
+def simulated(linked):
+    """``linked`` with two connections between elements of ``models/b.ifc``: the run of ``server`` is on
+    both, and is all there is on the second. A subject of the first is a file of the run."""
+    links = link_store(linked.app.state.rest.storage, Scope.user("local-dev"))
+    other = "f" * 32
+    c = linked.b
+    data = {"status": "built", "detail_id": clash_details.new_detail_id(), "spec": "s"}
+    rows = [
+        LinkRow("connection", c, "d5", ck=SIM_CK, data=data),
+        LinkRow("subject", c, "d6", ck=SIM_CK, data={"subject_key": linked.run_key}),
+    ]
+    for doc, kind, some in (
+        ("d5", "connection", rows[:1]),
+        ("d6", "subject", rows[1:]),
+        ("s1", "sim_run", [_sim_row(c, linked.run_id, ck, "running") for ck in (SIM_CK, "4" * 16)]),
+        ("s2", "sim_run", [_sim_row(c, other, SIM_CK, "done")]),
+    ):
+        asyncio.run(links.put_sheet(doc, [kind], some))
+    return linked
+
+
+def _pages(server, **what) -> list[dict]:
+    """Every page of a links query, one group a page."""
+    pages, cursor = [], None
+    while True:
+        r = server.post(f"{API}/elements/links/query", json={**what, "limit": 1, "cursor": cursor})
+        assert r.status_code == 200, r.text
+        pages.append(r.json())
+        cursor = pages[-1]["next"]
+        if cursor is None:
+            return pages
+
+
+@pytest.mark.parametrize("most", [200, 1])
+def test_a_link_that_names_a_run_is_answered_and_counted_where_the_run_is_seen(simulated, monkeypatch, most):
+    monkeypatch.setattr(element_links, "MOST_RUNS", most, raising=False)
+    what = {"keys": [simulated.b]}
+    pages = _pages(simulated, **what)
+    assert simulated.run_id not in json.dumps(pages)
+    kinds = [sorted(d["kind"] for d in g["rows"]) for p in pages for g in p["groups"]]
+    # Of CK, whose contact is with the run's file; of PLAIN_CK; of SIM_CK.
+    assert kinds == [["connection"], ["connection", "contact"], ["connection", "sim_run"]]
+    assert not any(p["active"] for p in pages)
+    if most == 200:
+        assert all(p["summary"]["rows"] == 5 and p["summary"]["sim_runs"] == {"done": 1} for p in pages)
+        assert all(p["summary"]["groups"] == 3 and "partial" not in p["summary"] for p in pages)
+    else:
+        # More runs than are asked about for all pages: each page counts its own rows, and says so.
+        assert all(p["summary"]["partial"] for p in pages)
+        assert [p["summary"]["rows"] for p in pages] == [sum(len(g["rows"]) for g in p["groups"]) for p in pages]
+        assert sum(p["summary"]["sim_runs"].get("done", 0) for p in pages) == 1
+        assert not any(p["summary"]["sim_runs"].get("running") for p in pages)
+    _turn_on(simulated)
+    pages = _pages(simulated, **what)
+    assert any(p["active"] for p in pages) and simulated.run_id in json.dumps(pages)
+    if most == 200:
+        assert pages[0]["summary"]["sim_runs"] == {"done": 1, "running": 2}
+
+
+def test_a_connections_page_leaves_out_what_names_a_run_the_caller_may_not_see(simulated):
+    def page(ck: str):
+        return simulated.get(f"{API}/connections/{ck}")
+
+    seen = page(SIM_CK).json()
+    assert simulated.run_id not in json.dumps(seen)
+    assert len(seen["connections"]) == len(seen["sim_runs"]) == 1 and seen["subjects"] == []
+    assert page("4" * 16).status_code == 404
+    _turn_on(simulated)
+    assert len(page(SIM_CK).json()["sim_runs"]) == 2 and len(page(SIM_CK).json()["subjects"]) == 1
+    assert page("4" * 16).status_code == 200
+
+
+def test_a_batch_names_no_subject_of_a_run_the_caller_may_not_see(simulated):
+    body = {"cks": [SIM_CK], "provider": "plain-sim", "parameters": {"steps": 1}, "dry_run": True}
+    answer = simulated.post(f"{API}/simulations/batch", json=body)
+    assert answer.status_code == 200 and simulated.run_key not in answer.text
+    assert simulated.post(f"{API}/elements/subjects", json=body).json()["missing"] == [SIM_CK]
+    _turn_on(simulated)
+    assert simulated.run_key in simulated.post(f"{API}/simulations/batch", json=body).text
+
+
+def test_a_links_query_reads_the_record_of_an_ended_run_once(simulated, monkeypatch):
+    simulation_runs.SETTLED.clear()
+    counts = _counted(simulated, monkeypatch)
+    what = {"keys": [simulated.b]}
+    for _ in range(2):
+        assert simulated.post(f"{API}/elements/links/query", json=what).status_code == 200
+    # The other run has no record, which is not remembered.
+    assert counts == {"switches": 2, "records": 3}
+    counts.update(switches=0, records=0)
+    plain = {"cks": [PLAIN_CK]}
+    assert simulated.post(f"{API}/elements/links/query", json=plain).status_code == 200
+    assert counts == {"switches": 0, "records": 0}
+
+
 # --- analysis objects ----------------------------------------------------------------------------
 
 
@@ -312,3 +498,108 @@ def test_a_result_is_added_to_an_analysis_object_whose_mesh_is_seen(server):
     assert _files(server) == before
     _turn_on(server)
     assert server.post(f"{API}/fea/objects", json=added).status_code == 200
+
+
+@pytest.fixture
+def objects(server):
+    """``server`` with a mesh of its own, a mesh of the run, and a function that saves an object."""
+    for key in ("models/plain.med", f"_simulations/{server.run_id}/mesh.med"):
+        path = server.store_root / SCOPE / key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"mesh")
+    server.of_run = f"_simulations/{server.run_id}/mesh.med"
+    server.save = lambda **body: server.post(f"{API}/fea/objects", json={"key": "fea/one.adafea", **body})
+    return server
+
+
+PLAIN = {"mesh_key": "models/plain.med", "setup": {}}
+
+
+@pytest.mark.parametrize(
+    "made_of",
+    [
+        lambda key: {"mesh_key": key},
+        lambda key: {"mesh_glb_key": key},
+        lambda key: {"mesh_npz_key": key},
+        lambda key: {"source_cad": {"kind": "file", "key": "models/a.step", "adjusted_step_key": key}},
+        lambda key: {"partition": {"journal_key": key}},
+    ],
+)
+def test_an_analysis_object_is_seen_where_all_it_is_made_of_is(objects, made_of):
+    url = f"{API}/fea/objects"
+    _turn_on(objects)
+    assert objects.save(**{**PLAIN, **made_of(objects.of_run)}).status_code == 200
+    assert objects.save(key="fea/two.adafea", **PLAIN).status_code == 200
+    asked = {
+        "read": lambda: objects.get(f"{url}/fea/one.adafea"),
+        "download": lambda: objects.get(f"{url}/download/fea/one.adafea", params={"include_mesh": False}),
+        "export": lambda: objects.post(f"{url}/export", json={"key": "fea/one.adafea", "format": "calculix"}),
+        "save": lambda: objects.save(name="other"),
+        "save with another mesh": lambda: objects.save(**PLAIN, source_cad=None, partition=None),
+        "add a run": lambda: objects.save(append_run={"id": "1", "solver": "s"}),
+    }
+    assert len(objects.get(url).json()["objects"]) == 2
+    objects.switches.rows.clear()
+    jobs, before = set(local_jobs.registry._jobs), _files(objects)
+    assert {what: r.status_code for what, ask in asked.items() if not _refused(r := ask())} == {}
+    assert [o["key"] for o in objects.get(url).json()["objects"]] == ["fea/two.adafea"]
+    assert _files(objects) == before and set(local_jobs.registry._jobs) == jobs
+    _turn_on(objects)
+    assert {what: r.status_code for what, ask in asked.items() if _refused(r := ask())} == {}
+
+
+def test_a_solver_run_the_caller_may_not_see_is_left_out_and_kept(objects):
+    url = f"{API}/fea/objects"
+    _turn_on(objects)
+    hidden = {"id": "h", "solver": "hidden-solver", "result_key": objects.of_run}
+    assert objects.save(**PLAIN, append_run={"id": "1", "solver": "s"}).status_code == 200
+    assert objects.save(append_run=hidden).status_code == 200
+    objects.switches.rows.clear()
+
+    def stored() -> list[str]:
+        return [r["id"] for r in json.loads(_files(objects)[f"{SCOPE}/fea/one.adafea"]).get("runs", [])]
+
+    (line,) = objects.get(url).json()["objects"]
+    assert (line["run_count"], line["solvers"], list(line["latest_runs"])) == (1, ["s"], ["s"])
+    assert [r["id"] for r in objects.get(f"{url}/fea/one.adafea").json()["object"]["runs"]] == ["1"]
+    bundle = objects.get(f"{url}/download/fea/one.adafea")
+    with zipfile.ZipFile(io.BytesIO(bundle.content)) as z:
+        assert not any(objects.run_id.encode() in z.read(name) for name in z.namelist())
+    # Anybody who sees the object adds a run or changes the object, and the hidden run stays in it.
+    for body in ({"append_run": {"id": "2", "solver": "s"}}, {"name": "other"}, {"name": "third", "runs": None}):
+        saved = objects.save(**body)
+        assert saved.status_code == 200, saved.text
+        assert [r["id"] for r in saved.json()["object"]["runs"]] == ["1", "2"]
+        assert sorted(stored()) == ["1", "2", "h"]
+    before = _files(objects)
+    for body in ({"runs": []}, {"runs": [{"id": "1", "solver": "s"}]}, {"append_run": {"id": "h", "solver": "s"}}):
+        assert _refused(objects.save(**body)), body
+    assert _files(objects) == before
+    _turn_on(objects)
+    assert len(objects.get(f"{url}/fea/one.adafea").json()["object"]["runs"]) == 3
+    assert objects.save(runs=[]).status_code == 200 and stored() == []
+
+
+def test_an_analysis_object_of_a_deleted_run_is_read_and_given_another_mesh(objects):
+    _turn_on(objects)
+    assert objects.save(**{**PLAIN, "mesh_key": objects.of_run}).status_code == 200
+    assert objects.delete(f"{API}/simulations/{objects.run_id}").status_code == 200
+    _forget()
+    assert objects.get(f"{API}/fea/objects/fea/one.adafea").status_code == 200
+    assert len(objects.get(f"{API}/fea/objects").json()["objects"]) == 1
+    assert objects.save(**PLAIN).status_code == 200
+
+
+def test_the_objects_list_asks_once_and_only_about_runs(objects, monkeypatch):
+    _turn_on(objects)
+    for n in range(3):
+        assert objects.save(key=f"fea/{n}.adafea", **PLAIN).status_code == 200
+    counts = _counted(objects, monkeypatch)
+    assert len(objects.get(f"{API}/fea/objects").json()["objects"]) == 3
+    assert counts == {"switches": 0, "records": 0}
+    for n in range(3):
+        assert objects.save(key=f"fea/{n}.adafea", **{**PLAIN, "mesh_key": objects.of_run}).status_code == 200
+    _forget()
+    counts.update(switches=0, records=0)
+    assert len(objects.get(f"{API}/fea/objects").json()["objects"]) == 3
+    assert counts == {"switches": 1, "records": 1}

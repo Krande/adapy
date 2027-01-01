@@ -13,6 +13,7 @@ import asyncio
 import dataclasses
 import json
 import urllib.parse
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -30,11 +31,16 @@ from ada.comms.fb_wrap_model_gen import (  # noqa: E402
 )
 from ada.comms.fb_wrap_serializer import serialize_root_message  # noqa: E402
 from ada.comms.rest import simulation_runs  # noqa: E402
-from ada.comms.rest import clash_details, local_jobs  # noqa: E402
+from ada.comms.rest import clash_details, local_jobs, local_queue  # noqa: E402
 from ada.comms.rest import plugin_access as pa  # noqa: E402
 from ada.comms.rest.auth import User, current_user  # noqa: E402
-from ada.comms.rest.job_transport import QueueJobTransport  # noqa: E402
+from ada.comms.rest.job_transport import (  # noqa: E402
+    JobRequest,
+    LocalJobTransport,
+    QueueJobTransport,
+)
 from ada.comms.rest.routes import run_access, storage  # noqa: E402
+from ada.comms.rest.scope import Scope  # noqa: E402
 
 from .test_browser_jobs import _MemQueue  # noqa: E402
 from .test_plugin_access import (  # noqa: E402, F401 -- fixtures
@@ -69,6 +75,10 @@ RUN = "0123456789abcdef0123456789abcdef"
         f"_derived/some-plugin//v1/file//_simulations//{RUN}/model.ifc/out.json",
         f"./_simulations/./{RUN}/model.ifc",
         f"models/../_simulations/{RUN}/model.ifc",
+        f"_derived/some-plugin/v1/file/_derived/_simulations/{RUN}/model.ifc.glb/out.json",
+        f"_derived/some-plugin/v1/file/_derived/_derived/_simulations/{RUN}/model.ifc.glb.stp/out.json",
+        f"_derived/some-plugin/v1/file/_reconvert/_simulations/{RUN}/model.ifc.glb/out.json",
+        f"_reconvert/_derived/some-plugin/file/_derived/other-plugin/v2/file/_simulations/{RUN}/a.ifc/out.json",
     ],
 )
 def test_a_key_of_a_run_and_of_what_was_made_from_it_names_the_run(key):
@@ -88,6 +98,11 @@ def test_a_key_of_a_run_and_of_what_was_made_from_it_names_the_run(key):
         f"models/_simulations/{RUN}/model.ifc",
         f"models/file/_simulations/{RUN}/model.ifc",
         f"_simulations/{RUN}/../../models/a.ifc",
+        "_derived/some-plugin/v1/file/_derived/models/a.ifc.glb/out.json",
+        f"_derived/some-plugin/v1/_derived/_simulations/{RUN}/model.ifc/out.json",
+        f"_derived/some-plugin/v1/file/models/_derived/_simulations/{RUN}/model.ifc/out.json",
+        f"models/file/_derived/_simulations/{RUN}/model.ifc.glb",
+        "_derived/some-plugin/v1/file/_derived/_simulations/_batches/b1.json",
     ],
 )
 def test_any_other_key_names_no_run(key):
@@ -433,6 +448,53 @@ def test_a_job_kept_on_the_server_is_told_of_where_the_run_is_seen(server):
     assert _refused(server.get(f"/api/convert/{job.job_id}"))
     _turn_on(server)
     assert server.get(f"/api/convert/{job.job_id}").status_code == 200
+
+
+def test_a_job_whose_result_is_kept_under_a_hash_is_told_of_where_the_run_is_seen(server, monkeypatch):
+    """The source key or an option names the run: no other key of such a job does."""
+    made = []
+
+    def start(**kw):
+        job = local_jobs.LocalJob(f"local-hash-{len(made)}", "core", "user", ME, "_derived/core/ab12/out.json")
+        made.append(job)
+        local_jobs.registry.add(job)
+        return job
+
+    for name in ("start_plugin_job", "start_worker_job", "start_fea_job", "start_procedural_build"):
+        monkeypatch.setattr(local_jobs, name, start)
+    transport = LocalJobTransport(server.app.state.rest.storage)
+    monkeypatch.setattr(transport, "_gate", AsyncMock())
+    scope = Scope.user(ME)
+    large = {"text": "x" * 1000}
+    file = server.run_key
+    row = {"model_row": {}}
+    for request in (
+        JobRequest("", "json", scope, "plugin_jobs", plugin_id="core", options={"model": [file], **large}),
+        JobRequest(file, "clash_check", scope, "clash_check", conversion_options=large),
+        JobRequest("models/a.ifc", "clash_check", scope, "clash_check", conversion_options={"with": file}),
+        JobRequest(f"_derived/{file}.glb", "fea_meta", scope, "result_meta"),
+        JobRequest(file, "procedural_build", scope, "procedural_build", inprocess_inputs=row),
+    ):
+        asyncio.run(transport.submit(request))
+    lines = [{"job_id": job.job_id, "kind": "core", "threads": 1, "light": False} for job in made]
+    monkeypatch.setattr(local_queue.queue, "snapshot", lambda: {"running": lines[:2], "queued": lines[2:]})
+
+    def told() -> list[str]:
+        view = server.get("/api/local/jobs").json()
+        return [line["job_id"] for line in view["running"] + view["queued"]]
+
+    for job in made:
+        assert _refused(server.get(f"/api/convert/{job.job_id}"))
+        assert _refused(server.post(f"{API}/my-jobs/{job.job_id}/cancel"))
+        assert not job.cancel_event.is_set()
+    assert told() == []
+    _turn_on(server)
+    assert told() == [job.job_id for job in made]
+    for job in made:
+        answer = server.get(f"/api/convert/{job.job_id}")
+        assert answer.status_code == 200 and "run_keys" not in answer.json()
+        assert sum(map(len, job.run_keys)) < 200
+        assert server.post(f"{API}/my-jobs/{job.job_id}/cancel").json()["cancelled"] is True
 
 
 @pytest.fixture

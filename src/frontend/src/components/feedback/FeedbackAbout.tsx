@@ -1,9 +1,12 @@
 import React, {useEffect, useId, useRef, useState} from "react";
 
+import type {ShareConfig} from "@/services/api/feedback";
 import {type ScopeOption, scopeFromUrlPart, scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import {useSectionStore} from "@/state/sectionStore";
 import {MODELS_MAX, leaveOut, modelLine, modelName, putModel, referredModels, sameModel, takeOut, whyNoView, type ModelChoice, type ModelRef} from "@/utils/feedback/modelChoice";
 import {useOpenModels} from "@/utils/feedback/openModels";
+import {knownSize, sharingOffered, shareState, tick, ticksLeft} from "@/utils/feedback/shareChoice";
+import {whoAndHowLong} from "@/utils/feedback/shareWords";
 import {planesInWords} from "@/utils/feedback/reportView";
 import {formatBytes} from "@/utils/format";
 import {captureEnv} from "@/utils/issueReport/collectReport";
@@ -12,6 +15,7 @@ import {useWebGpuAdapter} from "@/viewport/adacpp/rendererModule";
 import {onActiveViewportChange} from "@/viewport/api/viewportApi";
 
 import {ACTION_CLASS, NOTE_CLASS} from "./feedbackStyles";
+import {ShareBox, ShareNotes, useListedSizesOf} from "./ShareBox";
 import {StoredFilePicker} from "./StoredFilePicker";
 
 // Which models the item is about and how the view looks: one line, opened to change it. It follows
@@ -85,10 +89,14 @@ export interface FeedbackAboutProps {
     choice: ModelChoice | null;
     /** An image or a screen recording goes along: it may show what was taken out. */
     hasPictures: boolean;
-    onChange: (choice: ModelChoice | null) => void;
+    /** Whether copies can be shared, as the server says. */
+    share?: ShareConfig;
+    /** The models ticked to be shared. */
+    shared?: readonly ModelRef[];
+    onChange: (choice: ModelChoice | null, shared: readonly ModelRef[]) => void;
 }
 
-export const FeedbackAbout: React.FC<FeedbackAboutProps> = ({choice, hasPictures, onChange}) => {
+export const FeedbackAbout: React.FC<FeedbackAboutProps> = ({choice, hasPictures, share, shared = [], onChange}) => {
     const id = useId();
     const root = useRef<HTMLDivElement>(null);
     const open = useOpenModels();
@@ -98,7 +106,10 @@ export const FeedbackAbout: React.FC<FeedbackAboutProps> = ({choice, hasPictures
     const [picking, setPicking] = useState<ModelRef | "new" | null>(null);
     const [said, setSaid] = useState("");
     const refs = referredModels(choice, open);
-    const line = modelLine(choice, open);
+    useListedSizesOf(unfolded && sharingOffered(share) ? refs : []);
+    const sharing = shareState(choice, open, shared, share);
+    const named = Math.min(refs.length, MODELS_MAX);
+    const line = `${modelLine(choice, open)}${!sharing.going.length ? "" : named === 1 ? ", shared" : sharing.going.length === named ? ", all shared" : `, ${sharing.going.length} shared`}`;
     const noView = whyNoView(choice, open);
     const isOut = choice !== null && (choice.leaveOut || choice.out.length > 0);
 
@@ -110,19 +121,24 @@ export const FeedbackAbout: React.FC<FeedbackAboutProps> = ({choice, hasPictures
         next.current = null;
     });
 
-    const change = (to: ModelChoice | null, focus: string, say: string) => {
+    const change = (to: ModelChoice | null, focus: string, say: string, touched: readonly ModelRef[] = []) => {
         next.current = focus;
         setPicking(null);
         setSaid(say);
-        onChange(to);
+        onChange(to, ticksLeft(shared, to, touched));
+    };
+    const onTick = (ref: ModelRef, on: boolean) => {
+        const to = tick(choice, open, shared, ref, on);
+        setSaid(on ? `${modelName(ref)} will be shared` : `${modelName(ref)} won't be shared`);
+        onChange(to.about, to.shared);
     };
     const onTakeOut = (ref: ModelRef, i: number) => {
         const to = takeOut(choice, open, ref);
-        change(to, to.models.length ? `[data-take-out="${Math.min(i, to.models.length - 1)}"]` : "[data-add-file]", `${modelName(ref)} taken out`);
+        change(to, to.models.length ? `[data-take-out="${Math.min(i, to.models.length - 1)}"]` : "[data-add-file]", `${modelName(ref)} taken out`, [ref]);
     };
     const onPick = (by: ModelRef) => {
         const to = putModel(choice, open, picking === "new" ? null : picking, by);
-        change(to, `[data-change-file="${to.models.findIndex((m) => sameModel(m, by))}"]`, `${modelName(by)} chosen`);
+        change(to, `[data-change-file="${to.models.findIndex((m) => sameModel(m, by))}"]`, `${modelName(by)} chosen`, picking === "new" || picking === null ? [by] : [picking, by]);
     };
     const closePicker = () => {
         const at = picking === "new" || picking === null ? -1 : refs.findIndex((m) => sameModel(m, picking));
@@ -134,8 +150,8 @@ export const FeedbackAbout: React.FC<FeedbackAboutProps> = ({choice, hasPictures
         if (ref.kind === "stored") return scopeName(ref.scope!, available);
         if (ref.kind === "builder") return "the model open in the builder";
         if (ref.kind === "other") return "not a stored file";
-        const size = ref.claimed?.size;
-        return `${size === undefined ? "" : `${formatBytes(size)}, `}from your computer, not stored on the server`;
+        const size = knownSize(ref);
+        return `${size === null ? "" : `${formatBytes(size)}, `}from your computer, not stored on the server`;
     };
 
     const picker = <StoredFilePicker onPick={onPick} onClose={closePicker} />;
@@ -173,6 +189,11 @@ export const FeedbackAbout: React.FC<FeedbackAboutProps> = ({choice, hasPictures
                         </>
                     ) : (
                         <>
+                            {sharingOffered(share) && share.enabled && refs.some((r) => r.kind === "stored" || r.kind === "local") && (
+                                <p id={`${id}-share`} className="text-gray-400" data-share-terms="">
+                                    {whoAndHowLong(share)}
+                                </p>
+                            )}
                             {refs.length > 0 && (
                                 <ul className="space-y-2" aria-label="Models">
                                     {refs.map((ref, i) => (
@@ -181,6 +202,9 @@ export const FeedbackAbout: React.FC<FeedbackAboutProps> = ({choice, hasPictures
                                                 <span className="text-gray-100 [overflow-wrap:anywhere]">{ref.path}</span>
                                                 <span className="text-gray-400"> · {whence(ref)}</span>
                                             </p>
+                                            {sharingOffered(share) && i < MODELS_MAX && (
+                                                <ShareBox model={ref} index={i} shared={shared} share={share} describedBy={`${id}-share`} onTick={(on) => onTick(ref, on)} />
+                                            )}
                                             <div className="flex flex-wrap gap-2">
                                                 <button
                                                     type="button"
@@ -231,6 +255,19 @@ export const FeedbackAbout: React.FC<FeedbackAboutProps> = ({choice, hasPictures
                     )}
                 </div>
             )}
+            <ShareNotes
+                state={sharing}
+                onPicked={(ref, by) => {
+                    const swap = (list: readonly ModelRef[]) => list.map((m) => (sameModel(m, ref) ? by : m));
+                    onChange({models: swap(refs), out: choice?.out ?? [], leaveOut: false}, swap(shared));
+                    setSaid(`${modelName(ref)} will be shared`);
+                    next.current = "[data-feedback-about-line]";
+                }}
+                onUntick={(ref) => {
+                    onTick(ref, false);
+                    next.current = "[data-feedback-about-line]";
+                }}
+            />
             {isOut && hasPictures && (
                 <p className={NOTE_CLASS} data-feedback-pictures="">
                     Pictures may still show what you took out.

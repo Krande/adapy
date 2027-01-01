@@ -56,6 +56,13 @@ class _Server:
 
 @pytest.fixture
 def server(tmp_path, monkeypatch):
+    with running_server("_feedback_server.py", tmp_path, monkeypatch) as running:
+        yield running
+
+
+@contextlib.contextmanager
+def running_server(script_name: str, tmp_path, monkeypatch):
+    """The viewer server the script beside this file starts, with a home of its own."""
     python = server_python()
     if python is None:
         why = f"no Python with the viewer server's stack: set ${ENV_SERVER_PYTHON}"
@@ -70,7 +77,7 @@ def server(tmp_path, monkeypatch):
     # Two users, told apart by a cookie, in place of the one user of a local viewer and their token.
     env.pop("ADA_VIEWER_LOCAL_ACCESS_TOKEN")
     log_path = tmp_path / "server.log"
-    script = pathlib.Path(__file__).with_name("_feedback_server.py")
+    script = pathlib.Path(__file__).with_name(script_name)
     with open(log_path, "wb") as log:
         proc = subprocess.Popen(
             [python, str(script)], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT

@@ -16,6 +16,7 @@
       {"path": "src/ada/comms/rest/local_jobs.py", "symbols": ["start_worker_job"]},
       {"path": "src/ada/comms/rest/local_runner.py", "symbols": ["PipeQueue"]},
       {"path": "src/ada/comms/rest/pending_uploads.py", "symbols": ["mark_pending"]},
+      {"path": "src/ada/comms/rest/replacing.py", "symbols": ["check_may_write"]},
       {"path": "src/ada/comms/rest/queue.py", "symbols": ["JobQueue.publish", "JobQueue.enqueue", "capability_token", "JobQueue.resolve_capability"]},
       {"path": "src/ada/comms/rest/routes/admin_execution_policy.py", "symbols": []},
       {"path": "src/ada/comms/rest/routes/convert.py", "symbols": []},

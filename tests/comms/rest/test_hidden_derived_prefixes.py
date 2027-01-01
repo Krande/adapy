@@ -58,7 +58,7 @@ async def _world(tmp_path):
 
 
 #: A request to a server without a database: nothing is gated.
-_REQUEST = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=None)))
+_REQUEST = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=None)), state=SimpleNamespace())
 
 
 def _body(resp) -> dict:

@@ -111,6 +111,11 @@ def safe_name(name: str) -> str:
     return s if s[:1].isalpha() else f"m{s}"[:24]
 
 
+def _keys_of(ref: Mapping[str, Any]) -> list[str]:
+    """The storage keys a reference names: its ``key`` and every ``..._key``."""
+    return [str(v).lstrip("/") for k, v in ref.items() if v and (k == "key" or k.endswith("_key"))]
+
+
 @dataclass
 class FeaMeshRef:
     key: str
@@ -271,6 +276,10 @@ class FeaSolverRunRecord:
             out["summary"] = self.summary
         return out
 
+    def files(self) -> list[str]:
+        """The storage keys of this execution's files: its result and its deck."""
+        return _keys_of(self.to_dict())
+
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> FeaSolverRunRecord:
         if not isinstance(raw, Mapping):
@@ -310,6 +319,13 @@ class FeaAnalysis:
     partition: FeaPartitionRef | None = None
     fea_setup: dict[str, Any] | None = None
     runs: list[FeaSolverRunRecord] = field(default_factory=list)
+
+    def files(self, *, mesh: bool = True) -> list[str]:
+        """The storage keys of what the object is made of: its source CAD, its partition and, unless
+        ``mesh`` is false, its mesh with what goes with it. Those of its solver executions are theirs
+        (:meth:`FeaSolverRunRecord.files`)."""
+        made_of = [self.source_cad, self.partition, self.mesh if mesh else None]
+        return sorted({key for ref in made_of if ref is not None for key in _keys_of(ref.to_dict())})
 
     # -- the link to its runs -------------------------------------------------------------------
     @property
