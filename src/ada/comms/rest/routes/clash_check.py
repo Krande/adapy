@@ -47,7 +47,9 @@ from ..job_transport import JobRequest
 from ..provider_reads import ProviderDataNotGranted, ProviderReads
 from ..queue import capability_token
 from ..scope import Scope
+from .clash_access import require_source
 from .deps import RestContext, optional_pool, rest_context, scope_from_path
+from .run_access import kept, require_keys
 
 router = APIRouter()
 
@@ -809,6 +811,7 @@ async def api_clash_detail(
         raise HTTPException(status_code=502, detail=f"{result_key}: {exc}") from exc
     if not result.source_key:
         raise HTTPException(status_code=502, detail=f"{result_key}: clash result carries no source_key")
+    await require_keys(ctx, request, user, scope_obj, result.source_key, result.provenance.get("group"))
 
     known_ids = {j.id for j in result.joints}
     absent = [jid for jid in joint_ids if jid not in known_ids]
@@ -916,13 +919,19 @@ async def api_clash_detail_models(
     limit: int = clash_details.KEEP,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """The scope's detail models, newest first: one per detail run, from a clash result or a
     convex-contact run, each with what it was made from, its spec, how it ended (``status``: queued,
     running, done, error or cancelled), its counts once done, and the ``glb_key`` to load it by."""
     limit = max(1, min(int(limit), clash_details.KEEP))
     models = await clash_details.list_models(ctx.storage, scope_obj, ctx.jobs, limit=limit, pool=optional_pool(request))
-    return JSONResponse({"models": models})
+
+    async def seen(model: dict) -> dict:
+        await require_source(ctx, request, user, scope_obj, model.get("source"))
+        return model
+
+    return JSONResponse({"models": await kept(models, seen)})
 
 
 @router.get("/scopes/{scope}/clash-detail/models/{detail_id}")
@@ -932,6 +941,7 @@ async def api_clash_detail_model(
     joint_ids: str | None = None,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """One detail model, per joint (``clash_inspect.detail_view``): its record, its take-off, and
     for each joint (``joint_ids``, comma-separated; default every joint it was asked to build) its
@@ -948,9 +958,9 @@ async def api_clash_detail_model(
     if found is None:
         raise HTTPException(status_code=404, detail=f"no detail model {detail_id!r}")
     record, stats = found
-    run = None
     source = record.get("source") or {}
-    if source.get("kind") == "run" and source.get("run_key"):
+    run = await require_source(ctx, request, user, scope_obj, source)
+    if run is None and source.get("kind") == "run" and source.get("run_key"):
         try:
             run = parse_run(await ctx.storage.get_bytes(scope_obj, str(source["run_key"])))
         except (FileNotFoundError, KeyError, SidecarError, ValueError):
@@ -959,6 +969,24 @@ async def api_clash_detail_model(
     view = clash_inspect.detail_view(record, stats, run, wanted)
     view["run_found"] = run is not None
     return JSONResponse(view)
+
+
+async def source_of_detail(ctx: RestContext, user: User, scope_obj: Scope, detail_id: str) -> dict | None:
+    """What a stored detail model was made from; None when it has no record. 403 for a record that does
+    not say it, but for an administrator; 503 when the storage does not hand it over."""
+    try:
+        raw = await ctx.storage.get_bytes(scope_obj, clash_details.detail_paths(detail_id).record)
+    except (FileNotFoundError, KeyError):
+        return None
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"detail model {detail_id!r} could not be read") from exc
+    try:
+        return clash_details.parse_record(raw).get("source")
+    except ValueError as exc:
+        if user.is_admin:
+            return None
+        detail = f"the record of detail model {detail_id!r} is damaged: an administrator can delete it"
+        raise HTTPException(status_code=403, detail=detail) from exc
 
 
 @router.delete("/scopes/{scope}/clash-detail/models/{detail_id}")
@@ -974,6 +1002,8 @@ async def api_clash_detail_model_delete(
     _require_detail_id(detail_id)
     if scope_obj.kind not in ("user", "project") and not user.is_admin:
         raise HTTPException(status_code=403, detail="only admins delete detail models in this scope")
+    if optional_pool(request) is not None:
+        await require_source(ctx, request, user, scope_obj, await source_of_detail(ctx, user, scope_obj, detail_id))
     deleted = await clash_details.delete_model(ctx.storage, scope_obj, detail_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"no detail model {detail_id!r}")

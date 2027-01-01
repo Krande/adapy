@@ -78,6 +78,7 @@ from .deps import (
     pending_upload_detail,
     rest_context,
     scope_from_path,
+    scope_of_upload,
     worker_advertised_exts,
 )
 
@@ -125,7 +126,7 @@ async def _store_bake_file(
 @router.post("/scopes/{scope}/fea/artefacts")
 async def api_scope_fea_artefacts_upload(
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(scope_of_upload),
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
@@ -211,7 +212,7 @@ async def api_scope_fea_artefacts_upload(
 @router.post("/scopes/{scope}/fea/artefact")
 async def api_scope_fea_artefact_upload_one(
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(scope_of_upload),
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:

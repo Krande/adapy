@@ -33,6 +33,7 @@ from ..auth import User
 from ..browser_jobs import job_fields
 from ..scope import Scope
 from .deps import RestContext, rest_context, scope_from_path
+from .run_access import require_keys
 
 router = APIRouter()
 
@@ -175,6 +176,8 @@ async def api_fea_object_download(
                 if k:
                     keys_to_fetch.add(k.lstrip("/"))
 
+    # The object may name files of a simulation run: none is read for a caller who may not see it.
+    await require_keys(ctx, request, user, scope_obj, sorted(keys_to_fetch))
     blobs: dict[str, bytes] = {}
     for blob_key in sorted(keys_to_fetch):
         try:
@@ -246,10 +249,12 @@ async def api_fea_object_save(
         and not any(k in body for k in ("mesh_key", "setup", "fea_setup", "source_cad", "partition", "runs", "name"))
     )
 
+    mesh_key = (body.get("mesh_key") or (existing.mesh.key if existing else "")).strip().lstrip("/")
+    # A mesh the object names already is not in the request.
+    await require_keys(ctx, request, user, scope_obj, mesh_key)
     if only_append_run:
         mesh = existing.mesh
     else:
-        mesh_key = (body.get("mesh_key") or (existing.mesh.key if existing else "")).strip().lstrip("/")
         if not mesh_key:
             raise HTTPException(status_code=400, detail="'mesh_key' (the mesh this object analyses) is required")
         if pathlib.PurePosixPath(mesh_key).suffix.lower() not in MESH_FORMATS:
@@ -367,6 +372,7 @@ async def api_fea_object_export(
     obj = await _read_object(ctx, scope_obj, key)
     if obj is None:
         raise HTTPException(status_code=404, detail=f"no FEA object at {key!r}")
+    await require_keys(ctx, request, user, scope_obj, obj.mesh.key)
     derived_key = f"_derived/{key}.export/{obj.revision}/{fmt}.zip"
     job = await ctx.jobs.submit(
         JobRequest(

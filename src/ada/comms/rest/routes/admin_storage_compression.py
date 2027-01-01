@@ -22,7 +22,7 @@ from fastapi.responses import JSONResponse
 from ada.config import logger
 
 from ..scope import Scope
-from .deps import RestContext, content_encoding_for, rest_context, scope_from_path
+from .deps import RestContext, content_encoding_for, open_scope, rest_context
 
 router = APIRouter()
 
@@ -116,7 +116,7 @@ async def _compression_sweep(ctx: RestContext, scope_obj: Scope, scope_label: st
 async def admin_compress_uncompressed(
     scope: str,
     background_tasks: BackgroundTasks,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(open_scope),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     """Sweep the scope for objects whose extension is in the

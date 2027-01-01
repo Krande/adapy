@@ -53,8 +53,10 @@ from ..derived_cache import is_recorded, result_state
 from ..job_transport import JobRequest
 from ..scope import Scope
 from ..storage_ops import derived_source_of
+from .clash_access import measured_on, visible_lines
 from .clash_check import _route_with_reader, _spec_capability
 from .deps import RestContext, optional_pool, rest_context, scope_from_path
+from .run_access import require_keys
 
 router = APIRouter()
 
@@ -145,15 +147,18 @@ def _require_run_key(key: str) -> str:
     return key
 
 
-async def _read_run(ctx: RestContext, scope_obj: Scope, key: str):
+async def _read_run(ctx: RestContext, request: Request, user: User, scope_obj: Scope, key: str):
+    """The stored run at ``key``, for a caller who may see what it was measured on."""
     try:
         raw = await ctx.storage.get_bytes(scope_obj, key)
     except (FileNotFoundError, KeyError) as exc:
         raise HTTPException(status_code=404, detail=f"no clash run at {key!r}") from exc
     try:
-        return parse_run(raw)
+        run = parse_run(raw)
     except SidecarError as exc:
         raise HTTPException(status_code=502, detail=f"{key}: {exc}") from exc
+    await require_keys(ctx, request, user, scope_obj, *measured_on(run))
+    return run
 
 
 async def _all_index_lines(ctx: RestContext, scope_obj: Scope) -> list[dict]:
@@ -179,9 +184,9 @@ def _target_query(target: str | None) -> dict | None:
         raise HTTPException(status_code=400, detail="'target' must be a JSON object") from exc
 
 
-async def _latest_line(ctx: RestContext, scope_obj: Scope, target: dict | None) -> dict:
-    """The newest run's index line: of ``target`` when one is named, else of the whole scope. 404
-    when there is none."""
+async def _latest_line(ctx: RestContext, request: Request, user: User, scope_obj: Scope, target: dict | None) -> dict:
+    """The index line of the newest run the caller may see: of ``target`` when one is named, else of the
+    whole scope. 404 when there is none."""
     if target is not None:
         try:
             lines = parse_index(await ctx.storage.get_bytes(scope_obj, index_key(target)))
@@ -191,17 +196,19 @@ async def _latest_line(ctx: RestContext, scope_obj: Scope, target: dict | None) 
             raise HTTPException(status_code=502, detail=f"unreadable clash run index: {exc}") from exc
     else:
         lines = await _all_index_lines(ctx, scope_obj)
-    line = clash_inspect.newest(lines)
-    if line is None:
+    seen = await visible_lines(ctx, request, user, scope_obj, lines, target=target, limit=1)
+    if not seen:
         what = "this target" if target is not None else "this scope"
         raise HTTPException(status_code=404, detail=f"no clash run for {what}")
-    return line
+    return seen[0]
 
 
-async def _resolve_run_key(ctx: RestContext, scope_obj: Scope, key: str, target: dict | None) -> str:
+async def _resolve_run_key(
+    ctx: RestContext, request: Request, user: User, scope_obj: Scope, key: str, target: dict | None
+) -> str:
     """A run key as given, or ``"latest"`` resolved (:func:`_latest_line`)."""
     if key.strip() == LATEST:
-        return _require_run_key(str((await _latest_line(ctx, scope_obj, target)).get("key") or ""))
+        return _require_run_key(str((await _latest_line(ctx, request, user, scope_obj, target)).get("key") or ""))
     return _require_run_key(key)
 
 
@@ -337,10 +344,12 @@ async def api_clash_contacts_store(
 @router.get("/scopes/{scope}/clash-contacts/runs")
 async def api_clash_contacts_list(
     target: str,
+    request: Request,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
-    """A target's runs, newest first. ``target`` is the target object as JSON."""
+    """A target's runs the caller may see, newest first. ``target`` is the target object as JSON."""
     try:
         target_obj = _target_from(json.loads(target))
     except json.JSONDecodeError as exc:
@@ -353,53 +362,52 @@ async def api_clash_contacts_list(
         runs = parse_index(raw)
     except (SidecarError, json.JSONDecodeError) as exc:
         raise HTTPException(status_code=502, detail=f"unreadable clash run index: {exc}") from exc
+    runs = await visible_lines(ctx, request, user, scope_obj, runs, target=target_obj)
     return JSONResponse({"target": target_obj, "runs": runs})
 
 
 @router.get("/scopes/{scope}/clash-contacts/recent")
 async def api_clash_contacts_recent(
+    request: Request,
     limit: int = 20,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """The scope's runs over every target, newest first, each with its ``target`` and ``label`` -- how
     a run is reopened when the panel is on another target. A line indexed before it carried those is
     completed from the run itself; one whose run cannot be read is left out."""
     limit = max(1, min(int(limit), 100))
-    runs = await _all_index_lines(ctx, scope_obj)
-    out: list[dict] = []
-    for line in runs[:limit]:
-        if "target" not in line or "label" not in line:
-            try:
-                run = parse_run(await ctx.storage.get_bytes(scope_obj, str(line.get("key"))))
-            except (FileNotFoundError, KeyError, SidecarError, json.JSONDecodeError):
-                continue
-            line = {**line, "target": dict(run.target), "label": run.label()}
-        out.append(line)
-    return JSONResponse({"runs": out})
+    lines = await _all_index_lines(ctx, scope_obj)
+    runs = await visible_lines(ctx, request, user, scope_obj, lines, limit=limit, complete=True)
+    return JSONResponse({"runs": runs})
 
 
 @router.get("/scopes/{scope}/clash-contacts/run")
 async def api_clash_contacts_read(
     key: str,
+    request: Request,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """One run, validated."""
-    run = await _read_run(ctx, scope_obj, _require_run_key(key))
+    run = await _read_run(ctx, request, user, scope_obj, _require_run_key(key))
     return JSONResponse(run.to_dict())
 
 
 @router.get("/scopes/{scope}/clash-contacts/latest")
 async def api_clash_contacts_latest(
+    request: Request,
     target: str | None = None,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """The newest run: of ``target`` (the target object as JSON) when given, else of the whole
     scope. ``{"run": <index line: run_id, key, target, label, created_at, contacts, ...>}``; 404 when
     there is none."""
-    return JSONResponse({"run": await _latest_line(ctx, scope_obj, _target_query(target))})
+    return JSONResponse({"run": await _latest_line(ctx, request, user, scope_obj, _target_query(target))})
 
 
 #: How many clashes ``/clash-contacts/joints`` answers with at most, when no ids are named.
@@ -408,6 +416,7 @@ JOINTS_LIMIT = 500
 
 @router.get("/scopes/{scope}/clash-contacts/joints")
 async def api_clash_contacts_joints(
+    request: Request,
     key: str = LATEST,
     target: str | None = None,
     ids: str | None = None,
@@ -415,14 +424,15 @@ async def api_clash_contacts_joints(
     limit: int = 100,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """A run's clashes as an agent reads them (``clash_inspect.contact_view``). ``key`` is a run key or
     ``latest`` (of ``target``, else of the scope). ``ids`` (comma-separated) picks clashes -- an id
     not in the run is listed in ``missing`` rather than refused; ``member`` keeps the clashes with a
     member of that name. ``{"run": {key, run_id, label, target, created_at, contacts}, "joints",
     "missing", "truncated"}``."""
-    run_key_ = await _resolve_run_key(ctx, scope_obj, key, _target_query(target))
-    run = await _read_run(ctx, scope_obj, run_key_)
+    run_key_ = await _resolve_run_key(ctx, request, user, scope_obj, key, _target_query(target))
+    run = await _read_run(ctx, request, user, scope_obj, run_key_)
     limit = max(1, min(int(limit), JOINTS_LIMIT))
     missing: list[str] = []
     if ids:
@@ -469,7 +479,7 @@ async def api_clash_contacts_annotate(
     member-bound specs and roles. Routed to a pool that reads it (409 when none does); ignored for a
     file run, which has no provider. ``geometry_provider`` in the answer is the one in force."""
     key = _require_run_key(str(body.get("run_key") or ""))
-    run = await _read_run(ctx, scope_obj, key)
+    run = await _read_run(ctx, request, user, scope_obj, key)
     provider = _geometry_provider(body, dict(run.target))
     ctx.jobs.require("clash_check")
     capability = await _annotate_capability(ctx, provider)
@@ -509,7 +519,12 @@ async def api_clash_contacts_detail(
     when the body names one, else the scope's newest run; the answer's ``run_key`` says which."""
     raw_target = body.get("target")
     key = await _resolve_run_key(
-        ctx, scope_obj, str(body.get("run_key") or ""), _target_from(raw_target) if raw_target is not None else None
+        ctx,
+        request,
+        user,
+        scope_obj,
+        str(body.get("run_key") or ""),
+        _target_from(raw_target) if raw_target is not None else None,
     )
     ids = sorted({str(i) for i in (body.get("contact_ids") or []) if str(i).strip()})
     spec_name = str(body.get("spec") or "")
@@ -520,7 +535,7 @@ async def api_clash_contacts_detail(
         raise HTTPException(status_code=400, detail="'options' must be an object")
     ctx.jobs.require("clash_detail")
 
-    run = await _read_run(ctx, scope_obj, key)
+    run = await _read_run(ctx, request, user, scope_obj, key)
     known = {c.id for c in run.contacts}
     absent = [i for i in ids if i not in known]
     if absent:

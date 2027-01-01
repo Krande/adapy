@@ -29,7 +29,14 @@ from ..browser_jobs import (
 )
 from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, JOB_STATUS_QUEUED, Job
 from ..scope import Scope
-from .deps import RestContext, optional_pool, rest_context, scope_from_path
+from .deps import (
+    RestContext,
+    optional_pool,
+    rest_context,
+    scope_from_path,
+    scope_of_upload,
+)
+from .run_access import require_keys
 
 router = APIRouter()
 
@@ -44,14 +51,18 @@ def _job_scope(job: Job) -> Scope:
     return Scope(kind=job.scope_kind, id=job.scope_id)  # type: ignore[arg-type]
 
 
-async def _claim(ctx: RestContext, scope_obj: Scope, job_id: str, *, states: tuple[str, ...]) -> Job:
+async def _claim(
+    ctx: RestContext, request: Request, user: User, scope_obj: Scope, job_id: str, *, states: tuple[str, ...]
+) -> Job:
     """The claim ``job_id`` in ``scope_obj``, in one of ``states``. 404 for anything else: a job of
-    another scope, a job a worker runs, or no job."""
+    another scope, a job a worker runs, or no job. 403 for one on a file of a simulation run the
+    caller may not see."""
     if not ctx.queue.enabled:
         raise HTTPException(status_code=404, detail="this server keeps no browser jobs (it has no job queue)")
     job = await ctx.queue.get(job_id)
     if job is None or job.run_on != RUN_ON_BROWSER or _job_scope(job) != scope_obj:
         raise HTTPException(status_code=404, detail=f"no browser job {job_id!r} in this scope")
+    await require_keys(ctx, request, user, scope_obj, job.source_key, job.derived_key, job.conversion_options)
     if job.status not in states:
         raise HTTPException(
             status_code=409, detail=f"browser job {job_id!r} is {job.status}, not {' or '.join(states)}"
@@ -68,12 +79,14 @@ def _claim_of(job: Job) -> dict:
 @router.post("/scopes/{scope}/browser-jobs/{job_id}/start")
 async def api_browser_job_start(
     job_id: str,
+    request: Request,
     scope_obj: Scope = Depends(scope_from_path),
+    user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     """Take a claim: queued -> running, once. Returns the claim (what the browser runs). A second
     tab asking for the same claim gets 409 and waits on the job's status instead."""
-    job = await _claim(ctx, scope_obj, job_id, states=(JOB_STATUS_QUEUED,))
+    job = await _claim(ctx, request, user, scope_obj, job_id, states=(JOB_STATUS_QUEUED,))
     job = await ctx.queue.update(job_id, status=_RUNNING, stage="browser: running", progress=0.05)
     return JSONResponse(_claim_of(job))
 
@@ -83,12 +96,13 @@ async def api_browser_job_output(
     job_id: str,
     name: str,
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(scope_of_upload),
+    user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     """Store one output of a running claim, where the job's route said it goes
     (``browser_jobs.output_target``), after checking it as the worker's own would be."""
-    job = await _claim(ctx, scope_obj, job_id, states=(_RUNNING,))
+    job = await _claim(ctx, request, user, scope_obj, job_id, states=(_RUNNING,))
     claim = _claim_of(job)
     announced = request.headers.get("content-length")
     if announced is not None and announced.isdigit() and int(announced) > MAX_OUTPUT_BYTES:
@@ -158,11 +172,12 @@ async def api_browser_job_complete(
     body: dict,
     request: Request,
     scope_obj: Scope = Depends(scope_from_path),
+    user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     """End a running claim. Body ``{status: "done" | "error", error?, traceback?}``. ``done`` needs
     the job's main output (its derived key) stored; a job that cannot say so ends as an error."""
-    job = await _claim(ctx, scope_obj, job_id, states=(_RUNNING,))
+    job = await _claim(ctx, request, user, scope_obj, job_id, states=(_RUNNING,))
     status = str(body.get("status") or "")
     if status not in (JOB_STATUS_DONE, JOB_STATUS_ERROR):
         raise HTTPException(status_code=400, detail="'status' must be 'done' or 'error'")
@@ -201,7 +216,7 @@ async def api_browser_job_to_worker(
     from ..execution_policy import require_execution_policy
     from ..worker_access import require_worker_access
 
-    job = await _claim(ctx, scope_obj, job_id, states=(JOB_STATUS_QUEUED, _RUNNING))
+    job = await _claim(ctx, request, user, scope_obj, job_id, states=(JOB_STATUS_QUEUED, _RUNNING))
     family = family_of(job.target_format, job.conversion_options)
     pool = optional_pool(request)
     await require_execution_policy(

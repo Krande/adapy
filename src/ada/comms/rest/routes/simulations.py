@@ -88,6 +88,7 @@ from .deps import (
     rest_context,
     scope_from_path,
 )
+from .run_access import require_keys, require_runs
 
 router = APIRouter()
 
@@ -281,6 +282,8 @@ async def start_run(ctx: RestContext, request: Request, user: User, scope_obj: S
     if subject is not None:
         # The subject is one of the run's input files: the provider reads it through the context.
         inputs = [subject["key"], *(k for k in inputs if k != subject["key"])]
+    # A file of another run is an input where that run may be seen.
+    await require_keys(ctx, request, user, scope_obj, inputs)
     for key in inputs:
         pending = pending_uploads.get(scope_obj, key)
         if pending is not None:
@@ -590,6 +593,7 @@ async def api_simulation_cancel(
     ``cancel_requested`` until the provider stops at its next check and the run ends as
     ``cancelled``. ``cancelled`` is false for a run that had already ended."""
     record = await _require_run(ctx, scope_obj, run_id)
+    await require_runs(ctx, request, user, scope_obj, [run_id])
     return FiniteJSONResponse(await cancel_run(ctx, request, user, scope_obj, record))
 
 
@@ -694,6 +698,7 @@ async def api_simulation_batch_add(
         check_batch({"id": batch_id, "label": label})
     except BatchError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await require_runs(ctx, request, user, scope_obj, run_ids)
     out = await move_runs(
         _ops(ctx, request, user, scope_obj), batch_id, run_ids, label=label, replace=bool(body.get("replace"))
     )
@@ -714,7 +719,9 @@ async def api_simulation_batch_remove(
     per run: ``removed``, ``unchanged`` (it was not in it) or ``refused`` (``forbidden``, ``missing``,
     ``running``), as ``POST`` says."""
     batch_id = _batch_id_from(batch_id)
-    out = await remove_runs(_ops(ctx, request, user, scope_obj), batch_id, _run_ids_of(body))
+    run_ids = _run_ids_of(body)
+    await require_runs(ctx, request, user, scope_obj, run_ids)
+    out = await remove_runs(_ops(ctx, request, user, scope_obj), batch_id, run_ids)
     await _audit_results(ctx, request, user, scope_obj, "simulation_batch_remove", out["results"], "removed")
     return FiniteJSONResponse(out)
 
@@ -736,6 +743,8 @@ async def api_simulation_batch_delete(
     refused (still running, or one the caller may not move). A batch the scope has no runs of is
     already deleted: ``deleted`` true, no results."""
     batch_id = _batch_id_from(batch_id)
+    if optional_pool(request) is not None:
+        await require_runs(ctx, request, user, scope_obj, await batch_run_ids(ctx.storage, scope_obj, batch_id))
     ops = _ops(ctx, request, user, scope_obj)
     out = await delete_batch(ops, batch_id, runs=runs, dry=dry)
     if not dry:
@@ -772,6 +781,7 @@ async def api_simulation_delete_many(
     harmless. ``dry`` deletes nothing and says what would go."""
     run_ids = _run_ids_of(body)
     dry = bool(body.get("dry"))
+    await require_runs(ctx, request, user, scope_obj, run_ids)
     out = await delete_runs(_ops(ctx, request, user, scope_obj), run_ids, dry=dry)
     if not dry:
         await _audit_results(ctx, request, user, scope_obj, "simulation_delete", out["results"], "deleted")
@@ -803,6 +813,7 @@ async def api_simulation_delete(
         run_record_key(run_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=f"no simulation run {run_id!r} in this scope") from exc
+    await require_runs(ctx, request, user, scope_obj, [run_id])
     out = await delete_runs(_ops(ctx, request, user, scope_obj), [run_id])
     (result,) = out["results"]
     if result["status"] != "deleted":

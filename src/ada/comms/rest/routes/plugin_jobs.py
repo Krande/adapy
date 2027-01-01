@@ -33,10 +33,8 @@ from ..scope import Scope
 from ..scope import can_access as scope_can_access
 from .deps import (
     RestContext,
-    parse_scope,
     pending_upload_detail,
     require_pool,
-    resolve_project_scope,
     rest_context,
     scope_from_path,
 )
@@ -592,10 +590,9 @@ async def api_plugin_job(
         require_admin_for_provider_job(user, provider_spec)
         scope_obj = PROVIDER_STORE
     else:
-        scope_obj = parse_scope(scope, user)
-        scope_obj = await resolve_project_scope(getattr(request.app.state, "db_pool", None), scope_obj)
-        if not await scope_can_access(user, scope_obj, getattr(request.app.state, "db_pool", None)):
-            raise HTTPException(status_code=403, detail="forbidden")
+        # With the question about simulation runs' files: the options are the plugin's own, and any
+        # of them may name one.
+        scope_obj = await scope_from_path(scope, request, user)
 
     # This route is generic ("core names no plugin"), so there is no single
     # field in ``options`` that reliably names the source file — one plugin

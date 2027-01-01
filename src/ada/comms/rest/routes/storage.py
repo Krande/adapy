@@ -48,17 +48,21 @@ from .deps import (
     parse_rename_body,
     rest_context,
     scope_from_path,
+    scope_of_upload,
 )
 from .report_scope import scope_with_reports, watched
+from .run_access import hidden_runs, run_id_of_key, run_record
 
 router = APIRouter()
 
 
 @router.get("/scopes/{scope}/files")
 async def api_scope_files(
+    request: Request,
     scope_obj: Scope = Depends(scope_from_path),
     include_derived: bool = False,
     prefix: str | None = None,
+    user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     from ..converter import (
@@ -116,6 +120,10 @@ async def api_scope_files(
         return JSONResponse({"files": list(rows.values())})
 
     files = await storage.list(scope_obj)
+    # The files of a run the caller may not see are left out, as the run is from the list of runs.
+    hidden = await hidden_runs(ctx, request, user, scope_obj, (f.key for f in files))
+    if hidden:
+        files = [f for f in files if run_id_of_key(f.key) not in hidden]
 
     # Convert-page mode — group every derived blob under its
     # source so the page can list pre-existing conversions next
@@ -289,15 +297,8 @@ async def _serve_blob_range(
 
 
 def _run_id_of_key(key: str) -> str | None:
-    """The run a key of a simulation run's directory belongs to (``_simulations/<run_id>/...``, or
-    what was derived from it under ``_derived/``), else None."""
-    clean = key.lstrip("/")
-    if clean.startswith("_derived/"):
-        clean = clean[len("_derived/") :]
-    parts = clean.split("/")
-    if len(parts) < 3 or parts[0] != "_simulations" or not parts[1] or parts[1].startswith("_"):
-        return None
-    return parts[1]
+    """The run a key belongs to (:func:`~.run_access.run_id_of_key`), else None."""
+    return run_id_of_key(key)
 
 
 async def _require_run_access(
@@ -336,7 +337,7 @@ async def api_scope_blob_get(
     storage = ctx.storage
     _reject_preference_key(key)
     # A run's file is read where the run may be seen: a gated provider's only where it is on.
-    record = await _require_run_access(ctx, request, user, scope_obj, key)
+    record = await run_record(ctx, request, user, scope_obj, key)
     # An artefact of a run handed off to a remote Ada Studio is read from the remote, ranges and all.
     relay = relay_of(request)
     if relay is not None and is_simulation_key(key):
@@ -416,7 +417,7 @@ async def api_scope_blob_get(
 async def api_scope_blob_put(
     key: str,
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(scope_of_upload),
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
@@ -769,7 +770,7 @@ async def rename_with_status(storage: Storage, scope_obj: Scope, old_key: str, n
 @router.put("/scopes/{scope}/derived")
 async def api_scope_derived_put(
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(scope_of_upload),
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
@@ -1189,7 +1190,7 @@ async def api_scope_download_url(
     if not key:
         raise HTTPException(status_code=400, detail="key required")
     _reject_preference_key(key)
-    await _require_run_access(ctx, request, user, scope_obj, key)
+    await run_record(ctx, request, user, scope_obj, key)
     # A read like GET /blobs: a granted dataset's blob is presigned where it lies, the store.
     read_scope = await _read_scope(ctx, request, scope_obj, key)
     meta = await storage.head(read_scope, key)

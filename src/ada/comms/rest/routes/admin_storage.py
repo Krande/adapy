@@ -4,8 +4,9 @@
 key-management trio ``keys/move-to-folder``, ``keys/rename`` and
 ``keys/copy-from``.
 
-Scoped via the same ``scope_from_path`` dependency as the user-facing
-storage routes (``routes/storage.py``) — admins still need scope access
+Scoped via ``open_scope``, the access check of the user-facing storage
+routes (``routes/storage.py``) without their question about a simulation
+run's files: an admin manages those whoever may see the run. Admins still need scope access
 (member of the project, owner of the user scope, etc.); shared scope is
 open to any authed user. ``keys/copy-from`` is what lets an admin populate
 a corpus scope from another one.
@@ -30,12 +31,12 @@ from ..storage_ops import delete_blob_cascade, derived_source_of, move_keys_to_f
 from .deps import (
     RestContext,
     format_label,
+    open_scope,
     parse_move_body,
     parse_rename_body,
     parse_scope,
     resolve_project_scope,
     rest_context,
-    scope_from_path,
 )
 from .storage import rename_with_status
 
@@ -45,7 +46,7 @@ router = APIRouter()
 @router.get("/scopes/{scope}/files")
 async def admin_storage_list(
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(open_scope),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     from ..converter import is_derived_key, supported_targets_for
@@ -114,7 +115,7 @@ async def admin_storage_list(
 async def admin_storage_delete(
     key: str,
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(open_scope),
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
@@ -136,7 +137,7 @@ async def admin_storage_delete(
 async def admin_storage_purge_derived(
     request: Request,
     source: str | None = None,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(open_scope),
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
@@ -178,7 +179,7 @@ async def admin_storage_purge_derived(
 @router.delete("/scopes/{scope}/procedural-compiles/legacy")
 async def admin_storage_purge_legacy_compiles(
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(open_scope),
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
@@ -207,7 +208,7 @@ async def admin_storage_purge_legacy_compiles(
 @router.post("/scopes/{scope}/keys/move-to-folder")
 async def admin_keys_move_to_folder(
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(open_scope),
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
@@ -239,7 +240,7 @@ async def admin_keys_move_to_folder(
 @router.post("/scopes/{scope}/keys/rename")
 async def admin_keys_rename(
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(open_scope),
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
@@ -256,7 +257,7 @@ async def admin_keys_rename(
 @router.post("/scopes/{scope}/keys/copy-from")
 async def admin_keys_copy_from(
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),  # destination scope (e.g. a corpus)
+    scope_obj: Scope = Depends(open_scope),  # destination scope (e.g. a corpus)
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:

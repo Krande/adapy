@@ -41,6 +41,7 @@ from ..assoc_reindex import ensure_indexed, reindex_scope, reindex_state, start_
 from ..auth import User
 from ..scope import Scope
 from .deps import RestContext, optional_pool, rest_context, scope_from_path
+from .run_access import only_visible, require_keys, run_keys_in
 
 router = APIRouter()
 
@@ -112,7 +113,8 @@ def _member_keys(member: dict) -> list[str]:
     return [anchor] if anchor else []
 
 
-async def _group_keys(ctx: RestContext, scope_obj: Scope, group_id: str) -> list[str]:
+async def _group_keys(ctx: RestContext, request: Request, user: User, scope_obj: Scope, group_id: str) -> list[str]:
+    """The element keys of a saved group's members, for a caller who may see all of their files."""
     try:
         doc = json.loads(await ctx.storage.get_bytes(scope_obj, GROUPS_BLOB_KEY))
     except (FileNotFoundError, KeyError, ValueError):
@@ -125,10 +127,11 @@ async def _group_keys(ctx: RestContext, scope_obj: Scope, group_id: str) -> list
     for m in group.get("members") or ():
         if isinstance(m, dict):
             keys.extend(_member_keys(m))
+    await require_keys(ctx, request, user, scope_obj, keys)
     return list(dict.fromkeys(keys))
 
 
-async def _under(ctx: RestContext, scope_obj: Scope, body: dict) -> list[str] | None:
+async def _under(ctx: RestContext, request: Request, user: User, scope_obj: Scope, body: dict) -> list[str] | None:
     """The keys a body's ``nodes`` / ``group_id`` name; None when it names neither."""
     keys: list[str] = []
     named = False
@@ -140,7 +143,7 @@ async def _under(ctx: RestContext, scope_obj: Scope, body: dict) -> list[str] | 
             keys.extend(keys_of_ref(ref))
     if body.get("group_id"):
         named = True
-        keys.extend(await _group_keys(ctx, scope_obj, str(body["group_id"])))
+        keys.extend(await _group_keys(ctx, request, user, scope_obj, str(body["group_id"])))
     return list(dict.fromkeys(keys)) if named else None
 
 
@@ -169,10 +172,26 @@ def _query_from(body: dict, under: list[str] | None) -> LinkQuery:
     )
 
 
-async def _answer(ctx: RestContext, request: Request, scope_obj: Scope, q: LinkQuery, extra: dict) -> dict:
+def _elements_of(row: Any) -> list:
+    """The elements a link (a row, or the dict it is answered as) is about: its own, those it lies under
+    and, for a contact, the other one."""
+    d = row if isinstance(row, dict) else {"element_key": row.element_key, "anc": row.anc, "data": row.data}
+    return [d["element_key"], list(d.get("anc") or ()), (d.get("data") or {}).get("other_key")]
+
+
+async def _answer(ctx: RestContext, request: Request, user: User, scope_obj: Scope, q: LinkQuery, extra: dict) -> dict:
     pool = optional_pool(request)
     reindexing = await ensure_indexed(ctx.storage, scope_obj, pool=pool)
     page = await link_store(ctx.storage, scope_obj, pool).query(q)
+    found = [_elements_of(d) for g in page["groups"] for d in g["rows"]]
+    if q.cks is not None:
+        # The request names connections: whose elements they are is known from the rows alone.
+        await require_keys(ctx, request, user, scope_obj, found)
+    elif run_keys_in(found):
+        # The elements asked about are seen; what they touch may not be.
+        for g in page["groups"]:
+            g["rows"] = await only_visible(ctx, request, user, scope_obj, g["rows"], _elements_of)
+        page["groups"] = [g for g in page["groups"] if g["rows"]]
     active = any(
         d["kind"] == "sim_run" and (d.get("data") or {}).get("status") in ACTIVE_SIM_STATUSES
         for g in page["groups"]
@@ -187,6 +206,7 @@ async def api_element_links_query(
     request: Request,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """The links under some nodes. Body ``{nodes?: [NodeRef], group_id?, keys?, cks?, kinds?,
     include_stale? (true), latest_only? (false), cursor?, limit? (100, at most 500)}``: ``nodes`` /
@@ -199,13 +219,13 @@ async def api_element_links_query(
     ``stale`` / ``orphan`` / ``superseded`` flags. ``active``: a run on the page is queued or running
     (worth asking again). ``reindexing``: the scope's links are being built from its documents for
     the first time, so the answer may still grow."""
-    under = await _under(ctx, scope_obj, body)
+    under = await _under(ctx, request, user, scope_obj, body)
     if under is not None and not under:
         raise HTTPException(status_code=404, detail="the nodes named no element")
     q = _query_from(body, under)
     if under is None and q.element_keys is None and q.cks is None:
         raise HTTPException(status_code=400, detail="name 'nodes', 'group_id', 'keys' or 'cks'")
-    return JSONResponse(await _answer(ctx, request, scope_obj, q, {"keys": under or q.element_keys or []}))
+    return JSONResponse(await _answer(ctx, request, user, scope_obj, q, {"keys": under or q.element_keys or []}))
 
 
 @router.get("/scopes/{scope}/elements/{key:path}/links")
@@ -218,6 +238,7 @@ async def api_element_links(
     latest_only: bool = False,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """One element's links and its descendants', as the query answers them (``key``: an element key,
     URL-encoded; ``kinds`` comma-separated)."""
@@ -225,7 +246,7 @@ async def api_element_links(
         raise HTTPException(status_code=400, detail=f"{key!r} is not an element key")
     body = {"kinds": kinds.split(",") if kinds else None, "cursor": cursor, "limit": limit, "latest_only": latest_only}
     q = _query_from(body, [key])
-    return JSONResponse(await _answer(ctx, request, scope_obj, q, {"keys": [key]}))
+    return JSONResponse(await _answer(ctx, request, user, scope_obj, q, {"keys": [key]}))
 
 
 @router.get("/scopes/{scope}/connections/{ck}")
@@ -234,6 +255,7 @@ async def api_connection_links(
     request: Request,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """One connection's links: ``{ck, members, connections, welds, subjects, sim_runs, contacts}``
     (rows, flagged; ``contacts`` are its members' contacts with each other)."""
@@ -245,6 +267,7 @@ async def api_connection_links(
     rows = [d for g in page["groups"] for d in g["rows"]]
     if not rows:
         raise HTTPException(status_code=404, detail=f"no links of connection {ck!r} in this scope")
+    await require_keys(ctx, request, user, scope_obj, [_elements_of(d) for d in rows])
     by_kind: dict[str, list] = {k: [] for k in _KINDS}
     for d in rows:
         by_kind[d["kind"]].append(d)
@@ -253,6 +276,7 @@ async def api_connection_links(
     by_kind["contact"] = [
         d for g in contacts["groups"] for d in g["rows"] if (d.get("data") or {}).get("other_key") in members
     ]
+    await require_keys(ctx, request, user, scope_obj, [_elements_of(d) for d in by_kind["contact"]])
     return JSONResponse(
         {
             "ck": ck,
@@ -294,12 +318,15 @@ async def api_element_links_reindex(
     return JSONResponse({"started": True})
 
 
-async def _built_connections(store, q: LinkQuery) -> dict[str, dict]:
+async def _built_connections(
+    ctx: RestContext, request: Request, user: User, scope_obj: Scope, store, q: LinkQuery
+) -> dict[str, dict]:
     """Every connection (by ck) the rows of ``q`` hold, with its newest built detail, its subject (the
-    newest) and its runs."""
+    newest) and its runs, for a caller who may see the files of all their elements."""
     rows = await store.rows(
         LinkQuery(under=q.under, element_keys=q.element_keys, cks=q.cks, kinds=["connection", "subject", "sim_run"])
     )
+    await require_keys(ctx, request, user, scope_obj, [_elements_of(r) for r in rows])
     out: dict[str, dict] = {}
     for r in rows:
         if not r.ck:
@@ -334,19 +361,25 @@ async def api_element_subjects(
     model, each rebuilding its run's members and joints (``ada.clash.subjects``).
     ``{jobs: [{job_id, detail_id, cks}], missing, have}``."""
     from .. import clash_details
-    from .clash_check import _route_with_reader, _spec_capability
+    from .clash_access import require_source
+    from .clash_check import _route_with_reader, _spec_capability, source_of_detail
     from .clash_contacts import _submit
 
-    under = await _under(ctx, scope_obj, body)
+    under = await _under(ctx, request, user, scope_obj, body)
     q = _query_from({"cks": body.get("cks")}, under)
     if under is None and q.cks is None:
         raise HTTPException(status_code=400, detail="name 'nodes', 'group_id' or 'cks'")
     pool = optional_pool(request)
-    conns = await _built_connections(link_store(ctx.storage, scope_obj, pool), q)
+    conns = await _built_connections(ctx, request, user, scope_obj, link_store(ctx.storage, scope_obj, pool), q)
     missing = [c for c in conns.values() if c["built"] and c["subject"] is None and c["detail"]]
     by_detail: dict[str, list[dict]] = {}
     for c in missing:
         by_detail.setdefault(str(c["detail"]["detail_id"]), []).append(c)
+    if pool is not None:
+        # A job rebuilds its model from what that was made from.
+        for detail_id in sorted(by_detail):
+            source = await source_of_detail(ctx, user, scope_obj, detail_id)
+            await require_source(ctx, request, user, scope_obj, source)
     jobs = []
     if not body.get("dry_run") and by_detail:
         ctx.jobs.require("clash_detail")
@@ -434,7 +467,7 @@ async def api_simulation_batch_start(
         parameters = validate_parameters(described["parameters_schema"], body.get("parameters"))
     except ParameterError as exc:
         raise HTTPException(status_code=400, detail=f"invalid parameters: {exc}") from exc
-    under = await _under(ctx, scope_obj, body)
+    under = await _under(ctx, request, user, scope_obj, body)
     q = _query_from({"cks": body.get("cks")}, under)
     if under is None and q.cks is None:
         raise HTTPException(status_code=400, detail="name 'nodes', 'group_id' or 'cks'")
@@ -449,7 +482,7 @@ async def api_simulation_batch_start(
 
     pool = optional_pool(request)
     store = link_store(ctx.storage, scope_obj, pool)
-    conns = await _built_connections(store, q)
+    conns = await _built_connections(ctx, request, user, scope_obj, store, q)
     cks = sorted(ck for ck in conns if not body.get("cursor") or ck > str(body["cursor"]))
     page, rest = cks[:limit], cks[limit:]
     ph = params_hash(parameters)
