@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import zlib
 from collections import defaultdict
+from itertools import count, repeat
 from typing import TYPE_CHECKING, Iterable
 
 import numpy as np
@@ -66,20 +67,13 @@ def _ids(fem_set) -> list[int]:
 class _Cells:
     """Where each element is in the MED file."""
 
-    def __init__(self, part: Part, extra: list, ecc: EccentricMesh | None) -> None:
-        from ..common import ada_to_med_type
-        from .write_med import cell_node_ids, element_groups
-
+    def __init__(self, written: dict[str, tuple[list[int], np.ndarray]]) -> None:
+        """``written``: what :func:`.write_med.med_elements` returned."""
         self.at: dict[int, tuple[str, int]] = {}
         self.table: dict[str, list[int]] = {}
-        for el_type, elements in element_groups(part, extra):
-            med_type = ada_to_med_type(el_type)
-            nodes = []
-            for row, el in enumerate(elements):
-                self.at[int(el.id)] = (med_type, row)
-                ids = cell_node_ids(el)
-                nodes.append(ids if ecc is None else ecc.element_nodes(int(el.id), ids))
-            self.table[med_type] = [len(nodes), cell_checksum(np.array(nodes, dtype=np.int64))]
+        for med_type, (element_ids, nodes) in written.items():
+            self.at.update(zip(element_ids, zip(repeat(med_type), count())))
+            self.table[med_type] = [len(nodes), cell_checksum(nodes)]
 
     def on(self, element_ids: Iterable[int]) -> list[list[str]]:
         rows = defaultdict(list)
@@ -324,9 +318,15 @@ def _step_cases(steps, part: Part, cells: _Cells, skins: Skins) -> tuple[list[di
 
 
 def statics_payload(
-    assembly: Assembly, part: Part, skins: Skins, discretes: Discretes, ecc: EccentricMesh | None = None
+    assembly: Assembly,
+    part: Part,
+    skins: Skins,
+    discretes: Discretes,
+    med_cells: dict[str, tuple[list[int], np.ndarray]],
+    ecc: EccentricMesh | None = None,
 ) -> dict:
-    """The ``statics`` block (see the module) of the deck being written, with the cells its MED file has.
+    """The ``statics`` block (see the module) of the deck being written, whose MED file has ``med_cells``
+    (:func:`.write_med.med_elements`).
 
     Returns ``{"not_covered": reason}`` when it cannot be made: it is an extra beside the deck, and no reason to
     write none."""
@@ -339,7 +339,7 @@ def statics_payload(
     try:
         # The writers report what they leave out; here they are only asked.
         with conversion_report.collect(), skins_deck(skins), discretes_deck(discretes):
-            cells = _Cells(part, skins.elements + discretes.elements, ecc)
+            cells = _Cells(med_cells)
             left_out: list[dict] = []
             points, added = _discretes(part, cells, left_out)
             cases, refused = _step_cases(all_steps(assembly), part, cells, skins)
