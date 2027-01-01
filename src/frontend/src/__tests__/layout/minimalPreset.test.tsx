@@ -83,6 +83,7 @@ const { useSceneFrameStore } = await import("@/state/sceneFrameStore");
 const { useObjectInfoStore } = await import("@/state/objectInfoStore");
 const { useTreeViewStore } = await import("@/state/treeViewStore");
 const { useMeasureStore } = await import("@/state/measureStore");
+const { useEmptyCardStore } = await import("@/layout/presets/minimal/emptyCardStore");
 
 await layoutStore.getState().hydrate(memoryLayoutPersistence());
 registerCoreCommands();
@@ -230,6 +231,7 @@ function resetScene() {
   useObjectInfoStore.setState({ name: null });
   useMeasureStore.setState({ tool: null, measurements: [] });
   for (const id of [CORE_PANEL_IDS.objectInfo, CORE_PANEL_IDS.scene, CORE_PANEL_IDS.tree, CORE_PANEL_IDS.storage]) hide(id);
+  useEmptyCardStore.getState().setClosed(false);
 }
 
 // ---------------------------------------------------------------------------
@@ -766,6 +768,163 @@ test("minimal on a coarse pointer: the empty card offers Help, a short touch hel
   } finally {
     await mouse.unmount();
   }
+});
+
+// ---------------------------------------------------------------------------
+// Closing the card in the middle of an empty view.
+// ---------------------------------------------------------------------------
+
+/** Run with a focus that can be read and set, which the mini DOM leaves out. */
+async function withFocus(run: (focus: { on: (el: El | null) => void; at: () => string | null }) => Promise<void>) {
+  const doc = dom.miniDocument as unknown as { activeElement: El | null };
+  const proto = dom.MiniElement.prototype as unknown as { focus: unknown };
+  const before = proto.focus;
+  proto.focus = function (this: El) {
+    doc.activeElement = this;
+  };
+  try {
+    await run({ on: (el) => void (doc.activeElement = el), at: () => doc.activeElement?.getAttribute("data-testid") ?? null });
+  } finally {
+    proto.focus = before;
+    doc.activeElement = null;
+  }
+}
+
+const cardShown = (page: Awaited<ReturnType<typeof mountAt>>) => page.find("minimal-empty") !== null;
+
+test("the empty view's card closes with its x: named, the card's last stop, outside the part that scrolls", async () => {
+  resetScene();
+  const page = await mountAt("http://localhost/?preset=minimal");
+  try {
+    const x = page.find("minimal-empty-close")!;
+    assert.equal(x !== null, true);
+    assert.equal(x.tagName, "BUTTON");
+    assert.equal(x.getAttribute("aria-label"), "Close the opening panel");
+    assert.equal(x.getAttribute("title"), "Close the opening panel");
+    assert.equal(x.getAttribute("tabindex"), null, "in the Tab order");
+    assert.match(classOf(x), /\bh-8 w-8\b.*focus-visible:outline-2.*pointer-coarse:h-11 pointer-coarse:w-11/);
+    const labels = buttonsUnder(page.find("minimal-empty")!).map((b) => b.label);
+    assert.equal(labels[0], "Open a model", "the main action comes first");
+    assert.equal(labels[labels.length - 1], "Close the opening panel");
+    assert.equal(page.find("minimal-empty-body")!.contains(x), false);
+    await press(x, "the x");
+    assert.equal(cardShown(page), false);
+    assert.equal(page.find("minimal-tool-open") !== null, true, "the way to open a file stays");
+  } finally {
+    await page.unmount();
+  }
+});
+
+test("Escape closes the empty view's card, unless something above it or a field has the key", async () => {
+  resetScene();
+  registerCoreCommands();
+  const page = await mountAt("http://localhost/?preset=minimal");
+  try {
+    await escape(dom.miniDocument.createElement("input"));
+    assert.equal(cardShown(page), true, "typing in a field");
+
+    const dialog = dom.miniDocument.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dom.miniDocument.body.appendChild(dialog);
+    await escape();
+    dialog.remove();
+    assert.equal(cardShown(page), true, "an open dialog");
+
+    await press(page.find("minimal-tool-help"), "Help");
+    await escape();
+    assert.equal(page.find("minimal-help-menu") === null, true);
+    assert.equal(cardShown(page), true, "the help menu took it");
+
+    await act(async () => void reveal(CORE_PANEL_IDS.objectInfo));
+    await settle();
+    await escape();
+    assert.equal(isPanelOpen(CORE_PANEL_IDS.objectInfo), false);
+    assert.equal(cardShown(page), true, "the object info panel took it");
+
+    await escape();
+    assert.equal(cardShown(page), false);
+  } finally {
+    await page.unmount();
+  }
+});
+
+test("Escape leaves the empty view's card open while it is not drawn: content in the scene, the choices in the rail's sheet", async () => {
+  resetScene();
+  const page = await mountAt("http://localhost/?preset=minimal");
+  try {
+    await act(async () => useSceneFrameStore.setState({ hasContent: true }));
+    assert.equal(cardShown(page), false);
+    await escape();
+    await act(async () => useSceneFrameStore.setState({ hasContent: false }));
+    assert.equal(cardShown(page), true);
+    await escape();
+    assert.equal(cardShown(page), false, "drawn again, it takes the key");
+  } finally {
+    await page.unmount();
+    useEmptyCardStore.getState().setClosed(false);
+  }
+  await withScopes(true, [PERSONAL], async (server) => {
+    await press(server.find("minimal-tool-open"), "Open");
+    assert.equal(server.find("minimal-sheet-open") !== null, true);
+    assert.equal(cardShown(server), false);
+    await escape();
+    assert.equal(server.find("minimal-sheet-open") === null, true);
+    assert.equal(cardShown(server), true, "the sheet took it");
+  });
+});
+
+test("the empty view's card stays closed after a model came and went and after a remount at another width, and nothing is stored", async () => {
+  resetScene();
+  const stored = () => JSON.stringify(Object.entries(localStorage));
+  let page = await mountAt("http://localhost/?preset=minimal");
+  try {
+    const before = stored();
+    await press(page.find("minimal-empty-close"), "the x");
+    assert.equal(stored(), before);
+    await act(async () => useSceneFrameStore.setState({ hasContent: true }));
+    await act(async () => useSceneFrameStore.setState({ hasContent: false }));
+    assert.equal(cardShown(page), false);
+    await page.unmount();
+    await onPhone(async () => {
+      const phone = await mountAt("http://localhost/?preset=minimal");
+      assert.equal(cardShown(phone), false);
+      await phone.unmount();
+    });
+    page = await mountAt("http://localhost/?preset=minimal");
+    assert.equal(cardShown(page), false);
+  } finally {
+    await page.unmount();
+    useEmptyCardStore.getState().setClosed(false);
+  }
+});
+
+test("closing the empty view's card hands the focus to the way to open a file, and leaves a focus elsewhere alone", async () => {
+  await withFocus(async (focus) => {
+    const closed = async (from: (page: Awaited<ReturnType<typeof mountAt>>) => El | null, how: "x" | "escape") => {
+      resetScene();
+      const page = await mountAt("http://localhost/?preset=minimal");
+      try {
+        focus.on(from(page));
+        await (how === "x" ? press(page.find("minimal-empty-close"), "the x") : escape());
+        assert.equal(cardShown(page), false);
+        return focus.at();
+      } finally {
+        await page.unmount();
+      }
+    };
+    const body = () => dom.miniDocument.body as unknown as El;
+    assert.equal(await closed((p) => p.find("minimal-empty-close"), "x"), "minimal-tool-open");
+    assert.equal(await closed((p) => p.find("minimal-open"), "escape"), "minimal-tool-open");
+    assert.equal(await closed(body, "escape"), "minimal-tool-open", "from the page itself");
+    assert.equal(await closed((p) => p.find("minimal-tool-settings"), "escape"), "minimal-tool-settings", "it was on the rail");
+    useRailStore.getState().setRailHidden(true);
+    try {
+      assert.equal(await closed(body, "x"), "minimal-rail-show", "the rail is hidden");
+      await onPhone(async () => assert.equal(await closed(body, "x"), "minimal-tool-open", "a phone has the tab bar"));
+    } finally {
+      useRailStore.getState().setRailHidden(false);
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1544,6 +1703,151 @@ test("a minimised panel comes back at the first press of its button or command: 
         backHome(id);
         hide(id);
       }
+      setCustomisablePanels(false);
+    });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The Storage panel's button: Open where it offers its choices, else one of its own.
+// ---------------------------------------------------------------------------
+
+const { PANEL_TOGGLE_ATTR } = await import("@/layout/zoneKeys");
+const { restoreFocus } = await import("@/layout/zoneFocus");
+const storagePanel = CORE_PANEL_IDS.storage;
+const storageButtons = (page: { el: El }) => page.el.querySelectorAll(`[${PANEL_TOGGLE_ATTR}="${storagePanel}"]`).map((b) => b.getAttribute("data-testid"));
+
+/** Open is the Storage panel's button: on while the panel is on screen, and one press closes it. */
+async function openTogglesStorage(page: Awaited<ReturnType<typeof mountAt>>): Promise<void> {
+  const open = () => page.find("minimal-tool-open")!;
+  const pressed = () => open().getAttribute("aria-pressed");
+  assert.deepEqual(storageButtons(page), ["minimal-tool-open"], "marked as the panel's button, and the only one");
+  assert.equal(pressed(), "false");
+  const off = classOf(open());
+  await press(open(), "Open");
+  assert.equal(page.find("minimal-sheet-open") !== null, true, "the choices");
+  await press(page.find("minimal-open-storage"), "Online storage");
+  assert.equal(isPanelOpen(storagePanel), true);
+  assert.equal(page.find("minimal-sheet-open") === null, true, "the choices make way");
+  assert.equal(pressed(), "true", "on while the panel is on screen");
+  assert.notEqual(classOf(open()), off, "and drawn so");
+  await press(open(), "Open, with the panel on screen");
+  assert.equal(isPanelOpen(storagePanel), false, "one press closes it");
+  assert.equal(page.find("minimal-sheet-open") === null, true, "and opens nothing");
+  assert.equal(pressed(), "false");
+  assert.equal(classOf(open()), off);
+}
+
+test("storage where Open offers its choices: no button of its own; Open is on while the panel is, and closes it", async () => {
+  resetAssets();
+  await withScopes(true, [PERSONAL, PROJECT], async (page) => {
+    assert.equal(page.find("minimal-tool-storage") === null, true, "the rail has no second button");
+    await openTogglesStorage(page);
+    // Opened in another way (its command) while the choices are up: on, and one press puts both away.
+    const { listCommands } = await import("@/layout/commands");
+    const { toggle } = await import("@/layout/reveal");
+    const command = listCommands({ toggle: (p) => void toggle(p), isOpen: isPanelOpen }).find((c) => c.id === `panel:${storagePanel}`);
+    assert.ok(command, "the palette's entry stays");
+    await press(page.find("minimal-tool-open"), "Open");
+    await act(async () => void command!.run());
+    await settle();
+    assert.equal(page.find("minimal-tool-open")!.getAttribute("aria-pressed"), "true");
+    await press(page.find("minimal-tool-open"), "Open, with both up");
+    assert.equal(isPanelOpen(storagePanel), false);
+    assert.equal(page.find("minimal-sheet-open") === null, true);
+  });
+});
+
+test("storage where Open opens a file at once (a server without scopes): its own button opens and closes the panel", async () => {
+  await withScopes(true, [], async (page) => {
+    assert.deepEqual(storageButtons(page), ["minimal-tool-storage"]);
+    const own = () => page.find("minimal-tool-storage")!;
+    assert.equal(own().getAttribute("aria-pressed"), "false");
+    await press(own(), "Storage");
+    assert.equal(isPanelOpen(storagePanel), true);
+    assert.equal(own().getAttribute("aria-pressed"), "true");
+    assert.equal(page.find("minimal-tool-open")!.getAttribute("aria-pressed"), null, "Open is no toggle there");
+    await press(own(), "Storage again");
+    assert.equal(isPanelOpen(storagePanel), false);
+  });
+});
+
+test("storage on a phone: in More only without scopes; else the Files tab is its button", async () => {
+  resetAssets();
+  await onPhone(async () => {
+    await withScopes(true, [PERSONAL, PROJECT], async (page) => {
+      await press(page.find("minimal-tool-more"), "More");
+      assert.equal(page.find("minimal-tool-measure") !== null, true, "More is up");
+      assert.equal(page.find("minimal-tool-storage") === null, true, "More has no Storage");
+      await press(page.find("minimal-tool-more"), "More again");
+      await openTogglesStorage(page);
+    });
+    await withScopes(true, [], async (page) => {
+      await press(page.find("minimal-tool-more"), "More");
+      await press(page.find("minimal-tool-storage"), "Storage in More");
+      assert.equal(isPanelOpen(storagePanel), true);
+    });
+  });
+});
+
+test("storage in a window: Open is off while it is minimised, and Online storage brings it back with the focus; closed, the focus goes to Open", async () => {
+  resetAssets();
+  const { minimisePanel } = await import("@/layout/reducers");
+  const { classicDoc, updateClassic } = await import("@/layout/presets/classicPlace");
+  // Focus, as far as a window asks for it: its first button, which the mini DOM neither finds nor focuses.
+  const proto = dom.MiniElement.prototype as unknown as Record<string, unknown>;
+  const before = { all: proto.querySelectorAll as (sel: string) => El[], focus: proto.focus, rects: proto.getClientRects };
+  let focused: El | null = null;
+  proto.querySelectorAll = function (this: El, sel: string) {
+    return /^(a|button)\b.*,/.test(sel) ? buttonsUnder(this).map((b) => b.el) : before.all.call(this, sel);
+  };
+  proto.focus = function (this: El) {
+    focused = this;
+  };
+  proto.getClientRects = () => [{}];
+  const windowOf = () => dom.miniDocument.body.querySelector(`[${ZONE_PANEL_ATTR}="${storagePanel}"]`);
+  const focusInWindow = () => {
+    let at: InstanceType<typeof dom.MiniNode> | null = focused;
+    while (at && at !== windowOf()) at = at.parentNode as typeof at;
+    return at !== null;
+  };
+  await act(async () => setCustomisablePanels(true));
+  try {
+    await withScopes(true, [PERSONAL, PROJECT], async (page) => {
+      const pressed = () => page.find("minimal-tool-open")!.getAttribute("aria-pressed");
+      await act(async () => {
+        reveal(storagePanel);
+        floatOut(storagePanel);
+      });
+      await settle();
+      assert.equal(windowOf() !== null, true);
+      assert.equal(pressed(), "true", "on while the window is up");
+      await act(async () => updateClassic((d) => minimisePanel(d, storagePanel)));
+      await settle();
+      assert.equal(windowOf() === null, true);
+      assert.equal(pressed(), "false", "off while it is minimised");
+      // Twice: brought back from minimised, then opened again after it was closed.
+      for (const how of ["minimised", "closed"]) {
+        focused = null;
+        await press(page.find("minimal-tool-open"), "Open");
+        assert.equal(page.find("minimal-sheet-open") !== null, true, `${how}: the choices`);
+        await press(page.find("minimal-open-storage"), "Online storage");
+        assert.equal(windowOf() !== null, true, `${how}: the window is back`);
+        assert.equal(classicDoc().minimised.includes(storagePanel), false);
+        assert.equal(focusInWindow(), true, `${how}: with the focus in it`);
+        assert.equal(pressed(), "true");
+        await press(page.find("minimal-tool-open"), "Open, with the window up");
+        assert.equal(isPanelOpen(storagePanel), false, `${how}: one press closes it`);
+      }
+      focused = null;
+      restoreFocus(storagePanel, null);
+      assert.equal((focused as El | null)?.getAttribute("data-testid"), "minimal-tool-open", "the focus of a closed window goes to its button");
+    });
+  } finally {
+    Object.assign(proto, { querySelectorAll: before.all, focus: before.focus, getClientRects: before.rects });
+    await act(async () => {
+      backHome(storagePanel);
+      hide(storagePanel);
       setCustomisablePanels(false);
     });
   }

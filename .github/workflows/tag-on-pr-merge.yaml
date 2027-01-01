@@ -17,11 +17,24 @@ name: Create Tag on PR Merge
 # The viewer bundle (src/ada/visit/rendering/resources/index.zip and its stamp)
 # is committed on main only, here, and before deputy tags, so that the tag holds
 # the viewer of its sources:
-#   viewer  builds it from main's tip when it is out of date (3 to 4 minutes,
-#           else seconds), from no cached bundle, and checks it. The build runs
-#           third-party npm code, so this job has no key and no write access.
+#   viewer  decides whether main needs one, builds it from main's tip when it is
+#           out of date (3 to 4 minutes, else seconds), from no cached bundle,
+#           and checks it. The build runs third-party npm code, so this job has
+#           no key and no write access, and only the step that decides, before
+#           the build, gets the token, to read the pull request's labels.
 #   tag     checks the bundle against its own checkout, commits the two files
 #           as `chore: rebuild the viewer bundle`, pushes, then runs deputy.
+#
+# A merge labelled `release-skip` releases nothing, so nothing is built or
+# committed for it: git keeps every version of the bundle whole, 2 to 3 MB each.
+# After it the stamp on main may name older inputs than src/frontend has; that is
+# expected, and `check --built` reports it. The next merge that can release builds
+# from main's tip, whatever was skipped before it. Only a clear answer
+# skips: with no or several pull requests, another release label or none, or an
+# error, main gets its viewer (scripts/packaging/release_viewer.py `decide`).
+# deputy reads the label again. Should it release after all what was skipped here,
+# the `guard` step lets no stale viewer be pushed, and so no tag be made.
+#
 # The right used for that commit is the write access of the SOURCE_KEY deploy
 # key, with which deputy pushes the release commit and the tag to main anyway.
 # No other secret or permission is needed: the push is plain git, not the API.
@@ -100,8 +113,11 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      pull-requests: read # the release label of the merged pull request
     outputs:
       built: ${{ steps.needed.outputs.build }}
+      # The one decision, for `tag` too. Anything but `true` means that main gets its viewer.
+      skip: ${{ steps.needed.outputs.skip }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -109,17 +125,12 @@ jobs:
           ref: ${{ (github.event_name == 'pull_request' || inputs.dry_run) && github.sha || 'main' }}
           persist-credentials: false
 
-      # A trial always builds.
-      - name: Is main's viewer out of date?
+      # The token is for this step alone: the build below runs third-party code. A trial always builds.
+      - name: Does main need a new viewer?
         id: needed
         env:
-          TRIAL: ${{ github.event_name == 'pull_request' || inputs.dry_run }}
-        run: |
-          if python3 scripts/packaging/bundle_inputs.py check --built && [ "$TRIAL" != true ]; then
-            echo "build=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "build=true" >> "$GITHUB_OUTPUT"
-          fi
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/packaging/release_viewer.py decide ${{ (github.event_name == 'pull_request' || inputs.dry_run) && '--trial' || '' }}
 
       - uses: prefix-dev/setup-pixi@v0.11.3 # https://github.com/prefix-dev/setup-pixi
         if: steps.needed.outputs.build == 'true'
@@ -193,7 +204,14 @@ jobs:
       # Also when none was built: main may have moved on since. HEAD is main's tip afterwards, with the
       # viewer of its sources, or this fails.
       - name: Commit the viewer to main if it is out of date
+        if: needs.viewer.outputs.skip != 'true'
         run: python3 scripts/packaging/release_viewer.py commit --bundle "$RUNNER_TEMP/release-viewer" --push
+
+      # deputy reads the label again and releases if it was changed since. Its push then fails here when
+      # main's viewer is out of date, before there is a tag or a release.
+      - name: Let no release out with a viewer that is out of date
+        if: needs.viewer.outputs.skip == 'true'
+        run: python3 scripts/packaging/release_viewer.py guard
 
       - name: Configure git identity for the release commit
         run: |

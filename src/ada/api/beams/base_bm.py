@@ -317,9 +317,10 @@ class Beam(BackendGeom):
         return local_2_global_points(ot, point, yv, xv)
 
     def get_outer_points(self) -> tuple[list[Point], list[Point]]:
-        """Returns outer points of beam"""
-        p1 = self.n1.p + self.e1 if self.e1 is not None else self.n1.p
-        p2 = self.n2.p + self.e2 if self.e2 is not None else self.n2.p
+        """Returns outer points of beam, where its solid is"""
+        # An eccentricity runs from the section's origin to the node (``OffsetHelper.curve_offset_local``)
+        p1 = self.n1.p - self.e1 if self.e1 is not None else self.n1.p
+        p2 = self.n2.p - self.e2 if self.e2 is not None else self.n2.p
         if not self.offset_helper.has_offset_intent():
             # The outline is drawn from the profile ORIGIN; a beam that states no offset has on its node line what
             # ``Config().geom_beam_no_offset_reference`` says, by default its centroid, one centroid shift off the
@@ -457,6 +458,8 @@ class Beam(BackendGeom):
         self.material.units = value
         for pen in self.booleans:
             pen.units = value
+        scale = Units.get_scale_factor(self._units, value)
+        self._e1, self._e2 = (None if e is None else Direction(*(e * scale)) for e in (self._e1, self._e2))
 
         self._units = value
         self._geometry_changed()
@@ -508,17 +511,11 @@ class Beam(BackendGeom):
 
     @property
     def member_type(self):
-        from ada.core.vector_utils import is_parallel
+        """``Column`` | ``Girder`` | ``Brace``, by the axis in the beam's own frame. In a part that is turned, ask
+        ``ada.api.member_frames.MemberFrames.member_type`` for how the beam stands in the world."""
+        from ada.api.beams.helpers import member_type_of_axis
 
-        xvec = self.xvec
-        if is_parallel(xvec, [0.0, 0.0, 1.0], tol=1e-1):
-            mtype = "Column"
-        elif xvec[2] == 0.0:
-            mtype = "Girder"
-        else:
-            mtype = "Brace"
-
-        return mtype
+        return member_type_of_axis(self.xvec)
 
     @property
     def connection_props(self) -> BeamConnectionProps:

@@ -204,6 +204,27 @@ class IfcReader:
 
         self.ifc_store.assembly.presentation_layers = PresentationLayers(layers)
 
+    def import_product(self, product):
+        """The adapy object of ``product`` with its property sets, or None for one that is none, or that cannot be read,
+        which is said."""
+        name = product.Name
+        props = get_ifc_property_sets(product)
+        if name is None:
+            name = resolve_name(props, product)
+
+        logger.info(f"importing {name}")
+
+        try:
+            obj = import_physical_ifc_elem(product, name, self.ifc_store)
+        except Exception as e:  # noqa: BLE001
+            # A single unsupported/broken element must not abort import of the
+            # entire model — say so and keep going.
+            _skipped(product, name, e)
+            return None
+        if obj is not None:
+            obj.metadata = props
+        return obj
+
     def load_objects(self, data_only=False, elements2part=None):
         any_product_imported = False
         for product in self.ifc_store.f.by_type("IfcProduct"):
@@ -212,27 +233,10 @@ class IfcReader:
                 continue
 
             parent = get_parent(product)
-            name = product.Name
-
-            props = get_ifc_property_sets(product)
-
-            if name is None:
-                name = resolve_name(props, product)
-
-            logger.info(f"importing {name}")
-
-            try:
-                obj = import_physical_ifc_elem(product, name, self.ifc_store)
-            except Exception as e:
-                # A single unsupported/broken element must not abort import of the
-                # entire model — say so and keep going.
-                _skipped(product, name, e)
-                continue
-
+            obj = self.import_product(product)
             if obj is None:
                 continue
 
-            obj.metadata = props
             any_product_imported = True
 
             add_to_assembly(self.ifc_store.assembly, obj, parent, elements2part)
@@ -274,7 +278,7 @@ class IfcReader:
             n_found = 0
             for rep_map in tp.RepresentationMaps:
                 mapped_rep = rep_map.MappedRepresentation
-                if mapped_rep is None or mapped_rep.RepresentationIdentifier != "Body":
+                if mapped_rep is None or mapped_rep.RepresentationIdentifier not in ("Body", "Facetation", None):
                     continue
                 for item in mapped_rep.Items:
                     try:

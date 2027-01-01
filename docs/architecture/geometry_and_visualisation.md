@@ -71,6 +71,12 @@ documented way out to a raw pythonocc shape for code that really needs one. adap
 does not depend on adacpp. When it is installed, the IFC/STEP readers and writers, NGEOM
 export, mesh optimisation, joint detection and the FEA beam-solid tessellation use it.
 
+Meshing a body is `CadBackend.tessellate`, on the backend that made the body:
+`visit.tessellate.tessellate_shape` asks `backend_for_body()`, not the active backend. The verb's
+docstring lists its options; a backend that cannot honour one raises `NotImplementedError`. The
+pythonocc side is `ada/occ/meshing.py`. A `Mesh` may carry normals; `tessellate_shape` computes them
+where the kernel gives none (adacpp).
+
 ### Partition and hex-mesh verbs
 
 Cell partitioning and hex meshing ask every geometric question through `CadBackend`; they never
@@ -124,7 +130,7 @@ sequenceDiagram
     Note over SH: scene_from_part_or_assembly<br/>scene_from_object · scene_from_fem<br/>scene_from_fem_results · scene_from_step_stream
     SH->>T: tessellate_part → batch_tessellate
     loop per object
-        T->>T: tessellate_geom():<br/>1 direct line mesh<br/>2 pre-triangulated geometry<br/>3 NGEOM stream (ADA_STREAM_TESS_PIPELINE)<br/>4 kernel build + BRepMesh
+        T->>T: tessellate_geom():<br/>1 direct line mesh<br/>2 pre-triangulated geometry<br/>3 NGEOM stream (ADA_STREAM_TESS_PIPELINE)<br/>4 kernel build + tessellate
         T->>B: tessellate / tessellate_batch
         B-->>T: BatchMesh
     end

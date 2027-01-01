@@ -47,6 +47,7 @@ import {
     type ResolvedSequenceModel,
     type SequenceModelRef,
 } from "./sequenceModel";
+import {storeAskingName} from "@/services/anotherName";
 import {capabilities} from "@/services/capabilities";
 import {newModelSeed} from "@/state/cellbuilder/builderDefaults";
 import {keptStarterReasons, mergeStarterSpaces, sequenceStarterSpaces, setSequenceStarterSpaces, starterSpacesOf, withoutStarterSpaces, type StarterSpace} from "./starterCells";
@@ -393,7 +394,7 @@ export async function saveSequence(name?: string, inScope?: string): Promise<str
     const saved = await busy("Saving…", () => storeDocument(named, inScope ?? currentScopePart()));
     if (!saved) return null;
     if (player?.sequence() === doc) player.update(saved.stored);
-    useSequences.setState({loaded: {name: named.name, key: saved.key, duration: named.duration}});
+    useSequences.setState({loaded: {name: saved.stored.name, key: saved.key, duration: named.duration}});
     void listSequences();
     return saved.key;
 }
@@ -405,7 +406,16 @@ async function saveDocument(doc: AnimatedSequenceDoc, scope: string): Promise<st
     return saved?.key ?? null;
 }
 
-async function storeDocument(named: AnimatedSequenceDoc, scope: string): Promise<{key: string; stored: AnimatedSequenceDoc}> {
+/** Store `doc`, asking for another name where the scope holds somebody else's sequence of that name. */
+function storeDocument(doc: AnimatedSequenceDoc, scope: string): Promise<{key: string; stored: AnimatedSequenceDoc}> {
+    return storeAskingName(
+        doc.name,
+        (name) => storeNamed({...doc, name}, scope),
+        (entered) => entered.replace(/[\\/]+/g, "-"),
+    );
+}
+
+async function storeNamed(named: AnimatedSequenceDoc, scope: string): Promise<{key: string; stored: AnimatedSequenceDoc}> {
     const key = sequenceKey(named.name);
     if (!runtime.isRestMode()) {
         window.localStorage.setItem(LOCAL_PREFIX + scope + ":" + key, serialiseSequence(named));
@@ -656,8 +666,8 @@ export async function renameStoredSequence(key: string, name: string): Promise<s
         const from = key.replace(/\.sequence\.json$/, ".files/");
         const to = saved.key.replace(/\.sequence\.json$/, ".files/");
         const onClock = player?.sequence();
-        if (onClock) player!.update({...withSequenceAssets(onClock, (k) => (k.startsWith(from) ? to + k.slice(from.length) : k)), name: clean});
-        useSequences.setState((s) => (s.loaded ? {loaded: {...s.loaded, name: clean, key: saved.key}} : {}));
+        if (onClock) player!.update({...withSequenceAssets(onClock, (k) => (k.startsWith(from) ? to + k.slice(from.length) : k)), name: saved.stored.name});
+        useSequences.setState((s) => (s.loaded ? {loaded: {...s.loaded, name: saved.stored.name, key: saved.key}} : {}));
     }
     void listSequences();
     return saved.key;
@@ -684,13 +694,16 @@ export async function saveSequenceAs(name: string): Promise<string | null> {
     }
     return saveSequence(name);
 }
-/** Why the current scope's sequences cannot be written here (saved, renamed, deleted), or null when
- *  they can: a personal or project scope can; the shared scope and the stores only an administrator
- *  writes to need one. The server has the last word: what it refuses is said where it happened. */
-export function sequenceWriteRefusal(): string | null {
+/** Why the user cannot "add" a sequence to the current scope (save one), or "change" one that is there
+ *  (rename or delete it), or null when they can. Whoever opens a personal, project or shared scope adds
+ *  to it; what is there changes only in one's personal scope, else an administrator does it. Saving over
+ *  a sequence is its uploader's or an administrator's: only the server knows whose it is, and where it
+ *  refuses, the user is asked for another name (`storeDocument`). */
+export function sequenceWriteRefusal(what: "add" | "change"): string | null {
     const scope = useScopeStore.getState().current;
-    if (!scope || scope.kind === "user" || scope.kind === "project") return null;
-    return isAdminNow() ? null : `Only an administrator changes the files of ${scope.name}`;
+    if (!scope || scope.kind === "user" || isAdminNow()) return null;
+    if (what === "change") return `Only an administrator renames or deletes the files of ${scope.name}`;
+    return scope.kind === "project" || scope.kind === "shared" ? null : `Only an administrator adds files to ${scope.name}`;
 }
 
 /** Save a stored sequence as a JSON download, without opening it. */

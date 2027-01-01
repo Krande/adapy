@@ -12,7 +12,7 @@ import {useMeStore} from "@/state/meStore";
 import {indexedDbBackend, type DraftBackend} from "./draftDb";
 import {createDraftStore, DRAFT_KEYS, EMPTY_DRAFT, isEmptyDraft, useFeedbackDraft, type DraftData} from "./draftStore";
 import {CATEGORIES} from "./feedbackModel";
-import {readChoice} from "./modelChoice";
+import {readChoice, readShared} from "./modelChoice";
 import {TRACE_FORMAT} from "./traceBuilder";
 
 const VERSION = 1;
@@ -20,7 +20,7 @@ export const DRAFT_WRITE_DELAY_MS = 500;
 
 const TEXT_KEYS = ["summary", "notes", "expected", "steps"] as const;
 const FILE_KEYS = ["images", "trace", "video", "recordingNote"] as const;
-type TextPart = Pick<DraftData, "category" | "includeTrail" | "about" | (typeof TEXT_KEYS)[number]>;
+type TextPart = Pick<DraftData, "category" | "includeTrail" | "about" | "shared" | (typeof TEXT_KEYS)[number]>;
 type FilesPart = Pick<DraftData, (typeof FILE_KEYS)[number]>;
 
 const textOf = (d: DraftData): TextPart => ({
@@ -31,6 +31,7 @@ const textOf = (d: DraftData): TextPart => ({
     expected: d.expected,
     steps: d.steps,
     about: d.about,
+    shared: d.shared,
 });
 const filesOf = (d: DraftData): FilesPart => ({images: d.images, trace: d.trace, video: d.video, recordingNote: d.recordingNote});
 
@@ -42,7 +43,8 @@ export function readTextPart(v: unknown): TextPart | null {
     if (TEXT_KEYS.some((k) => typeof v[k] !== "string") || typeof v.includeTrail !== "boolean") return null;
     if (!CATEGORIES.some((c) => c.id === v.category)) return null;
     // (a draft from before there was a choice has none)
-    return {...textOf(v as unknown as DraftData), about: readChoice(v.about)};
+    const about = readChoice(v.about);
+    return {...textOf(v as unknown as DraftData), about, shared: about ? readShared(v.shared) : []};
 }
 
 /** A stored files part, or null when it is none this version knows. */
@@ -129,7 +131,7 @@ export function createDraftKeeper(store: ReturnType<typeof createDraftStore>, ba
                 for (const k of TEXT_KEYS) if (!s[k].trim()) patch[k] = text[k];
                 if (!s.changed.category) patch.category = text.category;
                 if (!s.changed.includeTrail) patch.includeTrail = text.includeTrail;
-                if (!s.changed.about) patch.about = text.about;
+                if (!s.changed.about) Object.assign(patch, {about: text.about, shared: text.shared});
             }
             if (files) {
                 patch.images = s.images.length ? [...files.images, ...s.images] : files.images;

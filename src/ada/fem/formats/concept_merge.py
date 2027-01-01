@@ -3,12 +3,13 @@
 ``create_objects_from_fem`` produces one Plate per shell element and one
 Beam per line element. For a real mesh that's tens of thousands of tiny
 objects — heavy to export and unpleasant to work with in CAD. These
-helpers fold that back down:
+helpers give fewer:
 
 * coplanar shell plates sharing material + thickness + plane are merged
   into their union polygon (edge-connected groups only), and
 * colinear beam elements sharing section + material are merged into a
-  single beam spanning the chain.
+  single beam spanning the chain, with the end offsets of the chain's
+  ends where the elements have offsets that continue along it.
 
 Both are *best-effort and safe*: a group is merged only when it collapses
 to a single clean result, otherwise the original objects are kept
@@ -17,7 +18,8 @@ untouched. So the worst case is "no merge", never corrupted geometry.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import math
+from typing import TYPE_CHECKING, Iterable, NamedTuple, Sequence
 
 import numpy as np
 
@@ -25,6 +27,7 @@ from ada.config import logger
 
 if TYPE_CHECKING:
     from ada import Beam, Part, Plate
+    from ada.fem import Elem
 
 
 def _round_key(p, ndigits: int) -> tuple:
@@ -216,91 +219,215 @@ def merge_coplanar_plates(plates: list["Plate"], parent: "Part", ndigits: int = 
 # ── Beams ───────────────────────────────────────────────────────────────
 
 
-def _unit(v: np.ndarray) -> np.ndarray:
-    nrm = float(np.linalg.norm(v))
-    return v / nrm if nrm > 0 else v
+_Vec = tuple[float, float, float]
+_ZERO: _Vec = (0.0, 0.0, 0.0)
 
 
-def merge_colinear_beams(beams: list["Beam"], parent: "Part", ndigits: int = 6, ang_tol: float = 1e-4) -> list["Beam"]:
-    """Merge chains of colinear beams sharing section + material into one
-    beam spanning the chain. A chain is broken at any node that branches
-    (degree != 2) or bends (the two segments are not colinear)."""
-    if len(beams) < 2:
-        return list(beams)
+class _Line(NamedTuple):
+    """A straight member for the chain search: its end points, and the offset from each to its axis.
+    Plain floats: the search looks at every line element of a mesh, a few numbers at a time."""
 
-    by_prop: dict[tuple, list["Beam"]] = {}
-    for bm in beams:
-        by_prop.setdefault((bm.section.name, bm.material.name), []).append(bm)
+    ends: tuple[_Vec, _Vec]
+    #: None for a member whose axis is on its end points.
+    offsets: tuple[_Vec, _Vec] | None = None
 
-    out: list["Beam"] = []
-    for group in by_prop.values():
-        out.extend(_merge_colinear_group(group, parent, ndigits, ang_tol))
-    return out
+    def offset(self, end: int) -> _Vec:
+        return _ZERO if self.offsets is None else self.offsets[end]
 
 
-def _merge_colinear_group(group: list["Beam"], parent: "Part", ndigits: int, ang_tol: float) -> list["Beam"]:
-    from ada import Beam
+class _Chain(NamedTuple):
+    """``members`` (indices, ascending) in one line, from ``start`` to ``end``: each ``(member, 0 or 1)``, the
+    end of the member that is the end of the chain. A single member has neither."""
 
-    # node key -> [(beam_index, endpoint_key)]
-    node_beams: dict[tuple, list[int]] = {}
-    point_at: dict[tuple, object] = {}
-    ends: list[tuple[tuple, tuple]] = []
-    for i, bm in enumerate(group):
-        k1, k2 = _round_key(bm.n1.p, ndigits), _round_key(bm.n2.p, ndigits)
-        point_at.setdefault(k1, bm.n1.p)
-        point_at.setdefault(k2, bm.n2.p)
-        node_beams.setdefault(k1, []).append(i)
-        node_beams.setdefault(k2, []).append(i)
-        ends.append((k1, k2))
+    members: list[int]
+    start: tuple[int, int] | None = None
+    end: tuple[int, int] | None = None
 
-    def away_dir(bi: int, node_key: tuple) -> np.ndarray:
-        k1, k2 = ends[bi]
-        p1 = np.asarray(group[bi].n1.p, dtype=float)
-        p2 = np.asarray(group[bi].n2.p, dtype=float)
-        return _unit(p2 - p1) if node_key == k1 else _unit(p1 - p2)
 
-    # A node dissolves (the chain passes straight through it) when exactly
-    # two beams meet there and they are colinear (continue in opposite
-    # directions).
-    dissolvable: set[tuple] = set()
-    for k, bis in node_beams.items():
-        if len(bis) == 2 and bis[0] != bis[1]:
-            v1, v2 = away_dir(bis[0], k), away_dir(bis[1], k)
-            if float(np.linalg.norm(np.cross(v1, v2))) < ang_tol and float(np.dot(v1, v2)) < 0:
-                dissolvable.add(k)
+def _sub(a: _Vec, b: _Vec) -> _Vec:
+    return a[0] - b[0], a[1] - b[1], a[2] - b[2]
 
-    # Union beams that share a dissolvable node -> each component is a
-    # straight chain.
-    uf = _UnionFind(len(group))
+
+def _dot(a: _Vec, b: _Vec) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _opposite(a: _Vec, b: _Vec, ang_tol: float) -> bool:
+    """Whether two vectors point in opposite directions."""
+    cross = (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+    return math.hypot(*cross) < ang_tol * math.hypot(*a) * math.hypot(*b) and _dot(a, b) < 0
+
+
+def _offset_off_the_line(p0: _Vec, o0: _Vec, p1: _Vec, o1: _Vec, p: _Vec, o: _Vec) -> float:
+    """How far the offset ``o`` of the point ``p`` is, across the axis, from the one a single member from ``p0`` to
+    ``p1`` with the offsets ``o0`` and ``o1`` has there (it varies linearly along its axis). An offset along the
+    axis moves the ends of a member and not its axis, so it doesn't count."""
+    if o0 == o1 == o:
+        return 0.0
+    start = (p0[0] + o0[0], p0[1] + o0[1], p0[2] + o0[2])
+    axis = _sub((p1[0] + o1[0], p1[1] + o1[1], p1[2] + o1[2]), start)
+    length2 = _dot(axis, axis)
+    if length2 == 0.0:
+        return math.inf
+    t = _dot(_sub((p[0] + o[0], p[1] + o[1], p[2] + o[2]), start), axis) / length2
+    off = tuple(o[i] - o0[i] - t * (o1[i] - o0[i]) for i in range(3))
+    along = _dot(off, axis) / length2
+    return math.hypot(*(off[i] - along * axis[i] for i in range(3)))
+
+
+def _straight_chains(lines: Sequence[_Line], ndigits: int, ang_tol: float) -> list[_Chain]:
+    """``lines`` grouped into chains that are one straight member each, in the order of their first line.
+
+    A chain goes on through a point where exactly two lines meet, when they continue in opposite directions there
+    and so do their offsets: both have the same offset at the point, and it varies along both as along one member.
+    So one member from the chain's start to its end, with the offsets of those ends, has the axis of all its lines.
+    """
+    tol = 10.0**-ndigits
+    at_point: dict[tuple, list[tuple[int, int]]] = {}
+    keys: list[tuple[tuple, tuple]] = []
+    for i, line in enumerate(lines):
+        k1, k2 = _round_key(line.ends[0], ndigits), _round_key(line.ends[1], ndigits)
+        at_point.setdefault(k1, []).append((i, 0))
+        at_point.setdefault(k2, []).append((i, 1))
+        keys.append((k1, k2))
+
+    def goes_on(a: tuple[int, int], b: tuple[int, int]) -> bool:
+        (la, ea), (lb, eb) = (lines[a[0]], a[1]), (lines[b[0]], b[1])
+        p, far_a, far_b = la.ends[ea], la.ends[1 - ea], lb.ends[1 - eb]
+        if not _opposite(_sub(far_a, p), _sub(far_b, lb.ends[eb]), ang_tol):
+            return False
+        if la.offsets is None and lb.offsets is None:
+            return True
+        o = la.offset(ea)
+        if math.dist(o, lb.offset(eb)) > tol:
+            return False
+        return _offset_off_the_line(far_a, la.offset(1 - ea), far_b, lb.offset(1 - eb), p, o) <= tol
+
+    dissolvable = {k for k, m in at_point.items() if len(m) == 2 and m[0][0] != m[1][0] and goes_on(*m)}
+
+    uf = _UnionFind(len(lines))
     for k in dissolvable:
-        bis = node_beams[k]
-        uf.union(bis[0], bis[1])
+        (i, _), (j, _) = at_point[k]
+        uf.union(i, j)
 
-    out: list["Beam"] = []
+    chains: list[_Chain] = []
     for comp in uf.groups().values():
         if len(comp) == 1:
-            out.append(group[comp[0]])
+            chains.append(_Chain(comp))
             continue
-        # Terminal endpoints = endpoints whose node is not dissolvable.
-        terms = [nk for bi in comp for nk in ends[bi] if nk not in dissolvable]
-        uniq = list(dict.fromkeys(terms))
-        if len(uniq) != 2:
-            out.extend(group[i] for i in comp)  # unexpected topology — keep
+        # The ends of the chain are the ends of its lines at a point it doesn't pass through.
+        terms: dict[tuple, tuple[int, int]] = {}
+        for i in comp:
+            for end, k in enumerate(keys[i]):
+                if k not in dissolvable:
+                    terms.setdefault(k, (i, end))
+        if len(terms) != 2:
+            chains.extend(_Chain([i]) for i in comp)  # unexpected topology -- keep
             continue
-        ref = group[comp[0]]
-        try:
-            out.append(
-                Beam(
-                    f"{ref.name}_m",
-                    point_at[uniq[0]],
-                    point_at[uniq[1]],
-                    sec=ref.section,
-                    mat=ref.material,
-                    up=ref.up,
-                    parent=parent,
-                )
-            )
-        except Exception as exc:
-            logger.debug(f"colinear merge skipped for {ref.name!r}: {exc}")
-            out.extend(group[i] for i in comp)
+        start, end = terms.values()
+        if any(lines[i].offsets is not None for i in comp):
+            # Each joint is straight within the tolerance; a long chain of them has to be as well.
+            (s, si), (e, ei) = start, end
+            whole = (lines[s].ends[si], lines[s].offset(si), lines[e].ends[ei], lines[e].offset(ei))
+            if any(
+                _offset_off_the_line(*whole, lines[i].ends[j], lines[i].offset(j)) > tol for i in comp for j in (0, 1)
+            ):
+                chains.extend(_Chain([i]) for i in comp)
+                continue
+        chains.append(_Chain(comp, start, end))
+    return chains
+
+
+def merged_beams_of_line_elems(
+    elems: Iterable["Elem"], parent: "Part", ndigits: int = 6, ang_tol: float = 1e-4
+) -> list["Beam"]:
+    """The beams of line elements, with each chain of colinear elements that share section and material as one beam.
+
+    A chain is broken at any node that branches (degree != 2) or bends (the two elements are not colinear), and
+    where the elements' end offsets don't continue as those of one beam. An element in no chain is the beam
+    :func:`~ada.fem.formats.utils.line_elem_to_beam` makes of it. A chain's beam is built once and not from a beam
+    per element: most line elements of a mesh are in a chain.
+
+    The elements are taken in the order of their beams' names (``bm10`` before ``bm9``), which is that of the beams
+    in a part: a chain is named and oriented by the first of its elements in it, and the beams come by section and
+    material in the order these are first met, and then by first element. Elements with no length are left out and reported, as :func:`~ada.fem.formats.utils.iter_line_elems_as_beams` does.
+    """
+    from ada.fem.formats.utils import iter_line_elems_as_beams, line_elem_to_beam
+
+    lines = sorted(((el, _element_line(el)) for el in elems), key=lambda x: str(x[0].id))
+    # An element whose nodes are one point is a beam between its offset ends, if they are two points: it takes part
+    # as that beam.
+    on_offsets = {bm.name: bm for bm in iter_line_elems_as_beams((el for el, line in lines if line is None), parent)}
+
+    groups: dict[tuple, list[tuple["Elem", _Line, "Beam | None"]]] = {}
+    for el, line in lines:
+        bm = None
+        if line is None:
+            bm = on_offsets.get(f"bm{el.id}")
+            if bm is None:
+                continue
+            line = _Line((_vec(bm.n1.p), _vec(bm.n2.p)))
+        fem_sec = el.fem_sec
+        groups.setdefault((fem_sec.section.name, fem_sec.material.name), []).append((el, line, bm))
+
+    out: list["Beam"] = []
+    for group in groups.values():
+        for chain in _straight_chains([line for _, line, _ in group], ndigits, ang_tol):
+            if chain.start is not None:
+                out.append(_beam_of_chain(group, chain, parent))
+                continue
+            el, _, bm = group[chain.members[0]]
+            out.append(line_elem_to_beam(el, parent) if bm is None else bm)
     return out
+
+
+def _vec(v) -> _Vec:
+    return float(v[0]), float(v[1]), float(v[2])
+
+
+def _element_line(el: "Elem") -> _Line | None:
+    """Where a line element is, or None when its nodes are one point."""
+    from ada.fem.formats.utils import ZERO_LENGTH_TOL, line_elem_end_offsets
+
+    nodes = el.nodes
+    n1, n2 = nodes[0], nodes[-1]
+    ends = _vec(n1.p), _vec(n2.p)
+    if math.dist(*ends) <= ZERO_LENGTH_TOL:
+        return None
+    o1, o2 = line_elem_end_offsets(el, n1, n2)
+    if o1 is None and o2 is None:
+        return _Line(ends)
+    return _Line(ends, (_ZERO if o1 is None else _vec(o1), _ZERO if o2 is None else _vec(o2)))
+
+
+def _beam_of_chain(group: list[tuple["Elem", _Line, "Beam | None"]], chain: _Chain, parent: "Part") -> "Beam":
+    """One beam for a chain of line elements, oriented as the first of them, with the offsets of the chain's ends."""
+    from ada import Beam, Placement
+    from ada.core.vector_transforms import compute_orientation
+    from ada.core.vector_utils import unit_vector
+    from ada.fem.formats.utils import log_genbeam, state_offsets_to_centroid
+
+    for i in chain.members:
+        log_genbeam(group[i][0])
+    ref = group[chain.members[0]][0]
+    fem_sec = ref.fem_sec
+    fem_sec.material.parent = parent
+    ends = [(group[i][1], end) for i, end in (chain.start, chain.end)]
+    p1, p2 = (line.ends[end] for line, end in ends)
+    # As the first element's own beam states it: rounded once here and again by the merged beam, the last digit
+    # of the axes can be another than from the section's vector.
+    r1, r2 = group[chain.members[0]][1].ends
+    axis = unit_vector(np.subtract(r2, r1))
+    up, _, _ = compute_orientation(tuple(axis.tolist()), 0.0, tuple(fem_sec.local_z))
+    bm = Beam(
+        f"bm{ref.id}_m",
+        p1,
+        p2,
+        sec=fem_sec.section,
+        mat=fem_sec.material,
+        up=Placement(r1, axis, None, up).zdir,
+        parent=parent,
+    )
+    offsets = tuple(None if line.offsets is None else line.offsets[end] for line, end in ends)
+    state_offsets_to_centroid(bm, ref, offsets, axis=np.subtract(p2, p1))
+    return bm

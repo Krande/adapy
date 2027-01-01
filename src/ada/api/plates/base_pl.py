@@ -354,7 +354,7 @@ class Plate(BackendGeom):
             value = Units.from_str(value)
         if self._units != value:
             scale_factor = Units.get_scale_factor(self._units, value)
-            tol = Config().general_mmtol if value == "mm" else Config().general_mtol
+            tol = Units.get_general_point_tol(value)
             self._t *= scale_factor
             self.poly.scale(scale_factor, tol)
             for pen in self.booleans:

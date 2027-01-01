@@ -125,7 +125,10 @@ def _centred(rect, tol) -> bool:
 
 
 def _recognize_i_or_t(name, outer, units, tol):
-    """Recognise a symmetric I- or T-profile from its outer silhouette."""
+    """Recognise a symmetric I- or T-profile from its outer silhouette.
+
+    A T with its flange below its web is the same T, turned by half a turn: a section has its flange on top. Who places
+    the section has to turn it back (``ada.cadit.ifc.read.section_place.place_of_outline``)."""
     from ada.sections.concept import Section
 
     levels = _group_by_level(outer, axis=1, tol=tol)  # group by y
@@ -160,6 +163,8 @@ def _recognize_i_or_t(name, outer, units, tol):
         ybtn, y_mid, ytop = ys
         if not _is_symmetric(outer, tol):
             return None
+        w_top, w_btn = _x_span(levels[ytop]), _x_span(levels[ybtn])
+        flange, web, t_flange = (w_top, w_btn, ytop - y_mid) if w_top >= w_btn else (w_btn, w_top, y_mid - ybtn)
         # Collapsed-bottom-flange TPROFILE encoding (w_btn = t_w, t_fbtn = t_ftop)
         # — matches string_to_section; None here breaks the section writers'
         # arithmetic (Genie XML unsymmetrical_i_section).
@@ -167,11 +172,11 @@ def _recognize_i_or_t(name, outer, units, tol):
             name=name,
             sec_type=BaseTypes.TPROFILE,
             h=ytop - ybtn,
-            w_top=_x_span(levels[ytop]),
-            w_btn=_x_span(levels[ybtn]),
-            t_w=_x_span(levels[ybtn]),
-            t_ftop=ytop - y_mid,
-            t_fbtn=ytop - y_mid,
+            w_top=flange,
+            w_btn=web,
+            t_w=web,
+            t_ftop=t_flange,
+            t_fbtn=t_flange,
             units=units,
         )
 

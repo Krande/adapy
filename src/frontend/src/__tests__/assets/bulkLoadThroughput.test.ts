@@ -349,8 +349,8 @@ test("a claim that fails gives its place back and takes none for a model", async
     assert.deepEqual([claims.inUse, held.inUse], [0, 0]);
 });
 
-test("the Sources tab's bulk load counts claims apart from the models held", () => {
-    const loads = readFileSync(new URL("../../components/asset_browser/assetsTab/loads.ts", import.meta.url), "utf8");
+test("a bulk load counts claims apart from the models held", () => {
+    const loads = readFileSync(new URL("../../components/asset_browser/assetsTab/runBulkLoad.ts", import.meta.url), "utf8");
     assert.match(loads, /downloadedAhead<[^>]*>\(\s*claimedAhead</, "a node is claimed, then holds a model");
     assert.match(loads, /new ByteBudget\(heldPlaces\(window\)\)/);
     assert.match(loads, /loadAsPrepared<[^>]*>\(downloaded, op, bulkLoadWidth\(window\)\)/);

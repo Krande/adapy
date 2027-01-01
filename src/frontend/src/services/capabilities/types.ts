@@ -526,6 +526,8 @@ export interface PresignedDownload {
   method: string;
   expires_in_seconds: number;
   size: number;
+  /** The stored version, where the store says. */
+  etag?: string | null;
 }
 
 /** A presigned PUT for a direct-to-store upload. `content_encoding` is the
@@ -564,7 +566,7 @@ export interface FilesCapability {
   reportUploadProgress(scope: ScopeUrl, key: string, loaded: number, total: number): Promise<void>;
 
   /** Finalise a presigned upload once the PUT succeeded. */
-  completeUpload(scope: ScopeUrl, key: string): Promise<{ key: string; size: number }>;
+  completeUpload(scope: ScopeUrl, key: string, uploadedAs?: string): Promise<{ key: string; size: number }>;
 
   /** Buffered upload through the API, with upload progress. */
   putBlob(scope: ScopeUrl, key: string, body: BodyInit, opts?: { onProgress?: UploadProgressHandler }): Promise<void>;

@@ -19,7 +19,6 @@ import {useFemConceptsStore} from "@/state/femConceptsStore";
 import {useLineageStore} from "@/state/lineageStore";
 import {massTakeoffNow, useMassOverlayStore} from "@/state/massStore";
 import {modelToScene, useSceneFrameStore} from "@/state/sceneFrameStore";
-import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
 import {register, type OverlayHandle} from "@/viewport/api/overlayManager";
 import {type ViewportApi} from "@/viewport/api/viewportApi";
 import {registerViewportOverlay, unregisterViewportOverlay} from "./viewportOverlays";
@@ -78,7 +77,7 @@ export function initCogMarker(viewport: ViewportApi, h: OverlayHandle): (() => v
     rebuild();
     const offs = [
         useMassOverlayStore.subscribe(rebuild),
-        useSelectedObjectStore.subscribe(rebuild),
+        viewport.onSelectionChange(rebuild),
         useLineageStore.subscribe(rebuild),
         useFemConceptsStore.subscribe(rebuild),
         useSceneFrameStore.subscribe(rebuild),

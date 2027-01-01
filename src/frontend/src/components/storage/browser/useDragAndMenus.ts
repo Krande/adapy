@@ -11,6 +11,7 @@ import {runFeaOn} from "@/services/simulations/runFeaOn";
 import {buildFileMenuItems, buildFolderMenuItems, type SelectionMenuContext} from "../storageMenuItems";
 import {FOLDER_MIME, KEYS_MIME, basenameOf, dirnameOf} from "./helpers";
 import type {useProceduralModels} from "./useProceduralModels";
+import {turnableKeys} from "@/utils/storage/storedUpAxis";
 
 // In-panel drag & drop (file and folder moves, OS-file drops) and the menu
 // item builders the kebab and the right-click context menu share.
@@ -35,6 +36,11 @@ export function useDragAndMenus(p: {
     setExpandedFolders: React.Dispatch<React.SetStateAction<Set<string>>>;
     onMoveFolderInto: (folderPath: string) => void;
     onDeleteFolder: (path: string, fileCount: number, isPending: boolean) => Promise<void>;
+    /** A folder's "Load all", and how many models it would bring in. */
+    onLoadFolder: (path: string) => void;
+    folderLoadCount: (path: string) => number;
+    /** Ask which way is up in these GLBs. */
+    onUpAxis: (keys: string[]) => void;
     /** The host's Convert, offered on file rows when set. */
     onConvert?: (key: string) => void;
     /** A row's load Cancel / Dismiss, when it has one. */
@@ -47,7 +53,8 @@ export function useDragAndMenus(p: {
         selection, canMutate, loadedSourceNames, viewingName, placementItems, runFolderMove,
         moveKeysWithProgress, uploadFilesTo, onToggle, onLoadStreamer, onDownloadFile, setRenaming,
         onMoveSingleToFolder, onDeleteFile, uploadTargetRef, fileInputRef, setNewFolderAt,
-        setExpandedFolders, onMoveFolderInto, onDeleteFolder, onConvert, cancelLoadFor, dismissLoadFor, selectionFor,
+        setExpandedFolders, onMoveFolderInto, onDeleteFolder, onConvert, onLoadFolder, folderLoadCount, cancelLoadFor, dismissLoadFor, selectionFor,
+        onUpAxis,
     } = p;
     // In-panel drag state: keys being dragged (for row dimming + the
     // move-to-root strip). Cleared on dragend/drop.
@@ -100,6 +107,10 @@ export function useDragAndMenus(p: {
     };
 
     // ── Menu item builders (kebab + context menu share these) ───────
+    const upAxisItem = (keys: Iterable<string>) => {
+        const glbs = runtime.isRestMode() ? turnableKeys(keys) : [];
+        return {upAxisCount: glbs.length, onUpAxis: () => onUpAxis(glbs)};
+    };
     const fileMenuItems = (f: ServerFileEntry, displayName: string): KebabMenuItem[] => {
         const busy = viewingName === f.name;
         return buildFileMenuItems(f, {
@@ -123,6 +134,8 @@ export function useDragAndMenus(p: {
             onDismissLoadStatus: dismissLoadFor?.(f.name),
             selection: selectionFor?.(f.name),
             onCopyPath: () => void writeToClipboard(f.name),
+            // On a selected row, all that is selected.
+            ...upAxisItem(selectionFor?.(f.name) ? selection : [f.name]),
             onRename: () => setRenaming({kind: "file", path: f.name}),
             onMoveToFolder: () => onMoveSingleToFolder(f.name),
             onDelete: () => void onDeleteFile(f),
@@ -153,6 +166,8 @@ export function useDragAndMenus(p: {
         buildFolderMenuItems(path, {
             canMutate,
             fileCount,
+            loadCount: folderLoadCount(path),
+            onLoadAll: () => onLoadFolder(path),
             onUploadHere: () => {
                 uploadTargetRef.current = path;
                 fileInputRef.current?.click();
@@ -163,6 +178,7 @@ export function useDragAndMenus(p: {
                 setNewFolderAt(path);
                 setExpandedFolders((prev) => new Set(prev).add(path));
             },
+            ...upAxisItem(useServerInfoStore.getState().serverFileObjects.map((f) => f.name).filter((n) => n.replace(/^\/+/, "").startsWith(`${path}/`))),
             onRename: () => setRenaming({kind: "folder", path}),
             onMoveInto: () => onMoveFolderInto(path),
             onDelete: () => void onDeleteFolder(path, fileCount, isPending),

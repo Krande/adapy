@@ -120,9 +120,11 @@ class _Ports:
     """The ports ``flows_to`` puts on written elements, one per element and joint."""
 
     def __init__(self, ifc_store: IfcStore):
+        from ada.cadit.ifc.plan.units import ifc_unit_scale
+
         self.store = ifc_store
-        units = getattr(getattr(ifc_store.assembly, "units", None), "value", "m")
-        self.scale = 1000.0 if str(units).lower() == "mm" else 1.0
+        units = getattr(ifc_store.assembly, "units", None)
+        self.scale = 1.0 / ifc_unit_scale(units) if units is not None else 1.0
         self._made: dict[tuple, object] = {}
 
     def at(self, element, at, flow: str, name: str):

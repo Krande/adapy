@@ -10,6 +10,7 @@ const C = await import("@/layout/commands");
 const O = await import("@/layout/optionCommands");
 const { registerCoreCommands } = await import("@/layout/coreCommands");
 const { useOptionsStore } = await import("@/state/optionsStore");
+const { usePerfStore } = await import("@/state/perfStore");
 const { useComputeStore } = await import("@/state/computeStore");
 
 const setup = () => {
@@ -51,6 +52,19 @@ test("a toggle flips its setting and shows it checked; a choice has one command 
   assert.equal(C.getCommand("core:option.compute-mode.throughput")!.checked!(), true);
   assert.equal(C.getCommand("core:option.compute-mode.balanced")!.checked!(), false);
   useComputeStore.getState().reset();
+});
+
+test("edge smoothing of the WebGPU viewport is a choice of three, found by what people call it", () => {
+  setup();
+  const id = "core:option.webgpu-smooth-while-moving";
+  for (const v of ["off", "still", "always"] as const) {
+    const cmd = C.getCommand(`${id}.${v}`)!;
+    for (const q of ["msaa", "antialias", "smoothing", "edges", "edge smoothing"]) assert.notEqual(C.commandRank(q, cmd), null, q);
+    C.runCommand(cmd.id);
+    assert.equal(usePerfStore.getState().nativeMsaa, v);
+    assert.deepEqual(["off", "still", "always"].filter((o) => C.getCommand(`${id}.${o}`)!.checked!()), [v]);
+  }
+  C.runCommand(`${id}.still`);
 });
 
 test("the 3D mouse toggle needs WebHID and says so", () => {

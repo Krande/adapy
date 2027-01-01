@@ -36,7 +36,7 @@ ORDER. The contact is written incoming-first: ``near_points[0]`` is on the incom
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
 import numpy as np
 
@@ -49,6 +49,9 @@ from ada.clash.contact_criteria import (
 )
 from ada.clash.mesh_contacts import DEFAULT_SECURITY_MARGIN
 from ada.config import logger
+
+if TYPE_CHECKING:
+    from ada.api.member_frames import MemberFrames
 
 __all__ = [
     "DEFAULT_KEEP_PENETRATION_DEPTH",
@@ -75,23 +78,24 @@ def available() -> bool:
     return _available()
 
 
-def _anchors(member) -> list[tuple[np.ndarray, str | None]] | None:
-    """Where a member can be met: a beam's two ends, or a plate's centroid (twice, endless)."""
+def _anchors(member, frames: MemberFrames) -> list[tuple[np.ndarray, str | None]] | None:
+    """Where a member can be met, in the world: a beam's two ends, or a plate's centroid (twice, endless)."""
     from ada import Beam, Plate
 
     if isinstance(member, Beam):
-        return [(np.asarray(member.n1.p, dtype=float), "start"), (np.asarray(member.n2.p, dtype=float), "end")]
+        start, end = frames.ends(member)
+        return [(np.asarray(start, dtype=float), "start"), (np.asarray(end, dtype=float), "end")]
     if isinstance(member, Plate):
-        centroid = np.asarray(member.poly.get_centroid(), dtype=float)
+        centroid = np.asarray(frames.point(member, member.poly.get_centroid()), dtype=float)
         return [(centroid, None), (centroid, None)]
     return None
 
 
-def _roles(m1, m2, near1: np.ndarray, patches=None):
+def _roles(m1, m2, near1: np.ndarray, frames: MemberFrames, patches=None):
     """``(incoming, landing, end)`` -- the member whose end the contact patch is on, else the one whose
     anchor is nearest the contact point (:func:`pick_incoming`) -- or ``None`` where either member has
     no anchors. ``end`` is None for a plate."""
-    picked = pick_incoming(_anchors(m1), _anchors(m2), near1, patches=patches)
+    picked = pick_incoming(_anchors(m1, frames), _anchors(m2, frames), near1, patches=patches)
     if picked is None:
         return None
     which, anchor, end = picked
@@ -186,12 +190,13 @@ def pick_incoming(a1, a2, near1, *, patches=None) -> tuple[int, np.ndarray, str 
     return which, np.asarray(anchor, dtype=float), end
 
 
-def _incoming_angle(incoming, end: str, normal: np.ndarray) -> float | None:
+def _incoming_angle(incoming, end: str, normal: np.ndarray, frames: MemberFrames) -> float | None:
     """Degrees between the incoming beam's direction at the contact end and ``normal``."""
     from ada import Direction
 
-    p_end = np.asarray(incoming.n2.p if end == "end" else incoming.n1.p, dtype=float)
-    centre = (np.asarray(incoming.n1.p, dtype=float) + np.asarray(incoming.n2.p, dtype=float)) / 2.0
+    n1, n2 = (np.asarray(p, dtype=float) for p in frames.ends(incoming))
+    p_end = n2 if end == "end" else n1
+    centre = (n1 + n2) / 2.0
     direction = p_end - centre
     if not np.linalg.norm(direction) or not np.linalg.norm(normal):
         return None
@@ -219,27 +224,32 @@ def patches_incoming_first(patches, flipped: bool) -> list[dict]:
     return out
 
 
-def found_from_contact(members: Sequence[Any], c: dict, security_margin: float):
+def found_from_contact(members: Sequence[Any], c: dict, security_margin: float, frames: MemberFrames | None = None):
     """One measured contact as the ``_Found`` a clash pass returns, written incoming-first.
 
     ``c`` is the contact in the engine's order: ``i`` / ``j`` index ``members``, ``near1`` is on member
     ``i``, ``normal`` points from ``i`` to ``j`` and ``penetration_depth`` is signed (negative overlap).
     Its ``patches``, where it has them, are carried incoming-first in ``contact.extras["patches"]``
     (:func:`patches_incoming_first`).
+
+    The contact is in world coordinates, and so are the member ends it is compared with; ``frames`` keeps the
+    members' placements resolved over many contacts.
     """
+    from ada.api.member_frames import MemberFrames
     from ada.clash.identify import _Found
 
+    frames = frames or MemberFrames()
     m1, m2 = members[c["i"]], members[c["j"]]
     near1, near2 = np.asarray(c["near1"]), np.asarray(c["near2"])
     normal = np.asarray(c["normal"])
 
-    resolved = _roles(m1, m2, near1, patches=c.get("patches"))
+    resolved = _roles(m1, m2, near1, frames, patches=c.get("patches"))
     angle = None
     if resolved is not None:
         incoming, landing, _, end = resolved
         flipped = incoming is m2
         if end is not None:
-            angle = _incoming_angle(incoming, end, normal)
+            angle = _incoming_angle(incoming, end, normal, frames)
             if angle is not None and flipped:
                 angle = 180.0 - angle  # measured against the m1 -> m2 normal; restated incoming-first
         ordered = [incoming, landing]

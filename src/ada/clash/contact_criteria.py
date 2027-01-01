@@ -48,11 +48,14 @@ as they were measured, also when annotated again (``ContactCriteria.from_options
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 import numpy as np
 
 from ada.clash._seq import as_items
+
+if TYPE_CHECKING:
+    from ada.api.member_frames import MemberFrames
 
 __all__ = [
     "DEFAULT_KEEP_PENETRATION_DEPTH",
@@ -113,10 +116,12 @@ def _positive(values) -> list[float]:
     return out
 
 
-def member_shape(member: Any) -> MemberShape | None:
+def member_shape(member: Any, frames: MemberFrames | None = None) -> MemberShape | None:
     """A rebuilt member's shape: a plate's thickness, a beam's thinnest wall or flange, ends and
-    reach. None for anything else."""
+    reach. None for anything else. The ends are world points, as a contact's are; ``frames`` keeps the
+    placements resolved over many members."""
     from ada import Beam, Plate
+    from ada.api.member_frames import MemberFrames
 
     if isinstance(member, Plate):
         t = _positive([getattr(member, "t", None)])
@@ -131,7 +136,7 @@ def member_shape(member: Any) -> MemberShape | None:
             reach = 0.5 * float(np.hypot(h[0] if h else 0.0, max(w) if w else 0.0))
         else:
             reach = r[0] if r else 0.0
-        ends = tuple(tuple(float(c) for c in n.p) for n in (member.n1, member.n2))
+        ends = tuple(tuple(float(c) for c in p) for p in (frames or MemberFrames()).ends(member))
         return MemberShape(thickness=min(walls) if walls else None, ends=ends, reach=reach)
     return None
 

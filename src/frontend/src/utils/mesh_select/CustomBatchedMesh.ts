@@ -7,6 +7,7 @@ import {clipWithModel} from "@/utils/scene/section_clipping";
 import {coalescedGroups} from "./groupRuns";
 import {useVisibilityStore} from "@/state/visibilityStore";
 import {FADE_COLOR} from "@/viewport/api/objectFade";
+import {ensureNormals} from "@/utils/scene/ensureIndexed";
 import {followMorph, refreshMorphTexture} from "@/utils/scene/fea/gpuRefresh";
 import {applyMorphTargets} from "./customBatchedMesh/morph";
 import {prepareOverlayMaterial, sharedOverlayGeometry} from "./customBatchedMesh/selectionOverlay";
@@ -832,6 +833,7 @@ export class CustomBatchedMesh extends THREE.Mesh {
         } else {
             // Reference (do NOT clone) the base attributes/index + morphs so the GPU morphs it for free
             // and no extra vertex memory is used — same approach as the selection overlay.
+            ensureNormals(srcGeom); // the highlight is smooth-shaded
             overlayGeom = new THREE.BufferGeometry();
             if (srcGeom.index) overlayGeom.setIndex(srcGeom.index);
             for (const name of Object.keys(srcGeom.attributes))
@@ -951,6 +953,8 @@ export class CustomBatchedMesh extends THREE.Mesh {
             this._overlaySourceIndices = undefined;
             return;
         }
+
+        ensureNormals(srcGeom); // the overlay is smooth-shaded
 
         // Build or update overlay geometry that shares base attributes and morphs.
         // We only manipulate geometry groups to draw selected ranges; GPU handles morphing.

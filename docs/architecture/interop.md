@@ -199,3 +199,8 @@ Also present: `mesh_io/` (meshio bridge: `meshio_read_fem`, `meshio_to_fem`, sel
 `write_to_fem` merges a multi-part model into one part with
 `fem.concat.concatenate_fem_to_single_part` before writing, except for Abaqus, which writes
 assemblies natively. [FEA](fea.md) has the full analysis flow.
+
+A mesh turned into beams and plates can have its in-line elements merged into one beam (`fem/formats/concept_merge.py`).
+Elements are merged through a node only when both have the same section and material and the same offset there, and
+the offset runs on along both as along one member. The beam gets the offsets of its two ends, so it lies where its
+elements do; where the offset steps, bends or has a gap, the beam ends.

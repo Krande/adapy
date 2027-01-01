@@ -8,6 +8,11 @@
 // total and its COG are the mass-weighted sum of the switched-on categories only -- "untick
 // everything except plates and beams" must change both numbers, not just hide a row.
 //
+// What counts, once and in which category, is decided in one place (`massParts`); the overview adds
+// those parts up (`massTakeoff`), and so do the two sides of a section plane (`./massSweep.ts`), in
+// the same accumulators and with the same ticks (`takeoffOf`). The sides therefore add up to the
+// overview, whatever is selected or ticked.
+//
 // No three.js, no zustand: a plain function of plain data, so it is unit-testable without a DOM.
 
 export type Vec3 = readonly [number, number, number];
@@ -60,6 +65,10 @@ export interface MassObjectEntry {
     /** kg */
     mass: number;
     cog: Vec3;
+    /** The file it is in: its mesh is read from that model, not from a second copy of it. */
+    source?: string;
+    /** A beam's two end points, when the file states them. */
+    axis?: readonly [Vec3, Vec3];
 }
 
 /** A FemConcepts mass-point glyph, flattened to what the take-off needs. */
@@ -78,6 +87,8 @@ export interface EquipmentEntry {
     /** kg */
     mass: number;
     cog: Vec3;
+    /** Its box where it stands, in model coordinates: one corner and the three edges from it. */
+    box?: {corner: Vec3; edges: readonly [Vec3, Vec3, Vec3]};
 }
 
 export interface MassTakeoffInput {
@@ -112,39 +123,53 @@ export interface MassTakeoffResult {
     scoped: boolean;
 }
 
-class Accumulator {
+/** One thing the take-off counts: an entry in scope, once, with a mass. */
+export interface MassPart {
+    category: MassCategoryKey;
+    /** kg, above 0 */
+    mass: number;
+    cog: Vec3;
+    /** What it was made of: a point mass has neither. */
+    object?: MassObjectEntry;
+    equipment?: EquipmentEntry;
+}
+
+/** Mass, moment and number of the parts of one category. */
+export class MassAccumulator {
     mass = 0;
     moment: [number, number, number] = [0, 0, 0];
     count = 0;
 
-    add(cog: Vec3, mass: number): void {
-        if (!Number.isFinite(mass) || mass <= 0) return;
+    /** `count` is 0 for the share of a part that is counted elsewhere (one a plane splits). */
+    add(cog: Vec3, mass: number, count = 1): void {
         this.mass += mass;
         for (let i = 0; i < 3; i++) this.moment[i] += cog[i] * mass;
-        this.count += 1;
+        this.count += count;
     }
 
-    cog(): Vec3 | null {
+    /** Null without a mass worth a centre. `origin` is what the moments are about. */
+    cog(origin: Vec3 = [0, 0, 0]): Vec3 | null {
         if (this.mass <= 1e-9) return null;
-        return [this.moment[0] / this.mass, this.moment[1] / this.mass, this.moment[2] / this.mass];
+        return [this.moment[0] / this.mass + origin[0], this.moment[1] / this.mass + origin[1], this.moment[2] / this.mass + origin[2]];
     }
 }
 
-function emptyAccumulators(): Record<MassCategoryKey, Accumulator> {
+export type MassAccumulators = Record<MassCategoryKey, MassAccumulator>;
+
+export function emptyAccumulators(): MassAccumulators {
     return {
-        beams: new Accumulator(),
-        plates: new Accumulator(),
-        equipment: new Accumulator(),
-        pointMasses: new Accumulator(),
-        designMasses: new Accumulator(),
-        other: new Accumulator(),
+        beams: new MassAccumulator(),
+        plates: new MassAccumulator(),
+        equipment: new MassAccumulator(),
+        pointMasses: new MassAccumulator(),
+        designMasses: new MassAccumulator(),
+        other: new MassAccumulator(),
     };
 }
 
-/** The take-off of `input`: per-category totals/COG (every category, whatever `included` says --
- *  a caller draws every row and dims the unticked ones), and the overall total/COG of the
- *  switched-on categories. */
-export function massTakeoff(input: MassTakeoffInput): MassTakeoffResult {
+/** What `input` counts: every entry in scope that has a mass, once each, in its category. The ticks
+ *  (`included`) are not looked at: they decide what a total adds up, not what there is. */
+export function massParts(input: Omit<MassTakeoffInput, "included">): MassPart[] {
     const {selectedNames} = input;
     const inScope = (name: string | undefined): boolean => {
         if (!selectedNames) return true;
@@ -160,30 +185,48 @@ export function massTakeoff(input: MassTakeoffInput): MassTakeoffResult {
     for (const e of input.equipmentGlyphs) if (e.name) glyphNames.add(e.name);
     for (const m of input.massGlyphs) if (m.name) glyphNames.add(m.name);
 
-    const acc = emptyAccumulators();
+    const parts: MassPart[] = [];
+    const weighs = (mass: number): boolean => Number.isFinite(mass) && mass > 0;
     for (const o of input.objects) {
         if (!inScope(o.name)) continue;
         if (o.name != null && glyphNames.has(o.name)) continue;
-        acc[categoryOfObjectType(o.type)].add(o.cog, o.mass);
+        if (weighs(o.mass)) parts.push({category: categoryOfObjectType(o.type), mass: o.mass, cog: o.cog, object: o});
     }
     for (const e of input.equipmentGlyphs) {
-        if (!inScope(e.name)) continue;
-        acc.equipment.add(e.cog, e.mass);
+        if (inScope(e.name) && weighs(e.mass)) parts.push({category: "equipment", mass: e.mass, cog: e.cog, equipment: e});
     }
     for (const m of input.massGlyphs) {
-        if (!inScope(m.name)) continue;
-        acc[categoryOfMassGlyphKind(m.kind)].add(m.cog, m.mass);
+        if (inScope(m.name) && weighs(m.mass)) parts.push({category: categoryOfMassGlyphKind(m.kind), mass: m.mass, cog: m.cog});
     }
+    return parts;
+}
 
+/** The take-off of what `acc` added up: per category (every one, whatever `included` says), and in
+ *  total for the switched-on ones. `origin` is what the accumulators' moments are about. */
+export function takeoffOf(
+    acc: MassAccumulators,
+    included: MassTakeoffInput["included"],
+    scoped: boolean,
+    origin: Vec3 = [0, 0, 0],
+): MassTakeoffResult {
+    const total = new MassAccumulator();
     const categories: MassCategoryResult[] = MASS_CATEGORY_DEFS.map(({key, label}) => {
         const a = acc[key];
-        return {key, label, included: input.included[key] ?? true, count: a.count, mass: a.mass, cog: a.cog()};
+        const on = included[key] ?? true;
+        if (on && a.mass > 0) {
+            total.mass += a.mass;
+            for (let i = 0; i < 3; i++) total.moment[i] += a.moment[i];
+        }
+        return {key, label, included: on, count: a.count, mass: a.mass, cog: a.cog(origin)};
     });
+    return {categories, totalMass: total.mass, totalCog: total.cog(origin), scoped};
+}
 
-    const total = new Accumulator();
-    for (const c of categories) {
-        if (c.included && c.cog) total.add(c.cog, c.mass);
-    }
-
-    return {categories, totalMass: total.mass, totalCog: total.cog(), scoped: selectedNames != null};
+/** The take-off of `input`: per-category totals/COG (every category, whatever `included` says --
+ *  a caller draws every row and dims the unticked ones), and the overall total/COG of the
+ *  switched-on categories. */
+export function massTakeoff(input: MassTakeoffInput): MassTakeoffResult {
+    const acc = emptyAccumulators();
+    for (const p of massParts(input)) acc[p.category].add(p.cog, p.mass);
+    return takeoffOf(acc, input.included, input.selectedNames != null);
 }

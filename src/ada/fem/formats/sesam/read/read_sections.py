@@ -4,6 +4,7 @@ from typing import Union
 import numpy as np
 
 from ada.api.containers import Sections
+from ada.api.mesh.proxies import ElemProxy
 from ada.config import logger
 from ada.core.vector_utils import unit_vector, vector_length
 from ada.fem import FEM, Csys, Elem, FemSection, FemSet
@@ -168,6 +169,14 @@ def _reference_z(lcsysd: dict, transno: int, xvec: np.ndarray) -> np.ndarray:
     return np.array([0.0, 1.0, 0.0]) if abs(xvec[2]) > 0.999 else np.array([0.0, 0.0, 1.0])
 
 
+def _direction(elem: Elem) -> tuple[float, float, float]:
+    """From an element's first node to its last."""
+    if isinstance(elem, ElemProxy):  # off the mesh arrays: a Point for each node of every element is most of the time
+        coords, row = elem._store.coords, elem._block.conn[elem._row]
+        return tuple((coords[row[-1]] - coords[row[0]]).tolist())
+    return tuple((elem.nodes[-1].p - elem.nodes[0].p).tolist())
+
+
 class _SectionBuilder:
     """Builds the FemSections of :func:`get_sections` from the per-element GELREF1 records."""
 
@@ -183,6 +192,9 @@ class _SectionBuilder:
         # The last suffix handed out per base name: thousands of groups share one profile's name,
         # and counting up from 1 for each was quadratic.
         self._next: dict[tuple[int, str], int] = {}
+        # A beam's own axes follow from its direction and its TRANSNO, and a mesh has few directions for its
+        # number of beams.
+        self._axes: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
 
     def key(self, elno: int, orientation: bool) -> tuple:
         """What an element's section is made of. ``orientation`` adds a beam's own y axis,
@@ -192,28 +204,29 @@ class _SectionBuilder:
         matno, geono = str_to_int(d["matno"]), str_to_int(d["geono"])
         if isinstance(elem.type, shape_def.LineShapes):
             transno = element_transno(d, len(elem.nodes))
+            # Without the orientation too: it is what warns of a beam whose GUNIVEC is of no use.
+            _, yvec = self._local_axes(elem, transno)
             if not orientation:
                 return ElemType.LINE, matno, geono, transno
-            return ElemType.LINE, matno, geono, transno, tuple(self._local_y(elem, transno))
+            return ElemType.LINE, matno, geono, transno, tuple(yvec)
         if isinstance(elem.type, shape_def.ShellShapes):
             return ElemType.SHELL, matno, geono
         if isinstance(elem.type, shape_def.SolidShapes):
             return ElemType.SOLID, matno
         raise ValueError(f"Section not added to conversion: element {elno} of type {elem.type}")
 
-    @staticmethod
-    def _local_x(elem: Elem) -> np.ndarray:
-        v = elem.nodes[-1].p - elem.nodes[0].p
-        return np.array([1.0, 0.0, 0.0]) if vector_length(v) == 0.0 else unit_vector(v)
-
-    def _local_y(self, elem: Elem, transno: int) -> np.ndarray:
-        # The beam's y axis is GUNIVEC's z crossed with the beam axis. It used to be scaled by
-        # its largest component and rounded to 3 decimals, which is only a unit vector for an
-        # axis-parallel beam.
-        n1, n2 = elem.nodes[0], elem.nodes[-1]
-        v = n2.p - n1.p
-        xvec = np.array([1.0, 0.0, 0.0]) if vector_length(v) == 0.0 else unit_vector(v)
-        return unit_vector(_cross(_reference_z(self.lcsysd, transno, xvec), xvec))
+    def _local_axes(self, elem: Elem, transno: int) -> tuple[np.ndarray, np.ndarray]:
+        """A beam's x and y axis: its direction, and GUNIVEC's z crossed with it."""
+        # The y axis used to be scaled by its largest component and rounded to 3 decimals, which is
+        # only a unit vector for an axis-parallel beam.
+        direction = _direction(elem)
+        axes = self._axes.get((direction, transno))
+        if axes is None:
+            v = np.array(direction)
+            xvec = np.array([1.0, 0.0, 0.0]) if vector_length(v) == 0.0 else unit_vector(v)
+            axes = xvec, unit_vector(_cross(_reference_z(self.lcsysd, transno, xvec), xvec))
+            self._axes[(direction, transno)] = axes
+        return axes
 
     def build(self, tagged: list[tuple[FemSet, str]]) -> list[FemSection]:
         sections = []
@@ -281,15 +294,16 @@ class _SectionBuilder:
         geono = str_to_int(d["geono"])
         if isinstance(elem.type, shape_def.LineShapes):
             for i in ids:
-                read_line_element(self.fem.elements.from_id(i), self.elrefs[i], self.hinges, self.ecc, self.lcsysd)
+                self.read_line_element(self.fem.elements.from_id(i), self.elrefs[i])
             transno = element_transno(d, len(elem.nodes))
+            xvec, yvec = self._local_axes(elem, transno)
             return FemSection(
                 name=name,
                 sec_type=ElemType.LINE,
                 elset=fs,
                 section=self.fem.parent.sections.get_by_id(geono),
-                local_z=_reference_z(self.lcsysd, transno, np.array(self._local_x(elem))),
-                local_y=self._local_y(elem, transno),
+                local_z=_reference_z(self.lcsysd, transno, np.array(xvec)),
+                local_y=yvec,
                 material=mat,
                 parent=self.fem,
             )
@@ -305,6 +319,27 @@ class _SectionBuilder:
         # Solid (continuum) elements have no geometric cross-section -- the GELREF1 record
         # only binds a material (geono=0).
         return FemSection(name=name, sec_type=ElemType.SOLID, elset=fs, material=mat, parent=self.fem)
+
+    def read_line_element(self, elem: Elem, d: dict) -> None:
+        """A beam element's own GELREF1 data: its end releases (BELFIX) and eccentricities."""
+        fix_data = str_to_int(d["fixno"])
+        ecc_data = str_to_int(d["eccno"])
+
+        members = None
+        if d["members"] is not None and (fix_data == -1 or ecc_data == -1):
+            members = [str_to_int(x) for x in d["members"].replace("\n", " ").split()]
+
+        if fix_data == -1:
+            xvec, yvec = self._local_axes(elem, element_transno(d, len(elem.nodes)))
+            add_hinge_prop_to_elem(elem, members, self.hinges, xvec, yvec)
+
+        if ecc_data == -1:  # Eccentricity per node
+            add_ecc_to_elem(elem, members, self.ecc, fix_data)
+        elif ecc_data > 0:  # Constant eccentricity
+            from ada.fem.elements import Eccentricity, EccPoint
+
+            ecc = self.ecc[ecc_data]
+            elem.eccentricity = Eccentricity(EccPoint(elem.nodes[0], ecc), EccPoint(elem.nodes[-1], ecc))
 
 
 #: A GIORH bottom flange this thin and reaching no further past the web is no flange (metres): the
@@ -527,35 +562,6 @@ def get_tubular_section(match, sect_names, fem) -> Section:
         wt=t,
         parent=fem.parent,
     )
-
-
-def read_line_element(elem: Elem, d: dict, hinges_global, eccentricities, lcsysd) -> None:
-    """A beam element's own GELREF1 data: its end releases (BELFIX) and eccentricities."""
-    n1, n2 = elem.nodes[0], elem.nodes[-1]
-    v = n2.p - n1.p
-    xvec = [1, 0, 0] if vector_length(v) == 0.0 else unit_vector(v)
-    transno = element_transno(d, len(elem.nodes))
-    yvec = unit_vector(_cross(_reference_z(lcsysd, transno, np.array(xvec, dtype=float)), xvec))
-
-    fix_data = str_to_int(d["fixno"])
-    ecc_data = str_to_int(d["eccno"])
-
-    members = None
-    if d["members"] is not None:
-        members = [str_to_int(x) for x in d["members"].replace("\n", " ").split()]
-
-    if fix_data == -1:
-        add_hinge_prop_to_elem(elem, members, hinges_global, xvec, yvec)
-
-    if ecc_data == -1:  # Eccentricity per node
-        add_ecc_to_elem(elem, members, eccentricities, fix_data)
-    elif ecc_data > 0:  # Constant eccentricity
-        from ada.fem.elements import Eccentricity, EccPoint
-
-        ecc = eccentricities[ecc_data]
-        end1 = EccPoint(elem.nodes[0], ecc)
-        end2 = EccPoint(elem.nodes[-1], ecc)
-        elem.eccentricity = Eccentricity(end1, end2)
 
 
 def get_thicknesses(match):

@@ -173,6 +173,10 @@ leads to it. Shared code the chunk needs was moved out of modules that import th
 duplicated: starting the renderer lives in `viewport/adacpp/rendererModule.ts`, used by both WebGPU
 viewports.
 
+The rest of the frontend draws through `viewport/api` too: `src/__tests__/viewport/threeImports.test.ts`
+fails when a module outside `src/viewport` imports three.js and is not on the list in
+`threeImportList.ts`, which only gets shorter.
+
 The end-to-end test `tests/full/frontend/test_render_backends.py` runs the slice in Chromium
 (load, pick, select, hide, show all) and asserts that the page created no WebGL context.
 
@@ -274,6 +278,7 @@ degrees), **Path** (any number of points, per leg and in total; Enter, Escape or
 | Feature edges | `ViewportApi.featureEdges(ref)` | The outline of one object: boundary edges and folds over 30 degrees (`utils/mesh_select/edgeCore.ts`). three.js: from the object's draw range in its mesh. Three.js-free: the renderer keeps its geometry on the GPU, so the object's triangles are read again from the GLB the model was loaded from (`utils/glb/glbObjectTriangles.ts`, the objects adacpp's reader makes of it) and placed by the scene's offset. |
 | The surface | `ViewportApi.surfaceAt(x, y)` | three.js: the GPU pick, refined on the picked object's triangles. Three.js-free: the renderer's pick. |
 | Drawing | `utils/measure/measureDrawing.ts` | Points, lines, an arc and labels through `overlays()` and `billboards()`, over the model. |
+| A model's objects | `ViewportApi.sourceObjects(sourceName)` | Names, boxes and triangles of the objects of one loaded model (`viewport/api/sourceObjects.ts`), in the scene's coordinates where the model was placed. three.js: the draw ranges of its batched meshes. Three.js-free: the objects its reader found, their triangles read from the file again. The mass on each side of a section plane splits what the plane cuts by them, and the mass overview resolves its selection to names. |
 
 Coordinates: lengths are in metres, the unit of a glTF file (the viewer neither scales nor converts).
 A point is listed in the model's own coordinates, world minus the scene's offset (the translation that

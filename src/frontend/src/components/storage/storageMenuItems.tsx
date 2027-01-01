@@ -11,7 +11,7 @@
 import {KebabMenuItem} from "@/components/common/PositionedMenu";
 import {ServerFileEntry} from "@/state/serverInfoStore";
 
-export interface FileMenuContext extends PlacementMenuContext {
+export interface FileMenuContext extends PlacementMenuContext, UpAxisMenuContext {
     isLoaded: boolean;
     /** This row (or another) is busy loading into the scene. */
     busy: boolean;
@@ -144,6 +144,23 @@ function pushPlacementItems(items: KebabMenuItem[], ctx: PlacementMenuContext): 
     }
 }
 
+export interface UpAxisMenuContext {
+    /** Say which way is up in the GLB of this row, in the selected ones, or in a folder's. */
+    onUpAxis?: () => void;
+    /** How many files that is; the entry is left out for none. */
+    upAxisCount?: number;
+}
+
+function pushUpAxisItem(items: KebabMenuItem[], ctx: UpAxisMenuContext & {canMutate: boolean}): void {
+    if (!ctx.canMutate || !ctx.onUpAxis || !ctx.upAxisCount) return;
+    items.push({
+        key: "up-axis",
+        label: ctx.upAxisCount > 1 ? `Which way is up… (${ctx.upAxisCount} GLB files)` : "Which way is up…",
+        title: "For a GLB from another program that lies on its side.",
+        onClick: ctx.onUpAxis,
+    });
+}
+
 export function buildFileMenuItems(
     file: ServerFileEntry,
     ctx: FileMenuContext,
@@ -220,6 +237,7 @@ export function buildFileMenuItems(
         });
     }
     pushPlacementItems(items, ctx);
+    pushUpAxisItem(items, ctx);
     if (ctx.canMutate && ctx.onRename) {
         items.push({
             key: "rename",
@@ -248,9 +266,12 @@ export function buildFileMenuItems(
     return items;
 }
 
-export interface FolderMenuContext {
+export interface FolderMenuContext extends UpAxisMenuContext {
     canMutate: boolean;
     fileCount: number;
+    /** The models anywhere under the folder that aren't in the scene, and their load. */
+    loadCount?: number;
+    onLoadAll?: () => void;
     onRename?: () => void;
     onMoveInto?: () => void;
     onNewSubfolder?: () => void;
@@ -399,6 +420,17 @@ export function buildFolderMenuItems(
     ctx: FolderMenuContext,
 ): KebabMenuItem[] {
     const items: KebabMenuItem[] = [];
+    if (ctx.onLoadAll) {
+        items.push({
+            key: "load-all",
+            label: ctx.loadCount ? `Load all (${ctx.loadCount})` : "Load all",
+            disabled: !ctx.loadCount,
+            title: ctx.loadCount
+                ? "Loads every model under this folder, subfolders included. Results that replace the scene are left out."
+                : "Everything here that can be added to the scene is in it.",
+            onClick: ctx.onLoadAll,
+        });
+    }
     // Uploading is allowed in every scope the user can read, so
     // "Upload here…" stays available even when canMutate is off.
     if (ctx.onUploadHere) {
@@ -419,6 +451,7 @@ export function buildFolderMenuItems(
         });
     }
     if (!ctx.canMutate) return items;
+    pushUpAxisItem(items, ctx);
     if (ctx.onNewSubfolder) {
         items.push({
             key: "new-subfolder",

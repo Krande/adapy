@@ -15,7 +15,7 @@ import { filesApi } from "@/services/api/files";
 import { groupsAreShared } from "@/services/savedGroups";
 import { MANIFEST_FILENAME, type SourceRefDeps } from "@/utils/groups/groupSourceRefs";
 import { rowsFromIndex } from "@/utils/groups/groupSources";
-import { isLocalSource } from "@/utils/groups/localSources";
+import { hasNoStoredSource } from "@/utils/groups/localSources";
 import type { GroupMember } from "@/utils/groups/savedGroups";
 
 async function textOf(bytes: ArrayBuffer): Promise<string> {
@@ -63,6 +63,6 @@ export function realSourceRefDeps(scope: string): SourceRefDeps | null {
       );
       return out;
     },
-    isLocalFile: (sourceKey) => isLocalSource(sourceKey),
+    isLocalFile: (sourceKey) => hasNoStoredSource(sourceKey),
   };
 }

@@ -168,9 +168,9 @@ test("a file read on the main thread is read with the options a worker prepares 
 test("the viewport hands the scene the blob that came with the model, and the bulk load prepares and lets go", () => {
     const viewport = readFileSync(join(process.cwd(), "src/viewport/native/NativeViewport.tsx"), "utf8");
     assert.match(viewport, /scene\.load\(model\.bytes, key, \{[^}]*prepared: model\.takePrepared\?\.\(\)[^}]*\}\)/);
-    // loads.ts pulls in the stores and the scene: its wiring is read, not run.
-    const loads = readFileSync(join(process.cwd(), "src/components/asset_browser/assetsTab/loads.ts"), "utf8");
-    const bulk = loads.slice(loads.indexOf("async function loadEach("));
+    // runBulkLoad.ts pulls in the stores and the scene: its wiring is read, not run.
+    const loads = readFileSync(join(process.cwd(), "src/components/asset_browser/assetsTab/runBulkLoad.ts"), "utf8");
+    const bulk = loads.slice(loads.indexOf("async function runBulkLoad<"));
     assert.match(bulk, /const endPreparing = beginGlbPreparing\(\)/);
     assert.match(bulk, /preparedAhead<[^>]*>\(\s*downloadedAhead</, "a model is prepared after it is downloaded, as part of preparing its node");
     assert.match(bulk, /await prepareGlbAhead\(p\.url, glb, /);

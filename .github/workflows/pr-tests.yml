@@ -176,6 +176,20 @@ jobs:
           fail-fast: false
           matrix:
             shard: [1, 2, 3, 4]
+        # For the tests whose server keeps its records in a database (test_feedback_share.py): as in test-rest.
+        services:
+          postgres:
+            image: postgres:16
+            env:
+              POSTGRES_PASSWORD: test
+              POSTGRES_DB: adapytest
+            ports:
+              - 5432:5432
+            options: >-
+              --health-cmd pg_isready
+              --health-interval 10s
+              --health-timeout 5s
+              --health-retries 5
         defaults:
           run:
             shell: bash -l {0}
@@ -216,6 +230,7 @@ jobs:
           env:
             ADA_TEST_SHARD: ${{ matrix.shard }}/4
             ADA_TEST_VIEWER_PYTHON: ${{ github.workspace }}/.pixi/envs/viewer-api-tests/bin/python
+            ADA_TEST_POSTGRES_URL: postgresql://postgres:test@localhost:5432/adapytest
           run: pixi run -e tests test-browser
 
     # The one check for the browser tests, under the name the single job had: the shards above are
@@ -395,7 +410,7 @@ jobs:
           run: pixi run -e viewer-api-tests-adacpp test-rest-adacpp
 
     # The committed viewer bundle (index.zip and its stamp index.zip.inputs) changes on main only:
-    # tag-on-pr-merge.yaml rebuilds it there before a release. When pull requests committed their own
+    # tag-on-pr-merge.yaml rebuilds it there for a release. When pull requests committed their own
     # builds, each merge made the others conflict in it. This fails when the pull request changes either
     # file against its merge base, and prints the command that takes main's version back. The viewer of
     # the pull request's sources is the `viewer` job's: built, checked for strings that do not come from

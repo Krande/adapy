@@ -12,13 +12,15 @@ from ada.cadit.ifc.read.geom.placement import get_local_placement
 from ada.cadit.ifc.utils import plane_angle_scale
 from ada.config import logger
 from ada.core.vector_utils import calc_yvec, unit_vector
+from ada.geom.placement import Axis2Placement3D
+from ada.sections.categories import BaseTypes
 
-from .geom.geom_reader import import_geometry_from_ifc_geom
-from .geom.placement import placement_from_ifc_4x4
+from .geom.placement import axis3d, placement_from_ifc_4x4
 from .geom.solids import revolved_solid_frame
-from .read_beam_section import import_section_from_ifc
+from .read_beam_section import import_section_from_ifc, place_in_profile
 from .read_materials import read_material
 from .reader_utils import get_associated_material, get_beam_body, get_ifc_body
+from .section_place import CENTRED, HALF_TURN, beam_line, node_line_shift
 
 if TYPE_CHECKING:
     from ada.cadit.ifc.store import IfcStore
@@ -74,13 +76,18 @@ def import_ifc_beam(ifc_elem, name, ifc_store: IfcStore) -> Beam:
     # is unreliable: a swept beam's axis is an IfcIndexedPolyCurve, not an IfcPolyline.)
     body_type = body_solid.is_a()
     if body_type == "IfcFixedReferenceSweptAreaSolid":
-        beam = import_polyline_beam(ifc_elem, axis, name, sec, mat, ifc_store)
+        place = _place_in(ifc_store, body_solid.SweptArea, sec)[0]
+        if place not in (CENTRED, HALF_TURN):
+            raise ValueError("a swept beam cannot state where its profile is")
+        beam = import_polyline_beam(ifc_elem, axis, name, sec, mat, ifc_store, upside_down=place == HALF_TURN)
     else:
         # IfcExtrudedAreaSolid (straight) or IfcExtrudedAreaSolidTapered (→ BeamTapered)
         beam = import_straight_beam(ifc_elem, axis, name, sec, mat, ifc_store, body_solid)
 
+    # A beam with an eccentricity is in world coordinates, the clips are in the system of the element
+    world = _world_matrix(ifc_elem) if clips and beam.e1 is not None else None
     for i, clip in enumerate(clips):
-        beam.add_boolean(half_space_from_ifc(clip, f"{name}_cut{i}"))
+        beam.add_boolean(half_space_from_ifc(clip, f"{name}_cut{i}", world))
     return beam
 
 
@@ -105,14 +112,30 @@ def half_space_from_ifc(half_space, name: str, world: np.ndarray | None = None):
     )
 
 
+def _place_in(ifc_store: IfcStore, profile_def, sec):
+    """``place_in_profile`` and the ``node_line_shift`` of ``sec``, worked out once for a profile that many beams share."""
+    places = ifc_store.profile_places
+    key = profile_def.id()
+    if key not in places:
+        try:
+            places[key] = place_in_profile(profile_def, sec), node_line_shift(sec)
+        except ValueError as exc:
+            places[key] = exc
+    if isinstance(places[key], ValueError):
+        raise ValueError(str(places[key]))
+    return places[key]
+
+
 def import_straight_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore, body_solid=None) -> Beam:
     if body_solid is None:
         body_solid = get_ifc_body(ifc_elem)
-    body = import_geometry_from_ifc_geom(body_solid)
+    # Of the body, only its place and its depth: the profile is read as the section
+    position = axis3d(body_solid.Position) if body_solid.Position is not None else Axis2Placement3D()
+    depth = body_solid.Depth
 
     extra_opts = {}
-    obj_placement = ifc_elem.ObjectPlacement
-    if obj_placement is not None:
+    world = _world_matrix(ifc_elem)
+    if ifc_elem.ObjectPlacement is not None:
         # n1/n2 stay in the beam's LOCAL frame (the extrusion's own position/direction — this is
         # also where the cardinal-point offset lives, baked into ExtrudedAreaSolid.Position by the
         # authoring tool), and the FULL ObjectPlacement world transform becomes the beam placement.
@@ -122,28 +145,27 @@ def import_straight_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore, bo
         # extrude DIRECTION but left the location + origin untransformed, dropping the placement
         # entirely and rendering the beam at the wrong spot. placement_from_ifc_4x4 reconciles the
         # column<->row transpose in Placement.get_matrix4x4 so the scene applies the intended matrix.
-        extra_opts["placement"] = placement_from_ifc_4x4(get_local_placement(obj_placement))
-    extrude_dir = unit_vector(body.position.axis)
-    ref_dir = unit_vector(body.position.ref_direction)
-    p1 = body.position.location
+        extra_opts["placement"] = placement_from_ifc_4x4(world)
+    extrude_dir = unit_vector(position.axis)
+    ref_dir = unit_vector(position.ref_direction)
     local_y = calc_yvec(ref_dir, extrude_dir)
-    # The extrusion is placed at the profile's ORIGIN. A beam read here states no offset, so its centroid is on its
-    # node line (OffsetHelper.curve_offset_local): for an angle or a T, whose origin is not its centroid, the node line
-    # is the origin moved by the centroid's place against it. The solid is drawn where the file has it either way;
-    # taking the origin as the node line put the members' axes (and the joints a clash check finds) one centroid shift
-    # off the file's own Axis representation. Under ``geom_beam_no_offset_reference = "origin"`` the origin is the
-    # node line, and there is nothing to move.
-    from ada.api.beams.justification import no_offset_node_line_local
-
-    shift = float(no_offset_node_line_local(sec, strict=False)[2])
-    if shift != 0.0:
-        p1 = np.asarray(p1, dtype=float) + shift * np.asarray(local_y, dtype=float)
-    p2 = p1 + extrude_dir * body.depth
+    # The solid is drawn where the file has it; the node line is that of ``section_place.beam_line``
+    place, shift = _place_in(ifc_store, body_solid.SweptArea, sec)
+    line = beam_line(sec, place, shift, position.location, ref_dir, local_y)
+    p1, p2 = line.start, line.start + np.asarray(extrude_dir, dtype=float) * depth
+    up = local_y if place == CENTRED else line.up
+    if line.eccentricity is not None:
+        # In world coordinates, as a revolved beam: the solid takes an eccentricity in the axes of the world and the
+        # FE mesh in those of the placement, which are the same without one
+        rot = world[:3, :3]
+        extra_opts = {"e1": rot @ line.eccentricity, "e2": rot @ line.eccentricity}
+        p1, p2 = (rot @ p + world[:3, 3] for p in (p1, p2))
+        up = rot @ up
 
     common = dict(
         sec=sec,
         mat=mat,
-        up=local_y,
+        up=up,
         guid=ifc_elem.GlobalId,
         ifc_store=ifc_store,
         units=ifc_store.assembly.units,
@@ -156,6 +178,14 @@ def import_straight_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore, bo
         from ada import BeamTapered
 
         end_sec = import_section_from_ifc(body_solid.EndSweptArea, units=ifc_store.assembly.units)
+        end_place = _place_in(ifc_store, body_solid.EndSweptArea, end_sec)[0]
+        if place not in (CENTRED, HALF_TURN) or end_place != place:
+            raise ValueError("a tapered beam cannot state where its profiles are")
+        if sec.type == BaseTypes.ANGULAR:
+            raise ValueError("a tapered beam has no solid with an angle")
+        # Its solid has the origins of its sections on the node line, not their centroids
+        p1 = np.asarray(position.location, dtype=float)
+        p2 = p1 + np.asarray(extrude_dir, dtype=float) * depth
         return BeamTapered(name, p1, p2, tap=end_sec, **common)
 
     return Beam(name, p1, p2, **common)
@@ -172,14 +202,18 @@ def import_revolved_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore, bo
     position, solid_axis, angle = revolved_solid_frame(body_solid)
     rot_axis = np.asarray(unit_vector(solid_axis.axis), dtype=float)
     foot = np.asarray(solid_axis.location, dtype=float)
-    origin, profile_x, profile_z = _profile_frame(body_solid.SweptArea, position)
+    origin = np.asarray(position.location, dtype=float)
+    profile_x = np.asarray(unit_vector(position.ref_direction), dtype=float)
+    profile_z = np.asarray(unit_vector(position.axis), dtype=float)
+    profile_y = np.cross(profile_z, profile_x)
 
     if axis is not None:
         _warn_where_axis_differs(name, axis, _Arc.of(origin, foot, rot_axis, angle))
 
     # The beam runs where the origin of its section does, which is not always the origin of the file's profile
-    dx, dy = _section_offset(body_solid.SweptArea, sec)
-    origin = origin + dx * profile_x + dy * np.cross(profile_z, profile_x)
+    place, _ = _place_in(ifc_store, body_solid.SweptArea, sec)
+    origin = origin + place.x * profile_x + place.y * profile_y
+    profile_x = place.cos * profile_x + place.sin * profile_y
     arc = _Arc.of(origin, foot, rot_axis, angle)
     radial = (arc.p1 - arc.center) / arc.radius
     along = float(profile_z @ np.cross(rot_axis, radial))
@@ -263,102 +297,13 @@ def _world_matrix(ifc_elem) -> np.ndarray:
     return np.asarray(get_local_placement(ifc_elem.ObjectPlacement), dtype=float)
 
 
-def _profile_frame(profile, position) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The origin, x axis and normal of a swept profile: the ``position`` of the solid and, for a parametric
-    profile, the profile's own 2D ``Position`` in it."""
-    origin = np.asarray(position.location, dtype=float)
-    x = np.asarray(unit_vector(position.ref_direction), dtype=float)
-    z = np.asarray(unit_vector(position.axis), dtype=float)
-    own = getattr(profile, "Position", None)
-    if own is not None:
-        y = np.cross(z, x)
-        u, v = (float(c) for c in own.Location.Coordinates[:2])
-        origin = origin + u * x + v * y
-        if own.RefDirection is not None:
-            c, s = unit_vector(np.asarray(own.RefDirection.DirectionRatios[:2], dtype=float))
-            x = c * x + s * y
-    return origin, x, z
-
-
-def _outline_measures(sec) -> tuple[list[float], np.ndarray | None]:
-    """The ``[xmin, ymin, xmax, ymax]`` and the area centroid of the outline ``sec`` is drawn with."""
-    from ada.api.beams.geom_beams import section_to_arbitrary_profile_def_with_voids
-
-    return _curve_measures(section_to_arbitrary_profile_def_with_voids(sec).outer_curve)
-
-
-def _curve_measures(curve) -> tuple[list[float], np.ndarray | None]:
-    from ada.geom import curves as geo_cu
-
-    if isinstance(curve, geo_cu.Circle):
-        x, y = (float(c) for c in list(curve.position.location)[:2])
-        r = float(curve.radius)
-        return [x - r, y - r, x + r, y + r], np.array([x, y])
-    if isinstance(curve, geo_cu.IndexedPolyCurve):
-        pts = []
-        for seg in curve.segments:
-            if isinstance(seg, geo_cu.ArcLine):
-                pts += [seg.start, seg.midpoint, seg.end]
-            elif isinstance(seg, geo_cu.Edge):
-                pts += [seg.start, seg.end]
-            else:
-                raise ValueError(f"the outline of its section has a {type(seg).__name__}")
-    elif isinstance(curve, geo_cu.PolyLine):
-        pts = list(curve.points)
-    else:
-        raise ValueError(f"the outline of its section is a {type(curve).__name__}")
-    xy = np.array([[float(c) for c in list(p)[:2]] for p in pts])
-    nxt = np.roll(xy, -1, axis=0)
-    cross = xy[:, 0] * nxt[:, 1] - nxt[:, 0] * xy[:, 1]
-    area = cross.sum() / 2
-    centroid = ((xy + nxt) * cross[:, None]).sum(axis=0) / (6 * area) if area != 0 else None
-    return [*xy.min(axis=0), *xy.max(axis=0)], centroid
-
-
-def _section_offset(profile, sec) -> tuple[float, float]:
-    """Where the origin of ``sec`` is in the coordinates of ``profile``: a section keeps the shape of a profile, not
-    where its outline lies. Raise ValueError when the outline ``sec`` is drawn with is another one."""
-    from .geom.surfaces import arbitrary_closed_profile_def
-
-    box, centroid = _outline_measures(sec)
-    size = max(box[2] - box[0], box[3] - box[1])
-    file_centroid = None
-    if profile.is_a("IfcArbitraryClosedProfileDef"):
-        file_box, file_centroid = _curve_measures(arbitrary_closed_profile_def(profile).outer_curve)
-    elif profile.is_a("IfcCircleProfileDef"):
-        r = float(profile.Radius)
-        file_box = [-r, -r, r, r]
-    else:
-        # The origin of the other parametric profiles is the middle of their bounding box
-        def first(*names):
-            return next((float(v) for n in names if (v := getattr(profile, n, None)) is not None), None)
-
-        h = first("OverallDepth", "Depth", "YDim")
-        w = first("OverallWidth", "FlangeWidth", "Width", "XDim")
-        if w is None and profile.is_a("IfcLShapeProfileDef"):
-            w = h  # an equal angle leaves its width out
-        if w is None or h is None:
-            raise ValueError(f"the outline of an {profile.is_a()} is not known")
-        file_box = [-w / 2, -h / 2, w / 2, h / 2]
-
-    offset = np.subtract(file_box[:2], box[:2])
-    same = np.allclose(np.subtract(file_box[2:], box[2:]), offset, rtol=0, atol=1e-3 * size)
-    if same and centroid is not None and file_centroid is not None:
-        same = np.allclose(file_centroid - centroid, offset, rtol=0, atol=1e-2 * size)
-    if not same:
-        raise ValueError(f'section "{sec.name}" does not have the outline of the profile of its body')
-    if float(np.linalg.norm(offset)) <= 1e-6 * size:
-        return 0.0, 0.0
-    return float(offset[0]), float(offset[1])
-
-
 def _warn_where_axis_differs(name, axis, arc: _Arc) -> None:
     """Log one warning when the trimmed circle ``axis`` is not ``arc``, that of the body."""
     if not (axis.is_a("IfcTrimmedCurve") and axis.BasisCurve.is_a("IfcCircle")):
         logger.info(f'Beam "{name}": its axis is an {axis.is_a()}, not compared with the arc of its body')
         return
 
-    from .geom.placement import axis2d_as_3d, axis3d
+    from .geom.placement import axis2d_as_3d
 
     placed = axis.BasisCurve.Position
     position = axis2d_as_3d(placed) if placed.is_a("IfcAxis2Placement2D") else axis3d(placed)
@@ -406,9 +351,10 @@ def _warn_where_axis_differs(name, axis, arc: _Arc) -> None:
         )
 
 
-def import_polyline_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore) -> Beam:
+def import_polyline_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore, upside_down: bool = False) -> Beam:
     """A beam swept along a multi-point polyline directrix (IfcFixedReferenceSweptAreaSolid) →
-    BeamSweep. The Axis polyline is the sweep curve (written from beam.curve)."""
+    BeamSweep. The Axis polyline is the sweep curve (written from beam.curve). ``upside_down``: its section is turned by
+    half a turn in the profile of the body."""
     from ada import BeamSweep
     from ada.api.curves import CurvePoly2d
 
@@ -441,11 +387,12 @@ def import_polyline_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore) ->
             t0 = sample_directrix(curve)[1][0]
             up = np.cross(t0, np.asarray(fixed_ref.DirectionRatios, dtype=float))
             if float(np.linalg.norm(up)) > 1e-9:
-                up_kw = dict(up=tuple(float(c) for c in up / np.linalg.norm(up)))
+                up = (-up if upside_down else up) / np.linalg.norm(up)
+                up_kw = dict(up=tuple(float(c) for c in up))
     else:
         curve = CurvePoly2d.from_3d_points(coords)
 
-    return BeamSweep(
+    beam = BeamSweep(
         name,
         curve=curve,
         sec=sec,
@@ -455,3 +402,6 @@ def import_polyline_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore) ->
         units=ifc_store.assembly.units,
         **up_kw,
     )
+    if upside_down and not up_kw:
+        beam.up = Direction(*(-np.asarray(beam.up, dtype=float)))
+    return beam

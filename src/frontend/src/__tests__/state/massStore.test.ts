@@ -14,7 +14,7 @@ const fakeLocalStorage = {
 (globalThis as unknown as Record<string, unknown>).window = {localStorage: fakeLocalStorage};
 
 const M = await import("@/state/massStore");
-const {useSelectedObjectStore} = await import("@/state/useSelectedObjectStore");
+const {setActiveViewport} = await import("@/viewport/api/viewportApi");
 const {useLineageStore} = await import("@/state/lineageStore");
 const store = () => M.useMassOverlayStore.getState();
 
@@ -66,24 +66,23 @@ test("toggle() flips enabled", () => {
 });
 
 test("massTakeoffNow: a selection that resolves to no names is scoped (not the whole model), not treated as no selection", () => {
-    // A selection exists (`hasActiveSelection` true -- something is in `selectedObjects`) but
+    // A selection exists (`hasActiveSelection` true -- the viewport counts one object) but
     // nothing in the scene can resolve it to a name (no matching lineage entry/loaded group is
     // set up here at all, so `selectedObjectNames()` comes back empty). The bug this guards:
     // `massTakeoffNow` used to treat an empty NAME set the same as "nothing selected" and fell
     // back to the whole model's take-off -- `scoped` came back false.
-    useSelectedObjectStore.setState({selectedObjects: new Map([[{} as never, new Set(["range-1"])]])});
+    const withdraw = setActiveViewport({selectionCount: () => 1, selection: () => [{model: "m", id: "range-1"}]} as never);
     try {
         const t = M.massTakeoffNow();
         assert.equal(t.scoped, true, "a selection the scene could not name is still a selection");
         assert.equal(t.totalMass, 0);
         for (const c of t.categories) assert.equal(c.count, 0);
     } finally {
-        useSelectedObjectStore.setState({selectedObjects: new Map()});
+        withdraw();
     }
 });
 
 test("massTakeoffNow: no selection at all falls back to the whole model (scoped: false)", () => {
-    useSelectedObjectStore.setState({selectedObjects: new Map()});
     const t = M.massTakeoffNow();
     assert.equal(t.scoped, false);
 });

@@ -1,6 +1,6 @@
 import React, {useRef, useState} from "react";
 import {uploadFile} from "@/utils/scene/handlers/upload_source_file";
-import {alertDialog} from "@/plugins/dialogs";
+import {alertDialog, errorText} from "@/plugins/dialogs";
 
 // The picker modal drives the move flows and the upload-destination prompt;
 // ``onPick`` is the closure that knows what to do once a destination is chosen.
@@ -60,7 +60,7 @@ export function useUploads(p: {setPicker: (picker: FolderPicker | null) => void}
                 });
             } catch (err) {
                 console.error("upload failed", file.name, err);
-                failures.push(file.name);
+                failures.push(`${file.name}: ${errorText(err)}`);
             }
         }
         setUploading(false);

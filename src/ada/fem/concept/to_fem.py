@@ -578,7 +578,7 @@ def _nodes_in_section_plane(bm: Beam, fem: FEM, p: np.ndarray, tol: float) -> li
 
 def _section_half_extents(bm: Beam) -> tuple[float, float]:
     sec = bm.section
-    if sec.r is not None:
+    if sec.type in (sec.TYPES.TUBULAR, sec.TYPES.CIRCULAR):  # of another section, ``r`` is the radius of its corners
         return sec.r, sec.r
 
     widths = [w for w in (sec.w_top, sec.w_btn) if w is not None]

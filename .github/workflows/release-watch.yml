@@ -19,7 +19,7 @@ name: Release watch
 #
 # The bump changes what the viewer is built from (its WebGPU renderer), but the PR leaves the committed
 # viewer bundle alone: pr-tests builds and tests the new viewer, and tag-on-pr-merge.yaml commits it on
-# main after the merge.
+# main after the merge, before the release its label asks for.
 
 on:
   schedule:

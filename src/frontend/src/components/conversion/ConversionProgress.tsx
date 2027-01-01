@@ -50,7 +50,8 @@ const ConversionProgress: React.FC<ConversionProgressProps> = ({isClaimed: hostC
     const errors = useLoadQueueStore((s) => s.errors);
     const removeQueued = useLoadQueueStore((s) => s.removeQueued);
     const clearError = useLoadQueueStore((s) => s.clearError);
-    const loadCurrentName = loadCurrent?.name ?? null;
+    // A bulk load has an operation of its own in the list.
+    const loadCurrentName = loadCurrent && !loadCurrent.bulk ? loadCurrent.name : null;
     const shownLoad = withoutClaimed({currentName: loadCurrentName, queued, errors}, isClaimed);
     const loadQueued = shownLoad.queued;
     const loadErrors = shownLoad.errors;
