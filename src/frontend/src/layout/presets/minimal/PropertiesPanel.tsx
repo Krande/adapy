@@ -30,8 +30,8 @@ const PHONE_SHEET =
   "absolute inset-x-0 bottom-0 z-30 max-h-[50%] rounded-t-lg border-t border-[var(--ada-panel-border)] shadow-xl text-[var(--ada-panel-text)] p-2 " +
   "[background:linear-gradient(var(--ada-panel-bg),var(--ada-panel-bg)),var(--ada-window-base,#111827)]";
 
-/** `escape`: this panel may take the key (none of the layout's own sheets is open over it). */
-export function PropertiesPanel({phone, escape}: {phone: boolean; escape: boolean}) {
+/** Whether the panel is drawn in this frame: open, and not in a window the user floated or docked. */
+export function useObjectInfoHere(phone: boolean): boolean {
   const {env} = useLayout();
   const customisable = useCustomisablePanels();
   const doc = useClassicDoc();
@@ -39,9 +39,17 @@ export function PropertiesPanel({phone, escape}: {phone: boolean; escape: boolea
   const panel = getPanel(ID);
   const open = !!usePanelStates(panel ? [panel] : [], env).get(ID)?.open;
   // A phone has one place for it, wherever a wider window had put it.
-  const here = !!panel && open && (phone || shownPlace(doc, ID, customisable, narrow) === "home");
+  return !!panel && open && (phone || shownPlace(doc, ID, customisable, narrow) === "home");
+}
+
+/** `escape`: this panel may take the key (none of the layout's own sheets is open over it). */
+export function PropertiesPanel({phone, escape}: {phone: boolean; escape: boolean}) {
+  const customisable = useCustomisablePanels();
+  const doc = useClassicDoc();
+  const panel = getPanel(ID);
+  const here = useObjectInfoHere(phone);
   useEscapeBelow(here && escape, close);
-  if (!here) return null;
+  if (!here || !panel) return null;
   const movable = !phone && customisable && !doc.floats[ID];
   return (
     <PanelHeaderActionsProvider actions={movable ? columnActions(panel, doc) : []} panelId={!phone && customisable ? ID : undefined}>
