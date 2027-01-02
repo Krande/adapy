@@ -11,12 +11,13 @@ a cap.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Iterable
 
 import asyncpg
 
 from ada.assoc.records import LinkRow, SourceState
-from ada.assoc.store import MAX_LIMIT, Intent, LinkQuery, LinkStore
+from ada.assoc.store import MAX_LIMIT, RUN_IN_TEXT, Intent, LinkQuery, LinkStore
 
 from ._common import _loads_jsonb
 
@@ -24,6 +25,21 @@ __all__ = ["PgLinkStore"]
 
 _COLUMNS = (
     "scope, kind, element_key, anc, doc_key, ck, grp, source, revision, geometry_sha256, fp, created_at, status, data"
+)
+
+
+#: The texts ``ada.assoc.store.runs_of`` looks for a simulation run in: a row's elements, and the rest.
+_ELEMENTS = "(l.element_key || ' ' || array_to_string(l.anc, ' ') || ' ' || COALESCE(l.data->>'other_key', ''))"
+_OTHER = (
+    "(l.doc_key || ' ' || l.data::text || ' ' || "
+    "CASE WHEN l.kind = 'sim_run' THEN '_simulations/' || COALESCE(l.data->>'run_id', '') || '/' ELSE '' END)"
+)
+#: Whether a row can name a run at all: most name none, and the texts above cost several times this.
+_MAY_NAME = "(l.kind = 'sim_run' OR {})".format(
+    " OR ".join(
+        rf"{text} LIKE '%\_simulations/%'"
+        for text in ("l.doc_key", "l.element_key", "array_to_string(l.anc, ' ')", "l.data::text")
+    )
 )
 
 
@@ -68,6 +84,10 @@ def _where(scope: str, q: LinkQuery) -> tuple[str, list]:
         clauses.append(f'(l.element_key = ANY({u}::text[] COLLATE "C") OR l.anc && {u}::text[])')
     if q.sim_statuses is not None:
         clauses.append(f"(l.kind <> 'sim_run' OR l.status = ANY({p(list(q.sim_statuses))}::text[]))")
+    if q.without_runs:
+        runs = "|".join(map(re.escape, q.without_runs))
+        pattern = RUN_IN_TEXT.replace("([0-9A-Za-z-]+)", f"({runs})([^0-9A-Za-z-]|$)")
+        clauses.append(f"NOT ({_MAY_NAME} AND {_ELEMENTS} || ' ' || {_OTHER} ~ {p(pattern)})")
     return " AND ".join(clauses), params
 
 
@@ -175,6 +195,22 @@ class PgLinkStore(LinkStore):
         where, params = _where(self.scope, q)
         found = await self.pool.fetch(f"SELECT * FROM element_links l WHERE {where} ORDER BY l.grp, l.id", *params)
         return [LinkRow.from_dict(_row_dict(r)) for r in found]
+
+    async def runs_named(self, q: LinkQuery, limit: int) -> dict[str, bool]:
+        where, params = _where(self.scope, q)
+        found = await self.pool.fetch(
+            f"""
+            SELECT t.run, BOOL_OR(t.of_element) AS of_element
+            FROM (SELECT {_ELEMENTS} AS elements, {_OTHER} AS other FROM element_links l WHERE {where} AND {_MAY_NAME}) m
+            CROSS JOIN LATERAL (
+                SELECT (regexp_matches(m.elements, '{RUN_IN_TEXT}', 'g'))[1] AS run, TRUE AS of_element
+                UNION ALL
+                SELECT (regexp_matches(m.other, '{RUN_IN_TEXT}', 'g'))[1], FALSE
+            ) t GROUP BY t.run LIMIT {int(limit)}
+            """,
+            *params,
+        )
+        return {r["run"]: r["of_element"] for r in found}
 
     async def query(self, q: LinkQuery) -> dict:
         where, params = _where(self.scope, q)

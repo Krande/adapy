@@ -598,7 +598,8 @@ class FEAResultStreamAdapter:
         Cached as ``self._elem_field_groups`` so callers (specs +
         iterators) walk the FEAResult.results list once. Skip
         ElementFieldData with an unknown elem_type — the GLB has no
-        geometry for it so colouring it would have nowhere to land."""
+        geometry for it so colouring it would have nowhere to land —
+        and one whose rows are not laid out as the bake reads them."""
 
         from ada.fem.results.field_data import ElementFieldData
         from ada.fem.shapes.mesh_types import ada_to_str_type
@@ -612,7 +613,8 @@ class FEAResultStreamAdapter:
         for r in self._loaded().results:
             if not isinstance(r, ElementFieldData):
                 continue
-            if r.elem_type is None:
+            if r.elem_type is None or r.elem_labels is not None:
+                # No cell type, or values without the (element, point) columns the bake reads.
                 continue
             elem_type_str = ada_to_str_type.get(r.elem_type)
             if elem_type_str is None:

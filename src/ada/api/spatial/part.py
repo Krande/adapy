@@ -81,7 +81,7 @@ class Part(BackendGeom):
         self._walls = list()
         self._connections = Connections(parent=self)
         self._materials = Materials(parent=self)
-        self._sections = Sections(parent=self)
+        self._sections = Sections(parent=self, units=self.units)
         self._colour = color
         self._masses = []
         self._instances: dict[Any, Instance] = dict()
@@ -258,6 +258,7 @@ class Part(BackendGeom):
         return joint
 
     def add_weld(self, weld: Weld) -> Weld:
+        weld._take_units(self.units)
         weld.parent = self
         self._welds.append(weld)
         self._invalidate_welds_for_cache()
@@ -296,6 +297,7 @@ class Part(BackendGeom):
         return self._sections.add(section)
 
     def add_mass(self, mass: MassPoint) -> MassPoint:
+        mass._take_units(self.units)
         self._masses.append(mass)
         mass.parent = self
 
@@ -2184,7 +2186,10 @@ class Part(BackendGeom):
             # The Part's own placement is a length in its parent's frame: convert it with the
             # contents, or every consumer (STEP/IFC/GLB writers, world matrices) places the
             # converted geometry at the old-unit offset.
-            self._placement = self._placement.with_scaled_origin(Units.get_scale_factor(self._units, value))
+            scale_factor = Units.get_scale_factor(self._units, value)
+            self._placement = self._placement.with_scaled_origin(scale_factor)
+            if len(self.fem.nodes) > 0:
+                self.fem.keep_units(self._units)
             for bm in self.beams:
                 bm.units = value
 
@@ -2200,8 +2205,13 @@ class Part(BackendGeom):
             for wall in self.walls:
                 wall.units = value
 
-            for pen in self.booleans:
-                pen.units = value
+            for obj in chain(self.booleans, self._welds, self._masses, self._connections):
+                obj.units = value
+
+            for instance in self._instances.values():
+                instance.placements = [place.with_scaled_origin(scale_factor) for place in instance.placements]
+
+            self.nodes.convert_units(value)
 
             for p in self.get_all_subparts():
                 p.units = value
@@ -2210,18 +2220,7 @@ class Part(BackendGeom):
             self.materials.units = value
             self._units = value
             if isinstance(self, Assembly) and self._ifc_store is not None:
-                from ada.cadit.ifc.plan.units import (
-                    IFC_SCALED_UNIT_TYPES,
-                    ifc_si_prefix,
-                )
-
-                f = self._ifc_store.f
-                res = {x.UnitType.upper(): x for x in f.by_type("IFCSIUNIT")}
-                prefix = ifc_si_prefix(value)
-                for unit_type in IFC_SCALED_UNIT_TYPES:
-                    si_unit = res.get(unit_type)
-                    if si_unit is not None:
-                        si_unit.Prefix = prefix
+                self._ifc_store.units_changed = True  # its file is converted when it is next asked for
 
     @property
     def groups(self) -> dict[str, Group]:

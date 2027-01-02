@@ -9,6 +9,13 @@ import numpy as np
 from ada.fem.shapes.definitions import LineShapes, ShellShapes, SolidShapes
 
 
+def step_key(step) -> float:
+    """The value of ``step`` for a key that tells steps apart: an int when it is a whole number (a load
+    case, a mode), else the float it is (a time)."""
+    whole = int(step)
+    return whole if whole == step else float(step)
+
+
 @dataclass(frozen=True)
 class FieldPresentation:
     """Optional semantic/presentation metadata for a result field.
@@ -121,6 +128,55 @@ class ElementFieldData(FieldData):
     elem_type: LineShapes | ShellShapes | SolidShapes = None
     COLS: ClassVar[list[str]] = ["elem_label", "sec_num"]
     int_positions: list[tuple] = None
+    #: None when the rows of ``values`` start with the COLS. Otherwise ``values`` holds components only,
+    #: ``[element, point, component]`` (``[element, component]`` or ``[element]`` for one point or value),
+    #: and these are the ids of its elements.
+    elem_labels: np.ndarray | None = None
+    #: What the points belong to, when a cell type has more than one set of them: a structure element (the
+    #: layers of a shell), a family of integration points. Point 5 of one is not point 5 of another.
+    point_set: str | None = None
+    #: Why a reader could not tell which elements the values are of; None when it could.
+    elements_unknown: str | None = None
+
+    def why_no_rows(self) -> str | None:
+        """Why :meth:`keyed_rows` can't name the element of each value, or None when it can."""
+        if self.elements_unknown is not None:
+            return self.elements_unknown
+        if self.elem_labels is None and np.ndim(self.values) != 2:
+            return f"values of shape {np.shape(self.values)} need elem_labels, the ids of their elements"
+        return None
+
+    def keyed_rows(self) -> np.ndarray:
+        """``values`` as rows ``[element, point, *components]``, points numbered from 1."""
+        problem = self.why_no_rows()
+        if problem:
+            raise ValueError(f"element field {self.name!r} at step {self.step}: {problem}")
+        if self.elem_labels is None:
+            return self.values
+        values = np.asarray(self.values)
+        n_points = values.shape[1] if values.ndim == 3 else 1
+        if len(values) != len(self.elem_labels):
+            raise ValueError(
+                f"element field {self.name!r} at step {self.step}: {len(values)} elements with values, "
+                f"{len(self.elem_labels)} element ids"
+            )
+        rows = values.reshape(len(values) * n_points, values.shape[-1] if values.ndim > 1 else 1)
+        labels = np.repeat(np.asarray(self.elem_labels), n_points)
+        return np.column_stack((labels, np.tile(np.arange(1, n_points + 1), len(values)), rows))
+
+    def with_keyed_rows(self, rows: np.ndarray) -> np.ndarray:
+        """``values`` with what ``rows`` (as :meth:`keyed_rows`) says instead, laid out as they are;
+        NaN where ``rows`` has no row."""
+        if self.elem_labels is None:
+            return rows
+        shape = np.shape(self.values)
+        n_points = shape[1] if len(shape) == 3 else 1
+        labels = np.asarray(self.elem_labels)
+        order = np.argsort(labels, kind="stable")
+        elements = order[np.searchsorted(labels, rows[:, 0], sorter=order)]
+        out = np.full((shape[0] * n_points, rows.shape[1] - 2), np.nan)
+        out[elements * n_points + rows[:, 1].astype(np.int64) - 1] = rows[:, 2:]
+        return out.reshape(shape if len(shape) == 1 else (*shape[:-1], out.shape[1]))
 
     def get_by_element_id(self, elem_ids: list[int], int_points: list[int] = None) -> ElementFieldData:
         data = []

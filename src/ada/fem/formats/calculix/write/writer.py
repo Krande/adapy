@@ -16,7 +16,11 @@ from ada.fem.formats.abaqus.write.write_sections import (
     shell_section_str,
     solid_section_str,
 )
-from ada.fem.formats.utils import get_fem_model_from_assembly, report_unwritten_beam_ecc
+from ada.fem.formats.utils import (
+    append_suffix,
+    get_fem_model_from_assembly,
+    report_unwritten_beam_ecc,
+)
 from ada.fem.steps import StepExplicit
 
 from ..compatibility import check_compatibility
@@ -47,7 +51,7 @@ def to_fem(assembly: Assembly, name, analysis_dir, metadata=None, model_data_onl
     report_unwritten_pretension(assembly)
     report_unwritten_beam_ecc(get_fem_model_from_assembly(assembly).fem, "calculix writer", CCX_ECC_WHY)
 
-    inp_file = (analysis_dir / name).with_suffix(".inp")
+    inp_file = append_suffix(analysis_dir / name, ".inp")
 
     p = get_fem_model_from_assembly(assembly)
     steps = all_steps(assembly)

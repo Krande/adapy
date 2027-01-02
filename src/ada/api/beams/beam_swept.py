@@ -4,7 +4,8 @@ from typing import TYPE_CHECKING, Iterable
 
 import numpy as np
 
-from ada.api.curves import CurveOpen2d, CurveOpen3d
+from ada.api.curves import CurveOpen2d, CurveOpen3d, scaled_path
+from ada.base.units import Units
 from ada.geom import Geometry
 
 from .base_bm import Beam
@@ -89,6 +90,24 @@ class BeamSweep(Beam):
     def directrix(self) -> CURVE_GEOM_TYPES:
         """The sweep path as an ``ada.geom`` curve of ``Edge``/``ArcLine`` segments."""
         return self._directrix
+
+    @property
+    def units(self):
+        return self._units
+
+    @units.setter
+    def units(self, value):
+        if isinstance(value, str):
+            value = Units.from_str(value)
+        if self._units != value:
+            scale_factor = Units.get_scale_factor(self._units, value)
+            given = self._curve
+            self._curve = scaled_path(given, scale_factor)
+            if self._directrix is given:
+                self._directrix = self._curve
+            else:
+                self._directrix = scaled_path(self._directrix, scale_factor)
+        Beam.units.fset(self, value)
 
     def sweep_frames(self, max_arc_step_deg: float | None = None):
         """``(origins, dir_x, dir_y)``: the stations the section is placed at along the path.

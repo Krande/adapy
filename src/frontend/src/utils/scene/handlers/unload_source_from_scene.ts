@@ -12,6 +12,7 @@ import {refreshThreeModelBox} from "@/utils/scene/threeModelBox";
 import {disposeObject3D} from "@/utils/scene/dispose_object";
 import {removeModelRoot} from "@/utils/tree_view/removeModelRoot";
 import {modelClosed} from "@/components/viewer/sceneHelpers/loadedModelJournal";
+import {viewportSourceViews} from "@/viewport/api/sourceViews";
 import {activeViewport} from "@/viewport/api/viewportApi";
 
 export function unload_source_from_scene(sourceName: string): void {
@@ -43,6 +44,24 @@ export function unload_source_from_scene(sourceName: string): void {
     removeModelRoot(isThisModel);
     if (!group) return;
 
+    takeGroupOff(group);
+}
+
+/** The model of `sourceName` whose place another of that name has just taken: off the screen, with its rows. The name
+ *  stays listed, and is the new one's. `group`: the old one's in the three.js scene, when it has one. */
+export function drop_replaced_source(sourceName: string, group: Object3D | null): void {
+    const keys = new Set(viewportSourceViews()?.dropReplaced(sourceName));
+    if (group) {
+        const byKey = getViewerRuntime().modelKeyMap.current;
+        byKey?.forEach((g, key) => void (g === group && keys.add(key)));
+        for (const key of keys) byKey?.delete(key);
+        takeGroupOff(group);
+    }
+    if (keys.size) removeModelRoot((root) => !!root.model_key && keys.has(root.model_key));
+}
+
+/** Take a loaded model's group out of the three.js scene and free it. */
+function takeGroupOff(group: Object3D): void {
     // Drop selection entries that point at meshes we're about to
     // detach, BEFORE we tear the group down. Without this, the
     // useSelectedObjectStore map keeps live keys to garbage-collected
@@ -51,7 +70,7 @@ export function unload_source_from_scene(sourceName: string): void {
     // highlight is gone, and the clipboard / repaint helpers walk
     // dead refs.
     const owned = new Set<unknown>();
-    (group as Object3D).traverse((child: Object3D) => {
+    group.traverse((child: Object3D) => {
         owned.add(child);
         if (child instanceof CustomBatchedMesh) owned.add(child);
     });

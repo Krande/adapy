@@ -6,6 +6,7 @@ import React from "react";
 
 import {WebsocketStatusMenu} from "@/components/WebsocketStatusMenu";
 import {navBtnClass} from "@/components/navButton";
+import {usePanelsBehindPhoneSheet} from "@/utils/usePhoneSheet";
 import {FeedbackButton} from "@/components/feedback/FeedbackButton";
 import {PluginTopBarButtons} from "@/plugins";
 import {isToolbarButtonShown, useToolbarButtonsStore} from "@/state/toolbarButtonsStore";
@@ -36,6 +37,9 @@ export function ToolbarButton({
   customisable?: boolean;
 }) {
   const recipe = CLASSIC_TOOLBAR[panel.id];
+  // Open behind another of a phone's sheets is not on screen: drawn as off, and a press brings it forward.
+  const isBehind = usePanelsBehindPhoneSheet();
+  const shown = state.open && !isBehind(panel.id);
   if (toolbarPresence(panel, state, env) === "omit") return null;
   if (recipe.statusMenu) {
     return (
@@ -47,12 +51,12 @@ export function ToolbarButton({
   const names = toolbarNames(panel);
   return (
     <button
-      className={navBtnClass(state.open, "", !state.available)}
+      className={navBtnClass(shown, "", !state.available)}
       hidden={!state.available}
       onClick={() => void toggle(panel.id)}
       title={names.title}
       aria-label={names.ariaLabel}
-      aria-pressed={state.open}
+      aria-pressed={shown}
       {...{[TOOLBAR_BUTTON_ATTR]: panel.id}}
       {...(customisable ? {[PANEL_TOGGLE_ATTR]: panel.id} : {})}
     >
