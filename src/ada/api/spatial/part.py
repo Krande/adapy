@@ -2220,18 +2220,7 @@ class Part(BackendGeom):
             self.materials.units = value
             self._units = value
             if isinstance(self, Assembly) and self._ifc_store is not None:
-                from ada.cadit.ifc.plan.units import (
-                    IFC_SCALED_UNIT_TYPES,
-                    ifc_si_prefix,
-                )
-
-                f = self._ifc_store.f
-                res = {x.UnitType.upper(): x for x in f.by_type("IFCSIUNIT")}
-                prefix = ifc_si_prefix(value)
-                for unit_type in IFC_SCALED_UNIT_TYPES:
-                    si_unit = res.get(unit_type)
-                    if si_unit is not None:
-                        si_unit.Prefix = prefix
+                self._ifc_store.units_changed = True  # its file is converted when it is next asked for
 
     @property
     def groups(self) -> dict[str, Group]:
