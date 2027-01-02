@@ -105,7 +105,7 @@ def test_a_reused_run_still_writes_a_report_saying_so(tmp_path, monkeypatch):
     a = ada.from_fem(_deck(tmp_path), "abaqus")
     res_path = default_fem_res_path("m", scratch_dir=tmp_path)[FEATypes.ABAQUS]
     res_path.parent.mkdir(parents=True, exist_ok=True)
-    res_path.write_bytes(b"a finished run's result")  # Abaqus runs are not judged before reuse
+    res_path.write_bytes(b"a finished run's result")  # with no log beside it to judge it by
     reused = object()
     monkeypatch.setattr(FemJob, "read", lambda self, executed: reused)
 

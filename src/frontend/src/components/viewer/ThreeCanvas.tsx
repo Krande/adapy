@@ -41,6 +41,8 @@ import {ensureViewportInput} from "@/viewport/input";
 import {controlsTarget, installOrthographicView} from "@/utils/scene/orthographicProjection";
 import {useGroundGridStore} from "@/state/groundGridStore";
 import {drawSelectionOutline} from "@/utils/scene/selectionOutline";
+import LostGraphicsNotice from "./LostGraphicsNotice";
+import {useGraphicsState} from "./useGraphicsState";
 
 
 const ThreeCanvas: React.FC = () => {
@@ -401,6 +403,8 @@ const ThreeCanvas: React.FC = () => {
         [rendererRef],
     );
 
+    const graphics = useGraphicsState(rendererRef);
+
     // ——— Live-subscribe perf flags that don't need a renderer rebuild ———
     // Shadow map + pixel ratio cap can be flipped on the existing
     // WebGLRenderer without recreating it. Reading them via individual
@@ -431,6 +435,11 @@ const ThreeCanvas: React.FC = () => {
         });
     }, [showPerf]);
 
-    return <div ref={containerRef} className="w-full h-full relative"/>;
+    return (
+        <>
+            <div ref={containerRef} className="w-full h-full relative"/>
+            <LostGraphicsNotice state={graphics}/>
+        </>
+    );
 };
 export default ThreeCanvas;

@@ -22,7 +22,13 @@ from .. import auth as auth_module
 from ..auth import User
 from ..browser_jobs import job_fields
 from ..scope import Scope
-from .deps import RestContext, require_catalog_store, rest_context, scope_from_path
+from .deps import (
+    RestContext,
+    require_catalog_store,
+    rest_context,
+    scope_from_path,
+    scope_of_upload,
+)
 
 router = APIRouter()
 
@@ -176,7 +182,7 @@ async def api_equipment_types_cad_upload(
     request: Request,
     type_id: str,
     filename: str = "",
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(scope_of_upload),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     """Attach a CAD/GLB asset to the type by direct body upload. The

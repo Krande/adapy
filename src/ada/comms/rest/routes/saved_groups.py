@@ -12,11 +12,14 @@ from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from .. import auth as auth_module
+from ..auth import User
 from ..scope import Scope
 from .deps import RestContext, rest_context, scope_from_path
+from .run_access import only_visible
 
 router = APIRouter()
 
@@ -60,11 +63,13 @@ def group_summaries(doc: object) -> list[dict]:
 
 @router.get("/scopes/{scope}/saved-groups")
 async def api_saved_groups(
+    request: Request,
     name: str | None = None,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
-    """The scope's saved groups, ``{groups: [{id, name, members, sources, ...}]}``; ``name`` keeps
+    """The scope's saved groups whose members' files the caller may all see, ``{groups: [{id, name, members, sources, ...}]}``; ``name`` keeps
     those whose name contains it (case-insensitive)."""
     try:
         raw = await ctx.storage.get_bytes(scope_obj, GROUPS_BLOB_KEY)
@@ -76,4 +81,5 @@ async def api_saved_groups(
         raise HTTPException(status_code=502, detail=f"unreadable saved groups: {exc}") from exc
     if name:
         groups = [g for g in groups if name.lower() in g["name"].lower()]
+    groups = await only_visible(ctx, request, user, scope_obj, groups, lambda g: g["sources"])
     return JSONResponse({"groups": groups})

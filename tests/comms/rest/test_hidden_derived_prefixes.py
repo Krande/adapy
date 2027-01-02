@@ -57,6 +57,10 @@ async def _world(tmp_path):
     return storage, scope, SimpleNamespace(storage=storage)
 
 
+#: A request to a server without a database: nothing is gated.
+_REQUEST = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db_pool=None)), state=SimpleNamespace())
+
+
 def _body(resp) -> dict:
     return json.loads(resp.body)
 
@@ -64,11 +68,17 @@ def _body(resp) -> dict:
 @pytest.mark.asyncio
 async def test_the_file_listing_hides_the_connection_tools_output(tmp_path):
     storage, scope, ctx = await _world(tmp_path)
-    files = _body(await storage_routes.api_scope_files(scope_obj=scope, include_derived=False, prefix=None, ctx=ctx))
+    files = _body(
+        await storage_routes.api_scope_files(
+            request=_REQUEST, scope_obj=scope, include_derived=False, prefix=None, ctx=ctx
+        )
+    )
     assert sorted(f["key"] for f in files["files"]) == ["cad/a.stp", "root.ifc"]
     # Naming the hidden prefix does not reveal it either.
     files = _body(
-        await storage_routes.api_scope_files(scope_obj=scope, include_derived=False, prefix="_connections/", ctx=ctx)
+        await storage_routes.api_scope_files(
+            request=_REQUEST, scope_obj=scope, include_derived=False, prefix="_connections/", ctx=ctx
+        )
     )
     assert files["files"] == []
 
@@ -76,7 +86,11 @@ async def test_the_file_listing_hides_the_connection_tools_output(tmp_path):
 @pytest.mark.asyncio
 async def test_where_derived_files_are_shown_only_the_convert_cache_is_and_under_its_source(tmp_path):
     storage, scope, ctx = await _world(tmp_path)
-    files = _body(await storage_routes.api_scope_files(scope_obj=scope, include_derived=True, prefix=None, ctx=ctx))
+    files = _body(
+        await storage_routes.api_scope_files(
+            request=_REQUEST, scope_obj=scope, include_derived=True, prefix=None, ctx=ctx
+        )
+    )
     keys = sorted(f["key"] for f in files["files"])
     assert not any(k.startswith(("_connections/", "_dev/", "_assoc/", "_staging/", "_overlays/")) for k in keys), keys
     a = next(f for f in files["files"] if f["key"] == "cad/a.stp")
