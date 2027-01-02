@@ -380,7 +380,8 @@ def test_units_change_digest_and_refuse_stale_reuse(solver, tmp_path):
     assert model_digest(in_m) == model_digest(geometry_converted_mm)
 
     only_fem_mm = _cantilever()
-    only_fem_mm.get_part("P").fem.keep_units(Units.MM)
+    only_fem_mm.get_part("P").fem._units = Units.MM
+    assert only_fem_mm.get_part("P").fem.units == Units.MM
 
     remeshed_mm = _cantilever()
     remeshed_mm.units = "mm"
