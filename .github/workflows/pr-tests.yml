@@ -22,7 +22,7 @@ jobs:
             with:
               ref: ${{ github.event.pull_request.head.sha || github.ref }}
 
-          - uses: prefix-dev/setup-pixi@v0.11.3 # https://github.com/prefix-dev/setup-pixi
+          - uses: prefix-dev/setup-pixi@v0.11.4 # https://github.com/prefix-dev/setup-pixi
             with:
               pixi-version: v0.84.2
               cache: true
@@ -66,7 +66,7 @@ jobs:
         - name: The viewer built by this run
           uses: ./.github/actions/viewer-bundle
 
-        - uses: prefix-dev/setup-pixi@v0.11.3
+        - uses: prefix-dev/setup-pixi@v0.11.4
           with:
             pixi-version: v0.84.2
             environments: tests
@@ -142,7 +142,7 @@ jobs:
         - name: The viewer built by this run
           uses: ./.github/actions/viewer-bundle
 
-        - uses: prefix-dev/setup-pixi@v0.11.3
+        - uses: prefix-dev/setup-pixi@v0.11.4
           with:
             pixi-version: v0.84.2
             environments: tests
@@ -208,7 +208,7 @@ jobs:
           if: steps.scope.outputs.run != 'false'
           uses: ./.github/actions/viewer-bundle
 
-        - uses: prefix-dev/setup-pixi@v0.11.3
+        - uses: prefix-dev/setup-pixi@v0.11.4
           if: steps.scope.outputs.run != 'false'
           with:
             pixi-version: v0.84.2
@@ -277,7 +277,7 @@ jobs:
           with:
             job: test-fem
 
-        - uses: prefix-dev/setup-pixi@v0.11.3
+        - uses: prefix-dev/setup-pixi@v0.11.4
           if: steps.scope.outputs.run != 'false'
           with:
             pixi-version: v0.84.2
@@ -316,7 +316,7 @@ jobs:
           with:
             job: test-xkernel
 
-        - uses: prefix-dev/setup-pixi@v0.11.3
+        - uses: prefix-dev/setup-pixi@v0.11.4
           if: steps.scope.outputs.run != 'false'
           with:
             pixi-version: v0.84.2
@@ -385,7 +385,7 @@ jobs:
           with:
             job: test-rest
 
-        - uses: prefix-dev/setup-pixi@v0.11.3
+        - uses: prefix-dev/setup-pixi@v0.11.4
           if: steps.scope.outputs.run != 'false'
           with:
             pixi-version: v0.84.2
@@ -521,7 +521,7 @@ jobs:
           with:
             job: wasm-parity
 
-        - uses: prefix-dev/setup-pixi@v0.11.3
+        - uses: prefix-dev/setup-pixi@v0.11.4
           if: steps.scope.outputs.run != 'false'
           with:
             pixi-version: v0.84.2
@@ -646,7 +646,7 @@ jobs:
         # package doesn't ship. So the changed tests run beside the files the recipe ships, with its requirements,
         # its Python and its options, against ada installed from this change, and no package is built. Without the
         # list of tests, the package is built below.
-        - uses: prefix-dev/setup-pixi@v0.11.3
+        - uses: prefix-dev/setup-pixi@v0.11.4
           if: steps.scope.outputs.run != 'false' && steps.scope.outputs.tests != ''
           with:
             pixi-version: v0.84.2
