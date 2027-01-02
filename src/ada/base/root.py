@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from typing import TYPE_CHECKING, Union
 
 from ada.config import Config, logger
@@ -63,13 +64,17 @@ class Root:
     def guid(self, value):
         if value is None:
             raise ValueError("guid cannot be None")
-        if hasattr(self, "_guid") and self.guid is not None:
-            existing_guid = self.guid
+        old_guid = getattr(self, "_guid", None)
+        if old_guid is not None:
             a = self.get_assembly()
             if a._ifc_store is not None:
-                original_el = a.ifc_store.f.by_guid(existing_guid)
+                original_el = a.ifc_store.f.by_guid(old_guid)
                 original_el.GlobalId = value
         self._guid = value
+        if old_guid is not None and old_guid != value:
+            cache_mod = sys.modules.get("ada.cad.shape_cache")
+            if cache_mod is not None:
+                cache_mod.rebind_guid(self, value)
 
     @property
     def parent(self) -> Part:
