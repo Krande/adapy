@@ -25,6 +25,7 @@ from ada.geom import Geometry
 from ada.geom.direction import Direction
 from ada.geom.points import Point
 from ada.materials import Material
+from ada.materials.unit_values import density
 from ada.materials.utils import get_material
 from ada.sections import Section
 from ada.sections.concept import SECTION_DIMENSIONS
@@ -141,7 +142,7 @@ class Beam(BackendGeom):
 
         # Section and Material setup
         if isinstance(sec, str):
-            sec, _ = interpret_section_str(sec)
+            sec, _ = interpret_section_str(sec, s=Units.get_scale_factor(Units.MM, self.units), units=self.units)
 
         self._section = sec
         self._section.refs.append(self)
@@ -253,14 +254,22 @@ class Beam(BackendGeom):
     def get_cog(self) -> Point:
         return self.offset_helper.get_cog()
 
-    def get_volume(self) -> float:
+    def _section_area(self) -> float:
         area = self.section.properties.Ax
+        sec_units = self.section.units
+        if sec_units is self._units:
+            return area
+        sec_scale = Units.get_scale_factor(sec_units, self._units)
+        return float(area) * (sec_scale**2)
+
+    def get_volume(self) -> float:
+        area = self._section_area()
         length = self.offset_helper.get_effective_length()  # takes axial offsets into account
         return area * length
 
     def mass_from_volume(self, volume: float) -> float:
-        """The mass of ``volume`` of this beam's material (raises without a material density)."""
-        return volume * self.material.model.rho
+        """The mass (kg) of ``volume`` (in ``self.units^3``) of this beam's material."""
+        return volume * density(self.material, self.units)
 
     def get_mass(self) -> float:
         return self.mass_from_volume(self.get_volume())
@@ -268,7 +277,7 @@ class Beam(BackendGeom):
     def get_cog_and_volume(self) -> tuple[Point, float]:
         """COG and volume from a single curve-offset solve: (get_cog(), get_volume())."""
         cog, length = self.offset_helper.get_cog_and_length()
-        return cog, self.section.properties.Ax * length
+        return cog, self._section_area() * length
 
     def get_cog_and_mass(self) -> tuple[Point, float]:
         """COG and mass from a single curve-offset solve.
