@@ -221,7 +221,7 @@ def _assert_same(a, b, volume=1e-5, place=1e-5):
 
 
 def _native_writes() -> bool:
-    from ada.cadit.ifc.native_caps import native_writes_typed
+    from ada.cad.adacpp_caps import native_writes_typed
 
     return native_writes_typed()
 

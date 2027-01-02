@@ -29,10 +29,10 @@ def test_unknown_backend_raises(no_env):
 
 
 def test_full_read_and_write_pick_ifcopenshell(no_env):
-    from ada.cadit.ifc.native_caps import native_writes_typed
+    from ada.cad.adacpp_caps import native_writes_typed
 
     # Only ifcopenshell reads every element kind and authors; the native writer writes every kind
-    # (and so is picked first) where native_caps declares it complete.
+    # (and so is picked first) where adacpp_caps declares it complete.
     assert ib.select_ifc_backend(operation=ib.OP_READ, require={ib.CAP_READ_TYPED}).name == "ifcopenshell"
     writer = ib.select_ifc_backend(operation=ib.OP_WRITE, require={ib.CAP_WRITE_TYPED}).name
     assert writer == ("native" if native_writes_typed() else "ifcopenshell")

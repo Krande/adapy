@@ -24,7 +24,7 @@ from tests.core.cadit.ifc.read.beams.test_profile_place import (
 import ada
 from ada.api.beams.justification import section_centroid_offset_local
 from ada.cad import shape_cache
-from ada.cadit.ifc.native_caps import native_writes_typed
+from ada.cad.adacpp_caps import native_writes_typed
 from ada.config import Config
 
 ENV = "ADA_GEOM_BEAM_NO_OFFSET_REFERENCE"

@@ -345,7 +345,7 @@ def test_a_slope_is_reported(tmp_path):
 # -- writing ---------------------------------------------------------------------------------------------------------- #
 def _written(tmp_path, beam, writer, placement=None):
     if writer == "native":
-        from ada.cadit.ifc.native_caps import native_writes_typed
+        from ada.cad.adacpp_caps import native_writes_typed
 
         if not native_writes_typed():
             pytest.skip("the installed adacpp has no complete IFC writer")
@@ -418,16 +418,16 @@ def test_an_outline_keeps_its_arcs(tmp_path, monkeypatch, writer, kind, measure)
     _assert_same(_seen_by_ifcopenshell(path), measure(beam), volume=2e-4, place=1e-4)
 
 
-def test_a_channel_is_written_from_its_outline_where_the_writer_takes_no_position(monkeypatch):
-    from ada.cadit.ifc import native_caps
+def test_a_channel_is_written_from_its_outline_where_the_writer_takes_no_position():
+    from ada.cad.adacpp_caps import override_adacpp_caps
     from ada.cadit.ifc.write.native_member_records import section_profile_record
 
     sec = ada.Section.from_str("UNP200x10")
-    monkeypatch.setattr(native_caps, "writer_records_version", lambda: 3)
-    record = section_profile_record(sec, parametric=True)
-    assert record["kind"] == "curves" and min(x for x, *_ in record["outer"]["points"]) == 0.0
-    monkeypatch.setattr(native_caps, "writer_records_version", lambda: 4)
-    assert section_profile_record(sec, parametric=True)["ifc_class"] == "IfcUShapeProfileDef"
+    with override_adacpp_caps(writer_records_version=3):
+        record = section_profile_record(sec, parametric=True)
+        assert record["kind"] == "curves" and min(x for x, *_ in record["outer"]["points"]) == 0.0
+    with override_adacpp_caps(writer_records_version=4):
+        assert section_profile_record(sec, parametric=True)["ifc_class"] == "IfcUShapeProfileDef"
 
 
 @pytest.mark.parametrize("writer", ["native", "ifcopenshell"])

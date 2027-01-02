@@ -22,8 +22,8 @@ asks :func:`select_ifc_backend` for an operation and the capabilities it needs:
 
 The native writer writes members only where ``adacpp.cad.ifc_member_records_version() >= 1``, and
 is declared able to write every element kind (``CAP_WRITE_TYPED``, which makes it the default
-writer) only once ``native_caps.native_writes_typed()``; every adacpp probe is read in
-``ada.cadit.ifc.native_caps``.
+writer) only once ``adacpp_caps.native_writes_typed()``; every adacpp capability is read in
+``ada.cad.adacpp_caps``.
 """
 
 from __future__ import annotations
@@ -153,32 +153,28 @@ class NativeIfcBackend:
 
     @staticmethod
     def member_records_version() -> int:
-        from ada.cadit.ifc.native_caps import member_records_version
+        from ada.cad.adacpp_caps import member_records_version
 
         return member_records_version()
 
     def capabilities(self) -> frozenset[str]:
-        try:
-            import adacpp
-        except Exception:
-            return frozenset()
-        cad = adacpp.cad
+        from ada.cad.adacpp_caps import adacpp_caps, native_writes_typed
+
+        ac = adacpp_caps()
         caps: set[str] = set()
-        if hasattr(cad, "IfcNgeomStream"):
+        if ac.ifc_ngeom_stream:
             caps |= {CAP_READ_SHAPES, CAP_READ_SPATIAL_TREE, CAP_QUERY_PRODUCTS}
         from ada.cadit.ifc.read.native_members import native_members_available
 
-        if hasattr(cad, "IfcNgeomStream") and native_members_available() and self.member_records_version() >= 1:
+        if ac.ifc_ngeom_stream and native_members_available() and self.member_records_version() >= 1:
             caps.add(CAP_READ_MEMBERS)
-        if hasattr(cad, "stream_ngeom_to_ifc") or hasattr(cad, "blobs_to_ifc"):
-            from ada.cadit.ifc.native_caps import native_writes_typed
-
+        if ac.stream_ngeom_to_ifc:
             caps.add(CAP_WRITE_SHAPES)
             if self.member_records_version() >= 1:
                 caps.add(CAP_WRITE_MEMBERS)
             if native_writes_typed():
                 caps.add(CAP_WRITE_TYPED)
-        if hasattr(cad, "stream_ifc_to_glb"):
+        if ac.stream_ifc_to_glb:
             caps.add(CAP_TESSELLATE_GLB)
         return frozenset(caps)
 

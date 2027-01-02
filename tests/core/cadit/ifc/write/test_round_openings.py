@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 import ada
-from ada.cadit.ifc.native_caps import writer_records_version
+from ada.cad.adacpp_caps import writer_records_version
 from ada.cadit.ngeom.deserialize import NgeomDecodeError
 from ada.core.guid import create_guid
 from ada.fem.formats import conversion_report

@@ -453,11 +453,15 @@ _NATIVE_MODE = {"byName": "byName", "byCentroid": "byCentroid", "byProperty": "b
 
 
 def _native_glb_diff():
-    """Return ``adacpp.cad.glb_diff`` if the native diff core is importable, else None."""
+    """Return ``adacpp.cad.glb_diff`` if the native diff core is supported on this target, else None."""
+    from ada.cad.adacpp_caps import adacpp_caps
+
+    if not adacpp_caps().glb_diff:
+        return None
     try:
         import adacpp.cad as _c
 
-        return getattr(_c, "glb_diff", None)
+        return _c.glb_diff
     except Exception:  # noqa: BLE001
         return None
 

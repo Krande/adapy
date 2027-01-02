@@ -23,12 +23,9 @@ from ada.config import logger
 
 def native_mesh_available() -> bool:
     """True if the adacpp native STEP -> STL/OBJ entry point is importable."""
-    try:
-        import adacpp  # noqa: F401
+    from ada.cad.adacpp_caps import adacpp_caps
 
-        return hasattr(adacpp.cad, "stream_step_to_mesh")
-    except Exception:  # noqa: BLE001
-        return False
+    return adacpp_caps().stream_step_to_mesh
 
 
 def native_step_to_mesh(
@@ -94,8 +91,10 @@ def native_step_to_mesh(
 
     if on_progress is not None:
         on_progress("adacpp-native-mesh", 0.1)
+    from ada.cad.adacpp_caps import adacpp_caps
+
     mesh_kwargs = dict(deflection=deflection, angular_deg=angular_deg, num_threads=num_threads)
-    if "model_scale" in (adacpp.cad.stream_step_to_mesh.__doc__ or ""):
+    if adacpp_caps().stream_step_to_mesh_model_scale:
         mesh_kwargs["model_scale"] = model_scale
     elif model_scale > 0.0:
         logger.warning("adacpp build predates adaptive tessellation (no model_scale); using fixed angular_deg")

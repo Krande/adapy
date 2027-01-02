@@ -57,12 +57,10 @@ class NativeExportUnsupported(Exception):
 
 def native_ngeom_writers_available() -> bool:
     """True if adacpp's NGEOM-record emitters (stream_ngeom_to_step/ifc) are importable."""
-    try:
-        import adacpp
+    from ada.cad.adacpp_caps import adacpp_caps
 
-        return hasattr(adacpp.cad, "stream_ngeom_to_step") and hasattr(adacpp.cad, "stream_ngeom_to_ifc")
-    except Exception:
-        return False
+    caps = adacpp_caps()
+    return caps.stream_ngeom_to_step and caps.stream_ngeom_to_ifc
 
 
 def native_export_enabled() -> bool:
@@ -73,12 +71,10 @@ def native_export_enabled() -> bool:
 def native_mesh_writers_available() -> bool:
     """True if adacpp's NGEOM-record mesh emitters (stream_ngeom_to_glb / stream_ngeom_to_mesh)
     are importable."""
-    try:
-        import adacpp
+    from ada.cad.adacpp_caps import adacpp_caps
 
-        return hasattr(adacpp.cad, "stream_ngeom_to_glb") and hasattr(adacpp.cad, "stream_ngeom_to_mesh")
-    except Exception:
-        return False
+    caps = adacpp_caps()
+    return caps.stream_ngeom_to_glb and caps.stream_ngeom_to_mesh
 
 
 def _object_color_rgba(obj) -> list[float] | None:

@@ -13,8 +13,8 @@ import pytest
 import ada
 from ada.api.primitives import Shape
 from ada.api.shapes import ShapeProxy
+from ada.cad.adacpp_caps import writer_records_version
 from ada.cadit.ifc import backend as ib
-from ada.cadit.ifc.native_caps import writer_records_version
 from ada.cadit.ifc.read import native_members
 from ada.cadit.ifc.read.native_reader import native_read_ifc_into
 from ada.config import Config

@@ -454,7 +454,7 @@ def test_the_direct_way_to_step_refuses_the_file(tmp_path):
 @pytest.mark.parametrize("angle", ANGLES)
 def test_written_out_again_it_is_the_same_beam(tmp_path, read, measure, writer, angle, request):
     if writer == "native":
-        from ada.cadit.ifc.native_caps import native_writes_typed
+        from ada.cad.adacpp_caps import native_writes_typed
 
         if not native_writes_typed():
             pytest.skip("the installed adacpp has no complete IFC writer")

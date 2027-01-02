@@ -39,7 +39,7 @@ ENDS = {"level": (2, 0, 0), "inclined": (1, 1, 1)}
 @pytest.fixture(params=["native", "ifcopenshell"])
 def writer(request):
     if request.param == "native":
-        from ada.cadit.ifc.native_caps import native_writes_typed
+        from ada.cad.adacpp_caps import native_writes_typed
 
         if not native_writes_typed():
             pytest.skip("the installed adacpp has no complete IFC writer")
@@ -170,7 +170,7 @@ def test_a_file_with_the_web_on_the_line_keeps_body_and_joint(
 
 @pytest.mark.parametrize("schema", ["IFC2X3", "IFC4X3_ADD2"])
 def test_such_a_file_is_told_by_its_axis_in_every_schema(tmp_path, read, origin_on_line, schema, pinned_backend):
-    from ada.cadit.ifc.native_caps import native_writes_typed
+    from ada.cad.adacpp_caps import native_writes_typed
 
     if not native_writes_typed():
         pytest.skip("the installed adacpp has no complete IFC writer")

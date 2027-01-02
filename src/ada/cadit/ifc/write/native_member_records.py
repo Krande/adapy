@@ -69,7 +69,7 @@ def section_profile_record(section: Section, parametric: bool = False) -> dict |
     profile (writer records >= 2), so an I / T / channel section is written as the parametric
     profile ``plan.profiles.parametric_profile`` decides on, as the ifcopenshell writer does. One with a ``Position``
     needs an adacpp that reads entity values (writer records >= 4), and is written from its outline without."""
-    from ada.cadit.ifc.native_caps import writer_records_version
+    from ada.cad.adacpp_caps import writer_records_version
     from ada.cadit.ifc.plan.profiles import parametric_profile, profile_position
     from ada.cadit.ifc.sections_props import ADA_SECTION_PSET, section_param_props
     from ada.sections.categories import BaseTypes

@@ -17,12 +17,9 @@ from typing import Iterator
 
 def native_adacpp_ifc_available() -> bool:
     """True if adacpp's native per-product IFC->NGEOM stream is importable."""
-    try:
-        import adacpp  # noqa: F401
+    from ada.cad.adacpp_caps import adacpp_caps
 
-        return hasattr(adacpp.cad, "IfcNgeomStream")
-    except Exception:
-        return False
+    return adacpp_caps().ifc_ngeom_stream
 
 
 def _native_ifc_products(

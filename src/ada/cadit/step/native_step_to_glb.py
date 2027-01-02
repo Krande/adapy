@@ -19,11 +19,10 @@ streaming path on the large reference assembly (same products, placements, trian
 
 from __future__ import annotations
 
-import functools
-import itertools
 import pathlib
 from typing import TYPE_CHECKING
 
+from ada.cad.adacpp_caps import adacpp_caps
 from ada.cad.registry import (
     native_track_selection_available as _native_track_selection_available,
 )
@@ -36,11 +35,6 @@ if TYPE_CHECKING:
 # ("" parses to libtess2). Named here only so the capability probe and the refusal below agree on
 # which single track an older, pipeline-less build can still be trusted to deliver.
 _NATIVE_DEFAULT_TRACK = "libtess2"
-
-
-# The first adacpp whose native STEP reader resolves a CONVERSION_BASED_UNIT length unit itself
-# (adacpp#113): from here on the kernel is the one source of truth for the file's length unit.
-_NATIVE_LENGTH_UNITS_MIN = (0, 58, 5)
 
 
 class NativeStepUnitUnsupported(RuntimeError):
@@ -75,30 +69,9 @@ def _refuse_misread(step_path) -> None:
         )
 
 
-@functools.lru_cache(maxsize=1)
 def _native_resolves_conversion_based_units() -> bool:
-    """True when the installed adacpp converts every declared length unit to metres itself.
-
-    adapy's own environments (pixi.toml) and the browser's wasm base image both pin ada-cpp
-    >= 0.58.5, so there this is always True and nothing is pre-scanned. It stays a check, not an
-    assumption, because adapy can still be installed next to an older ada-cpp (its packages do not
-    pin a kernel floor), and that kernel would silently write an inch file 25.4x too small. A
-    version that cannot be read (a source build without package metadata) is trusted."""
-    from importlib.metadata import PackageNotFoundError, version
-
-    try:
-        raw = version("ada-cpp")
-    except PackageNotFoundError:
-        return True
-    parts = []
-    for piece in raw.split(".")[:3]:
-        digits = "".join(itertools.takewhile(str.isdigit, piece))
-        if not digits:
-            break
-        parts.append(int(digits))
-    if not parts:
-        return True
-    return tuple(parts) >= _NATIVE_LENGTH_UNITS_MIN
+    """True when the installed adacpp converts every declared length unit to metres itself."""
+    return adacpp_caps().conversion_based_step_length_units
 
 
 def _refuse_conversion_based_length_unit(step_path) -> None:
@@ -126,12 +99,7 @@ def _refuse_conversion_based_length_unit(step_path) -> None:
 
 def native_adacpp_available() -> bool:
     """True if the adacpp native STEP->GLB entry point is importable."""
-    try:
-        import adacpp  # noqa: F401
-
-        return hasattr(adacpp.cad, "stream_step_to_glb")
-    except Exception:
-        return False
+    return adacpp_caps().stream_step_to_glb
 
 
 # Re-exported from ada.cad.registry, which owns the adacpp capability questions and is the only
@@ -222,25 +190,21 @@ def native_step_to_glb(
     if on_progress is not None:
         on_progress("adacpp-native", 0.1)
 
+    caps = adacpp_caps()
     glb_kwargs = dict(deflection=deflection, angular_deg=angular_deg, num_threads=num_threads, meshopt=meshopt)
-    # Only forward model_scale to an adacpp build that accepts it (nanobind embeds the signature in
-    # __doc__); an older extension would raise on the unknown kwarg. Off (0.0) behaves as before.
-    if "model_scale" in (adacpp.cad.stream_step_to_glb.__doc__ or ""):
+    if caps.stream_step_to_glb_model_scale:
         glb_kwargs["model_scale"] = model_scale
     elif model_scale > 0.0:
         logger.warning("adacpp build predates adaptive tessellation (no model_scale); using fixed angular_deg")
     # Opt-in per-face clickable regions (scenes[0].extras face_ranges_node<m>): ADA_STREAM_TESS_FACE_REGIONS=1.
-    # Off by default — it bloats the GLB and forces serial face tessellation. Only forward to an adacpp
-    # build whose binding accepts it (older extensions would raise on the unknown kwarg).
-    if settings.face_regions and "face_regions" in (adacpp.cad.stream_step_to_glb.__doc__ or ""):
+    # Off by default — it bloats the GLB and forces serial face tessellation.
+    if settings.face_regions and caps.stream_step_to_glb_face_regions:
         glb_kwargs["face_regions"] = True
-    # Tessellation track (adacpp's own vocabulary — see adacpp.cad.tess_tracks()). Same __doc__
-    # capability probe as above. REFUSING is deliberate when the build predates the parameter: it
-    # ignores the kwarg's absence and runs libtess2, so quietly proceeding would render a 'cdt'
-    # request as libtess2 and report success — the caller would have no way to tell. Only the
-    # default track is safe to leave implicit.
+    # Tessellation track (adacpp's own vocabulary — see adacpp.cad.tess_tracks()). Refusing is
+    # deliberate when the capability is disabled: leaving pipeline implicit would silently run
+    # libtess2 and report success. Only the default track is safe to leave implicit.
     if pipeline:
-        if "pipeline" not in (adacpp.cad.stream_step_to_glb.__doc__ or ""):
+        if not native_track_selection_available():
             if pipeline != _NATIVE_DEFAULT_TRACK:
                 raise RuntimeError(
                     f"adacpp build predates native track selection (stream_step_to_glb takes no "

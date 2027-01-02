@@ -39,8 +39,8 @@ import numpy as np
 import pytest
 
 import ada
+from ada.cad.adacpp_caps import writer_records_version
 from ada.cadit.ifc import backend as ib
-from ada.cadit.ifc.native_caps import writer_records_version
 
 pytest.importorskip("ifcopenshell")
 import ifcopenshell  # noqa: E402

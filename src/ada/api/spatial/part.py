@@ -772,7 +772,7 @@ class Part(BackendGeom):
             if native_adacpp_step_available():
                 use_native = True
             elif reader == "native":
-                raise StepStreamUnsupported("reader='native' requires the adacpp stream_step_to_ngeom entry point")
+                raise StepStreamUnsupported("reader='native' requires the adacpp StepNgeomStream entry point")
 
         # The native reader is solid-only; for "auto" a file carrying roots of kinds it does not
         # index (loose curve/geometric sets of wireframe bodies, CSG primitives, faceted and

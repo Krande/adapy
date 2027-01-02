@@ -613,7 +613,7 @@ class Assembly(Part):
         # ``writer=None`` asks select_ifc_backend for a writer of every element kind that also has
         # what this call asks for (``write_requirements``): an in-memory file, the streaming writer,
         # the FEM model, a representation override or IFC2X3 are the ifcopenshell writer's. The
-        # native writer is picked first where ``native_caps`` declares it complete.
+        # native writer is picked first where ``adacpp_caps`` declares it complete.
         from ada.cadit.ifc.backend import (
             OP_WRITE,
             select_ifc_backend,

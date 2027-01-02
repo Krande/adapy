@@ -66,12 +66,13 @@ def _ngeom_body_fragment():
     body graphs at C++ speed while the TYPED product wrapper (IfcPlate + placement + style)
     stays hand-authored here — the per-entity ifcopenshell writer costs ~ms/face and dominated
     large curved-shell models."""
-    try:
-        import adacpp
+    from ada.cad.adacpp_caps import adacpp_caps
 
-        return getattr(adacpp.cad, "ngeom_to_ifc_body_spf", None)
-    except Exception:
+    if not adacpp_caps().ngeom_to_ifc_body_spf:
         return None
+    import adacpp
+
+    return adacpp.cad.ngeom_to_ifc_body_spf
 
 
 class _Emitter:

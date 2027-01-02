@@ -36,12 +36,9 @@ from ada.config import logger
 
 
 def native_ifc_to_step_available() -> bool:
-    try:
-        import adacpp  # noqa: F401
+    from ada.cad.adacpp_caps import adacpp_caps
 
-        return hasattr(adacpp.cad, "stream_ifc_to_step")
-    except Exception:  # noqa: BLE001
-        return False
+    return adacpp_caps().stream_ifc_to_step
 
 
 def native_ifc_to_step(

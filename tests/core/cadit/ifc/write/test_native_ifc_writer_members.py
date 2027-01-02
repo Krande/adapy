@@ -16,7 +16,7 @@ import pytest
 
 import ada
 from ada.api.curves import CurvePoly2d
-from ada.cadit.ifc.native_caps import writer_records_version
+from ada.cad.adacpp_caps import writer_records_version
 from ada.cadit.ifc.write.native_member_records import (
     member_record,
     section_profile_record,

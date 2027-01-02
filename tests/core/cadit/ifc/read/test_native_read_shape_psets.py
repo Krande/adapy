@@ -39,7 +39,7 @@ def test_native_read_attaches_scan_psets_to_shapes(tmp_path, writer):
     b = ada.from_ifc(path, reader="native")
     box = b.get_by_name("box1")
     assert isinstance(box, ShapeProxy)
-    from ada.cadit.ifc.native_caps import writer_records_version
+    from ada.cad.adacpp_caps import writer_records_version
 
     if writer == "native" and writer_records_version() < 1:
         pytest.xfail("the native writer writes property sets on member records only (adacpp step 3)")

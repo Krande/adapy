@@ -17,7 +17,6 @@ if TYPE_CHECKING:  # tooling still sees the names; nothing is imported at run ti
         node_to_step_shape,
         read_step_file_with_names_colors,
         set_color,
-        set_color_adacpp,
     )
 
 __all__ = [
@@ -25,7 +24,6 @@ __all__ = [
     "node_to_step_shape",
     "iter_children",
     "set_color",
-    "set_color_adacpp",
 ]
 
 __getattr__, __dir__ = lazy_reexport(__name__, "ada.occ.step.reader_utils", __all__)

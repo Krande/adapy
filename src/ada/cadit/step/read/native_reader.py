@@ -41,12 +41,9 @@ class NativeReadStats:
 
 def native_adacpp_step_available() -> bool:
     """True if adacpp's native streaming STEP->NGEOM iterator is importable."""
-    try:
-        import adacpp  # noqa: F401
+    from ada.cad.adacpp_caps import adacpp_caps
 
-        return hasattr(adacpp.cad, "StepNgeomStream")
-    except Exception:
-        return False
+    return adacpp_caps().step_ngeom_stream
 
 
 def native_roots(step_path: str | pathlib.Path) -> Iterator[tuple]:

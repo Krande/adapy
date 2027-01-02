@@ -36,12 +36,9 @@ if TYPE_CHECKING:
 
 
 def native_step_to_step_available() -> bool:
-    try:
-        import adacpp  # noqa: F401
+    from ada.cad.adacpp_caps import adacpp_caps
 
-        return hasattr(adacpp.cad, "stream_step_to_step")
-    except Exception:  # noqa: BLE001
-        return False
+    return adacpp_caps().stream_step_to_step
 
 
 def _routes_after(brep_writer_follows: bool, census: "RootCensus | None" = None) -> list[NextRoute]:

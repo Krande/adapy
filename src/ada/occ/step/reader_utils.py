@@ -6,9 +6,8 @@ from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_Transform
 from OCC.Core.Quantity import Quantity_Color, Quantity_TOC_RGB
 from OCC.Core.TDF import TDF_Label, TDF_LabelSequence
 from OCC.Core.TopLoc import TopLoc_Location
-from OCC.Core.TopoDS import TopoDS_Shape, TopoDS_Shell
+from OCC.Core.TopoDS import TopoDS_Shape
 
-from ada.base.adacpp_interface import adacpp_switch
 from ada.config import logger
 from ada.occ.xcaf_utils import get_color
 
@@ -178,40 +177,6 @@ def iter_children(doc_node, store, num_shapes):
         child.Next()
 
 
-def set_color_adacpp(color_tool, shape, label, color):
-    """This is an experiment to see if one can alter a SWIG wrapped C++ object using a nanobind wrapped C++ function"""
-    from adacpp.cadit import occt as nano_occt
-
-    # Take the pointers from the SWIG wrapped objects
-    ctool_pointer = int(color_tool.this)
-    lab_pointer = int(label.this)
-    shape_pointer = int(shape.this)
-    c_pointer = int(color.this)
-
-    # Convert the pointers to nanobind wrapped objects
-    if isinstance(shape, TopoDS_Shell):
-        adacpp_shape = nano_occt.TopoDS_Shell.from_ptr(shape_pointer)
-    elif isinstance(shape, TopoDS_Shape):  # TopoDS_Shape is the base class of TopoDS_Shell
-        adacpp_shape = nano_occt.TopoDS_Shape.from_ptr(shape_pointer)
-    else:
-        raise ValueError(f"Unsupported shape type {type(shape)}")
-
-    adacpp_label = nano_occt.TDF_Label.from_ptr(lab_pointer)
-    adacpp_color = nano_occt.Quantity_Color.from_ptr(c_pointer)
-    adacpp_color_tool = nano_occt.XCAFDoc_ColorTool.from_ptr(ctool_pointer)
-
-    # Change the color conditionally
-    nano_occt.setInstanceColorIfAvailable(adacpp_color_tool, adacpp_label, adacpp_shape, adacpp_color)
-
-    # check if the shape object is not null
-    if shape.IsNull():
-        raise ValueError("Shape is null")
-
-    # need to return all these objects to avoid garbage collection :(
-    return adacpp_shape, adacpp_label, adacpp_color, adacpp_color_tool
-
-
-@adacpp_switch(alt_function=set_color_adacpp, broken=False)
 def set_color(color_tool, shape, label, color):
     """Set the color of a shape"""
     if not (

@@ -244,14 +244,15 @@ def test_native_unit_gate_by_kernel_version(monkeypatch, installed, resolves):
     from 0.58.5 the kernel is the one source of truth and nothing is pre-scanned."""
     import importlib.metadata
 
+    from ada.cad.adacpp_caps import reset_adacpp_caps
     from ada.cadit.step import native_step_to_glb as n
 
     monkeypatch.setattr(importlib.metadata, "version", lambda _name: installed)
-    n._native_resolves_conversion_based_units.cache_clear()
+    reset_adacpp_caps()
     try:
         assert n._native_resolves_conversion_based_units() is resolves
     finally:
-        n._native_resolves_conversion_based_units.cache_clear()
+        reset_adacpp_caps()
 
 
 def test_older_kernel_refuses_conversion_based_unit(unit_files, monkeypatch):

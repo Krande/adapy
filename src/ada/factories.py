@@ -170,7 +170,7 @@ def _iter_from_step(step_file, reader) -> Iterator[Geometry]:
         )
 
         if not native_adacpp_step_available():
-            raise RuntimeError("reader='native' requires the adacpp stream_step_to_ngeom entry point")
+            raise RuntimeError("reader='native' requires the adacpp StepNgeomStream entry point")
         return native_stream_read_step(step_file)
     if reader in ("stream", "tolerant"):
         from ada.cadit.step.read.stream_reader import stream_read_step
