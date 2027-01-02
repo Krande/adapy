@@ -13,7 +13,12 @@ if TYPE_CHECKING:
 
 
 class Material(Root):
-    """The base material class. Currently only supports Metals. Default material model is S355 carbon steel"""
+    """The base material class. Currently only supports Metals. Default material model is S355 carbon steel.
+
+    Material property values on :attr:`model` (``E``, ``sig_y``, ``sig_u``, ``rho``, plasticity
+    stresses, thermal curves) are always stored in SI units (Pa, kg/m^3) regardless of :attr:`units`.
+    Changing :attr:`units` records the owning model's length unit without mutating material values.
+    """
 
     def __init__(
         self,
@@ -99,13 +104,13 @@ class Material(Root):
 
     @property
     def units(self):
+        """Length unit of the model the material belongs to. Material values always stay in SI (Pa, kg/m^3)."""
         return self._units
 
     @units.setter
     def units(self, value):
-        if isinstance(value, str):
-            value = Units.from_str(value)
-        self.model.units = value
+        """Update the owning model's length unit without mutating material property values."""
+        self._units = Units.from_str(value) if isinstance(value, str) else value
 
     @property
     def refs(self):

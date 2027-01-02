@@ -3,7 +3,8 @@
 A ``ConnectionSpec`` declares ROLES (incoming / landing) with criteria: a member kind, a set of
 section families, an angle range to another role, an optional predicate. Matching is therefore a
 small backtracking search over the members that actually meet at a joint, and a spec matches when
-every role can be bound at once with all its criteria satisfied.
+every role can be bound at once with all its criteria satisfied. The order a spec lists its roles in
+does not matter: an angle is judged once both its roles are bound, a predicate once all of them are.
 
 WHAT THIS PORT DROPPED, AND WHY IT IS NOT A LOSS. The out-of-tree original asked a mesh-clash
 store which member was "landed on". Core's ``JointBase`` already answers that -- ``main_mem`` is
@@ -121,11 +122,23 @@ def bindings_for_spec(
     # wants two girders, refused the joint at BUILD time.
     honour_landing = landing if len(members) == len(role_criteria) else None
 
+    # An angle is judged by the step that binds the LATER of its two roles, whichever of them states it, so the
+    # order of the roles in a spec decides nothing. A role that is never bound leaves its angle to the end.
+    angles_at: list[list[MemberCriteria]] = [[] for _ in role_criteria]
+    step_of = {c.role: k for k, c in enumerate(role_criteria)}
+    for k, c in enumerate(role_criteria):
+        if c.angle_to_role in step_of:
+            angles_at[max(k, step_of[c.angle_to_role])].append(c)
+
     out: list[dict[MemberRole, Any]] = []
+    seen: set[tuple] = set()
 
     def backtrack(index: int, binding: dict[MemberRole, Any]) -> None:
         if index == len(role_criteria):
-            if all(_angle_ok(binding, c, frames) and _pred_ok(binding, c) for c in role_criteria):
+            key = tuple((role, id(member)) for role, member in binding.items())
+            # A predicate may read any role, so it is asked only here, where all of them are bound.
+            if key not in seen and all(_angle_ok(binding, c, frames) and _pred_ok(binding, c) for c in role_criteria):
+                seen.add(key)
                 out.append(dict(binding))
             return
         crit = role_criteria[index]
@@ -137,7 +150,7 @@ def bindings_for_spec(
             if not _role_side_ok(crit, candidate, honour_landing):
                 continue
             binding[crit.role] = candidate
-            if _angle_ok(binding, crit, frames) and _pred_ok(binding, crit):
+            if all(_angle_ok(binding, c, frames) for c in angles_at[index]):
                 backtrack(index + 1, binding)
             binding.pop(crit.role, None)
 

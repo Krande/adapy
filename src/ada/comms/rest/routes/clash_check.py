@@ -52,6 +52,7 @@ from ..queue import capability_token
 from ..scope import Scope
 from .clash_access import require_source
 from .deps import RestContext, optional_pool, rest_context, scope_from_path
+from .key_access import require_key_access
 from .run_access import require_keys
 
 router = APIRouter()
@@ -373,6 +374,12 @@ async def api_clash_check(
             detail="'source_key', 'collection' and 'subject' together, or 'group' is required",
         )
     group = _group_from_body(group_raw) if group_raw is not None else None
+    if source_key:
+        await require_key_access(ctx, request, user, scope_obj, source_key)
+    if group is not None:
+        for member in group["members"]:
+            if member["target"]["kind"] == "file":
+                await require_key_access(ctx, request, user, scope_obj, member["target"]["source_key"])
     options = _options_from_body(body.get("options"))
 
     ctx.jobs.require("clash_check")
@@ -675,6 +682,10 @@ async def _submit_group_check(
     No source to pre-download (the members are read by ``ada.clash.group_model``), so the kind is
     synthetic, like the node form's; ``source_key`` is the ``group:<token>`` the result will carry.
     """
+    for member in group["members"]:
+        target = member["target"]
+        if target["kind"] == "file":
+            await require_key_access(ctx, request, user, scope_obj, target["source_key"])
     reads = _reads(ctx, scope_obj, request)
     resolved, content = await _resolve_group(reads, group)
     gp = options.geometry_provider
@@ -805,6 +816,7 @@ async def api_clash_detail(
     if not isinstance(gen_options, dict):
         raise HTTPException(status_code=400, detail="'options' must be an object")
 
+    await require_key_access(ctx, request, user, scope_obj, result_key)
     ctx.jobs.require("clash_detail")
 
     try:
@@ -817,7 +829,15 @@ async def api_clash_detail(
         raise HTTPException(status_code=502, detail=f"{result_key}: {exc}") from exc
     if not result.source_key:
         raise HTTPException(status_code=502, detail=f"{result_key}: clash result carries no source_key")
-    await require_keys(ctx, request, user, scope_obj, result.source_key, result.provenance.get("group"))
+    if not result.source_key.startswith("group:"):
+        await require_key_access(ctx, request, user, scope_obj, result.source_key)
+    prov_group = result.provenance.get("group")
+    if isinstance(prov_group, dict):
+        for member in prov_group.get("members") or ():
+            target = member.get("target") if isinstance(member, dict) else None
+            if isinstance(target, dict) and target.get("kind") == "file" and isinstance(target.get("source_key"), str):
+                await require_key_access(ctx, request, user, scope_obj, target["source_key"])
+    await require_keys(ctx, request, user, scope_obj, result.source_key, prov_group)
 
     listed = Counter(j.id for j in result.joints)
     absent = [jid for jid in joint_ids if jid not in listed]
@@ -1203,6 +1223,7 @@ async def api_clash_geometry_plan(
     body: dict,
     request: Request,
     scope_obj: Scope = Depends(scope_from_path),
+    user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     """Which of a check's members the chosen GEOMETRY PROVIDER has a node for -- asked BEFORE the
@@ -1231,7 +1252,11 @@ async def api_clash_geometry_plan(
         raise HTTPException(status_code=400, detail="name the members ONE way: 'group', or 'collection' + 'subject'")
     reads = _reads(ctx, scope_obj, request)
     if group_raw is not None:
-        group, _ = await _resolve_group(reads, _group_from_body(group_raw))
+        parsed_group = _group_from_body(group_raw)
+        for member in parsed_group["members"]:
+            if member["target"]["kind"] == "file":
+                await require_key_access(ctx, request, user, scope_obj, member["target"]["source_key"])
+        group, _ = await _resolve_group(reads, parsed_group)
     elif collection and subject:
         manifest = await _asset_manifest(reads, collection, subject, body.get("revision") or None)
         group = node_group(

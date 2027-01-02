@@ -130,13 +130,19 @@ class SectionCentroidCache:
 
 
 def _centroid_probe_beam(section):
-    """A canonical beam: along +X, up +Z, unit length, no eccentricity. Its
+    """A canonical beam: along +X, up +Z, unit length, a zero eccentricity. Its
     axis midpoint is (0.5, 0, 0), so the centroid's distance from that is the
-    profile offset we are after."""
+    profile offset we are after.
+
+    The zero is stated. An eccentricity runs from the profile's origin, which is
+    then on the axis. A beam that states none has there what
+    ``geom_beam_no_offset_reference`` says, by default its centroid: a T measured
+    no offset at all, and was drawn that far off."""
 
     from ada import Beam
 
-    return Beam("centroid_probe", (0, 0, 0), (1, 0, 0), sec=section, up=(0, 0, 1))
+    zero = (0.0, 0.0, 0.0)
+    return Beam("centroid_probe", (0, 0, 0), (1, 0, 0), sec=section, up=(0, 0, 1), e1=zero, e2=zero)
 
 
 def _probe_offset_local(bm, centroid: np.ndarray) -> tuple[float, float]:

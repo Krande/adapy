@@ -25,7 +25,7 @@ const { createDraftKeeper } = await import("@/utils/feedback/draftKeeper");
 const { createDraftStore, useFeedbackConfig, useFeedbackDraft } = await import("@/utils/feedback/draftStore");
 const { followOpenedModels } = await import("@/utils/feedback/openModels");
 const { useFeedbackSend } = await import("@/utils/feedback/sendFeedback");
-const { markLocalSource, forgetLocalSource } = await import("@/utils/groups/localSources");
+const { markLocalSource, noteStoredSource } = await import("@/utils/groups/localSources");
 const { useWebGpuAdapter } = await import("@/viewport/adacpp/rendererModule");
 const { setActiveViewport } = await import("@/viewport/api/viewportApi");
 type ViewportApi = import("@/viewport/api/viewportApi").ViewportApi;
@@ -105,7 +105,7 @@ afterEach(async () => {
   root = null;
   for (const off of offs) off();
   Object.assign(files, { listFiles });
-  forgetLocalSource("desk.glb");
+  noteStoredSource("desk.glb");
 });
 
 test("the line follows what is open, folded until it is asked for", async () => {

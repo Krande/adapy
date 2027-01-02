@@ -70,7 +70,7 @@ def test_libtess2_tessellation_parity_gate(tmp_path):
 
     def total_tris(shape, fname: str) -> int:
         src = tmp_path / fname
-        (ada.Assembly("a") / (ada.Part("p") / shape)).to_stp(src)
+        (ada.Assembly("a") / (ada.Part("p") / shape)).to_stp(src, writer="occ")
         t = 0
         for g in stream_read_step(src, local_pool=False, tolerant=True):
             gi = g.geometry.geometry if hasattr(g.geometry, "geometry") else g.geometry

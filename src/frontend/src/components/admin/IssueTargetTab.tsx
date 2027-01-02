@@ -110,6 +110,11 @@ const API_CALLS_NOTE = (
                 no issue attachments, so the zip goes on a draft release named “Audit debug bundles”:
                 the token also needs <code>Contents: Read and write</code>.
             </li>
+            <li>
+                With console lines and traces of feedback reports attached (below): the same, to a private
+                repository only. On GitHub they go on a draft release named “Feedback logs”, and the token
+                needs <code>Contents: Read and write</code> for them too.
+            </li>
         </ul>
     </>
 );

@@ -50,7 +50,7 @@ def test_the_unbuilt_object_is_added_to_the_same_file(tmp_path, warnings_visible
     part = ada.Part("p") / [ada.PrimBox("box", (0, 5, 0), (1, 6, 1)), _bar()]
     model = ada.Assembly("a") / part
     model.units = units
-    stats = model.to_stp(out)
+    stats = model.to_stp(out, writer="occ")
 
     assert stats["emitted"] == 2 and stats["skipped"] == 0
     assert _volumes(out) == pytest.approx({"box": 1.0, "bar": 0.2 * 0.1 * 4.0}, rel=1e-9)
@@ -61,7 +61,7 @@ def test_the_unbuilt_object_is_added_to_the_same_file(tmp_path, warnings_visible
 def test_an_object_no_writer_covers_is_named_and_counted(tmp_path, warnings_visible):
     out = tmp_path / "short.stp"
     model = ada.Assembly("a") / (ada.Part("p") / [ada.PrimBox("box", (0, 0, 0), (1, 1, 1)), _nobodys()])
-    stats = model.to_stp(out)
+    stats = model.to_stp(out, writer="occ")
 
     assert (stats["emitted"], stats["skipped"]) == (1, 1)
     assert stats["skipped_names"] == ["nobodys"]
@@ -72,7 +72,7 @@ def test_an_object_no_writer_covers_is_named_and_counted(tmp_path, warnings_visi
 
 def test_a_model_the_backend_builds_whole_reports_nothing_else(tmp_path):
     model = ada.Assembly("a") / (ada.Part("p") / ada.PrimBox("box", (0, 0, 0), (1, 1, 1)))
-    assert model.to_stp(tmp_path / "box.stp") == {"emitted": 1, "skipped": 0}
+    assert model.to_stp(tmp_path / "box.stp", writer="occ") == {"emitted": 1, "skipped": 0}
     assert _volumes(tmp_path / "box.stp") == pytest.approx({"box": 1.0}, rel=1e-9)
 
 
@@ -84,6 +84,7 @@ def test_a_file_without_a_solid_is_written_again_whole_and_says_so(monkeypatch, 
     out = tmp_path / "again.stp"
     stats = write_step_leaving_nothing_out(ada.Assembly("a") / (ada.Part("p") / _bar()), out)
     assert stats["emitted"] == 1
+    assert stats["writer"] == "stream"
     assert _volumes(out) == pytest.approx({"bar": 0.08}, rel=1e-9)
     assert "writing all 1 object(s) again" in warnings_visible.text
 

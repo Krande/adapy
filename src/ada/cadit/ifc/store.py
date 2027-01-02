@@ -11,7 +11,11 @@ import ifcopenshell.geom
 from ada.base.changes import ChangeAction
 from ada.base.types import GeomRepr
 from ada.base.units import Units
-from ada.cadit.ifc.units_conversion import convert_file_length_units
+from ada.cadit.ifc.plan.units import ifc_unit_scale
+from ada.cadit.ifc.units_conversion import (
+    convert_file_length_units,
+    convert_length_units_in_place,
+)
 from ada.cadit.ifc.utils import (
     assembly_to_ifc_file,
     calculate_unit_scale,
@@ -66,12 +70,16 @@ class IfcStore:
     #: One length unit of the file at ``ifc_file_path`` in the unit of ``f``: 1.0 unless ``f`` was
     #: converted to the assembly's unit on load. What is read from the file on disk is scaled by it.
     source_unit_scale: float = 1.0
+    #: The assembly's unit was changed, and ``f`` is still in the one before (:meth:`follow_units_of_assembly`)
+    units_changed: bool = False
     # The first section read under each name that was not that of its profile
     unnamed_sections: dict = field(default_factory=dict)
     # Where the origin of a section is in its profile, or why it has none there, by the profile's id: while a file is read
     profile_places: dict = field(default_factory=dict)
     # The ids in ``f`` of the products read with a body that has their openings cut out already
     cut_bodies: set[int] = field(default_factory=set)
+    # Ids of the products whose body has several items that were read as one body
+    read_as_one: set[int] = field(default_factory=set)
 
     def __getstate__(self):
         # ifcopenshell.file, ifcopenshell.geom.settings and entity_instance
@@ -226,6 +234,7 @@ class IfcStore:
         self.writer = IfcWriter(self)
         self.writer.callback = progress_callback
         a = self.assembly
+        self.follow_units_of_assembly()
 
         # Drop any stale lookup caches from a previous sync; sections /
         # contexts created below repopulate them lazily on first access.
@@ -316,6 +325,20 @@ class IfcStore:
             self.f = convert_file_length_units(self.f, self.assembly.units)
             self.source_unit_scale = unit_scale / target_scale
 
+    def follow_units_of_assembly(self) -> None:
+        """Convert ``f`` to the unit the assembly was changed to, when it was. The file is converted in place, so it
+        stays the same object, as does every entity of it. It is done when the file is next asked for, and not for
+        each change of the unit: a unit changed back and forth costs nothing."""
+        if not self.units_changed:
+            return
+        self.units_changed = False
+        if self.f is None or self.assembly is None:
+            return
+        factor = calculate_unit_scale(self.f) / ifc_unit_scale(self.assembly.units)
+        if abs(factor - 1.0) > 1e-9:
+            convert_length_units_in_place(self.f, self.assembly.units)
+            self.source_unit_scale *= factor
+
     def load_ifc_content_from_file(
         self, ifc_file: str | os.PathLike | ifcopenshell.file = None, data_only=False, elements2part=None
     ) -> None:
@@ -335,6 +358,7 @@ class IfcStore:
 
         self.reader = IfcReader(self)
         self.cut_bodies.clear()  # ids of the file read before
+        self.read_as_one.clear()
 
         # Rebind the Assembly's guid to the IfcProject's stable GlobalId
         # so re-exports keep the same lineage anchor across roundtrips.

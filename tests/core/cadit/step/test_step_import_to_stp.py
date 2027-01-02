@@ -75,7 +75,7 @@ def test_an_imported_solid_is_written_as_a_solid(tmp_path, name, writer):
 def test_a_model_of_them_all(tmp_path, units):
     want = _file(tmp_path / "in.stp", list(_objects()), units)
     a = ada.from_step(tmp_path / "in.stp")
-    assert a.to_stp(tmp_path / "out.stp") == {"emitted": len(want), "skipped": 0}
+    assert a.to_stp(tmp_path / "out.stp") == {"emitted": len(want), "skipped": 0, "writer": "stream"}
     assert _solids(tmp_path / "out.stp") == pytest.approx(want, rel=1e-6)
     a.units = "mm" if a.units.value == "m" else "m"
     a.to_stp(tmp_path / "again.stp")

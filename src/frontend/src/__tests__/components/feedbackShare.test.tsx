@@ -26,7 +26,7 @@ const {CATEGORIES} = await import("@/utils/feedback/feedbackModel");
 const {useFeedbackSend} = await import("@/utils/feedback/sendFeedback");
 const {useListedSizes, useSharedFiles} = await import("@/utils/feedback/shareChoice");
 const {resetShareJobs, startSharing, useShareJobs} = await import("@/utils/feedback/shareUploads");
-const {forgetLocalSource, markLocalSource} = await import("@/utils/groups/localSources");
+const {markLocalSource, noteStoredSource} = await import("@/utils/groups/localSources");
 
 const MIB = 1024 ** 2;
 const SHARE = {enabled: true, reason: null, max_bytes: 2 * 1024 ** 3, max_files: 10, upload: "stream" as const, kept_days: {after_closing: 30, at_most: 180}};
@@ -198,7 +198,7 @@ afterEach(async () => {
     await closePanel();
     for (const off of offs) off();
     Object.assign(files, {listFiles});
-    forgetLocalSource("desk.glb");
+    noteStoredSource("desk.glb");
 });
 
 test("the box is off, says the file and its size, who reads the copy and how long it is kept", async () => {
@@ -699,7 +699,7 @@ test("the draft over a reload: the tick stays, and a file from disk has to be pi
     await keeper.flush();
     await closePanel();
     // The next page: neither the model nor the file is there.
-    forgetLocalSource("desk.glb");
+    noteStoredSource("desk.glb");
     useSharedFiles.setState({files: {}});
     await show();
     const next = createDraftStore();

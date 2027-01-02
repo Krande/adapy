@@ -482,9 +482,9 @@ def test_a_spline_outline_with_no_exact_form_is_reported_as_flat_faces(tmp_path,
     from ada.cadit.step.write import cut_solids
 
     model = ada.Assembly("a") / (ada.Part("p") / _spline_plate())
-    exact = model.to_stp(tmp_path / "exact.stp")
+    exact = model.to_stp(tmp_path / "exact.stp", writer="occ")
     monkeypatch.setattr(cut_solids, "shell_solid", lambda *a, **k: None)
-    flat = model.to_stp(tmp_path / "flat.stp")
+    flat = model.to_stp(tmp_path / "flat.stp", writer="occ")
 
     assert "faceted" not in exact
     assert flat["faceted_names"] == ["spline"]
