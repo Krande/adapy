@@ -356,7 +356,8 @@ class Plate(BackendGeom):
             scale_factor = Units.get_scale_factor(self._units, value)
             tol = Units.get_general_point_tol(value)
             self._t *= scale_factor
-            self.poly.scale(scale_factor, tol)
+            self._poly = self.poly.scaled(scale_factor, tol)
+            self._placement = self._placement.with_scaled_origin(scale_factor)
             for pen in self.booleans:
                 pen.units = value
             self.material.units = value

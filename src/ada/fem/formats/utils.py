@@ -895,8 +895,9 @@ def line_elem_to_beam(elem: Elem, parent: Part, prefix="bm") -> Beam:
         axis = p2 - p1
         if float(np.linalg.norm(axis)) <= ZERO_LENGTH_TOL:
             raise ZeroLengthBeamElement(elem.id)
-        n1, n2 = (tuple(float(v) for v in p) for p in (p1, p2))
         offsets = (None, None)
+    # Nodes of its own: the beam's are converted when its unit changes, and the mesh's are not
+    n1, n2 = (tuple(float(v) for v in p) for p in (p1, p2))
     log_genbeam(elem)
     bm = Beam(
         f"{prefix}{elem.id}",
