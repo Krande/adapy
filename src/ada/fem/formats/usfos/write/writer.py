@@ -3,7 +3,7 @@ from operator import attrgetter
 
 from ada import FEM, Assembly, Material, Node, Part
 from ada.config import logger
-from ada.core.utils import Counter, NewLine, roundoff
+from ada.core.utils import Counter, NewLine
 from ada.fem import Bc, FemSet, Mass
 
 from .write_elements import beam_str, second_half_ids, shell_str
@@ -150,12 +150,12 @@ def materials_str(part: Part):
     mat_str = """'            Mat ID     E-mod       Poiss     Yield      Density     ThermX\n"""
 
     def write_mat(m: Material):
-        return " MISOIEP{:>11}{:>10.3E}{:>12}{:>10.3E}{:>13}{:>11}".format(
+        return " MISOIEP{:>11}{:>10.3E}{:>12}{:>10.3E}{:>13.6E}{:>11}".format(
             m.id,
             m.model.E,
             m.model.v,
             float(m.model.sig_y),
-            roundoff(m.model.rho),
+            float(m.model.rho),
             m.model.alpha,
         )
 

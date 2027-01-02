@@ -358,6 +358,7 @@ def _write_native(
     records, counts = collect_ngeom_records(
         model,
         mesh_kinds=meshes,
+        drawn=True,
         # What the scene writer draws beside the physical objects: the welds and the mass
         # points' spheres. Left out, a connection's welds vanished from the viewer.
         include_welds=True,

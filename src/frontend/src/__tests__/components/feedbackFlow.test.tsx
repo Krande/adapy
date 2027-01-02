@@ -168,6 +168,23 @@ test("a sent bug carries everything; then the draft is cleared and the thank-you
   assert.equal(focused(), field("summary"));
 });
 
+test("what is sent says that the logs go to the issue only when the panel said so", async () => {
+  const note = () => one("[data-feedback-privacy]").textContent;
+  for (const [logs, sent] of [[undefined, undefined], [false, undefined], [true, true]] as const) {
+    posts = [];
+    useFeedbackConfig.setState({ config: { enabled: true, notes_to_tracker: true, logs_to_tracker: logs }, failed: false });
+    await openPanel();
+    await fill();
+    assert.equal(note().includes("are attached to the issue"), sent === true);
+    assert.equal(note().includes("console lines and the model's name and path stay on this server"), sent !== true);
+    await press("Send");
+    assert.equal(posts[0].logs_to_tracker, sent);
+    assert.equal("logs_to_tracker" in posts[0], sent === true);
+    await act(async () => unmount());
+    useFeedbackSend.setState({ state: { phase: "idle" } });
+  }
+});
+
 const IMAGE = { dataUrl: "data:image/png;base64,AAAA", name: "a.png", bytes: 3 };
 const VIDEO = new Blob(["v"], { type: "video/webm" });
 
@@ -225,6 +242,16 @@ for (const { id: category } of CATEGORIES) {
     assert.equal(all("[data-feedback-pictures]").length, 0);
     await fill({ category, video: VIDEO });
     assert.equal(all("[data-feedback-pictures]").length, 1);
+  });
+
+  test(`${category}: the recording goes along once, and the panel names it and the console lines when they go to the issue`, async () => {
+    useFeedbackConfig.setState({ config: { enabled: true, notes_to_tracker: true, logs_to_tracker: true }, failed: false });
+    await openPanel();
+    await fill({ category, trace: { ...TRACE, started_at: "only-once" } });
+    assert.ok(one("[data-feedback-privacy]").textContent.includes("The console lines and the recording's trace are attached to the issue too"));
+    await press("Send");
+    assert.equal(posts[0].logs_to_tracker, true);
+    assert.equal(JSON.stringify(posts[0]).split("only-once").length, 2);
   });
 }
 

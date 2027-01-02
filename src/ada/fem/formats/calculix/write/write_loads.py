@@ -135,15 +135,31 @@ def rotation_load_str(load: Load, deck: DeckContext) -> str:
             raise UnsupportedLoadType(
                 f"calculix writer: rotation load {load.name!r} is on a node set; CENTRIF takes elements"
             )
-        members, target = load.fem_set.members, load.fem_set.name
+        members, targets = load.fem_set.members, _set_targets(load, deck)
     else:
-        members, target = deck.part.fem.elements.lines, deck.grav_elset
+        members, targets = deck.part.fem.elements.lines, [deck.grav_elset] if deck.grav_elset else []
     if any(el.id in deck.u1_elements for el in members):
         raise UnsupportedLoadType(
             f"calculix writer: rotation load {load.name!r} reaches U1 beams, which take no body force in CalculiX"
         )
+    if not targets:
+        raise UnsupportedLoadType(f"calculix writer: rotation load {load.name!r} has no element to act on")
     where = ", ".join(ccx_number(float(c)) for c in (*load.origin, *load.axis))
-    return f"*Dload{_amplitude_param(load)}\n{target}, CENTRIF, {ccx_number(load.angular_velocity**2)}, {where}"
+    w2 = ccx_number(load.angular_velocity**2)
+    return f"*Dload{_amplitude_param(load)}\n" + "\n".join(f"{t}, CENTRIF, {w2}, {where}" for t in targets)
+
+
+def _set_targets(load: Load, deck: DeckContext) -> list:
+    """What a body force on ``load.fem_set`` is written on: the set, and the elements of its point masses the set does
+    not name. A mass on several nodes is one element of the model and of its sets, and one ccx element a node."""
+    return [load.fem_set.name] + [e.id for masses in _masses_of(load.fem_set.members, deck) for e in masses[1:]]
+
+
+def _masses_of(members, deck: DeckContext) -> list:
+    """The ccx elements of each point mass among ``members``."""
+    from ada.fem import Mass
+
+    return [masses for el in members if isinstance(el, Mass) and (masses := deck.mass_elements.get(el.id))]
 
 
 def _amplitude_param(load: Load) -> str:
@@ -203,12 +219,17 @@ def gravity_load_str(load: Load, deck: DeckContext) -> str:
     ``rho A a`` as the consistent nodal loads of an Euler-Bernoulli element (:meth:`LoadLine.hermite_nodal_loads`) --
     exact at the nodes, like the beam's own bending.
 
+    A point mass's element takes ``GRAV`` too: measured, ccx 2.23, a mass on a block's node and one on the reference
+    node of a coupling to the block each add their weight once to the reaction. In a deck with ``U1`` beams its weight is
+    a nodal load, as theirs: ccx stops at the first ``U1`` element as soon as the step has a body force, on whichever
+    elements it is.
+
     ``GRAV`` is a magnitude and a unit direction (CalculiX 2.23 manual, 7.36), written from the load's acceleration
     vector so a concept acceleration field (``|a|`` along a unit ``dof``) and a ``LoadGravity`` (``-9.81`` along
     ``[0, 0, 1]``) both say which way the weight acts. The writer used to fail on the former and set every gravity
     load's element set to a set it added to the model.
     """
-    from ada.fem import FemSet
+    from ada.fem import FemSet, Mass
     from ada.fem.formats.abaqus.write.write_sections import eval_general_properties
     from ada.fem.loads import LineLoadSegment, acceleration_vector
 
@@ -217,35 +238,44 @@ def gravity_load_str(load: Load, deck: DeckContext) -> str:
     if magnitude == 0.0:
         return f"** Name: {load.name}   Type: Gravity (zero)"
     direction = acc / magnitude
-    blocks = []
-    target = None
+    masses = []  # those whose weight is a nodal load
     if load.fem_set is not None:
         if load.fem_set.type != FemSet.TYPES.ELSET:
             raise UnsupportedLoadType(
                 f"calculix writer: gravity load {load.name!r} is on a node set; GRAV takes elements"
             )
         members = load.fem_set.members
-        target = load.fem_set.name if all(el.id not in deck.u1_elements for el in members) else None
-        if target is None and any(el.id not in deck.u1_elements for el in members):
+        u1 = [el for el in members if el.id in deck.u1_elements]
+        others = any(el.id not in deck.u1_elements and not isinstance(el, Mass) for el in members)
+        if u1 and others:
             raise UnsupportedLoadType(
                 f"calculix writer: gravity load {load.name!r} acts on a set mixing U1 beams and other elements"
             )
-        u1 = [el for el in members if el.id in deck.u1_elements]
+        if deck.u1_elements and not others:
+            targets, masses = [], _masses_of(members, deck)
+        else:
+            targets = _set_targets(load, deck)
     else:
-        target = deck.grav_elset
+        targets = [deck.grav_elset] if deck.grav_elset else []
         u1 = [el for el in deck.part.fem.elements.lines if el.id in deck.u1_elements]
-    if target is not None:
+        if deck.u1_elements:
+            masses = list(deck.mass_elements.values())
+    blocks = []
+    if targets:
         dirs = ", ".join(ccx_number(d) for d in direction)
-        blocks.append(f"*Dload{_amplitude_param(load)}\n{target}, GRAV, {ccx_number(magnitude)}, {dirs}")
-    if u1:
+        rows = "\n".join(f"{target}, GRAV, {ccx_number(magnitude)}, {dirs}" for target in targets)
+        blocks.append(f"*Dload{_amplitude_param(load)}\n{rows}")
+    if u1 or masses:
         segments = []
         for el in sorted(u1, key=lambda e: e.id):
             rho = float(el.fem_sec.material.model.rho)
             area = float(eval_general_properties(el.fem_sec.section).Ax)
             q = tuple(float(x) for x in rho * area * acc)
             segments.append(LineLoadSegment(el, q, q))
-        nodal = LoadLine.summed_beam_nodal_loads(segments, lambda el: True)
-        rows = [(node.id, dof + 1, f[dof]) for node, f in nodal for dof in range(6)]
+        nodal = {node.id: np.array(f) for node, f in LoadLine.summed_beam_nodal_loads(segments, lambda el: True)}
+        for mass in (e for elements in masses for e in elements):
+            nodal.setdefault(mass.node_id, np.zeros(6))[:3] += mass.mass * acc
+        rows = [(nid, dof + 1, f[dof]) for nid, f in nodal.items() for dof in range(6)]
         blocks.append(f"*Cload{_amplitude_param(load)}\n" + _cload_lines(rows))
     return "** Name: {0}   Type: Gravity\n{1}".format(load.name, "\n".join(blocks))
 

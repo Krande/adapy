@@ -58,10 +58,13 @@ def aba_set_str(fem_set: FemSet, written_on_assembly_level: bool, is_ref_point_s
 
     keyword, param = _set_keyword(fem_set)
 
+    # One block per instance: *Nset and *Elset take their INSTANCE as a parameter, and a repeated set name adds to the
+    # set. The members may come in any order, so an instance's run is added to its earlier ones.
     el_instances = dict()
-
     for parent, mem in groupby(fem_set.members, key=attrgetter("parent")):
-        el_instances[parent.name] = list(mem)
+        el_instances.setdefault(parent.name, []).extend(mem)
+    if generate is True and not el_instances:
+        el_instances[fem_set.parent.name] = []  # the range says what the set holds, resolved or not
 
     set_str = ""
     for elinst, members in el_instances.items():

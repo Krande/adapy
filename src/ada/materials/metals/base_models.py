@@ -21,9 +21,16 @@ class MaterialDampingRayleigh:
 
 
 class Metal:
-    """Base object for all metals"""
+    """Base object for all metals.
 
-    def __init__(self, E, rho, sig_y, sig_u, v, zeta, alpha, plasticitymodel=PlasticityModel(), units="m", parent=None):
+    All mechanical and thermal property values (``E``, ``sig_y``, ``sig_u``, ``rho``, plasticity
+    stresses, thermal curves) are always stored in SI units (Pa, kg/m^3) regardless of model length
+    units. Consumers convert to the model or mesh unit system via :mod:`ada.materials.unit_values`.
+    """
+
+    def __init__(
+        self, E, rho, sig_y, sig_u, v, zeta, alpha, plasticitymodel=PlasticityModel(), units=Units.M, parent=None
+    ):
         self._E = E
         self._rho = rho
         self._sig_y = sig_y
@@ -32,7 +39,7 @@ class Metal:
         self.zeta = zeta
         self._alpha = alpha
         self._plasticity_model = plasticitymodel
-        self._units = units
+        self._units = Units.from_str(units) if isinstance(units, str) else units
         self._rayleigh_damping = MaterialDampingRayleigh()
         self._parent = parent
 
@@ -198,25 +205,14 @@ class Metal:
         return None
 
     @property
-    def units(self):
+    def units(self) -> Units:
+        """Unit tag on the material model. Property values always stay in SI (Pa, kg/m^3)."""
         return self._units
 
     @units.setter
-    def units(self, value):
-        if isinstance(value, str):
-            value = Units.from_str(value)
-        if self._units == Units.M and value == Units.MM:
-            self._E *= 1e-6
-            if self._sig_y is not None:
-                self._sig_y *= 1e-6
-            self._rho *= 1e-9
-            self._units = value
-        elif self._units == Units.MM and value == Units.M:
-            self._E *= 1e6
-            if self._sig_y is not None:
-                self._sig_y *= 1e6
-            self._rho *= 1e9
-            self._units = value
+    def units(self, value: Units | str):
+        """Update the unit tag without mutating property values (always SI: Pa, kg/m^3)."""
+        self._units = Units.from_str(value) if isinstance(value, str) else value
 
     @property
     def parent(self) -> "Material":
@@ -274,21 +270,21 @@ class CarbonSteel(Metal):
         sig_y=None,
         sig_u=None,
         temp_range=None,
-        units="m",
+        units=Units.M,
         parent=None,
     ):
         """
         :param grade: Material Grade
         :param plasticity_model: Plasticity model e.g. CarbonSteel
-        :param E: Young's Modulus
-        :param rho: Material Density
+        :param E: Young's Modulus (Pa, SI)
+        :param rho: Material Density (kg/m^3, SI)
         :param v: Poisson Ratio
         :param zeta: Material damping coefficient
-        :param alpha: Thermal Expansion coefficient
-        :param sig_y: Yield stress
-        :param sig_u: Ultimate stress
-        :param temp_range: Temperature range
-        :param units: Definition of length unit. Default is meter 'm'. Alternative is millimeter 'mm'.
+        :param alpha: Thermal Expansion coefficient (1/K)
+        :param sig_y: Yield stress (Pa, SI)
+        :param sig_u: Ultimate stress (Pa, SI)
+        :param temp_range: Temperature range (deg C)
+        :param units: Unit tag; property values are always stored in SI (Pa, kg/m^3).
         """
         self._grade = grade
         sig_y = sig_y if sig_y is not None else CarbonSteel.GRADES[grade]["sigy"]

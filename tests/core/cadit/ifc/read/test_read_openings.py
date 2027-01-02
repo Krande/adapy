@@ -252,7 +252,7 @@ def _two_boxes(model, m, gap):
 @pytest.mark.parametrize("place", ["at the origin", "away", "turned"])
 @on_adacpp
 def test_a_body_of_several_items_is_cut_once(tmp_path, place, gap, mm, pinned_backend):
-    """The native stream reads it, and cuts the openings out of it itself."""
+    """Each opening is one boolean of the object, which cuts the union of the items."""
     m = PLACES[place]
     model = _Model(mm=mm)
     slab = _two_boxes(model, m, gap)
@@ -263,20 +263,27 @@ def test_a_body_of_several_items_is_cut_once(tmp_path, place, gap, mm, pinned_ba
         assembly = ada.from_ifc(path)
     (obj,) = assembly.get_all_physical_objects()
     assert not report.findings
-    assert not obj.booleans
+    assert len(obj.booleans) == 2
 
     blind = (0.25 * 0.1, (1.0, 3.0, 0.15))
     whole = (SIDE * SIDE * THICKNESS, (2 + gap / 2, 2, 0.1))
     expected = _slab_without(SQUARE, blind, slab=whole)
     _assert_is(pinned_backend, obj.shape_global(), expected, m)
 
-    # The first shape read is the whole object; one of several solids is followed by each of them
+    # Read back every solid of the written STEP file (OCC wraps multi-solid objects in a leading
+    # compound followed by each solid; the streaming writer emits each solid directly).
     assembly.to_stp(tmp_path / "a.stp")
     data = (tmp_path / "a.stp").read_bytes()
     assert data.count(b"MANIFOLD_SOLID_BREP(") == 1 + gap
-    whole = pinned_backend.read_step_shapes(data, "M")[0].shape
-    assert len(pinned_backend.solids(whole)) == 1 + gap
-    _assert_is(pinned_backend, whole, expected, m)
+    read = pinned_backend.read_step_shapes(data, "M")
+    compounds = [r.shape for r in read if len(pinned_backend.solids(r.shape)) > 1]
+    solids = [s for sh in (compounds[:1] or [r.shape for r in read]) for s in pinned_backend.solids(sh)]
+    assert len(solids) == 1 + gap
+    parts = [_measured(pinned_backend, s) for s in solids]
+    total_vol = sum(v for v, _ in parts)
+    centre = sum(v * c for v, c in parts) / total_vol
+    assert total_vol == pytest.approx(expected[0], abs=1e-5)
+    np.testing.assert_allclose(centre, m[:3, :3] @ expected[1] + m[:3, 3], atol=1e-4)
 
 
 def test_a_body_the_ifc_kernel_built_is_taken_as_it_is(tmp_path, monkeypatch):
@@ -366,14 +373,22 @@ def test_an_opening_in_a_mapped_body(tmp_path, target, cut, pinned_backend):
 
 
 def test_an_opening_of_a_body_in_several_places_is_reported(tmp_path):
-    """One body is shared by all the places, and a cut in it would be in each of them."""
+    """One body is shared by all the places, and a cut in it would be in each of them. Places with unequal scales cannot
+    be taken into the body, so they stay places."""
     model = _Model()
     slab = model.slab(PLACES["away"])
     (body,) = slab.Representation.Representations
     source = model.f.createIfcRepresentationMap(model.axes(np.eye(4)), body)
     items = [
         model.f.createIfcMappedItem(
-            source, model.f.create_entity("IfcCartesianTransformationOperator3D", LocalOrigin=model.point(x, 0, 0))
+            source,
+            model.f.create_entity(
+                "IfcCartesianTransformationOperator3DnonUniform",
+                LocalOrigin=model.point(x, 0, 0),
+                Scale=1.0,
+                Scale2=2.0,
+                Scale3=1.0,
+            ),
         )
         for x in (0, 5)
     ]

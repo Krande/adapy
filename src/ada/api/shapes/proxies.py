@@ -11,6 +11,7 @@ skipped), shape counts are ~10k per model, so the proxy runs the normal
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from ada.api.primitives.base import Shape
@@ -18,6 +19,7 @@ from ada.base.units import Units
 
 if TYPE_CHECKING:
     from ada.geom.core import Geometry
+    from ada.visit.tessellate import BatchTessellator
 
     from .store import ShapeStore
 
@@ -56,6 +58,25 @@ class ShapeProxy(Shape):
         was stored from Python-built geometry (pickle kind) or carries a pending unit
         scale (the buffer is in the source unit; ``solid_geom()`` is scaled)."""
         return self._shape_store.ngeom_blob(self._store_index)
+
+    def drawn_blob(self):
+        """The NGEOM buffer to draw the shape from (:meth:`ShapeStore.drawn_blob`), also where :meth:`ngeom_blob` has
+        none as the solids in it must be told apart. ``None`` where the shape itself has to be built."""
+        if (self._pinned_geom is not None or self.booleans) and self._shape_store.record(self._store_index).solids:
+            return self.ngeom_blob()
+        return self._shape_store.drawn_blob(self._store_index)
+
+    def drawn_by(self, tessellator: BatchTessellator) -> BatchTessellator:
+        """The tessellator that makes the mesh of :meth:`drawn_blob`. A face set of several solids goes to the stream
+        kernel also where no pipeline is selected, as ``tessellate_geom`` has it for the faces of any B-rep: a CAD
+        backend takes far longer for a face of many corners."""
+        from ada.cad import active_backend
+
+        settings = tessellator.settings
+        solids = self._shape_store.record(self._store_index).solids
+        if settings.pipeline or not solids or active_backend().name != "adacpp":
+            return tessellator
+        return replace(tessellator, settings=settings.replace(pipeline="libtess2"))
 
     def is_bare_curve(self) -> bool:
         """The stored geometry is a bare curve (wire body) — render as line geometry.

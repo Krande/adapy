@@ -70,9 +70,9 @@ def built_solid(geom, backend):
 
 def with_cuts(shape, bool_operations, backend):
     """``shape`` after ``bool_operations``, sweeps among the operands from their own B-rep."""
-    for op in bool_operations or []:
-        shape = backend.boolean(op.operator, shape, built_solid(op.second_operand, backend))
-    return shape
+    from ada.cad.unite import apply_operations
+
+    return apply_operations(backend, shape, bool_operations, lambda operand: built_solid(operand, backend))
 
 
 def shell_solid(g, backend, thickened=False, as_stated=False):

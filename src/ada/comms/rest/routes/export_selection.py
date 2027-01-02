@@ -65,6 +65,7 @@ from .clash_check import (
     _source_content_token,
 )
 from .deps import RestContext, rest_context, scope_from_path
+from .key_access import require_key_access
 
 router = APIRouter()
 
@@ -172,6 +173,7 @@ async def api_export_selection(
     reads = _reads(ctx, scope_obj, request)
 
     if source_key:
+        await require_key_access(ctx, request, user, scope_obj, source_key)
         ext = pathlib.PurePosixPath(source_key).suffix.lower()
         if ext not in SELECTION_SOURCE_EXTS:
             raise HTTPException(
@@ -471,6 +473,9 @@ async def _submit_group_export(
     if raw_provider is not None and not isinstance(raw_provider, str):
         raise HTTPException(status_code=400, detail="'geometry_provider' must be a provider id")
     group = _group_from_body(body.get("group"))
+    for member in group["members"]:
+        if member["target"]["kind"] == "file":
+            await require_key_access(ctx, request, user, scope_obj, member["target"]["source_key"])
 
     ctx.jobs.require("export_selection")
 

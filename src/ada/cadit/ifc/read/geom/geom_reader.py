@@ -154,13 +154,15 @@ def mapped_item(geom_repr: ifcopenshell.entity_instance) -> GEOM:
     ``get_mappeditem_transformation``, no OCC kernel). A single-item source bakes the transform
     into the geometry when it is rigid, else carries it as a mesh-level ``Geometry.transforms``.
     A *multi-item* mapped representation (e.g. a detailed part exported as several
-    IfcPolygonalFaceSets) merges its faceted items into one geometry and carries the shared 4x4 as a
-    mesh-level transform. Non-faceted multi-item sources raise NotImplementedError so the caller
-    keeps the kernel fallback for that product."""
+    IfcPolygonalFaceSets) becomes one geometry, which carries the shared 4x4 as a mesh-level transform:
+    its face sets merged, its solids united (``several_items.one_body``). Any other multi-item source
+    raises NotImplementedError so the caller keeps the kernel fallback for that product."""
     import ifcopenshell.util.placement as _placement
     import numpy as np
 
     from ada.geom import Geometry
+
+    from .several_items import one_body
 
     items = list(geom_repr.MappingSource.MappedRepresentation.Items)
     matrix = _placement.get_mappeditem_transformation(geom_repr)
@@ -178,12 +180,15 @@ def mapped_item(geom_repr: ifcopenshell.entity_instance) -> GEOM:
             base.transforms = [np.asarray(matrix, dtype=float)]
             return base
 
-    # Several items under one mapping source: merge the faceted items into a single geometry (one
-    # Shape carries one Geometry, so we can't emit them separately) and carry the shared mapped 4x4
-    # as a mesh-level transform. This renders natively instead of the OCC kernel building the mapped
-    # multi-item body. _merge_face_sets raises NotImplementedError for non-face-set items.
-    merged = _merge_face_sets([import_geometry_from_ifc_geom(it) for it in items])
-    base = Geometry(geom_repr.id(), merged)
+    # Several items under one mapping source: one geometry of them all (one Shape carries one Geometry, so we can't
+    # emit them separately), with the shared mapped 4x4 as a mesh-level transform: face sets as one of them, solids as
+    # their union. _merge_face_sets raises NotImplementedError for anything else.
+    geometries = [import_geometry_from_ifc_geom(it) for it in items]
+    base = None
+    if not all(isinstance(g, (geo_su.PolygonalFaceSet, geo_su.TriangulatedFaceSet)) for g in geometries):
+        base = one_body(items, geometries, geom_repr.id())
+    if base is None:
+        base = Geometry(geom_repr.id(), _merge_face_sets(geometries))
     m = np.asarray(matrix, dtype=float)
     if not np.allclose(m, np.eye(4), atol=1e-12):
         base.transforms = [m]
@@ -245,12 +250,14 @@ def mapped_instance_group(prod_def: ifcopenshell.entity_instance):
     source (one IfcRepresentationMap instanced N times, e.g. mapped-shape-with-multiple-items), read
     the source geometry ONCE and return a single Geometry carrying every instance's 4x4 in
     ``transforms`` — rendered natively via mesh-level instancing instead of the multi-item kernel
-    fallback. Returns None when the pattern doesn't hold (mixed item kinds, differing sources, or a
-    source that isn't itself a single item)."""
+    fallback. A source of several solids is their union. Returns None when the pattern doesn't hold (mixed
+    item kinds, differing sources, or a source whose items aren't one body)."""
     import ifcopenshell.util.placement as _placement
     import numpy as np
 
     from ada.geom import Geometry
+
+    from .several_items import one_body
 
     items = []
     for rep in prod_def.Representation.Representations:
@@ -263,9 +270,12 @@ def mapped_instance_group(prod_def: ifcopenshell.entity_instance):
         return None
     src_items = list(src.Items)
     if len(src_items) != 1:
-        return None
-    base = import_geometry_from_ifc_geom(src_items[0])
-    base = base if isinstance(base, Geometry) else Geometry(src_items[0].id(), base)
+        base = one_body(src_items, [import_geometry_from_ifc_geom(i) for i in src_items], src.id())
+        if base is None:
+            return None
+    else:
+        base = import_geometry_from_ifc_geom(src_items[0])
+        base = base if isinstance(base, Geometry) else Geometry(src_items[0].id(), base)
     base.transforms = [np.asarray(_placement.get_mappeditem_transformation(i), dtype=float) for i in items]
     return base
 
@@ -341,13 +351,14 @@ def boolean_result(geom_repr: ifcopenshell.entity_instance) -> "Geometry":
     Nested booleans (FirstOperand is itself a boolean — adapy stacks each clip as its own
     result) collapse onto a single base Geometry: the recursive call returns a Geometry and
     we append this level's operation to it."""
-    from ada.geom import Geometry
     from ada.geom.booleans import BooleanOperation, BoolOpEnum
+
+    from .several_items import solid_operand
 
     first = import_geometry_from_ifc_geom(geom_repr.FirstOperand)
     second = import_geometry_from_ifc_geom(geom_repr.SecondOperand)
 
-    base = first if isinstance(first, Geometry) else Geometry(geom_repr.FirstOperand.id(), first)
-    operand = second if isinstance(second, Geometry) else Geometry(geom_repr.SecondOperand.id(), second)
+    base = solid_operand(geom_repr.FirstOperand, first)
+    operand = solid_operand(geom_repr.SecondOperand, second)
     base.bool_operations.append(BooleanOperation(operand, BoolOpEnum.from_str(geom_repr.Operator)))
     return base
