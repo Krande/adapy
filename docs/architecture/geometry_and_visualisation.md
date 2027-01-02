@@ -75,7 +75,10 @@ Meshing a body is `CadBackend.tessellate`, on the backend that made the body:
 `visit.tessellate.tessellate_shape` asks `backend_for_body()`, not the active backend. The verb's
 docstring lists its options; a backend that cannot honour one raises `NotImplementedError`. The
 pythonocc side is `ada/occ/meshing.py`. A `Mesh` may carry normals; `tessellate_shape` computes them
-where the kernel gives none (adacpp).
+where the kernel gives none (adacpp). A face whose 2D boundary is missing or broken is
+handled there too: `tessellate` computes missing 2D curves when a shape gives no triangle, and
+`face_over_parameter_box` (pythonocc only) rebuilds a face without its boundary. A curved plate that
+was meshed in part and cannot be rebuilt is drawn flat and recorded as a tessellation failure.
 
 ### Partition and hex-mesh verbs
 

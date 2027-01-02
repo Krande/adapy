@@ -416,11 +416,35 @@ def is_simulation_key(key: str) -> bool:
     return key.lstrip("/").startswith("_simulations/")
 
 
+def _normalized_key_parts(key: str) -> list[str]:
+    """Path segments of ``key`` after normalising whitespace, backslashes, ``.`` and ``..``."""
+    parts: list[str] = []
+    for part in key.strip().replace("\\", "/").split("/"):
+        if part == "..":
+            parts[-1:] = []
+        elif part not in ("", "."):
+            parts.append(part)
+    return parts
+
+
 def is_preference_key(key: str) -> bool:
     """A key under the per-user preference files (routes/preferences.py, a server with no
-    database). Private to the user they belong to: the blob routes refuse them outright,
-    since a scope's members may read its blobs but not each other's preferences."""
-    return key.lstrip("/").startswith(PREFERENCES_PREFIX)
+    database), or derived from one. Private to the user they belong to: the blob routes and
+    any route reading referenced keys refuse them outright (including leading slashes, dot
+    segments, backslashes, and ``_derived/``/``_reconvert/`` wrappers), since a scope's
+    members may read its blobs but not each other's preferences."""
+    root = PREFERENCES_PREFIX.rstrip("/")
+    if root not in key:
+        return False
+    made = False
+    begins = True
+    for part in _normalized_key_parts(key):
+        if begins and part == root:
+            return True
+        result = begins and part in ("_derived", "_reconvert")
+        made = made or result
+        begins = result or (made and part == "file")
+    return False
 
 
 def is_derived_key(key: str) -> bool:

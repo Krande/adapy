@@ -162,6 +162,17 @@ def fdb(monkeypatch):
             post_status=status, post_error=error, issue_number=issue_number, issue_url=issue_url
         )
 
+    async def _claim_logs(pool, report_id):
+        logs = state["rows"][report_id].get("tracker_logs") or {}
+        if not logs.get("told") or "state" in logs:
+            return False
+        state["rows"][report_id]["tracker_logs"] = {**logs, "state": "sending"}
+        return True
+
+    async def _set_logs(pool, report_id, outcome):
+        row = state["rows"][report_id]
+        row["tracker_logs"] = {**(row.get("tracker_logs") or {}), **outcome}
+
     async def _get_setting(pool, key):
         return state["settings"].get(key)
 
@@ -190,6 +201,8 @@ def fdb(monkeypatch):
         "count_issue_reports_since": _count,
         "list_user_failures": _failures,
         "set_issue_report_post": _set_post,
+        "claim_report_logs": _claim_logs,
+        "set_report_logs": _set_logs,
         "get_setting": _get_setting,
         "set_setting": _set_setting,
         "get_corpus_by_slug": _noop,

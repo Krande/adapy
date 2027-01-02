@@ -243,10 +243,23 @@ class FemElements:
         """
         from itertools import chain
 
+        from ada.base.units import Units
         from ada.core.vector_utils import vector_length
         from ada.fem.formats import conversion_report
         from ada.fem.shapes.face_area import face_area
         from ada.fem.shapes.shells import shell_edges
+        from ada.materials.unit_values import density
+
+        units = self._fem_obj.units if self._fem_obj is not None else Units.M
+        mat_rho: dict[int, float] = {}
+
+        def _mat_rho(material) -> float:
+            key = id(material)
+            val = mat_rho.get(key)
+            if val is None:
+                val = float(density(material, units))
+                mat_rho[key] = val
+            return val
 
         def _node_coord(n):
             return n.p if isinstance(n, Node) else n
@@ -274,7 +287,7 @@ class FemElements:
             coords = np.concatenate([_node_coord(n) for el in elems for n in el.nodes[:corners]], dtype=float)
             area, center = face_area(coords.reshape(-1, corners, 3))
             vol = float(fem_sec.thickness) * area
-            mass = vol * float(fem_sec.material.model.rho)
+            mass = vol * _mat_rho(fem_sec.material)
             sh_mass += float(mass.sum())
             sh_vol += float(vol.sum())
             sh_mcog += mass @ center
@@ -285,7 +298,7 @@ class FemElements:
             nodes_ = el.get_offset_coords()
             elem_len = vector_length(nodes_[-1] - nodes_[0])
             vol_ = el.fem_sec.section.properties.Ax * elem_len
-            mass = vol_ * el.fem_sec.material.model.rho
+            mass = vol_ * _mat_rho(el.fem_sec.material)
             center = sum([e.p for e in el.nodes]) / len(el.nodes)
             return mass, center, vol_
 

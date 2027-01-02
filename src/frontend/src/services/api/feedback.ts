@@ -23,6 +23,8 @@ export interface FeedbackConfig {
     categories?: {id: FeedbackCategory; label: string}[];
     /** The notes go to the tracker too (a private repository); the title always does. */
     notes_to_tracker?: boolean;
+    /** The console lines and the recorded trace are attached to the issue: the panel says so before sending. */
+    logs_to_tracker?: boolean;
     limits?: FeedbackLimits;
     /** Whether copies of the models can be shared with the admins; absent on a server without it. */
     share?: ShareConfig;
@@ -139,6 +141,8 @@ export interface FeedbackBody {
     video?: string;
     /** The models to share with the admins, by their place in `models`. */
     share?: ShareWish[];
+    /** The panel said that the console lines and the trace are attached to the issue. Without it they are not. */
+    logs_to_tracker?: true;
 }
 
 export type StatusCode =
@@ -185,10 +189,17 @@ export interface FeedbackLog {
     configured: boolean;
 }
 
+/** `off`, `attached`, or why nothing is attached. */
+export type LogsState = "off" | "attached" | "no_target" | "no_files" | "public" | "unknown";
+
 export interface FeedbackAdminSettings {
     enabled: boolean;
     offered: boolean;
     notes_to_tracker: boolean;
+    /** Attach the console lines and the trace to the issue. Absent on a server without it. */
+    attach_logs?: boolean;
+    /** What that does now (`utils/feedback/logsWords.ts`). */
+    logs_state?: LogsState;
     target: {kind: string; repo: string; ready: boolean};
     categories: FeedbackCategory[];
 }
@@ -288,11 +299,11 @@ export const feedbackApi = {
         return jsonOrThrow(await authedFetch(`${base()}/admin/feedback/settings`), "feedback settings");
     },
 
-    async adminSetEnabled(enabled: boolean): Promise<FeedbackAdminSettings> {
+    async adminSet(change: Partial<Pick<FeedbackAdminSettings, "enabled" | "attach_logs">>): Promise<FeedbackAdminSettings> {
         const r = await authedFetch(`${base()}/admin/feedback/settings`, {
             method: "PUT",
             headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({enabled}),
+            body: JSON.stringify(change),
         });
         return jsonOrThrow(r, "feedback settings");
     },
