@@ -53,6 +53,7 @@ from ..multipart import (
     multipart_for,
 )
 from ..queue import Job
+from .body_limits import check_content_length, iter_body_limited, read_body_limited
 
 router = APIRouter(prefix="/api/jobs/{job_id}/storage")
 
@@ -161,16 +162,10 @@ def _api_url(job_id: str, path: str, **params) -> str:
     return f"/api/jobs/{job_id}/storage/{path}?{urlencode(params)}"
 
 
-async def _bounded(request: Request, limit: int) -> AsyncIterator[bytes]:
+def _bounded(request: Request, limit: int) -> AsyncIterator[bytes]:
     """The request body, refused once it passes ``limit`` bytes (the store discards the partial
     upload when the iterator raises)."""
-    seen = 0
-    async for chunk in request.stream():
-        seen += len(chunk)
-        if seen > limit:
-            raise HTTPException(status_code=413, detail=f"the body is larger than {limit} bytes")
-        if chunk:
-            yield chunk
+    return iter_body_limited(request, limit, detail=f"the body is larger than {limit} bytes")
 
 
 async def _json(request: Request) -> dict:
@@ -279,8 +274,8 @@ async def put_object(
     key = granted.writable(key)
     if content_encoding not in (None, "", "gzip"):
         raise HTTPException(status_code=400, detail="content_encoding must be gzip or absent")
-    limit = granted.service.cfg.small_object_max
-    data = b"".join([chunk async for chunk in _bounded(request, limit)])
+    limit = min(granted.service.cfg.small_object_max, granted.service.cfg.max_size)
+    data = await read_body_limited(request, limit, detail=f"the body is larger than {limit} bytes")
     await granted.storage.put_bytes(
         granted.scope, key, data, content_encoding=content_encoding or None, pre_compressed=pre_compressed
     )
@@ -327,12 +322,13 @@ async def start_upload(job_id: str, request: Request) -> JSONResponse:
     cfg = granted.service.cfg
     if size > cfg.max_size:
         raise HTTPException(status_code=413, detail=f"{size} bytes is more than a grant may upload ({cfg.max_size})")
-    if size <= cfg.part_size:
-        if granted.storage.supports_presigned_uploads:
-            url = await granted.storage.presigned_put_url(granted.scope, key, expires_in_seconds=cfg.ttl_s)
-            via = "store"
-        else:
-            url, via = _api_url(job_id, "upload/single", key=key), "api"
+    if size <= cfg.part_size and not granted.storage.can_sign_requests:
+        # Never hand out a bare presigned PUT straight to the destination key: SigV4 query
+        # signing covers only ``host`` (not ``Content-Length``), so the store would accept an
+        # arbitrarily large body. Stores that can sign S3 multipart fall through below (1-part
+        # multipart verified on ``/upload/complete``); other stores route through ``upload/single``
+        # so the API enforces the size limit before committing.
+        url, via = _api_url(job_id, "upload/single", key=key), "api"
         await granted.audit("job_storage_upload", key=key, status="single", write_bytes=size)
         return JSONResponse({"mode": "single", "key": key, "url": url, "method": "PUT", "via": via})
 
@@ -465,7 +461,8 @@ async def abort_upload(job_id: str, request: Request) -> JSONResponse:
 async def put_single(job_id: str, key: str, request: Request) -> JSONResponse:
     granted = await _granted(request, job_id)
     key = granted.writable(key)
-    limit = granted.service.cfg.part_size
+    limit = min(granted.service.cfg.part_size, granted.service.cfg.max_size)
+    check_content_length(request, limit, detail=f"the body is larger than {limit} bytes")
     size = 0
 
     async def counted() -> AsyncIterator[bytes]:
@@ -487,10 +484,10 @@ async def put_part(job_id: str, key: str, upload_id: str, part_number: int, requ
     backend = _backend(granted)
     if not isinstance(backend, StagedMultipart):
         raise HTTPException(status_code=409, detail="this store takes parts directly; PUT to the part URL")
+    limit = min(granted.service.cfg.part_size, granted.service.cfg.max_size)
+    check_content_length(request, limit, detail=f"the body is larger than {limit} bytes")
     try:
-        part = await backend.put_part(
-            granted.scope, key, upload_id, part_number, _bounded(request, granted.service.cfg.part_size)
-        )
+        part = await backend.put_part(granted.scope, key, upload_id, part_number, _bounded(request, limit))
     except UploadNotFound:
         raise HTTPException(status_code=404, detail="no such upload for this key") from None
     return JSONResponse(part.to_dict(), headers={"ETag": part.etag})

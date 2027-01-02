@@ -73,6 +73,14 @@ from ..job_transport import JobRequest
 from ..replacing import may_write
 from ..scope import Scope
 from ..storage import StreamResult
+from .body_limits import (
+    CORRUPT_ZIP_ERRORS,
+    ZIP_STREAM_CHUNK_BYTES,
+    iter_zip_member,
+    read_body_limited,
+    read_zip_member_limited,
+    validate_zip_limits,
+)
 from .deps import (
     DIRECT_UPLOAD_THRESHOLD_BYTES,
     RestContext,
@@ -86,6 +94,13 @@ from .deps import (
 from .key_access import require_key_access
 
 router = APIRouter()
+
+#: Uncompressed archive limits for ``POST /fea/artefacts`` ZIP uploads.
+FEA_ZIP_MAX_FILES: int = 512
+FEA_ZIP_MAX_MEMBER_BYTES: int = 64 * 1024 * 1024
+FEA_ZIP_MAX_TOTAL_BYTES: int = 200 * 1024 * 1024
+#: Members larger than this are streamed directly to storage instead of buffered whole.
+_STREAM_MEMBER_THRESHOLD: int = 1024 * 1024
 
 
 async def _bake_upload_from(request: Request, ctx: RestContext, scope_obj: Scope, source: str) -> MadeFrom:
@@ -123,6 +138,60 @@ async def _store_bake_file(
         return await put()
     except SourceReplaced as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+async def _store_bake_zip_member(
+    ctx: RestContext,
+    scope_obj: Scope,
+    source: str,
+    made_from: MadeFrom,
+    zf: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    actual_size: int,
+    max_bytes: int,
+):
+    """Store one validated ZIP member, streaming large entries to avoid buffering them whole."""
+    name = info.filename
+    if actual_size <= _STREAM_MEMBER_THRESHOLD:
+        member_data = read_zip_member_limited(zf, info, max_bytes=max_bytes)
+        return await _store_bake_file(ctx, scope_obj, source, made_from, name, member_data)
+
+    key = fea_artefact_prefix_for(source) + name
+    encoding = "gzip" if name.lower().endswith(".json") else None
+    if encoding is None and name not in ("fea.manifest.json", INDEX_NAME):
+        await ctx.storage.put_stream(scope_obj, key, iter_zip_member(zf, info, max_bytes=max_bytes))
+        return None
+
+    import pathlib
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="ada-fea-zip-") as tmp:
+        dst = pathlib.Path(tmp) / "member"
+        seen = 0
+        try:
+            with zf.open(info, "r") as src_fh, open(dst, "wb") as dst_fh:
+                while True:
+                    chunk = src_fh.read(ZIP_STREAM_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    seen += len(chunk)
+                    if seen > max_bytes:
+                        raise HTTPException(status_code=413, detail=f"zip entry {name!r} exceeds {max_bytes} bytes")
+                    dst_fh.write(chunk)
+        except HTTPException:
+            raise
+        except CORRUPT_ZIP_ERRORS as exc:
+            raise HTTPException(status_code=400, detail=f"corrupt zip entry {name!r}: {exc}") from None
+
+        def put():
+            return ctx.storage.put_path(scope_obj, key, dst, content_encoding=encoding)
+
+        try:
+            if name in ("fea.manifest.json", INDEX_NAME):
+                return await store_result(ctx.storage, scope_obj, source, key, made_from, put)
+            return await put()
+        except SourceReplaced as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def _may_write_bake(request: Request, ctx: RestContext, user: User, scope_obj: Scope, source: str, name: str = ""):
@@ -177,56 +246,76 @@ async def api_scope_fea_artefacts_upload(
         raise HTTPException(status_code=415, detail=f"not a FEA artefact source: {source}")
     made_from = await _bake_upload_from(request, ctx, scope_obj, source)
 
-    cl = request.headers.get("content-length")
-    if cl is not None:
-        try:
-            announced = int(cl)
-        except ValueError:
-            announced = -1
-        if announced > DIRECT_UPLOAD_THRESHOLD_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail=f"fea artefact upload exceeds {DIRECT_UPLOAD_THRESHOLD_BYTES} bytes",
-            )
-
-    data = await request.body()
+    data = await read_body_limited(
+        request,
+        DIRECT_UPLOAD_THRESHOLD_BYTES,
+        detail=f"fea artefact upload exceeds {DIRECT_UPLOAD_THRESHOLD_BYTES} bytes",
+    )
     if not data:
         raise HTTPException(status_code=400, detail="empty body")
     try:
-        zf = zipfile.ZipFile(io.BytesIO(data))
+        zf_ctx = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
         raise HTTPException(status_code=400, detail=f"body is not a valid zip: {exc}") from exc
 
-    # Each entry must be a bare ``fea.*`` filename — no subdirs, no
-    # path traversal — so a crafted zip can't escape the per-source
-    # prefix and write arbitrary keys.
-    entries = [n for n in zf.namelist() if not n.endswith("/")]
-    for n in entries:
-        base = posixpath.basename(n)
-        if base != n or not base or base.startswith(".") or not base.startswith("fea."):
-            raise HTTPException(status_code=400, detail=f"illegal artefact entry: {n!r}")
-    names = {posixpath.basename(n) for n in entries}
-    if "fea.manifest.json" not in names:
-        raise HTTPException(status_code=400, detail="zip missing fea.manifest.json")
+    with zf_ctx as zf:
+        # Count every entry (including directory entries) against FEA_ZIP_MAX_FILES up front.
+        all_infos = zf.infolist()
+        if len(all_infos) > FEA_ZIP_MAX_FILES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"zip contains {len(all_infos)} entries; limit is {FEA_ZIP_MAX_FILES}",
+            )
+        # Each non-directory entry must be a bare ``fea.*`` filename — no subdirs, no
+        # path traversal — so a crafted zip can't escape the per-source
+        # prefix and write arbitrary keys.
+        entry_infos = [info for info in all_infos if not info.is_dir() and not info.filename.endswith("/")]
+        seen_names: set[str] = set()
+        for info in entry_infos:
+            n = info.filename
+            base = posixpath.basename(n)
+            if base != n or not base or base.startswith(".") or not base.startswith("fea."):
+                raise HTTPException(status_code=400, detail=f"illegal artefact entry: {n!r}")
+            if n in seen_names:
+                raise HTTPException(status_code=400, detail=f"duplicate artefact entry: {n!r}")
+            seen_names.add(n)
+        if "fea.manifest.json" not in seen_names:
+            raise HTTPException(status_code=400, detail="zip missing fea.manifest.json")
 
-    written = 0
-    # The manifest goes up after everything it names, and the stamp after the
-    # manifest it vouches for (a stamp older than its manifest is ignored --
-    # see fea_stamp_is_current), whatever order the zip lists them in.
-    tail = {"fea.manifest.json": 1, "fea.stamp.json": 2}
-    entries.sort(key=lambda n: tail.get(posixpath.basename(n), 0))
-    try:
-        async with _may_write_bake(request, ctx, user, scope_obj, source) as write:
-            for n in entries:
-                stored = await _store_bake_file(ctx, scope_obj, source, made_from, n, zf.read(n))
-                if n == "fea.manifest.json":
-                    await write.stored(stored)
-                written += 1
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("fea artefact upload failed for %s", source)
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        actual_sizes = validate_zip_limits(
+            zf,
+            max_files=FEA_ZIP_MAX_FILES,
+            max_member_bytes=FEA_ZIP_MAX_MEMBER_BYTES,
+            max_total_bytes=FEA_ZIP_MAX_TOTAL_BYTES,
+        )
+
+        written = 0
+        # The manifest goes up after everything it names, and the stamp after the
+        # manifest it vouches for (a stamp older than its manifest is ignored --
+        # see fea_stamp_is_current), whatever order the zip lists them in.
+        tail = {"fea.manifest.json": 1, "fea.stamp.json": 2}
+        entry_infos.sort(key=lambda info: tail.get(posixpath.basename(info.filename), 0))
+        try:
+            async with _may_write_bake(request, ctx, user, scope_obj, source) as write:
+                for info in entry_infos:
+                    stored = await _store_bake_zip_member(
+                        ctx,
+                        scope_obj,
+                        source,
+                        made_from,
+                        zf,
+                        info,
+                        actual_sizes[info.filename],
+                        FEA_ZIP_MAX_MEMBER_BYTES,
+                    )
+                    if info.filename == "fea.manifest.json":
+                        await write.stored(stored)
+                    written += 1
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception("fea artefact upload failed for %s", source)
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     return JSONResponse(
         {"manifest_key": fea_artefact_manifest_key_for(source), "count": written},
@@ -284,19 +373,11 @@ async def api_scope_fea_artefact_upload_one(
 
     made_from = await _bake_upload_from(request, ctx, scope_obj, source)
 
-    cl = request.headers.get("content-length")
-    if cl is not None:
-        try:
-            announced = int(cl)
-        except ValueError:
-            announced = -1
-        if announced > DIRECT_UPLOAD_THRESHOLD_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail=f"fea artefact file exceeds {DIRECT_UPLOAD_THRESHOLD_BYTES} bytes",
-            )
-
-    data = await request.body()
+    data = await read_body_limited(
+        request,
+        DIRECT_UPLOAD_THRESHOLD_BYTES,
+        detail=f"fea artefact file exceeds {DIRECT_UPLOAD_THRESHOLD_BYTES} bytes",
+    )
     if not data:
         raise HTTPException(status_code=400, detail="empty body")
 
@@ -1135,11 +1216,8 @@ async def _upload_case_file(
         ):
             raise HTTPException(status_code=409, detail=f"case {cf.n} is already cached")
 
-    cl = request.headers.get("content-length")
     limit = DIRECT_UPLOAD_THRESHOLD_BYTES
-    if cl is not None and cl.isdigit() and int(cl) > limit:
-        raise HTTPException(status_code=413, detail=f"case file exceeds {limit} bytes")
-    data = await request.body()
+    data = await read_body_limited(request, limit, detail=f"case file exceeds {limit} bytes")
     if not data:
         raise HTTPException(status_code=400, detail="empty body")
 

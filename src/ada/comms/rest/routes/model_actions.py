@@ -124,6 +124,25 @@ def client_upload_allowed(spec: dict | None, plugin_id: str, key: str, size: int
     return f"plugin {plugin_id!r} takes no client uploads at {key}"
 
 
+def client_upload_max_bytes(spec: dict | None, plugin_id: str, key: str) -> int | None:
+    """The matching ``client_uploads`` rule's ``max_bytes`` cap for ``key``, or None."""
+    rules = (spec or {}).get("client_uploads")
+    if not isinstance(rules, list):
+        return None
+    root = f"_derived/{plugin_id}/"
+    if not key.startswith(root) or not _safe_rel(key[len(root) :]) or key.endswith("/"):
+        return None
+    for rule in rules:
+        if not isinstance(rule, dict):
+            continue
+        prefix = plugin_key(plugin_id, str(rule.get("prefix") or ""))
+        if not prefix or not key.startswith(prefix if prefix.endswith("/") else prefix + "/"):
+            continue
+        cap = rule.get("max_bytes")
+        return cap if isinstance(cap, int) else None
+    return None
+
+
 def derived_plugin_id(key: str) -> str | None:
     parts = key.split("/")
     return parts[1] if len(parts) > 2 and parts[0] == "_derived" and parts[1] != "plugin_jobs" else None

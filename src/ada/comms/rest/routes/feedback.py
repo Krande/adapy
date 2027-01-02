@@ -49,6 +49,7 @@ from .. import issue_report as ir
 from .. import report_model as rm
 from .. import report_share, report_share_files, report_share_post
 from ..auth import User
+from .body_limits import read_body_limited
 from .deps import RestContext, require_pool, rest_context
 from .issue_reports import (
     _ensure_corpus,
@@ -312,9 +313,9 @@ async def file_feedback(
     pool = require_pool(request)
     if await feedback_target(pool) is None:
         raise HTTPException(status_code=404, detail="feedback is not enabled on this server")
-    raw = await request.body()
-    if len(raw) > fb.MAX_REQUEST_BYTES:
-        raise HTTPException(status_code=413, detail=f"the feedback is over {fb.MAX_REQUEST_BYTES} bytes")
+    raw = await read_body_limited(
+        request, fb.MAX_REQUEST_BYTES, detail=f"the feedback is over {fb.MAX_REQUEST_BYTES} bytes"
+    )
     if await db_module.count_issue_reports_since(pool, user.sub, fb.RATE_WINDOW_S) >= fb.RATE_LIMIT:
         raise HTTPException(status_code=429, detail=f"at most {fb.RATE_LIMIT} feedback items an hour: try again later")
     try:

@@ -141,7 +141,7 @@ def watched(response: Response, request: Request, scope: Scope) -> Response:
         return response
     if response.status_code != 206:
         return response
-    body = bytes(response.body)
+    body = response.body if isinstance(response.body, bytes) else bytes(response.body)
     # The headers hold the content-length of the whole range, as the answer had it.
     return StreamingResponse(_checked(_once(body), request), status_code=206, headers=dict(response.headers))
 
@@ -152,14 +152,17 @@ async def _once(body: bytes):
 
 async def _pieces(chunks):
     async for chunk in chunks:
-        data = bytes(chunk)
+        data = chunk if isinstance(chunk, bytes) else bytes(chunk)
+        if len(data) <= _PIECE:
+            if data:
+                yield data
+            continue
         for start in range(0, len(data), _PIECE):
             yield data[start : start + _PIECE]
 
 
 async def _checked(chunks, request: Request):
     user, report_id, open_id = request.state.report_opening
-    # From the check that let the request in: a range is read whole from storage before it is sent.
     checked = getattr(request.state, "report_checked", None) or time.monotonic()
     async for piece in _pieces(chunks):
         if time.monotonic() - checked >= RECHECK_S:

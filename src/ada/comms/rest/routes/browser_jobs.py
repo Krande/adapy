@@ -29,6 +29,7 @@ from ..browser_jobs import (
 )
 from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, JOB_STATUS_QUEUED, Job
 from ..scope import Scope
+from .body_limits import read_body_limited
 from .deps import (
     RestContext,
     optional_pool,
@@ -104,10 +105,9 @@ async def api_browser_job_output(
     (``browser_jobs.output_target``), after checking it as the worker's own would be."""
     job = await _claim(ctx, request, user, scope_obj, job_id, states=(_RUNNING,))
     claim = _claim_of(job)
-    announced = request.headers.get("content-length")
-    if announced is not None and announced.isdigit() and int(announced) > MAX_OUTPUT_BYTES:
-        raise HTTPException(status_code=413, detail=f"output {name!r} exceeds {MAX_OUTPUT_BYTES} bytes")
-    data = await request.body()
+    data = await read_body_limited(
+        request, MAX_OUTPUT_BYTES, detail=f"output {name!r} exceeds {MAX_OUTPUT_BYTES} bytes"
+    )
     try:
         key, encoding, how = output_target(claim, name)
         validate_output(claim, name, data)
