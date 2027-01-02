@@ -343,6 +343,8 @@ async def model_states(model, user, storage, pool) -> list[dict]:
 MODEL_WORD = "[model]"
 #: A name without its extension is replaced from this length on: a shorter one is a common word.
 STEM_MIN = 5
+#: So many names are compared with each other, to look for fewer.
+_COMPARED_MAX = 2000
 #: An encoded character is at most this long: four bytes of ``%2525xx``.
 _ENCODED_MAX = 28
 _ENDS_ADDRESS = frozenset(" \t\r\n\f\v'\"<>()[]`|,;")
@@ -467,7 +469,10 @@ def _cut_word(text: str, words: list[str]) -> tuple[int, bool] | None:
     found: list[tuple[int, bool]] = []
     for end in {len(text), _cut_character(text)}:
         folded, starts, _ = _folded(text[:end])
+        last = folded[-STEM_MIN:]
         for word in words:
+            if last not in word:
+                continue
             for n in range(min(len(word), len(folded)), STEM_MIN - 1, -1):
                 if folded[-1] == word[n - 1] and folded.endswith(word[:n]):
                     i = len(folded) - n
@@ -495,6 +500,12 @@ def hide_models(text: str | None, words: list[str], *, limit: int | None = None)
 def hider(words: list[str]) -> Callable[[str | None, int | None], str]:
     """:func:`hide_models` for many texts: what of ``words`` is the same for each is done once."""
     names = list(dict.fromkeys(_folded(w)[0] for w in words))
+    # A text that holds none of the shortest holds none of the names.
+    shortest: list[str] = []
+    for name in sorted(names, key=len):
+        if len(names) > _COMPARED_MAX or not any(s in name for s in shortest):
+            shortest.append(name)
+    joined = "\0".join(names)
 
     def hide(text: str | None, limit: int | None = None) -> str:
         if not text or not names:
@@ -504,7 +515,7 @@ def hider(words: list[str]) -> Callable[[str | None, int | None], str]:
             # Folded in one step; most texts name nothing, and do not end in the beginning of a name either.
             plain = text.lower().replace("\\", "/").replace("+", " ")
             end = plain[-STEM_MIN:]
-            if not any(name in plain or (may_be_cut and end in name) for name in names):
+            if not (may_be_cut and end in joined) and not any(name in plain for name in shortest):
                 return text
         return _hide(text, names, may_be_cut)
 

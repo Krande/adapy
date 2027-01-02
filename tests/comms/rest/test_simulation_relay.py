@@ -14,6 +14,7 @@ import os
 import re
 import tempfile
 from types import SimpleNamespace
+from urllib.parse import quote
 
 os.environ.setdefault("ADA_VIEWER_STORAGE_KIND", "local")
 os.environ.setdefault("ADA_VIEWER_LOCAL_PATH", tempfile.mkdtemp(prefix="ada-test-relay-"))
@@ -234,6 +235,96 @@ def test_without_a_remote_nothing_changes(tmp_path):
     with TestClient(create_app(_settings(tmp_path))) as client:
         body = client.get("/api/simulation/providers").json()
     assert "remote" not in body and [p["id"] for p in body["providers"]] == ["fake-sim"]
+
+
+# -- what the relay asks for ---------------------------------------------------------------------
+
+
+class _Body(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        yield b"bytes"
+
+
+class _Asked:
+    """A remote that answers every request with ``bytes`` and keeps what it was asked."""
+
+    def __init__(self) -> None:
+        self.urls: list[httpx.URL] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.urls.append(request.url)
+        return httpx.Response(200, stream=_Body())
+
+
+@pytest.fixture
+def relayed(tmp_path, remote):
+    """A relayed run, and a remote that from then on only notes what it is asked."""
+    app, _ = remote
+    with make_client(tmp_path, app) as client:
+        client.get("/api/simulation/providers")
+        _put_subject(client)
+        run_id = _start(client).json()["run"]["run_id"]
+        asked = _Asked()
+        client.app.state.simulation_relay = SimulationRelay(
+            SimulationRemote(url=REMOTE_URL, token=TOKEN), transport=httpx.MockTransport(asked)
+        )
+        yield SimpleNamespace(client=client, run_id=run_id, asked=asked, base="/api/scopes/user:me/blobs/_simulations")
+
+
+@pytest.mark.parametrize("rest", ["%2e%2e/x", "artefacts/%2e%2e/%2e%2e/x", "%2e/x", "artefacts%5Cx", "artefacts/x%00"])
+def test_a_relayed_key_is_checked_as_a_stored_one_before_the_remote_is_asked(relayed, rest):
+    r = relayed.client.get(f"{relayed.base}/{relayed.run_id}/{rest}")
+    assert r.status_code == 400 and "invalid key" in r.json()["detail"]
+    assert relayed.asked.urls == []
+
+
+@pytest.mark.parametrize("name", ["activity.jsonl", "frames/0001.bin", "a b.json", "100%.json", "a?b#c.json"])
+def test_a_relayed_file_is_asked_for_under_its_runs_own_directory(relayed, name):
+    r = relayed.client.get(f"{relayed.base}/{relayed.run_id}/artefacts/{quote(name)}")
+    assert r.status_code == 200 and r.content == b"bytes"
+    (url,) = relayed.asked.urls
+    assert url.path == f"/api/scopes/user:me/blobs/_simulations/{relayed.run_id}/artefacts/{name}"
+    assert url.query == b""
+
+
+def test_only_the_parameters_of_a_ranged_read_and_a_picture_of_the_run_are_passed_on(relayed):
+    url = f"{relayed.base}/{relayed.run_id}/artefacts/a.bin"
+    own = f"_simulations/{relayed.run_id}/artefacts/a.bin"
+    assert relayed.client.get(url, params={"range_start": 2, "range_end": "", "other": "x"}).status_code == 200
+    assert relayed.client.get(url, params={"of": own}).status_code == 200
+    assert [dict(u.params) for u in relayed.asked.urls] == [{"range_start": "2", "range_end": ""}, {"of": own}]
+    # A file that is not this run's is not asked about.
+    assert relayed.client.get(url, params={"of": "models/a.ifc"}).status_code == 404
+    assert relayed.client.get(url, params={"of": f"{own}/../../../../models/a.ifc"}).status_code == 400
+    assert len(relayed.asked.urls) == 2
+
+
+@pytest.mark.parametrize(
+    "remote_ref", [{"scope": ".."}, {"scope": ""}, {"scope": None}, {"run_id": "../x"}, {"run_id": None}]
+)
+def test_a_record_that_does_not_say_where_its_run_is_asks_the_remote_nothing(tmp_path, relayed, remote_ref):
+    (path,) = tmp_path.glob(f"users/*/_simulations/{relayed.run_id}/run.json")
+    record = json.loads(gzip.decompress(path.read_bytes()))
+    record["remote"].update(remote_ref)
+    path.write_text(json.dumps(record))
+    run = f"/api/scopes/user:me/simulations/{relayed.run_id}"
+    for r in (
+        relayed.client.get(f"{relayed.base}/{relayed.run_id}/artefacts/a.bin"),
+        relayed.client.get(run),
+        relayed.client.post(f"{run}/cancel"),
+    ):
+        assert r.status_code == 502 and "does not say where" in r.json()["detail"], r.text
+    assert relayed.asked.urls == []
+
+
+def test_a_relayed_read_is_only_of_the_run_it_was_asked_about(tmp_path, relayed):
+    (path,) = tmp_path.glob(f"users/*/_simulations/{relayed.run_id}/run.json")
+    record = json.loads(gzip.decompress(path.read_bytes()))
+    other = new_run_id()
+    record["remote"]["run_id"] = other
+    path.write_text(json.dumps(record))
+    r = relayed.client.get(f"{relayed.base}/{relayed.run_id}/artefacts/a.bin")
+    assert r.status_code == 404 and relayed.asked.urls == []
 
 
 # -- a run -------------------------------------------------------------------------------------

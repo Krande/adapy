@@ -195,3 +195,72 @@ def test_a_detail_reads_its_source_the_way_its_check_did(frame_files, monkeypatc
     assert detail["status"] == "done", detail
     assert json.loads(detail["outputs"]["stats"])
     assert read == [".ifc", ".ifc"]
+
+
+def _bays_ifc(tmp_path, *xs):
+    """Parts that name their two girders alike, one at each of ``xs``."""
+    model = ada.Assembly("model")
+    for i, x in enumerate(xs):
+        part = model.add_part(ada.Part(f"p{i}"))
+        part.add_beam(ada.Beam("g1", (x, 0, 0), (x + 2, 0, 0), "IPE200"))
+        part.add_beam(ada.Beam("g2", (x + 1, 0, 0), (x + 1, 2, 0), "IPE200"))
+    path = tmp_path / "bays.ifc"
+    model.to_ifc(path)
+    return path.read_bytes()
+
+
+def _check_doc(store):
+    res = wasm_jobs.run(
+        {
+            "kind": "clash_check",
+            "source_key": "models/bays.ifc",
+            "conversion_options": {"source_key": "models/bays.ifc", "options": {"include_plate_joints": False}},
+        },
+        store,
+    )
+    assert res["status"] == "done", res
+    return json.loads(res["outputs"]["result"])
+
+
+def _detail(store, doc, joint_id):
+    store.files["_derived/clash/result.json"] = json.dumps(doc).encode("utf-8")
+    return wasm_jobs.run(
+        {
+            "kind": "clash_detail",
+            "source_key": "models/bays.ifc",
+            "conversion_options": {
+                "result_key": "_derived/clash/result.json",
+                "joint_ids": [joint_id],
+                "spec": "builtin.girder_gusset",
+                "options": {},
+            },
+        },
+        store,
+    )
+
+
+def test_a_detail_builds_the_chosen_one_of_two_joints_with_the_same_names(tmp_path):
+    pytest.importorskip("ifcopenshell")
+    store = _Store({"models/bays.ifc": _bays_ifc(tmp_path, 0.0, 20.0)})
+    doc = _check_doc(store)
+    assert len({j["id"] for j in doc["joints"]}) == 2
+    for joint in doc["joints"]:
+        res = _detail(store, doc, joint["id"])
+        assert res["status"] == "done", res
+        (built,) = json.loads(res["outputs"]["stats"])["connections"]
+        assert built["centre"] == pytest.approx(joint["centre"])
+
+
+@pytest.mark.parametrize("found_then, found_now", [(2, 2), (1, 2), (2, 1)])
+def test_an_older_id_that_stands_for_several_joints_is_refused(tmp_path, found_then, found_now):
+    """Several in the stored result, in the model as it is read now, or in both: none of them is built."""
+    import hashlib
+
+    pytest.importorskip("ifcopenshell")
+    store = _Store({"models/bays.ifc": _bays_ifc(tmp_path, *(20.0 * i for i in range(found_now)))})
+    doc = _check_doc(store)
+    shared = hashlib.sha256(b"beam-beam|g1|g2").hexdigest()[:12]
+    doc["joints"] = [{**doc["joints"][0], "id": shared} for _ in range(found_then)]
+    res = _detail(store, doc, shared)
+    assert res["status"] == "error"
+    assert shared in res["error"] and "Run the clash check again" in res["error"]

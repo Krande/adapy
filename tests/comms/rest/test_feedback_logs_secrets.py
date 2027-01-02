@@ -48,6 +48,16 @@ FORMS = {
     "signature": f"signature = '{V}'",
     "encoded": f"x%22token%22%3A%22{V}%22",
     "on the next line": f'"token":\n  "{V}"',
+    "scheme after =": f"token=Bearer {V}",
+    "basic after =": f"api_key=Basic {V}==",
+    "scheme after =, a name of two words": f"refresh_token=Bearer {V}",
+    "digest after =": f'token=Digest username="{V}", response="{V}"',
+    "digest after :": f'x-token: Digest username="{V}", response="{V}"',
+    "a quoted value after the scheme": f'token=Bearer "{V} {V}"',
+    "password=, with spaces": f"password={V} {V} {V}",
+    "passwd =, with spaces": f"db_passwd = {V} {V}",
+    "password=, with a quote": f"password=it's {V} \"{V}",
+    "password= in a query": f"password={V}&page=2",
     "cookie": f"cookie: session={V}; other={V}",
     "set-cookie": f'set-cookie: a="{V}"; Path=/; b={V}',
     "jwt": f"got {HEADER}.eyJ{V}.{V}-{V}",
@@ -117,6 +127,43 @@ def test_nothing_is_left_of_a_secret_that_a_cut_ends_in(form):
         assert _left(_line(ir.redact(text)[:end])) == [], text[:end]
 
 
+#: What was stored while only the scheme, or the first word, was hidden.
+STORED = {
+    "scheme": f"token=<redacted> {V}",
+    "scheme, basic": f"api_key=<redacted> {V}==",
+    "scheme, digest": f'token=<redacted> username="{V}", response="{V}"',
+    "scheme, quoted": f'signature=<redacted> "{V} {V}" end',
+    "scheme, quoted in json": json.dumps(f'secret=<redacted> "{V} {V}" end'),
+    "password": f"password=<redacted> {V} {V}",
+    "password, quoted": f'password=<redacted>"{V} {V}" {V}',
+}
+
+
+@pytest.mark.parametrize("form", STORED)
+def test_what_an_earlier_redaction_left_is_hidden(form):
+    text = "x" * logs._MAY_BE_CUT + " " + STORED[form]
+    trace = {"events": [{"kind": "console", "level": "error", "message": text}, {"kind": "x", "deep": [text]}]}
+    assert _left(json.dumps(_zip([{"message": text}], trace))) == []
+    for end in range(text.index(V[:4]) + 4, len(text)):
+        assert _left(_line(text[:end])) == [], text[:end]
+
+
+@pytest.mark.parametrize(
+    "text, zipped",
+    [
+        ("password=x&page=2 failed", "password=<redacted>&page=2 failed"),
+        ("password=<redacted>&page=2 failed", "password=<redacted>&page=2 failed"),
+        ("password=a b\nnext line", "password=<redacted>\nnext line"),
+        ('pwd="a b" at line 4', 'pwd="<redacted>" at line 4'),
+        ("token=<redacted>\nnext line", "token=<redacted>\nnext line"),
+        ("token=<redacted>", "token=<redacted>"),
+        ("GET https://h.invalid/token?<redacted> failed", "GET https://h.invalid/token?<redacted> failed"),
+    ],
+)
+def test_what_is_beside_a_value_stays(text, zipped):
+    assert _line(text) == zipped
+
+
 def test_the_name_stays_and_what_follows_the_value_too():
     assert _line('{"access_token":"a b","n":1}') == '{"access_token":"<redacted>","n":1}'
     assert _line(r"{\"token\":\"a\\\"b\",\"n\":1}") == r"{\"token\":\"<redacted>\",\"n\":1}"
@@ -159,6 +206,24 @@ def test_lines_that_hold_no_secret_stay_as_they_are(text):
     assert _line(long) == long
 
 
+@pytest.mark.parametrize(
+    "text, zipped",
+    [
+        ("to person@example.com.", "to [mail]."),
+        ("GET /users/person%40example.com/avatar 404", "GET /users/[mail]/avatar 404"),
+        ("GET /users/person%2540example.com/avatar 404", "GET /users/[mail]/avatar 404"),
+        ("by=first.last%2Ba%252540mail.example.com&n=1", "by=[mail]&n=1"),
+        ("a%40example.com,b@example.com", "[mail],[mail]"),
+        ("three%400.160.0 and @scope%2Fname and %40types/node", "three%400.160.0 and @scope%2Fname and %40types/node"),
+        ("40 of 100% at 2540", "40 of 100% at 2540"),
+    ],
+)
+def test_a_mail_address_is_hidden_with_an_encoded_at_too(text, zipped):
+    got = _zip([{"message": text}], {"events": [{"kind": "console", "message": text}, {"kind": "x", text: [text]}]})
+    assert got["console.json"][0]["message"] == zipped == got["trace.json"]["events"][0]["message"]
+    assert got["trace.json"]["events"][1] == {"kind": "x", zipped: [zipped]}
+
+
 #: Texts that a pattern which looks back or starts again would take minutes for.
 HOSTILE = [
     "token",
@@ -171,11 +236,17 @@ HOSTILE = [
     "\\",
     '\\"',
     "token=(",
+    "token=<redacted> ",
+    "password=a&",
+    "password=a&b",
+    "password=a&b=",
+    "token=digest ",
+    "x-amz-",
     "://",
     "://a:",
 ]
 HOSTILE += ["://a@", "eyJ", "eyJ.", "ghp_", "-----BEGIN PRIVATE KEY", "basic ", "basic a", "{'token':'a'}", "token\\"]
-HOSTILE += [" ", "token: ", "session ", "[", "a.", "a@", "%22"]
+HOSTILE += ["%40", "a%40", "%2540a.", "a%40b.c", "%25", "a@b.cd", " ", "token: ", "session ", "[", "a.", "a@", "%22"]
 
 
 def test_a_hostile_line_takes_no_longer_than_its_length_asks_for():
@@ -186,7 +257,7 @@ def test_a_hostile_line_takes_no_longer_than_its_length_asks_for():
             'token:"' + (piece * 199_000)[:199_000],
         ):
             started = time.process_time()
-            logs._without_secrets(text, True)
+            logs._without_mail(logs._without_secrets(ir.redact(text), True))
             assert time.process_time() - started < 2, piece
 
 

@@ -30,6 +30,7 @@ __all__ = [
     "beam_line",
     "is_by_dimensions",
     "node_line_shift",
+    "place_of_outline",
     "place_of_section",
     "report_left_out",
     "section_of_dimensions",
@@ -53,6 +54,8 @@ class ProfilePlace(NamedTuple):
 
 #: The profile where IFC has it without a ``Position``
 CENTRED = ProfilePlace()
+#: The same, upside down
+HALF_TURN = ProfilePlace(cos=-1.0)
 
 
 class BeamLine(NamedTuple):
@@ -200,6 +203,20 @@ def centred_box(ifc_class: str, dimensions: dict) -> list[float]:
     if w is None or h is None:
         raise ValueError(f"the outline of an {ifc_class} is not known")
     return [-w / 2, -h / 2, w / 2, h / 2]
+
+
+def place_of_outline(sec: Section, outer, inners) -> ProfilePlace:
+    """Where the origin of ``sec`` is in the plane of the free outline it was recognised in, the curve ``outer`` with the
+    voids ``inners``. A T is recognised with its flange below its web too, and is then turned by half a turn: a section
+    has its flange on top. Raises ValueError when the outline ``sec`` is drawn with is another one."""
+    from ada.sections.categories import BaseTypes
+
+    box, centroid, areas = profile_measures(outer, inners)
+    if sec.type == BaseTypes.TPROFILE and centroid is not None and centroid[1] < (box[1] + box[3]) / 2:
+        xmin, ymin, xmax, ymax = box
+        x, y = offset_of_outline(sec, [-xmax, -ymax, -xmin, -ymin], -centroid, areas)
+        return HALF_TURN.moved(x, y)
+    return CENTRED.moved(*offset_of_outline(sec, box, centroid, areas))
 
 
 def offset_of_outline(

@@ -407,8 +407,10 @@ perspective or orthographic setting as the free view. A time history in the Simu
   recorded trace stay on the server. An administrator can have them attached to the report's issue as
   a zip (**Admin > Issues**, `feedback.attach_logs`, off by default). That happens only when the
   feedback panel said so before the report was sent, and the tracker says, asked just before the
-  upload, that its repository is private. The zip is redacted again and leaves out the names of the
-  models the report refers to, the reporter's name and mail addresses. Forgejo attaches it to the
+  upload, that its repository is private. The zip is redacted again and leaves out the reporter's
+  name and mail addresses. Of the models it says only how many there were and of which kind: their
+  names, ids, sizes, dates, checksums and versions are left out, in the console lines too. A short
+  number, such as a revision, can stay in a console line. Forgejo attaches it to the
   issue. On GitHub it goes on a draft release named "Feedback logs" and the issue links it: only
   people with write access to the repository can open it, and the token needs the right to write
   contents beside issues. **Admin > Reports** says for each report whether it was attached, or

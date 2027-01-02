@@ -13,10 +13,15 @@ this is so:
 
 The zip holds ``console.json`` and ``trace.json``, each when there is one, and nothing else. Both were redacted
 when the report came in, and are again. What keeps a secret in any common form (:func:`_without_secrets`) is then
-taken out, which the texts that stay on the instance are not put through. The names of the models that the report refers to, and of those its
-trace names, are replaced by ``[model]`` as in the issue's title and notes
-(:func:`ada.comms.rest.report_model.hide_models`). So are the reporter's name and id, in the same step: a path may
-hold them, and a scope does. Mail addresses become ``[mail]``.
+taken out, which the texts that stay on the instance are not put through.
+
+Of the models the trace tells of, the zip says how many there are and the kind of each, and no other field
+(:func:`_of_models`). The names and scopes of these and of the models the report refers to are replaced by
+``[model]`` in every other text, as in the issue's title and notes
+(:func:`ada.comms.rest.report_model.hide_models`), and here so are their ids, sizes, dates, checksums and versions.
+A number below :data:`_NUMBER_MIN`, such as a revision, is not recognised in a text. The reporter's name and id go
+in the same step: a path may hold them, and a scope does. Mail addresses become ``[mail]``, also with an encoded
+"@". The trace that is kept on the instance stays whole.
 
 Forgejo attaches it to the issue. GitHub's interface can't, so there it goes on a draft release of its own
 (:data:`RELEASE`) and the issue links it: only people with write access to the repository can open it, and the
@@ -120,7 +125,10 @@ async def admin_state(pool, cfg: dict | None, private: bool | None) -> str:
 _MAY_BE_CUT = 80
 #: Redacting a redacted address again marks it once more.
 _MARKED_TWICE = re.compile(r"(?:<redacted>){2,}")
-_MAIL = re.compile(r"[\w.%+-]{1,64}@(?:[\w-]{1,63}\.){1,8}[^\W\d_]{2,24}\b")
+#: The "@" of a mail address, also URL-encoded, more than once too, and what follows it.
+_AT = re.compile(r"@|%(?:25){0,4}40")
+_MAIL_HOST = re.compile(r"(?:[\w-]{1,63}\.){1,8}[^\W\d_]{2,24}\b")
+_BEFORE_AT = re.compile(r"[\w.%+-]")
 #: The trace format's own words (``traceBuilder.ts``), kept even when a model is called the same.
 _KEYS = frozenset(
     "format started_at duration_ms truncated scene env device events t kind label state position target up count "
@@ -128,25 +136,122 @@ _KEYS = frozenset(
 )
 _WORDS = {
     "format": frozenset({fb.TRACE_FORMAT}),
-    "kind": frozenset("action camera selection model console note stored local other".split()),
+    "kind": frozenset("action camera selection model console note stored local other builder".split()),
     "state": frozenset(("done", "undone")),
     "level": frozenset("log info warn error debug unhandled".split()),
 }
 
 
-def _trace_model(trace) -> dict:
-    """The models a trace names, in the shape of a report's ``model``: they may have been closed before the
-    report was sent, and then it does not refer to them."""
-    if not isinstance(trace, dict):
-        return {}
-    scene = trace.get("scene") if isinstance(trace.get("scene"), dict) else {}
-    sources = [scene.get("sources"), *(e.get("sources") for e in trace.get("events") or [] if isinstance(e, dict))]
+# ── Models ──
+#
+# Of a model only its kind may leave, and how many there are. What is not listed in ``_of_models`` is dropped, so a
+# field that the trace gets later does not leave by itself. Names, scopes, ids, sizes, dates and versions are
+# collected from what is dropped, and hidden wherever else the trace or the console holds them.
+
+#: The fields of a trace that tell of models, wherever they stand.
+_MODEL_FIELDS = frozenset(("scene", "models", "sources", "source", "builder", "model"))
+_MODEL_KINDS = frozenset(("stored", "local", "other", "builder"))
+#: What a model's own fields hold: a name, a scope, or what tells one file or version from another.
+_NAMES = re.compile(r"(?:path|name|source|file|title|label|url|href)s?$|^(?:models?|scene|builder)$", re.I)
+_SCOPES = re.compile(r"scope", re.I)
+_IDENTITY = re.compile(
+    r"ids?$|uuid|tag|hash|sha|md5|crc|checksum|digest|version|revision|modified|updated|created|date|size|bytes|key",
+    re.I,
+)
+#: Fields of a model that describe none of this.
+_TELLS_NOTHING = frozenset(("kind", "status", "state", "view", "t", "undoable", "redoable"))
+#: A smaller number is hidden in the scene alone: it is in too many other places.
+_NUMBER_MIN = 10_000
+_INSTANT = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d")
+
+
+class _Models:
+    """What a report and its trace say of models that a tracker must not see."""
+
+    def __init__(self) -> None:
+        self.paths: set[str] = set()
+        self.scopes: set[str] = set()
+        self.marks: set[str] = set()
+
+    def words(self) -> set[str]:
+        refs = [{"path": "", "scope": scope} for scope in self.scopes]
+        return {*rm.private_words({"refs": refs, "sources": list(self.paths)}), *self.marks}
+
+    def _mark(self, text: str) -> None:
+        text = text.strip().removeprefix("W/").strip("\"'")
+        if len(text) >= rm.STEM_MIN or any(c.isalpha() for c in text):
+            self.marks.add(text)
+        if m := _INSTANT.match(text):  # the same time may be written with another end
+            self.marks.add(m[0])
+
+    def add(self, value, key: str) -> None:
+        """All that ``value``, the field ``key`` of a model or a list of them, tells."""
+        if key in _TELLS_NOTHING or isinstance(value, (bool, float)):
+            return
+        if isinstance(value, dict):
+            # Models by their names, rather than the fields of one.
+            by_name = key in ("models", "sources") and not {"path", "name", "kind"} & value.keys()
+            for k, v in value.items():
+                if by_name and k.strip():
+                    self.paths.add(k)
+                self.add(v, key if by_name and isinstance(v, str) else k)
+        elif isinstance(value, list):
+            for v in value:
+                self.add(v, "model" if key in ("models", "sources") else key)
+        elif isinstance(value, int):
+            if abs(value) >= _NUMBER_MIN:
+                self.marks.add(str(abs(value)))
+        elif isinstance(value, str) and value.strip():
+            if _SCOPES.search(key):
+                self.scopes.add(value)
+            elif _NAMES.search(key):
+                self.paths.add(value)
+            elif _IDENTITY.search(key) or (len(value) >= 8 and any(c.isdigit() for c in value)):
+                self._mark(value)
+
+    def add_trace(self, value) -> None:
+        """The same for every field of ``value`` that tells of models."""
+        if isinstance(value, list):
+            for v in value:
+                self.add_trace(v)
+        elif isinstance(value, dict):
+            if value.get("kind") == "model":
+                self.add(value, "model")
+                return
+            for k, v in value.items():
+                if k in _MODEL_FIELDS:
+                    self.add(v, k)
+                else:
+                    self.add_trace(v)
+
+
+def _of_models(value, key: str):
+    """What may leave of ``value``, the field ``key`` of a trace."""
+    if key == "scene":
+        shown = ("models", "sources", "source", "builder")
+        return {k: _of_models(value[k], k) for k in shown if k in value} if isinstance(value, dict) else None
+    if key == "models":
+        models = value if isinstance(value, list) else list(value.values()) if isinstance(value, dict) else []
+        kinds = [m.get("kind") if isinstance(m, dict) else None for m in models]
+        return [
+            {**({"kind": k} if isinstance(k, str) and k in _MODEL_KINDS else {}), "path": rm.MODEL_WORD} for k in kinds
+        ]
+    if key == "sources":
+        return [rm.MODEL_WORD] * (len(value) if isinstance(value, (list, dict)) else 0)
+    if not value:
+        return None
+    return {"name": rm.MODEL_WORD} if key == "builder" else rm.MODEL_WORD
+
+
+def _without_models(value):
+    """``value``, a trace or a part of one, with only what may leave of each model."""
+    if isinstance(value, list):
+        return [_without_models(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    shown = ("t", "kind", "sources") if value.get("kind") == "model" else value
     return {
-        "refs": scene.get("models"),
-        "sources": [s for group in sources if isinstance(group, list) for s in group],
-        "source": scene.get("source"),
-        "scope": scene.get("scope"),
-        "builder": scene.get("builder"),
+        k: _of_models(value[k], k) if k in _MODEL_FIELDS else _without_models(value[k]) for k in shown if k in value
     }
 
 
@@ -170,7 +275,12 @@ _NAME_REST = re.compile(r"[\w.$\[\]-]*")
 _BETWEEN = re.compile(r"(?P<quote>\\*['\"`]|%2[27])?\]?\??\s*(?:=>|[:=]{1,3}|%3[ad])(?P<space>\s*)", re.I)
 #: The first step may have hidden what stands before the quote.
 _QUOTED = re.compile(r"(?P<before>(?:<redacted>)?[\w.]{0,40}\(?)(?P<escapes>\\*)['\"`]")
-_RUN = re.compile(r"(?:(?:bearer|basic|digest|negotiate|ntlm|token|apikey)\s+)?\S*", re.I)
+_RUN = re.compile(r"digest\s[^\r\n]*|(?:(?:bearer|basic|negotiate|ntlm|token|apikey)\s+)?\S*", re.I)
+#: The value of a password in a query string, which goes on with the next name.
+_QUERY_VALUE = re.compile(r"(?:<redacted>|[^\s&'\"<>]*)(?=&[\w.%\[\]-]+=)")
+#: What a digest has after its scheme.
+_PARAMETERS = re.compile(r"[\w-]{1,40}=\\*['\"][^\r\n]*")
+_GAP = re.compile(r"[ \t]+")
 _LINE = re.compile(r"[^\r\n]*")
 _GLUED = re.compile(r"[^\s,;:&(){}\[\]\\'\"`<>]\S*")
 _JSON_WORD = re.compile(r"(?:-?\d[\d.eE+-]*|true|false|null)(?=\s*[,}\]])")
@@ -242,16 +352,37 @@ def _says_no_secret(text: str, name: str, space: str, at: int, cut: bool) -> boo
     return "\n" in space and text.startswith("at ", at)
 
 
+def _after_hidden(text: str, at: int) -> int:
+    """Where a value ends of which a ``<redacted>`` that ends at ``at`` may be the first word alone: texts were stored
+    with only the scheme hidden of ``token=Bearer ...``. The next word is hidden then, also when it is another."""
+    gap = _GAP.match(text, at)
+    if gap is None or gap.end() == len(text):
+        return at
+    at = gap.end()
+    if m := _PARAMETERS.match(text, at):
+        return m.end()
+    end = _RUN.match(text, at).end()
+    if (m := _QUOTED.match(text, at)) and not m["before"]:
+        end = max(end, _string_end(text, m.end() - 1, len(m["escapes"]))[0])
+    return end
+
+
 def _hidden_value(text: str, at: int, name: str, between: re.Match) -> tuple[int, str]:
     """Where the value at ``at`` of the field ``name`` ends, and what stands for it."""
     lower = name.lower()
     plain = between["quote"] is None and not lower.endswith(("error", "exception"))
-    # Of a header all that follows belongs to it; a password may have spaces.
+    password = "pass" in lower or "pwd" in lower
+    assigned = between[0].strip() == "="
+    if password and assigned and (m := _QUERY_VALUE.match(text, at)):
+        return m.end(), _HIDDEN
+    m = _QUOTED.match(text, at)
+    # Of a header all that follows belongs to it; a password may have spaces, and ends with its quotes.
     whole_line = plain and (
-        "authori" in lower or "cookie" in lower or ("pass" in lower or "pwd" in lower) and ":" in between[0]
+        "authori" in lower
+        or "cookie" in lower
+        or (password and "%" not in between[0] and not (assigned and m and not m["before"]))
     )
     line_end = _LINE.match(text, at).end() if whole_line else at
-    m = _QUOTED.match(text, at)
     if m:
         end, closed = _string_end(text, m.end() - 1, len(m["escapes"]))
         if m["before"]:
@@ -266,7 +397,8 @@ def _hidden_value(text: str, at: int, name: str, between: re.Match) -> tuple[int
         return line_end, _HIDDEN
     if between["quote"] and (m := _JSON_WORD.match(text, at)):
         return m.end(), _HIDDEN
-    return _RUN.match(text, at).end(), _HIDDEN
+    end = _RUN.match(text, at).end()
+    return _after_hidden(text, end) if text[at:end] == _HIDDEN else end, _HIDDEN
 
 
 def _without_values(text: str, cut: bool) -> str:
@@ -336,30 +468,54 @@ def _without_secrets(text: str, cut: bool) -> str:
     return text
 
 
+def _without_mail(text: str) -> str:
+    """``text`` with each mail address replaced. What stands before an "@" is read backwards from it, 64 characters at
+    most, and only where a host follows."""
+    out: list[str] = []
+    done = 0
+    for at in _AT.finditer(text):
+        host = _MAIL_HOST.match(text, at.end()) if at.start() > done else None
+        if host is None:
+            continue
+        start, first = at.start(), max(done, at.start() - 64)
+        while start > first and _BEFORE_AT.match(text[start - 1]):
+            start -= 1
+        if start < at.start():
+            out += [text[done:start], "[mail]"]
+            done = host.end()
+    return "".join(out) + text[done:] if out else text
+
+
 def _cleaner(words: list[str]):
     """What takes secrets, ``words`` and mail addresses out of one text."""
     hide = rm.hider(words)
     done: dict[str, str] = {}
 
     def clean(text: str) -> str:
+        if text == rm.MODEL_WORD:  # a model may be called "model"
+            return text
         if text not in done:
             out = _MARKED_TWICE.sub("<redacted>", text)
             cut = len(text) >= _MAY_BE_CUT
             # Before the models: one may be called like a field.
             out = _MARKED_TWICE.sub("<redacted>", _without_secrets(ir.redact(out), cut))
             out = hide(out, len(out) if cut else None)
-            done[text] = _MAIL.sub("[mail]", out) if "@" in out else out
+            done[text] = _without_mail(out)
         return done[text]
 
     return clean
 
 
 def _clean(value, clean, key: str | None = None):
-    """Every string of ``value`` (decoded JSON), the names of its fields among them, through ``clean``."""
+    """Every string of ``value`` (decoded JSON), the names of its fields among them, through ``clean``. So is a whole
+    number in a field that is not the format's own: it may be a model's size."""
     if isinstance(value, str):
         return value if value in _WORDS.get(key, ()) else clean(value)
+    if isinstance(value, int) and abs(value) >= _NUMBER_MIN and key not in _KEYS:
+        text = str(value)
+        return value if (out := clean(text)) == text else out
     if isinstance(value, list):
-        return [_clean(v, clean) for v in value]
+        return [_clean(v, clean, key if key in _KEYS and key not in _WORDS else None) for v in value]
     if isinstance(value, dict):
         out: dict = {}
         for k, v in value.items():
@@ -378,7 +534,14 @@ def build_zip(console: list | None, trace: bytes | None, *, model: dict | None, 
     ``people``: the reporter's id and name. The same report gives the same bytes. Takes seconds for a large
     trace: not for the event loop."""
     doc = json.loads(trace) if trace else None
-    words = {*rm.private_words(model), *rm.private_words(_trace_model(doc))}
+    models = _Models()
+    models.add(model, "model")
+    if isinstance(doc, dict):
+        # The versions of the viewer and what the device is name no model.
+        told = {k: v for k, v in doc.items() if k not in ("env", "device")}
+        models.add_trace(told)
+        doc = {**doc, **_without_models(told)}
+    words = {*rm.private_words(model), *models.words()}
     words |= {p.strip() for p in people if p and p.strip()}
     clean = _cleaner(sorted(words, key=lambda w: (-len(w), w)))
     files: list[tuple[str, str]] = []

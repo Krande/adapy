@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, List
 
 from ada.api.containers import Beams, Connections
+from ada.api.member_frames import MemberFrames
 from ada.api.spatial.part import Part
 from ada.base.physical_objects import BackendGeom
 from ada.config import logger
@@ -24,7 +25,8 @@ class JointReqChecker:
 
     @property
     def correct_member_types(self):
-        mem_types = [m.member_type for m in self.intersecting_members]
+        frames = MemberFrames()
+        mem_types = [frames.member_type(m) for m in self.intersecting_members]
         req_types = [mt.split("|") for mt in self.joint.mem_types]
         for m in req_types:
             found = False
@@ -85,7 +87,8 @@ class JointBase(BackendGeom, ABC):
         mem_incoming.add_boolean(PrimBox(f"{self.name}_neg", p1, p2))
 
     def _get_landing_member(self, members) -> Beam:
-        member_types = [m.member_type for m in members]
+        frames = MemberFrames()
+        member_types = [frames.member_type(m) for m in members]
         if member_types.count("Column") >= 1:
             return members[member_types.index("Column")]
         elif member_types.count("Girder") >= 1:

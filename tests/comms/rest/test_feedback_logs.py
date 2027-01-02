@@ -244,6 +244,16 @@ def test_only_what_there_is_goes_in(site, over, files, says):
     assert zipfile.ZipFile(io.BytesIO(data)).namelist() == files and says in site["forge"].issue["body"]
 
 
+@pytest.mark.parametrize("category", list(fb.CATEGORIES))
+def test_every_category_gets_its_trace_into_the_zip_once(site, category):
+    row = _send(site, category=category)
+    ((_, data),) = site["forge"].files
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        assert zf.namelist() == ["console.json", "trace.json"]
+        assert len(json.loads(zf.read("trace.json"))["events"]) == row["assets"]["trace.json"]["events"] == 4
+        assert len(json.loads(zf.read("console.json"))) == len(CONSOLE)
+
+
 # ── Only a repository that is private now ────────────────────────────────────────────────────────
 
 
@@ -515,3 +525,117 @@ def test_a_reporter_in_a_path_and_a_path_in_a_reporter_are_hidden_whole():
     text = "by Ann Example/Plan of Ann.stl, Ann Example (ann-1), ann%2D1, Ann Example ann-1"
     got = _zipped([{"message": text}], model=model, people=["ann-1", "Ann Example ann-1", None])
     assert got["console.json"][0]["message"] == "[model], Ann Example ([model]), [model], [model]"
+
+
+# ── What else a trace says of models ─────────────────────────────────────────────────────────────
+
+MODEL_ID = "3f2c9a10-77de-4b1c-9c55-0a1b2c3d4e5f"
+TAG = "9b2f0c7e51aa-3"
+SIZE = 48213377
+CHANGED = "2026-03-04T05:06:07.890Z"
+
+
+def _trace_of_models() -> dict:
+    return {
+        "format": fb.TRACE_FORMAT,
+        "env": {"adapy_version": "1.2.3"},
+        "scene": {
+            "scope": "project:p-4711",
+            "models": [
+                {
+                    "kind": "stored",
+                    "scope": "project:p-4711",
+                    "path": "Hidden Bracket 7.stl",
+                    "claimed": {"size": SIZE, "last_modified": CHANGED, "e_tag": f'W/"{TAG}"'},
+                    "later": {"sha256": "aa11bb22cc33", "note": "anything"},
+                },
+                {"kind": "local", "path": "Second One.ifc", "claimed": {"size": 7}},
+                {"kind": "unheard of", "path": "Third One.ifc"},
+            ],
+            "sources": ["Hidden Bracket 7.stl", "Fourth One.ifc"],
+            "builder": {"modelId": MODEL_ID, "name": "Quiet Frame", "revision": 17, "undoable": 3, "replay": True},
+            "later": {"name": "Fifth One.ifc", "volume": 1.5},
+        },
+        "events": [
+            {"t": 1, "kind": "model", "sources": ["Second One.ifc", "Sixth One.ifc"], "versions": ["v17-beta"]},
+            {"t": SIZE, "kind": "console", "level": "error", "message": f"GET /api/models/{MODEL_ID}/doc 404"},
+            {"t": 3, "kind": "action", "label": f"open {MODEL_ID.upper()} v17-beta", "state": "done"},
+            {"t": 4, "kind": "later", "deep": {"models": [{"id": "m-20417", "checksum": "dd44ee55"}], "n": SIZE}},
+            {"t": 5, "kind": "note", "text": f"m-20417 dd44ee55 {TAG} {SIZE} bytes of {CHANGED}"},
+            {"t": 6, "kind": "camera", "position": [SIZE, 2, 3], "target": [0, 0, 0]},
+        ],
+    }
+
+
+def test_of_a_model_the_trace_says_its_kind_alone():
+    got = _zipped(trace=_trace_of_models())["trace.json"]
+    hidden = "[model]"
+    assert got["scene"] == {
+        "models": [{"kind": "stored", "path": hidden}, {"kind": "local", "path": hidden}, {"path": hidden}],
+        "sources": [hidden, hidden],
+        "builder": {"name": hidden},
+    }
+    assert got["events"] == [
+        {"t": 1, "kind": "model", "sources": [hidden, hidden]},
+        {"t": SIZE, "kind": "console", "level": "error", "message": f"GET {hidden} 404"},
+        {"t": 3, "kind": "action", "label": f"open {hidden} {hidden}", "state": "done"},
+        {"t": 4, "kind": "later", "deep": {"models": [{"path": hidden}], "n": hidden}},
+        {"t": 5, "kind": "note", "text": " ".join([hidden] * 4) + f" bytes of {hidden}"},
+        {"t": 6, "kind": "camera", "position": [SIZE, 2, 3], "target": [0, 0, 0]},
+    ]
+    assert got["env"] == {"adapy_version": "1.2.3"}
+
+
+def test_the_console_names_no_id_or_version_of_a_model_of_the_trace_or_the_report():
+    ref = {
+        "kind": "stored",
+        "path": "Seventh One.ifc",
+        "scope": "shared",
+        "found": {"size": 90210455, "last_modified": "2026-05-06T07:08:09+00:00", "e_tag": "c0ffee-77"},
+    }
+    lines = [
+        {"message": m}
+        for m in (
+            f"id={MODEL_ID}",
+            f"If-None-Match {TAG}",
+            "c0ffee-77 of 90210455",
+            "since 2026-05-06T07:08:09Z",
+            "1.2.3",
+        )
+    ]
+    got = _zipped(lines, _trace_of_models(), model={"refs": [ref]})["console.json"]
+    assert [e["message"] for e in got] == [
+        "id=[model]",
+        "If-None-Match [model]",
+        "[model] of [model]",
+        "since [model]Z",
+        "1.2.3",
+    ]
+
+
+@pytest.mark.parametrize("scene", [None, [], "Eighth One.ifc", {"models": "Eighth One.ifc", "sources": None}])
+def test_a_scene_of_another_shape_says_nothing(scene):
+    event = {"kind": "note", "text": "Eighth One.ifc" if scene and "Eighth" in str(scene) else "-"}
+    got = _zipped(trace={"scene": scene, "events": [event]})["trace.json"]
+    assert "Eighth" not in json.dumps(got) and not any((got["scene"] or {}).values())
+
+
+def test_models_listed_by_name_are_counted_and_not_named():
+    trace = {
+        "scene": {"sources": {"Ninth One.ifc": {"camera": [1, 2]}}},
+        "events": [{"kind": "note", "text": "ninth one"}],
+    }
+    assert _zipped(trace=trace)["trace.json"] == {
+        "scene": {"sources": ["[model]"]},
+        "events": [{"kind": "note", "text": "[model]"}],
+    }
+
+
+def test_the_trace_on_the_instance_stays_whole(site):
+    sent = _trace_of_models()
+    row = _send(site, trace=json.dumps(sent))
+    ((_, data),) = site["forge"].files
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        assert MODEL_ID not in zf.read("trace.json").decode()
+    kept = _admin(site).get(f"/api/admin/issue-reports/{row['id']}/assets/{fb.TRACE_NAME}")
+    assert kept.status_code == 200 and kept.json()["scene"] == sent["scene"]
