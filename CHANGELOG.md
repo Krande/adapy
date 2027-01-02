@@ -1,6 +1,174 @@
 # CHANGELOG
 
 
+## v0.219.0 (2027-01-02)
+
+### Bug Fixes
+
+- **beams**: Put the centroid of a channel on its line, in the solid and the analysis model alike
+  ([#863](https://github.com/Krande/adapy/pull/863),
+  [`a662a31`](https://github.com/Krande/adapy/commit/a662a3162888cbc4e60cfcb030ff4c48d3d79ed0))
+
+- **cad**: Key shape_cache by live object identity instead of GlobalId alone
+  ([#889](https://github.com/Krande/adapy/pull/889),
+  [`8decf61`](https://github.com/Krande/adapy/commit/8decf61bc329a782a4ae69506cdf4637899453b8))
+
+- **clash**: Find joints in placed parts, of beams and plates, and give each an id of its own
+  ([#854](https://github.com/Krande/adapy/pull/854),
+  [`c7df213`](https://github.com/Krande/adapy/commit/c7df213a389c9289e3f441c9e5f9ae8c2a1d1252))
+
+- **clash**: Judge contacts, connection rules and crevices alike in every unit and order
+  ([#878](https://github.com/Krande/adapy/pull/878),
+  [`baf9d77`](https://github.com/Krande/adapy/commit/baf9d77ada2e8ba035565084deac2dd18c76a161))
+
+- **fem**: Compare results at decimal time steps, and say when values are missing
+  ([#852](https://github.com/Krande/adapy/pull/852),
+  [`dc2b2ca`](https://github.com/Krande/adapy/commit/dc2b2ca2554f6302de16f222859da7f8521ad3bd))
+
+- **fem**: Include amplitudes, interface nodes, ref_sets and mesh units in model_digest
+  ([#886](https://github.com/Krande/adapy/pull/886),
+  [`2712456`](https://github.com/Krande/adapy/commit/2712456bd7eeb86574b19bed1124a1a8c3d1a71a))
+
+- **fem**: Reuse a solver result only for the same model and a finished run
+  ([#874](https://github.com/Krande/adapy/pull/874),
+  [`6b42d1c`](https://github.com/Krande/adapy/commit/6b42d1cfcfff98a3f1dd6ca93d3482b1867b6346))
+
+- **fem**: Weigh each shell element by its own area in space
+  ([#855](https://github.com/Krande/adapy/pull/855),
+  [`8b0988c`](https://github.com/Krande/adapy/commit/8b0988cffac29ae5a83b190b615b54f90ec45bc1))
+
+- **fem**: Write every set, constraint, contact and point mass weight to Abaqus and CalculiX
+  ([#872](https://github.com/Krande/adapy/pull/872),
+  [`25fa7ec`](https://github.com/Krande/adapy/commit/25fa7ec8bb26de5b0261a915d34b70c807a0daab))
+
+- **fem**: Write loads and three-node beams whole: pressures on picked shells, line loads, Usfos
+  beams ([#853](https://github.com/Krande/adapy/pull/853),
+  [`c481490`](https://github.com/Krande/adapy/commit/c4814907bd40f38336b248c0d0067c420d893aa1))
+
+- **ifc**: Build closed tessellated bodies as solids, and keep the holes in faceted ones
+  ([#860](https://github.com/Krande/adapy/pull/860),
+  [`65f5eb8`](https://github.com/Krande/adapy/commit/65f5eb8409fca35ccfa2ac01660285786ab63c23))
+
+- **ifc**: Convert the kept IFC file when a model's unit changes
+  ([#876](https://github.com/Krande/adapy/pull/876),
+  [`abd74fa`](https://github.com/Krande/adapy/commit/abd74faa9bfeed0c6f538fb5a630077f06b7dc33))
+
+- **ifc**: Preserve metadata and material for non-member products when members=False
+  ([#885](https://github.com/Krande/adapy/pull/885),
+  [`17c8414`](https://github.com/Krande/adapy/commit/17c8414f554d9f98cfcfedae8f921b82cdc27229))
+
+- **ifc**: Read an upside-down T outline with the stiffness of the T it is
+  ([#862](https://github.com/Krande/adapy/pull/862),
+  [`e47f727`](https://github.com/Krande/adapy/commit/e47f7276b3018408bcc1bd2b9ffb5c16cdd1973b))
+
+- **ifc**: Read every item of a body of several items
+  ([#880](https://github.com/Krande/adapy/pull/880),
+  [`e8399de`](https://github.com/Krande/adapy/commit/e8399dec7b2530511e4b863e8b4e38f04e5d7868))
+
+- **ifc**: State millimetres in every way of writing a model in millimetres
+  ([#859](https://github.com/Krande/adapy/pull/859),
+  [`a207cb7`](https://github.com/Krande/adapy/commit/a207cb73bc69fa999cbe57f9ed90f13e18b65b03))
+
+- **ifc**: Write round holes as round solids with the native writer
+  ([#877](https://github.com/Krande/adapy/pull/877),
+  [`ab01abe`](https://github.com/Krande/adapy/commit/ab01abe3dfdce26e7217a0d1ccd3249edb013613))
+
+- **rest**: Ask the same question for every read of a run's files and requests
+  ([#856](https://github.com/Krande/adapy/pull/856),
+  [`d33971c`](https://github.com/Krande/adapy/commit/d33971c8521e2215f45ee22aed0388b034e661eb))
+
+- **rest**: Ask who may see a simulation run in every route that uses its files
+  ([#857](https://github.com/Krande/adapy/pull/857),
+  [`96f27f5`](https://github.com/Krande/adapy/commit/96f27f57846566067987d348693ccbb82a7c93b5))
+
+- **rest**: Enforce shared storage-key access checks on FEA objects and key-reading routes
+  ([#888](https://github.com/Krande/adapy/pull/888),
+  [`2f88aae`](https://github.com/Krande/adapy/commit/2f88aaeaf11d52f6cf098f25c51aa9914d82fc1d))
+
+- **rest**: Require admin or publisher to delete shared published assets and sources
+  ([#887](https://github.com/Krande/adapy/pull/887),
+  [`70730e4`](https://github.com/Krande/adapy/commit/70730e48cb641959b1057ed91351846b4285c902))
+
+- **units**: Convert every length of a model when its unit changes
+  ([#875](https://github.com/Krande/adapy/pull/875),
+  [`52c3b16`](https://github.com/Krande/adapy/commit/52c3b1663a97fbd546755d541042d5f321287270))
+
+- **units**: Keep material properties in SI and convert density and metadata lengths
+  ([#883](https://github.com/Krande/adapy/pull/883),
+  [`b3041cd`](https://github.com/Krande/adapy/commit/b3041cda3a36cfd3b2b27ff1f942760d26ca25c5))
+
+- **viewer**: Open About, shortcuts and export from the command palette in every layout
+  ([#867](https://github.com/Krande/adapy/pull/867),
+  [`057be5d`](https://github.com/Krande/adapy/commit/057be5dca107adb5da3fa936218ceee2316eb602))
+
+- **viewer**: Say so when the 3D graphics, undo, an export or the object list fails
+  ([#866](https://github.com/Krande/adapy/pull/866),
+  [`8fe9c48`](https://github.com/Krande/adapy/commit/8fe9c48ed77b3d201fc1c9d080e8639b94d3f912))
+
+- **viewer**: Show one bottom sheet at a time on a phone
+  ([#865](https://github.com/Krande/adapy/pull/865),
+  [`20d725a`](https://github.com/Krande/adapy/commit/20d725a786324c87799d9e4a2df4843e771206d8))
+
+- **viewer**: Show what was drawn in the stats panel when the GPU does the culling
+  ([#870](https://github.com/Krande/adapy/pull/870),
+  [`1dcb04b`](https://github.com/Krande/adapy/commit/1dcb04bc9728090b3bc9829df7d967ccfe225b68))
+
+- **viewer**: Tell a file from disk or a shared copy from the stored file of its name
+  ([#882](https://github.com/Krande/adapy/pull/882),
+  [`e42a5e9`](https://github.com/Krande/adapy/commit/e42a5e9f8189279f8c4707e59c1e25e79642404d))
+
+### Chores
+
+- Rebuild the viewer bundle
+  ([`7fc74fe`](https://github.com/Krande/adapy/commit/7fc74fe15adbd693b8b2d4a424b57db769a00b28))
+
+- **cad**: Move the last two meshing repairs out of the visualisation into the CAD layer
+  ([#879](https://github.com/Krande/adapy/pull/879),
+  [`bd019a7`](https://github.com/Krande/adapy/commit/bd019a79578be0a7243db0ca47d10afd67e8f8fc))
+
+- **deps**: Bump the dependencies group across 2 directories with 2 updates
+  ([#792](https://github.com/Krande/adapy/pull/792),
+  [`e3d1370`](https://github.com/Krande/adapy/commit/e3d137094115437f86154a3de6947060b05b624f))
+
+- **packaging**: Build the viewer in the release, and open the packages before they are published
+  ([#881](https://github.com/Krande/adapy/pull/881),
+  [`2b3294a`](https://github.com/Krande/adapy/commit/2b3294ad61c040f697d85ea72e94c81e281e4aa1))
+
+- **tests**: Give each REST test its own list of uploads under way
+  ([#871](https://github.com/Krande/adapy/pull/871),
+  [`baada4a`](https://github.com/Krande/adapy/commit/baada4a9ed9ddf96f9c6b42c0c1d4f2e197ccce1))
+
+- **tests**: Listen for the file picker before the key that opens it
+  ([#858](https://github.com/Krande/adapy/pull/858),
+  [`ddc82cf`](https://github.com/Krande/adapy/commit/ddc82cf5e8e97e1189fc0203bf8f5a27a5c594f4))
+
+### Features
+
+- **fea**: Add accelerations per node and of a turning body to the balance of a static case
+  ([#843](https://github.com/Krande/adapy/pull/843),
+  [`9c27dd3`](https://github.com/Krande/adapy/commit/9c27dd3b4c6c48584ca1736d75e94c9596f55485))
+
+- **rest**: Attach a feedback report's console lines and trace to its issue
+  ([#873](https://github.com/Krande/adapy/pull/873),
+  [`3d9aae6`](https://github.com/Krande/adapy/commit/3d9aae603127e606a71758ab5fa74428031c771c))
+
+- **rest**: Only an administrator or its uploader replaces a stored file
+  ([#819](https://github.com/Krande/adapy/pull/819),
+  [`b8c28e2`](https://github.com/Krande/adapy/commit/b8c28e2012af459bce955198b70bfa30a467ed5c))
+
+- **step**: Use streaming AP242 writer by default in Part.to_stp
+  ([#884](https://github.com/Krande/adapy/pull/884),
+  [`a256f8f`](https://github.com/Krande/adapy/commit/a256f8f50c2d54b2e1e601b0b57325ac2d64d7b3))
+
+- **viewer**: Record the viewer in every feedback category
+  ([#869](https://github.com/Krande/adapy/pull/869),
+  [`623554b`](https://github.com/Krande/adapy/commit/623554b145496faa291f9a14f98c40e9551c6390))
+
+- **viewer**: Share a model with a feedback report, and open it as an administrator
+  ([#861](https://github.com/Krande/adapy/pull/861),
+  [`dbd0b15`](https://github.com/Krande/adapy/commit/dbd0b15e385017db44fe46311ce868aecb32e20c))
+
+
 ## v0.218.0 (2027-01-01)
 
 ### Bug Fixes
