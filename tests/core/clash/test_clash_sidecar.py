@@ -340,3 +340,14 @@ def test_a_run_from_a_real_viewer_glb(tmp_path):
     assert {m["name"] for m in run.members} >= {"col", "beam"}
     assert len(run.contacts) == 1
     assert parse_run(run.to_json()) == run
+
+
+def test_a_stored_runs_signed_distance_reads_as_a_depth_or_a_gap():
+    """A run keeps the signed distance, so one stored by any earlier version reads right."""
+    doc = _run().to_dict()
+    read = []
+    for distance in (-0.002, 0.0, 0.003):
+        doc["contacts"][0]["distance"] = distance
+        (c,) = parse_run(doc).contacts
+        read.append((c.distance, c.penetration_depth, c.gap))
+    assert read == [(-0.002, 0.002, 0.0), (0.0, 0.0, 0.0), (0.003, 0.0, 0.003)]

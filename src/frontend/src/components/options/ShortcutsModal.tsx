@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useSyncExternalStore } from "react";
 
 import { OverlayPortal } from "@/components/ui/OverlayPortal";
+import { useDialogFocus } from "@/components/common/menuEscape";
 import { CORE_SHORTCUT_GROUPS } from "@/layout/coreShortcutTable";
 import { commandRank } from "@/layout/commands";
 import { assignKeys, chordFromEvent, chordQueryRank, keyRows, parseKeyQuery, resetAllKeyBindings, setKeyBinding, type KeyRow } from "@/layout/keyBindings";
@@ -125,7 +126,7 @@ export function openShortcutsDialog(): void {
   setExternalOpen(true);
 }
 
-/** Mount once (a shell's chrome does) to draw the dialog `openShortcutsDialog` opens. */
+/** Mounted once, around every layout (`ComposedLayout`), to draw the dialog `openShortcutsDialog` opens. */
 export const ShortcutsDialogHost: React.FC = () => {
   const open = React.useSyncExternalStore(
     (cb) => {
@@ -234,6 +235,10 @@ const ShortcutsDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     setProblem(res.ok ? null : { row, keys, reason: res.reason, holder: res.conflict });
   };
 
+  const card = React.useRef<HTMLDivElement>(null);
+  const search = React.useRef<HTMLInputElement>(null);
+  useDialogFocus(card, search);
+
   // Escape closes the dialog (only wired while open so it doesn't shadow the viewer's own Escape handling).
   const close = React.useRef(onClose);
   close.current = onClose;
@@ -249,6 +254,7 @@ const ShortcutsDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     <OverlayPortal>
       <div className="fixed inset-0 z-[70] flex items-start sm:items-center justify-center bg-black/70 p-4 overflow-y-auto" onClick={onClose}>
         <div
+          ref={card}
           className="bg-gray-900 border border-gray-700 rounded-md shadow-xl flex flex-col w-full max-w-3xl max-h-[85vh] my-auto text-white"
           onClick={(e) => e.stopPropagation()}
           role="dialog"
@@ -266,12 +272,12 @@ const ShortcutsDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           </div>
           <div className="border-b border-gray-800 px-4 py-2">
             <input
+              ref={search}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search commands (name, group, keyword) or keys (ctrl+k, alt, g)"
               aria-label="Search shortcuts"
               className="w-full rounded-sm bg-gray-800 px-2 py-1 text-sm outline-none"
-              autoFocus
             />
             {problem && (
               <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 rounded-sm bg-amber-900/40 px-2 py-1 text-xs text-amber-100" data-key-problem="">

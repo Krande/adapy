@@ -18,9 +18,9 @@ const REAPPLY_RETRY_MS = [500, 2000];
 
 export const modelViews: Pick<ModelHistoryDeps, "hold" | "captureView" | "applyView"> = {
     hold: (name) => loadedSourceGroups.get(name),
-    captureView: (name, held) => {
+    captureView: (name, held, replaced) => {
         const own = viewportSourceViews();
-        if (own) return own.capture(name);
+        if (own) return replaced ? own.captureReplaced(name) : own.capture(name);
         return held ? captureSourceView(held as THREE.Object3D) : null;
     },
     applyView: async (name, view) => {

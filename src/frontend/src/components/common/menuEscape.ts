@@ -7,7 +7,7 @@
 // as it opens comes after them, and `stopPropagation` does not hold back listeners of the same
 // target. Those that can be loaded first ask `menuHoldsEscape` instead.
 
-import {useLayoutEffect, useRef} from "react";
+import {useLayoutEffect, useRef, type RefObject} from "react";
 
 interface OpenMenu {
     close: () => void;
@@ -86,4 +86,22 @@ export function useMenuEscape(
         });
     }, [isOpen, giveBack]);
     return giveBack;
+}
+
+/**
+ * While the dialog `card` is mounted: the focus starts on `first`, and goes back to what had it when
+ * the dialog closes. Only if it is still the dialog's (or nobody's): what the dialog ran may have
+ * given it to something else. Done in the closing commit, so that a dialog opened from this one
+ * already finds the focus where it belongs, and returns it there in turn.
+ */
+export function useDialogFocus(card: RefObject<HTMLElement | null>, first: RefObject<HTMLElement | null>): void {
+    useLayoutEffect(() => {
+        const opener = document.activeElement;
+        const dialog = card.current;
+        first.current?.focus();
+        return () => {
+            const now = document.activeElement;
+            if (!now || now === document.body || dialog?.contains(now)) returnFocus(opener);
+        };
+    }, [card, first]);
 }

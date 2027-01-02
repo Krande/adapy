@@ -436,16 +436,46 @@ async def resolve_project_scope(pool, scope: Scope) -> Scope:
     return Scope.project(resolved)
 
 
-async def scope_from_path(
+async def open_scope(
     scope: str,
     request: Request,
     user: User = Depends(auth_module.current_user),
 ) -> Scope:
+    """The scope a route is called in, when ``user`` may open it. Says nothing about the files in it:
+    a route for users takes :func:`scope_from_path`."""
     s = parse_scope(scope, user)
     pool = getattr(request.app.state, "db_pool", None)
     s = await resolve_project_scope(pool, s)
     if not await scope_can_access(user, s, pool):
         raise HTTPException(status_code=403, detail="forbidden")
+    return s
+
+
+async def scope_from_path(
+    scope: str,
+    request: Request,
+    user: User = Depends(auth_module.current_user),
+) -> Scope:
+    """:func:`open_scope`, and the caller may see every simulation run whose files the request names in
+    its path, query or JSON body (:mod:`.run_access`). Asked before the handler runs."""
+    from .run_access import require_request
+
+    s = await open_scope(scope, request, user)
+    await require_request(request, user, s)
+    return s
+
+
+async def scope_of_upload(
+    scope: str,
+    request: Request,
+    user: User = Depends(auth_module.current_user),
+) -> Scope:
+    """:func:`scope_from_path` for a route whose body is a file's bytes, which are not read here: the
+    path and the query say which file it is."""
+    from .run_access import require_request
+
+    s = await open_scope(scope, request, user)
+    await require_request(request, user, s, body=False)
     return s
 
 

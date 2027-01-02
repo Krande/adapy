@@ -276,8 +276,8 @@ def _outcome(site, opened) -> dict:
 
 @needs_postgres
 def test_a_job_keeps_a_copy_in_folders_that_the_next_start_can_tell(site, inline_local_jobs, monkeypatch):
-    import os
     import tempfile
+    import time
 
     from ada.comms.rest import private_tmp
 
@@ -290,7 +290,11 @@ def test_a_job_keeps_a_copy_in_folders_that_the_next_start_can_tell(site, inline
     monkeypatch.setattr(tempfile, "mkdtemp", mkdtemp)
     assert _outcome(site, site.open(site.share()).json())["status"] == "done"
     assert len(made) >= 2 and all(f"/{private_tmp.PREFIX}" in name for name in made), made
-    assert not any(os.path.exists(name) for name in made)
+    # The job reads done a moment before its last folder is removed.
+    deadline = time.monotonic() + 10
+    while (left := [name for name in made if os.path.exists(name)]) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert left == []
 
 
 @needs_postgres

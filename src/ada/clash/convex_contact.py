@@ -31,7 +31,8 @@ a plate lands unless it is nearer than either beam end. Where the roles cannot b
 is still reported, with the roles left unset.
 
 ORDER. The contact is written incoming-first: ``near_points[0]`` is on the incoming member and
-``normal`` points from incoming towards landing. ``penetration_depth`` is the overlap, positive.
+``normal`` points from incoming towards landing. ``penetration_depth`` is the overlap, positive; where the
+solids are apart, inside the security margin, it is 0 and ``gap`` is how far.
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ from ada.clash.contact_criteria import (
     DEFAULT_MIN_CONTACT_AREA,
     DEFAULT_MIN_CONTACT_WIDTH_RATIO,
 )
+from ada.clash.lengths import metres_per_unit, units_of
 from ada.clash.mesh_contacts import DEFAULT_SECURITY_MARGIN
 from ada.config import logger
 
@@ -91,11 +93,13 @@ def _anchors(member, frames: MemberFrames) -> list[tuple[np.ndarray, str | None]
     return None
 
 
-def _roles(m1, m2, near1: np.ndarray, frames: MemberFrames, patches=None):
+def _roles(m1, m2, near1: np.ndarray, frames: MemberFrames, patches=None, min_patch_area: float | None = None):
     """``(incoming, landing, end)`` -- the member whose end the contact patch is on, else the one whose
     anchor is nearest the contact point (:func:`pick_incoming`) -- or ``None`` where either member has
     no anchors. ``end`` is None for a plate."""
-    picked = pick_incoming(_anchors(m1, frames), _anchors(m2, frames), near1, patches=patches)
+    picked = pick_incoming(
+        _anchors(m1, frames), _anchors(m2, frames), near1, patches=patches, min_patch_area=min_patch_area
+    )
     if picked is None:
         return None
     which, anchor, end = picked
@@ -122,12 +126,14 @@ def _polygon_area(points: np.ndarray) -> float:
     return float(np.linalg.norm(np.cross(rel, np.roll(rel, -1, axis=0)).sum(axis=0)) / 2.0)
 
 
-def _face_patch(patches) -> tuple[np.ndarray, np.ndarray] | None:
-    """``(unit normal, centroid)`` of the largest patch with area (:data:`MIN_ROLE_PATCH_AREA`), or None.
+def _face_patch(patches, min_area: float | None = None) -> tuple[np.ndarray, np.ndarray] | None:
+    """``(unit normal, centroid)`` of the largest patch with area (``min_area``, in the patches' own unit;
+    :data:`MIN_ROLE_PATCH_AREA` where it is not given), or None.
 
     ``patches`` are ``{"normal", "points"}`` mappings (or objects with those attributes, a sidecar's
     ``ContactPatch`` with ``points1``): only the normal's line and the polygon's area matter here, so
     which member's side of the patch the points are on does not."""
+    min_area = MIN_ROLE_PATCH_AREA if min_area is None else min_area
     best: tuple[float, np.ndarray, np.ndarray] | None = None
     for patch in as_items(patches):
         get = patch.get if isinstance(patch, Mapping) else lambda k, _p=patch: getattr(_p, k, None)
@@ -141,7 +147,7 @@ def _face_patch(patches) -> tuple[np.ndarray, np.ndarray] | None:
         if not np.linalg.norm(n) or len(pts) < 3:
             continue
         area = _polygon_area(pts)
-        if area >= MIN_ROLE_PATCH_AREA and (best is None or area > best[0]):
+        if area >= min_area and (best is None or area > best[0]):
             best = (area, n / np.linalg.norm(n), pts.mean(axis=0))
     return None if best is None else (best[1], best[2])
 
@@ -159,7 +165,9 @@ def _side_on(anchors, normal: np.ndarray) -> bool | None:
     return cos < np.cos(np.radians(SIDE_ON_DEG))
 
 
-def pick_incoming(a1, a2, near1, *, patches=None) -> tuple[int, np.ndarray, str | None] | None:
+def pick_incoming(
+    a1, a2, near1, *, patches=None, min_patch_area: float | None = None
+) -> tuple[int, np.ndarray, str | None] | None:
     """Which of two members is INCOMING, from their anchors (``[(point, end)]``, see :func:`_anchors`):
     ``(0 | 1, anchor, end)``, or ``None`` where either has no anchors. The one rule, whether the
     anchors come from rebuilt members or from the members' meshes (``ada.clash.contacts.mesh_anchors``).
@@ -170,11 +178,13 @@ def pick_incoming(a1, a2, near1, *, patches=None) -> tuple[int, np.ndarray, str 
        member its end is nearest to the contact point can still be the landing this way: a brace cut
        to run along a post, its end on the post's side a short way up from the post's foot.
     2. Otherwise -- no patch with area (a line contact), a member with no axis (a plate), both beams
-       side-on (side by side) or neither -- the member with the anchor nearest ``near1``."""
+       side-on (side by side) or neither -- the member with the anchor nearest ``near1``.
+
+    ``min_patch_area`` is :data:`MIN_ROLE_PATCH_AREA` in the contact's unit, for one that is not in metres."""
     if a1 is None or a2 is None:
         return None
     near1 = np.asarray(near1, dtype=float)
-    face = _face_patch(patches)
+    face = _face_patch(patches, min_patch_area)
     if face is not None:
         normal, centre = face
         side = (_side_on(a1, normal), _side_on(a2, normal))
@@ -232,6 +242,9 @@ def found_from_contact(members: Sequence[Any], c: dict, security_margin: float, 
     Its ``patches``, where it has them, are carried incoming-first in ``contact.extras["patches"]``
     (:func:`patches_incoming_first`).
 
+    The points of ``c`` are in the unit of the two members, and so are those of the contact given back, which names
+    it (``units``). Its sizes, and ``security_margin``, are in metres, going in and coming out.
+
     The contact is in world coordinates, and so are the member ends it is compared with; ``frames`` keeps the
     members' placements resolved over many contacts.
     """
@@ -243,7 +256,12 @@ def found_from_contact(members: Sequence[Any], c: dict, security_margin: float, 
     near1, near2 = np.asarray(c["near1"]), np.asarray(c["near2"])
     normal = np.asarray(c["normal"])
 
-    resolved = _roles(m1, m2, near1, frames, patches=c.get("patches"))
+    units = units_of((m1, m2))
+    per_metre = 1.0 / metres_per_unit(units)
+
+    resolved = _roles(
+        m1, m2, near1, frames, patches=c.get("patches"), min_patch_area=MIN_ROLE_PATCH_AREA * per_metre**2
+    )
     angle = None
     if resolved is not None:
         incoming, landing, _, end = resolved
@@ -259,13 +277,16 @@ def found_from_contact(members: Sequence[Any], c: dict, security_margin: float, 
         ordered = [m1, m2]
 
     first, second = (near2, near1) if flipped else (near1, near2)
+    distance = float(c["penetration_depth"])
     contact: dict[str, Any] = {
         "normal": tuple(float(v) for v in (-normal if flipped else normal)),
-        # Overlap as a positive depth; a gap inside the margin keeps its magnitude.
-        "penetration_depth": abs(float(c["penetration_depth"])),
+        # The engine's one signed distance (negative is overlap) as the two lengths it stands for.
+        "penetration_depth": max(0.0, -distance),
+        "gap": max(0.0, distance),
         "near_points": [tuple(float(v) for v in first), tuple(float(v) for v in second)],
         "contact_area": float(c["contact_area"]),
         "security_margin": float(security_margin),
+        "units": units.value,
     }
     if angle is not None:
         contact["incoming_angle_deg"] = angle

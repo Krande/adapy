@@ -56,17 +56,22 @@ from .deps import (
     parse_rename_body,
     rest_context,
     scope_from_path,
+    scope_of_upload,
 )
+from .key_access import reject_preference_key, require_key_access
 from .report_scope import scope_with_reports, watched
+from .run_access import hidden_runs, run_id_of_key
 
 router = APIRouter()
 
 
 @router.get("/scopes/{scope}/files")
 async def api_scope_files(
+    request: Request,
     scope_obj: Scope = Depends(scope_from_path),
     include_derived: bool = False,
     prefix: str | None = None,
+    user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     from ..converter import (
@@ -124,6 +129,10 @@ async def api_scope_files(
         return JSONResponse({"files": list(rows.values())})
 
     files = await storage.list(scope_obj)
+    # The files of a run the caller may not see are left out, as the run is from the list of runs.
+    hidden = await hidden_runs(ctx, request, user, scope_obj, (f.key for f in files))
+    if hidden:
+        files = [f for f in files if run_id_of_key(f.key) not in hidden]
 
     # Convert-page mode — group every derived blob under its
     # source so the page can list pre-existing conversions next
@@ -297,15 +306,8 @@ async def _serve_blob_range(
 
 
 def _run_id_of_key(key: str) -> str | None:
-    """The run a key of a simulation run's directory belongs to (``_simulations/<run_id>/...``, or
-    what was derived from it under ``_derived/``), else None."""
-    clean = key.lstrip("/")
-    if clean.startswith("_derived/"):
-        clean = clean[len("_derived/") :]
-    parts = clean.split("/")
-    if len(parts) < 3 or parts[0] != "_simulations" or not parts[1] or parts[1].startswith("_"):
-        return None
-    return parts[1]
+    """The run a key belongs to (:func:`~.run_access.run_id_of_key`), else None."""
+    return run_id_of_key(key)
 
 
 #: Tells an administrator that the record of the run whose file this is can't be read.
@@ -381,9 +383,7 @@ async def api_scope_blob_get(
     from ..simulation_relay import relay_of
 
     storage = ctx.storage
-    _reject_preference_key(key)
-    # A run's file is read where the run may be seen: a gated provider's only where it is on.
-    record = await _require_run_access(ctx, request, user, scope_obj, key)
+    record = await require_key_access(ctx, request, user, scope_obj, key)
     # An artefact of a run handed off to a remote Ada Studio is read from the remote, ranges and all.
     relay = relay_of(request)
     if relay is not None and record is not None and record.get("remote") and is_simulation_key(key):
@@ -460,7 +460,7 @@ async def api_scope_blob_get(
 async def api_scope_blob_put(
     key: str,
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(scope_of_upload),
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
@@ -501,7 +501,7 @@ async def api_scope_blob_put(
         plugin_upload = True
     if is_simulation_key(clean):
         raise HTTPException(status_code=403, detail="cannot write to _simulations/")
-    _reject_preference_key(clean)
+    await require_key_access(ctx, request, user, scope_obj, clean)
     # ``versions/`` (CI-pushed build outputs) and ``assets/`` (published datasets) are stored
     # blobs, not conversion inputs, so the accepted-source extension whitelist does not apply
     # to them. Two predicates rather than one because they part company on deletability — see
@@ -556,7 +556,7 @@ async def api_scope_blob_put(
     # Asked with the body read: a refusal sent before it reaches a browser as a broken connection.
     async with may_write(storage, optional_pool(request), user, scope_obj, clean) as write:
         if is_fea_object_key(clean) and not is_fea_object_asset_key(clean):
-            stored_bytes, unpacked_count = await _import_fea_object_upload(storage, scope_obj, clean, data)
+            stored_bytes, unpacked_count = await _import_fea_object_upload(ctx, request, user, scope_obj, clean, data)
             await write.stored()
             await ctx.audit(request, user, scope_obj, "upload", key=clean, status="ok")
             return JSONResponse(
@@ -587,7 +587,9 @@ async def api_scope_blob_put(
 
 
 async def _import_fea_object_upload(
-    storage: Storage,
+    ctx: RestContext,
+    request: Request,
+    user: User,
     scope_obj: Scope,
     clean: str,
     data: bytes,
@@ -604,6 +606,7 @@ async def _import_fea_object_upload(
         unpack_adafea_bundle,
     )
 
+    storage = ctx.storage
     if data[:4] == b"PK\x03\x04":
         try:
             obj, extra_blobs = unpack_adafea_bundle(data, clean)
@@ -621,9 +624,12 @@ async def _import_fea_object_upload(
         return len(manifest_bytes), len(extra_blobs)
 
     try:
-        FeaAnalysis.loads(data)
+        obj = FeaAnalysis.loads(data)
     except FeaAnalysisError as exc:
         raise HTTPException(status_code=400, detail=f"invalid .adafea object: {exc}") from None
+    referenced = [*obj.files(), *(k for run in obj.runs for k in run.files())]
+    for ref_key in referenced:
+        await require_key_access(ctx, request, user, scope_obj, ref_key)
     await storage.put_bytes(scope_obj, clean, data, content_encoding=None)
     return len(data), 0
 
@@ -652,10 +658,7 @@ def _reject_preference_key(key: str) -> None:
     """``_prefs/`` holds each user's own preference files (routes/preferences.py); only
     ``/me/preferences`` reaches them, for the caller's own. 404 rather than 403, so the
     blob routes do not even say whether a user has stored something."""
-    from ..converter import is_preference_key
-
-    if is_preference_key(key):
-        raise HTTPException(status_code=404, detail="not found")
+    reject_preference_key(key)
 
 
 def _reject_protected_key(key: str) -> None:
@@ -708,7 +711,7 @@ async def api_scope_blob_delete(
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     clean = key.lstrip("/")
-    _reject_preference_key(clean)
+    await require_key_access(ctx, request, user, scope_obj, clean)
     if not _member_may_delete(scope_obj, clean):
         _require_personal(scope_obj)
     if not clean:
@@ -769,9 +772,12 @@ async def api_scope_keys_move_to_folder(
 ) -> JSONResponse:
     _require_personal(scope_obj)
     keys, folder = await parse_move_body(request)
+    await require_key_access(ctx, request, user, scope_obj, folder + "/")
     _reject_protected_key(folder + "/")
     for k in keys:
-        _reject_protected_key(k.strip().lstrip("/"))
+        clean_k = k.strip().lstrip("/")
+        await require_key_access(ctx, request, user, scope_obj, clean_k)
+        _reject_protected_key(clean_k)
     result = await move_keys_to_folder(ctx.storage, scope_obj, keys, folder)
     ask_for_overviews_of_keys(ctx, scope_obj, (e[k] for e in result["moved"] for k in ("old", "new")))
     for entry in result["moved"]:
@@ -796,6 +802,8 @@ async def api_scope_keys_rename(
 ) -> JSONResponse:
     _require_personal(scope_obj)
     old_key, new_key = await parse_rename_body(request)
+    await require_key_access(ctx, request, user, scope_obj, old_key)
+    await require_key_access(ctx, request, user, scope_obj, new_key)
     _reject_protected_key(old_key)
     _reject_protected_key(new_key)
     result = await rename_with_status(ctx.storage, scope_obj, old_key, new_key)
@@ -825,7 +833,7 @@ async def rename_with_status(storage: Storage, scope_obj: Scope, old_key: str, n
 @router.put("/scopes/{scope}/derived")
 async def api_scope_derived_put(
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(scope_of_upload),
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
@@ -879,6 +887,7 @@ async def api_scope_derived_put(
     managed_audit = (request.query_params.get("managed_audit") or "").strip().lower() in ("1", "true", "yes")
     if not source:
         raise HTTPException(status_code=400, detail="source query param required")
+    await require_key_access(ctx, request, user, scope_obj, source)
     if not await is_accepted_source(ctx.queue, ctx.worker_registry, source):
         raise HTTPException(status_code=415, detail=f"unsupported source: {source}")
     # Confirm the source exists in this scope before writing the
@@ -971,6 +980,7 @@ async def api_scope_derived_put(
 async def api_scope_derived_status(
     request: Request,
     scope_obj: Scope = Depends(scope_with_reports("query", "source")),
+    user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     """Is there a stored derived product of ``source`` the viewer can load instead of converting?
@@ -989,6 +999,7 @@ async def api_scope_derived_status(
     target = (request.query_params.get("target") or "glb").strip().lstrip(".").lower()
     if not source:
         raise HTTPException(status_code=400, detail="source query param required")
+    await require_key_access(ctx, request, user, scope_obj, source)
     if scope_obj.kind == "report" and target != "glb":
         raise HTTPException(status_code=415, detail="a shared file is converted to glb only")
     if target == "fea_artefacts":
@@ -1047,7 +1058,7 @@ async def api_scope_upload_url(
         raise HTTPException(status_code=403, detail="cannot write to _derived/")
     if is_simulation_key(key):
         raise HTTPException(status_code=403, detail="cannot write to _simulations/")
-    _reject_preference_key(key)
+    await require_key_access(ctx, request, user, scope_obj, key)
     # ``versions/`` (CI-pushed build outputs) and ``assets/`` (published datasets) are stored
     # blobs, not conversion inputs, so the accepted-source extension whitelist does not apply
     # to them. Two predicates rather than one because they part company on deletability — see
@@ -1141,7 +1152,7 @@ async def api_scope_upload_complete(
         raise HTTPException(status_code=403, detail="cannot write to _derived/")
     if is_simulation_key(key):
         raise HTTPException(status_code=403, detail="cannot write to _simulations/")
-    _reject_preference_key(key)
+    await require_key_access(ctx, request, user, scope_obj, key)
     # ``versions/`` (CI-pushed build outputs) and ``assets/`` (published datasets) are stored
     # blobs, not conversion inputs, so the accepted-source extension whitelist does not apply
     # to them. Two predicates rather than one because they part company on deletability — see
@@ -1185,7 +1196,7 @@ async def api_scope_upload_complete(
                 write = await ask(storage, pool, user, scope_obj, key)
                 if is_fea_object_key(key) and not is_fea_object_asset_key(key):
                     raw_bytes = await storage.get_bytes(waiting, at)
-                    size, _ = await _import_fea_object_upload(storage, scope_obj, key, raw_bytes)
+                    size, _ = await _import_fea_object_upload(ctx, request, user, scope_obj, key, raw_bytes)
                     await write.stored()
                 else:
                     size = await waiting_uploads.move(storage, at, scope_obj, key, write)
@@ -1300,8 +1311,7 @@ async def api_scope_download_url(
     key = (body.get("key") or "").strip().lstrip("/")
     if not key:
         raise HTTPException(status_code=400, detail="key required")
-    _reject_preference_key(key)
-    await _require_run_access(ctx, request, user, scope_obj, key)
+    await require_key_access(ctx, request, user, scope_obj, key)
     # A read like GET /blobs: a granted dataset's blob is presigned where it lies, the store.
     read_scope = await _read_scope(ctx, request, scope_obj, key)
     meta = await storage.head(read_scope, key)

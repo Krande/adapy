@@ -1,5 +1,6 @@
 // The numbers of a measurement of both viewports (./runBothViews.ts), as the store keeps them and the panel
 // shows them. No model, file, project, user or server is named in them.
+import {RENDER_BACKEND_NAMES} from "@/state/perfStore";
 import type {ViewportKind} from "@/viewport/api/viewportApi";
 import type {FrameCounts, ViewVariant} from "@/viewport/api/viewMeasurer";
 
@@ -63,7 +64,10 @@ export interface BothViews {
     platform: string | null;
 }
 
-export const VIEW_NAMES: Readonly<Record<ViewportKind, string>> = {three: "three.js (WebGL)", native: "adacpp WebGPU"};
+export const VIEW_NAMES: Readonly<Record<ViewportKind, string>> = {
+    three: RENDER_BACKEND_NAMES.three,
+    native: RENDER_BACKEND_NAMES["adacpp-native"],
+};
 
 export const PART_NAMES: Readonly<Record<CostPart, string>> = {
     "as-is": "As it is",

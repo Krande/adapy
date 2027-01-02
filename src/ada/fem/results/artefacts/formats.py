@@ -222,8 +222,12 @@ STATICS_MAGIC = b"AFST"
 # Whoever adds up what acts on a part of the model without them gets a wrong sum, so
 # a reader of version 1 must refuse the file. A version 1 file reads as one with no
 # such force: it lists its springs under ``left_out``.
-STATICS_VERSION = 2
-STATICS_VERSIONS_READ = (1, 2)
+# 3: accelerations that differ over the model, a rigid body's and one per node, beside
+# the uniform one. A reader that does not know them would leave that inertia out, so
+# it must refuse the file. An older file has none and lists the source's under
+# ``left_out``.
+STATICS_VERSION = 3
+STATICS_VERSIONS_READ = (1, 2, 3)
 
 
 STATICS_HEADER_BYTES = 16  # magic + version + json_len + 4-byte pad

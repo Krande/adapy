@@ -23,7 +23,7 @@ from ada.config import logger
 
 from .. import auth as auth_module
 from .. import db as db_module
-from .. import failure_capture, pending_uploads
+from .. import failure_capture, local_jobs, pending_uploads
 from ..auth import User
 from ..job_transport import JobRequest, SubmittedJob
 from ..plugin_access import gates_for, read_bindings, require_plugin_access
@@ -33,10 +33,8 @@ from ..scope import Scope
 from ..scope import can_access as scope_can_access
 from .deps import (
     RestContext,
-    parse_scope,
     pending_upload_detail,
     require_pool,
-    resolve_project_scope,
     rest_context,
     scope_from_path,
 )
@@ -48,6 +46,7 @@ from .provider_store import (
     require_admin_for_provider_job,
     wire_of,
 )
+from .run_access import require_local_job
 
 router = APIRouter()
 
@@ -404,6 +403,9 @@ async def api_scope_cancel_my_job(
         # at it.
         if not await scope_can_access(user, local.scope, getattr(request.app.state, "db_pool", None)):
             raise HTTPException(status_code=403, detail="forbidden")
+        job = local_jobs.registry.get(job_id)
+        if job is not None:
+            await require_local_job(ctx, request, user, local.scope, job)
         return JSONResponse({"job_id": job_id, "cancelled": await ctx.jobs.cancel(job_id)})
     pool = require_pool(request)
     cancelled = await db_module.cancel_audit_by_job(
@@ -592,10 +594,9 @@ async def api_plugin_job(
         require_admin_for_provider_job(user, provider_spec)
         scope_obj = PROVIDER_STORE
     else:
-        scope_obj = parse_scope(scope, user)
-        scope_obj = await resolve_project_scope(getattr(request.app.state, "db_pool", None), scope_obj)
-        if not await scope_can_access(user, scope_obj, getattr(request.app.state, "db_pool", None)):
-            raise HTTPException(status_code=403, detail="forbidden")
+        # With the question about simulation runs' files: the options are the plugin's own, and any
+        # of them may name one.
+        scope_obj = await scope_from_path(scope, request, user)
 
     # This route is generic ("core names no plugin"), so there is no single
     # field in ``options`` that reliably names the source file — one plugin

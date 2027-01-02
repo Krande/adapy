@@ -17,7 +17,7 @@ import {useShallow} from "zustand/react/shallow";
 
 import {useMenuEscape} from "@/components/common/menuEscape";
 import {setPropertiesOpenByDefault} from "@/components/info_box_selected_object/propertiesDefault";
-import {ShortcutsDialogHost, openShortcutsDialog} from "@/components/options/ShortcutsModal";
+import {openShortcutsDialog} from "@/components/options/ShortcutsModal";
 import {useMeasureStore} from "@/state/measureStore";
 import {useFeedbackConfig} from "@/utils/feedback/draftStore";
 import MeasurePanel from "@/components/info_box_scene/MeasurePanel";
@@ -43,7 +43,6 @@ import {useCommandsVersion} from "../../CommandButton";
 import {getCommand, runCommand} from "../../commands";
 import {CORE_COMMAND_IDS as C} from "../../coreCommandIds";
 import {workingPlane} from "../../coreCommands";
-import {CoreDialogsHost} from "../../CoreDialogsHost";
 import {CORE_PANEL_IDS, corePanelEnv, registerCorePanels} from "../../corePanels";
 import {openCoreDialog} from "../../coreDialogs";
 import type {LayoutPreset} from "../../layout";
@@ -1156,9 +1155,6 @@ export function MinimalFrame() {
         </div>
         {own && phone && <TabBar />}
       </div>
-      {own && <ShortcutsDialogHost />}
-      {/* The composed layout above draws the palette's dialogs (feedback among them); About is this preset's own. */}
-      {own && <CoreDialogsHost only={["about"]} />}
     </SheetContext.Provider>
   );
 }

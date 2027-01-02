@@ -64,9 +64,11 @@ class BoundingBox:
 
         bm = self.parent
         if bm.section.type == BaseTypes.CIRCULAR or bm.section.type == BaseTypes.TUBULAR:
-            d = bm.section.r * 2
-            dummy_beam = Beam("dummy", bm.n1.p, bm.n2.p, Section("DummySec", "BG", h=d, w_btn=d, w_top=d))
-            outer_curve = dummy_beam.get_outer_points()
+            outer_curve = []
+            for end, sec in enumerate((bm.section, getattr(bm, "taper", None) or bm.section)):
+                d = sec.r * 2
+                dummy_beam = Beam("dummy", bm.n1.p, bm.n2.p, Section("DummySec", "BG", h=d, w_btn=d, w_top=d))
+                outer_curve.append(dummy_beam.get_outer_points()[end])
         else:
             outer_curve = bm.get_outer_points()
 

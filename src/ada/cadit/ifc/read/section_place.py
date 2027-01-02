@@ -6,7 +6,8 @@ that moves and turns it. A ``Section`` has an origin of its own: that of a chann
 angle at the top of its web. :class:`ProfilePlace` is the difference, and :func:`beam_line` puts it into a beam.
 
 Adapy once wrote a channel about the back of its web and stated no ``Position`` for that. Such a profile is told by the
-section parameters adapy attaches to it, and is read as it was meant.
+section parameters adapy attaches to it, and is read as it was meant. It also once had the back of the web on the node
+line and not the centroid: :func:`beam_line` tells that from the Axis of the beam.
 
 Free of ifcopenshell.
 """
@@ -29,11 +30,13 @@ __all__ = [
     "asymmetric_i_flanges",
     "beam_line",
     "is_by_dimensions",
+    "SectionOnLine",
     "node_line_shift",
     "place_of_outline",
     "place_of_section",
     "report_left_out",
     "section_of_dimensions",
+    "stated_axis",
     "stated_position",
 ]
 
@@ -59,11 +62,13 @@ HALF_TURN = ProfilePlace(cos=-1.0)
 
 
 class BeamLine(NamedTuple):
-    """The start of a beam's node line, the up of its section, and the eccentricity of both ends (None: none)"""
+    """The ends of a beam's node line, the up of its section, and the eccentricities of its ends (None: none)"""
 
     start: np.ndarray
+    end: np.ndarray
     up: np.ndarray
-    eccentricity: np.ndarray | None
+    e1: np.ndarray | None = None
+    e2: np.ndarray | None = None
 
 
 def stated_position(origin, direction, size: float) -> ProfilePlace:
@@ -297,33 +302,129 @@ def angle_dimensions(dimensions: dict) -> dict:
     return dict(h=h, w_top=w, w_btn=w, t_w=t, t_ftop=t, t_fbtn=t, r=dimensions.get("FilletRadius") or None)
 
 
-def node_line_shift(sec: Section) -> float:
-    """How far above the origin of ``sec`` the node line of a beam that states no offset is."""
+def node_line_shift(sec: Section) -> tuple[float, float]:
+    """Where the node line of a beam that states no offset is from the origin of ``sec``: along its x, and up."""
     from ada.api.beams.justification import no_offset_node_line_local
 
-    return float(no_offset_node_line_local(sec, strict=False)[2])
+    _, x, y = no_offset_node_line_local(sec, strict=False)
+    return float(x), float(y)
 
 
-def beam_line(sec: Section, place: ProfilePlace, shift: float, origin, xdir, up) -> BeamLine:
-    """The node line of a straight beam with the section ``sec`` at ``place`` in the plane of its extrusion, which has
-    its origin at ``origin``, its x along ``xdir`` and its y along ``up``. ``shift``: the section's ``node_line_shift``.
+class SectionOnLine(NamedTuple):
+    """What a reader works out once for a profile that many beams share"""
+
+    place: ProfilePlace
+    #: :func:`node_line_shift`
+    shift: tuple[float, float]
+    #: Whether the profile has adapy's own section parameters
+    by_adapy: bool = False
+
+
+def beam_line(sec: Section, known: SectionOnLine, origin, xdir, up, along, axis=None, at_end=None) -> BeamLine:
+    """The node line of a straight beam with the section ``sec`` in the plane of its extrusion, which has its origin at
+    ``origin``, its x along ``xdir`` and its y along ``up``, and is swept by the vector ``along``. ``axis``: the two
+    ends of its Axis representation, in the same system, None where the file has none. ``at_end``: the section at the
+    other end of a taper, and where that is.
 
     A beam that states no offset has on its node line what ``geom_beam_no_offset_reference`` says, by default the
     centroid of its section (``no_offset_node_line_local``). Where that is the line the file extrudes the profile along,
     or the profile is not moved from it, there is nothing to state. Otherwise the beam keeps the file's line, which is
     where it meets the others, and the rest is an eccentricity: the body is where the file has it either way."""
-    origin, up = np.asarray(origin, dtype=float), np.asarray(up, dtype=float)
+    from ada.sections.categories import BaseTypes
+
+    place, shift, by_adapy = known
+    origin, up, along = (np.asarray(v, dtype=float) for v in (origin, up, along))
+    x = np.asarray(xdir, dtype=float)
+    size = max(abs(float(v)) for v in (sec.h, sec.r, sec.w_top) if v is not None) if sec.h or sec.r else 1.0
+    if sec.type == BaseTypes.CHANNEL:
+        at_start = sec, known
+        return _channel_line(at_start, at_end or at_start, origin, x, up, along, axis if by_adapy else None, size)
     if place == CENTRED:
         # taking the origin of an angle or a T as the node line put it one centroid shift off the file's own Axis
-        return BeamLine(origin + shift * up if shift != 0.0 else origin, up, None)
-    x = np.asarray(xdir, dtype=float)
+        start = origin + shift[1] * up if shift[1] != 0.0 else origin
+        return BeamLine(start, start + along, up)
     to_section = place.x * x + place.y * up
     turned_up = place.cos * up - place.sin * x
-    to_line = to_section + shift * turned_up
-    size = max(abs(float(v)) for v in (sec.h, sec.r, sec.w_top) if v is not None) if sec.h or sec.r else 1.0
+    to_line = to_section + shift[1] * turned_up
     if not (place.x or place.y) or math.hypot(*to_line) <= 1e-6 * size:
-        return BeamLine(origin + to_line, turned_up, None)
-    return BeamLine(origin, turned_up, -to_section)  # ``Beam.e1`` runs from the section's origin to the node
+        return BeamLine(origin + to_line, origin + to_line + along, turned_up)
+    # ``Beam.e1`` runs from the section's origin to the node
+    return BeamLine(origin, origin + along, turned_up, -to_section, -to_section)
+
+
+def _length(v) -> float:
+    return math.sqrt(float(v @ v))
+
+
+def _cross(a, b) -> np.ndarray:
+    """``np.cross`` of two vectors, which takes ten times as long for one pair"""
+    (ax, ay, az), (bx, by, bz) = a.tolist(), b.tolist()
+    return np.array([ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx])
+
+
+def _channel_line(at_start, at_end, origin, x, up, along, axis, size: float) -> BeamLine:
+    """:func:`beam_line` of a channel. ``at_start``, ``at_end``: its section and that one's place at each end.
+
+    One of adapy's own files has the node line as its Axis, so the distance of the body from that is the offset. That
+    holds for the files of every version: once the back of the web was on the line, and now it is the centroid. A beam of
+    the first kind therefore comes back with its nodes where they were and the offset that keeps its body there.
+
+    Of another program only the body counts, and the line it is extruded along."""
+    from ada.api.beams.justification import (
+        no_offset_node_line_local,
+        section_centroid_offset_local,
+    )
+
+    place = at_start[1].place
+    turned_x, turned_up = place.cos * x + place.sin * up, place.cos * up - place.sin * x
+
+    def from_path(known) -> tuple[np.ndarray, np.ndarray]:
+        """To the origin of the section, and from there to what is on the line of a beam without an offset"""
+        (across, above, *_), (sx, sy), _ = known
+        return across * x + above * up, sx * turned_x + sy * turned_up
+
+    starts, ends = origin, origin + along
+    section1, line1 = section2, line2 = from_path(at_start[1])
+    if at_end is not at_start:
+        section2, line2 = from_path(at_end[1])
+    tol = 1e-5 * size
+    if axis is None:
+        if max(_length(section1 + line1), _length(section2 + line2)) <= tol:
+            return BeamLine(starts + section1 + line1, ends + section2 + line2, turned_up)
+        return BeamLine(starts, ends, turned_up, -section1, -section2)
+    p1, p2 = axis
+    to_node = p1 - starts - section1 - line1, p2 - ends - section2 - line2
+    if max(map(_length, to_node)) <= tol:
+        return BeamLine(p1, p2, turned_up)
+    # Square to the line between the nodes, and such that the section is turned about its body as it is in the file
+    node_x = (p2 - p1) / _length(p2 - p1)
+    node_up = _cross(node_x, turned_x)
+    node_up = node_up / _length(node_up)
+    node_y = _cross(node_up, node_x)
+
+    def eccentricity(sec: Section, v) -> tuple[np.ndarray, np.ndarray]:
+        """Of an end whose node is ``v`` from where it is without an offset, and that of an end without one. It runs
+        from the section's origin, which is beside its centroid in the axes of the nodes."""
+        _, y, z = section_centroid_offset_local(sec)
+        _, y0, z0 = no_offset_node_line_local(sec)
+        from_centroid = (y - y0) * turned_x + (z - z0) * turned_up
+        return v - from_centroid + y * node_y + z * node_up, y0 * node_y + z0 * node_up
+
+    (e1, none1), (e2, none2) = eccentricity(at_start[0], to_node[0]), eccentricity(at_end[0], to_node[1])
+    if at_end is not at_start and max(_length(e1 - none1), _length(e2 - none2)) <= tol:
+        # the line between the two places is not the one the taper is extruded along
+        return BeamLine(p1, p2, node_up)
+    return BeamLine(p1, p2, node_up, e1, e2)
+
+
+def stated_axis(ends, along) -> tuple[np.ndarray, np.ndarray] | None:
+    """The two ends of an Axis representation as the node line of a beam swept by ``along``. None where they are none:
+    it has no two points, or does not run the way the body does."""
+    if ends is None or len(ends) != 2 or any(p is None for p in ends):
+        return None
+    p1, p2 = (np.array([*p, 0.0][:3], dtype=float) for p in ends)
+    length = _length(p2 - p1) * _length(along)
+    return (p1, p2) if length > 0.0 and float((p2 - p1) @ np.asarray(along, dtype=float)) > 0.5 * length else None
 
 
 #: What a parametric profile may state of its shape besides its dimensions

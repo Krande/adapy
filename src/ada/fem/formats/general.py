@@ -244,7 +244,11 @@ def write_to_fem(
 
             shutil.make_archive(name, "zip", str(analysis_dir))
     else:
-        logger.warning(f'Result file "{res_path}" already exists.\nUse "overwrite=True" if you wish to overwrite')
+        # Returning here left the deck of an earlier model in place, and the caller then ran that one.
+        raise FileExistsError(
+            f'"{res_path}" is the result of an earlier run, so the model is not written. Pass "overwrite=True" to '
+            'replace the earlier deck and result, or use another name or "scratch_dir".'
+        )
 
     if res_path is None:
         logger.info("No Result file is created")
