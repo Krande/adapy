@@ -20,12 +20,47 @@ def constraints_str(fem: FEM, written_on_assembly_level: bool):
     if len(fem.constraints.keys()) == 0:
         return "** No Constraints"
 
-    return "\n".join([constraint_str(c, written_on_assembly_level) for c in fem.constraints.values()])
+    node_surfaces = NodeSurfaces(fem)
+    return "\n".join([constraint_str(c, written_on_assembly_level, node_surfaces) for c in fem.constraints.values()])
 
 
-def constraint_str(constraint: Constraint, on_assembly_level: bool):
+class NodeSurfaces:
+    """The node surfaces the couplings of one FEM are written with, each once: a second coupling on the same node set
+    names the surface the first one wrote. ``*Surface`` defines a surface of the part or assembly it stands in, and
+    its name must be unique there."""
+
+    def __init__(self, fem: FEM = None):
+        self._taken = set() if fem is None else {name.lower() for name in fem.surfaces}
+        self._written: dict[str, str] = {}
+
+    def surface(self, constraint: Constraint, on_assembly_level: bool) -> tuple[str, str]:
+        """The surface over ``constraint.s_set``, as its name and its ``*Surface`` block (``**`` if already written)."""
+        fem_set = constraint.s_set
+        set_ref = get_instance_name(fem_set, on_assembly_level).lower()
+        written = self._written.get(set_ref)
+        if written is not None:
+            return written, "**"
+
+        # Named as the set (surfaces and sets are separate namespaces in Abaqus), so the name comes back --
+        # ``<constraint>_surf`` read back as a different operand -- unless a surface has that name.
+        name = fem_set.name
+        if (fem_set.parent is not None and name in fem_set.parent.surfaces) or name.lower() in self._taken:
+            base = name = f"{constraint.name}_surf"
+            number = 2
+            while name.lower() in self._taken:
+                name = f"{base}_{number}"
+                number += 1
+        self._taken.add(name.lower())
+        self._written[set_ref] = name
+        surface = Surface(name, Surface.TYPES.NODE, None, 1.0, parent=fem_set.parent)
+        surface.fem_set = fem_set  # set here, not in the constructor: that lists the surface in the set's refs
+        return name, surface_str(surface, on_assembly_level)
+
+
+def constraint_str(constraint: Constraint, on_assembly_level: bool, node_surfaces: NodeSurfaces = None):
+    """One constraint. ``node_surfaces``: the node surfaces already written beside it (:class:`NodeSurfaces`)."""
     if constraint.type == Constraint.TYPES.COUPLING:
-        return _coupling(constraint, on_assembly_level)
+        return _coupling(constraint, on_assembly_level, node_surfaces or NodeSurfaces())
     elif constraint.type == Constraint.TYPES.TIE:
         return _tie(constraint, on_assembly_level)
     elif constraint.type == Constraint.TYPES.RIGID_BODY:
@@ -63,30 +98,13 @@ def _equation(constraint: Constraint, on_assembly_level: bool) -> str:
 _COUPLING_SUBKEYWORD = {"kinematic": "KINEMATIC", "distributing": "DISTRIBUTING"}
 
 
-def _coupling(constraint: Constraint, on_assembly_level: bool):
+def _coupling(constraint: Constraint, on_assembly_level: bool, node_surfaces: NodeSurfaces):
     dofs = [f" {x[0]}, {x[1]}" if not isinstance(x, int) else f" {x}, {x}" for x in constraint.dofs]
     sub = _COUPLING_SUBKEYWORD.get(constraint.metadata.get("coupling_type"), "KINEMATIC")
 
     if type(constraint.s_set) is FemSet:
-        # *Coupling takes a SURFACE; adapy's coupling holds a node set, so a node surface over it
-        # is written. Named as the set (surfaces and sets are separate namespaces in Abaqus), so
-        # the name comes back -- ``<constraint>_surf`` read back as a different operand.
-        surf_name = constraint.s_set.name
-        parent = constraint.s_set.parent
-        if parent is not None and surf_name in parent.surfaces:
-            surf_name = f"{constraint.name}_surf"
-        new_surf = surface_str(
-            Surface(
-                surf_name,
-                Surface.TYPES.NODE,
-                constraint.s_set,
-                1.0,
-                parent=constraint.s_set.parent,
-            ),
-            on_assembly_level,
-        )
-        surface_ref = surf_name
-        add_str = new_surf
+        # *Coupling takes a SURFACE; adapy's coupling holds a node set, so a node surface over it is written.
+        surface_ref, add_str = node_surfaces.surface(constraint, on_assembly_level)
     else:
         add_str = "**"
         surface_ref = get_instance_name(constraint.s_set, on_assembly_level)
@@ -118,12 +136,27 @@ def _coupling(constraint: Constraint, on_assembly_level: bool):
 
 
 def _mpc(constraint, on_assembly_level: bool):
+    """``*MPC``: the type and two nodes a line, the i-th node of ``m_set`` with the i-th of ``s_set``.
+
+    One master with several slaves is one line a slave, the **slave first**: Abaqus eliminates the dofs of the first
+    node on the line, and a node can be eliminated once only, so the master repeated in first place is refused. (A
+    line of one master and one slave keeps the order it has always had and the reader takes: for the two-node types
+    the relation is the same either way.) Any other two lengths pair no nodes."""
     mpc_type = constraint.mpc_type
     m_members = constraint.m_set.members
     s_members = constraint.s_set.members
+    if len(m_members) == 1 and len(s_members) > 1:
+        pairs = [(s, m_members[0]) for s in s_members]
+    elif len(m_members) == len(s_members):
+        pairs = list(zip(m_members, s_members))
+    else:
+        raise ValueError(
+            f"abaqus writer: MPC {constraint.name!r} has {len(m_members)} master and {len(s_members)} slave nodes; "
+            "it takes one master, or as many masters as slaves"
+        )
     mpc_vars = [
-        f" {mpc_type},{get_instance_name(m, on_assembly_level):>8},{get_instance_name(s, on_assembly_level):>8}"
-        for m, s in zip(m_members, s_members)
+        f" {mpc_type},{get_instance_name(a, on_assembly_level):>8},{get_instance_name(b, on_assembly_level):>8}"
+        for a, b in pairs
     ]
     return render_block("MPC", (), mpc_vars or [""], [f"Constraint: {constraint.name}"])
 
@@ -146,6 +179,8 @@ def _tie(constraint: Constraint, on_assembly_level: bool) -> str:
     did) exchanged the two sides of every tie adapy writes, and matched the reader's mirror-image
     mistake exactly, so the round trip agreed with itself and no test could see it. See the note
     on constraint sides in :func:`ada.fem.formats.abaqus.read.reader.get_constraints_from_inp`.
+
+    At assembly level a part's surface is named by its instance (``instance.surface``): its bare name names nothing.
     """
     num = 80
     name = constraint.name
@@ -154,6 +189,6 @@ def _tie(constraint: Constraint, on_assembly_level: bool) -> str:
         params.append(("position tolerance", format_number(constraint.pos_tol)))
 
     coupl_text = "**" + num * "-" + """\n** COUPLING {}\n""".format(name) + "**" + num * "-" + "\n"
-    return coupl_text + render_block(
-        "Tie", params, [f"{constraint.s_set.name}, {constraint.m_set.name}"], [f"Constraint: {name}"]
-    )
+    secondary = get_instance_name(constraint.s_set, on_assembly_level)
+    main = get_instance_name(constraint.m_set, on_assembly_level)
+    return coupl_text + render_block("Tie", params, [f"{secondary}, {main}"], [f"Constraint: {name}"])

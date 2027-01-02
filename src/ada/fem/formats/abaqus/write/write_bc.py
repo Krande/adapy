@@ -45,6 +45,12 @@ def is_settlement(bc: Bc) -> bool:
     return bc.type in _DISPLACEMENT_TYPES and any(m not in (None, 0, 0.0) for m in (bc.magnitudes or ()))
 
 
+def _set_key(bc: Bc) -> tuple[int, str]:
+    """What tells ``bc``'s set from any other: its name within the FEM it belongs to. Two parts may each have a set of
+    one name, and the deck names them by instance (``A-1.edge``, ``B-1.edge``)."""
+    return id(bc.fem_set.parent), bc.fem_set.name
+
+
 def boundary_conditions_str(assembly: "Assembly"):
     """The model data ``*Boundary`` blocks, a prescribed displacement's dofs held at zero.
 
@@ -53,14 +59,15 @@ def boundary_conditions_str(assembly: "Assembly"):
     model data and then given a value in a step ("TWO BOUNDARY CONDITIONS WITH CONFLICTING DISPLACEMENTS",
     measured), and takes the same dof held once.
     """
-    held: set[tuple[str, object]] = set()
+    held: set[tuple[tuple[int, str], object]] = set()
     blocks = []
     from ada.fem.frames import in_global_axes_or_refuse
 
     for bc in in_global_axes_or_refuse(assembly.fem.get_all_bcs(), "abaqus"):
-        skip = {d for d in bc.dofs if (bc.fem_set.name, d) in held} if is_settlement(bc) else set()
+        key = _set_key(bc)
+        skip = {d for d in bc.dofs if (key, d) in held} if is_settlement(bc) else set()
         if bc.type in _DISPLACEMENT_TYPES:
-            held.update((bc.fem_set.name, d) for d in bc.dofs)
+            held.update((key, d) for d in bc.dofs)
         if skip and skip >= set(bc.dofs):
             continue
         blocks.append(bc_str(bc, True, model_data=True, skip_dofs=skip))
@@ -118,34 +125,41 @@ def prescribed_in_step_str(step: Step, bcs) -> str:
     settlements = [bc for bc in bcs if is_settlement(bc)]
     cases = _step_cases(step)
     out = []
-    in_step: dict[tuple[str, int], str] = {}
+    in_step: dict[tuple[tuple[int, str], int], str] = {}
     for bc in settlements:
         case = _load_case(bc)
         if case is not None and case not in cases:
             continue
-        clash = sorted({in_step[(bc.fem_set.name, d)] or "" for d in bc.dofs if (bc.fem_set.name, d) in in_step})
+        key = _set_key(bc)
+        clash = sorted({in_step[(key, d)] or "" for d in bc.dofs if (key, d) in in_step})
         if clash:
             conversion_report.current().omitted(
                 STAGE,
                 "*Boundary",
                 bc.name,
-                "the step stands for two load cases prescribing the same dofs; the first one's values are written",
+                (
+                    "a second prescribed displacement of the same dofs in one step; the first one's values are written"
+                    if clash == [case or ""]
+                    else "the step stands for two load cases prescribing the same dofs; the first one's values are "
+                    "written"
+                ),
                 step=step.name,
                 kept=clash,
             )
             continue
-        in_step.update({(bc.fem_set.name, d): case for d in bc.dofs})
+        in_step.update({(key, d): case for d in bc.dofs})
         out.append(bc_str(bc, True))
 
     for bc in settlements:
         # A settlement of another case: back to zero here, unless this step's own case holds the dof.
         if _load_case(bc) is None or _load_case(bc) in cases:
             continue
-        dofs = [d for d in bc.dofs if (bc.fem_set.name, d) not in in_step]
+        key = _set_key(bc)
+        dofs = [d for d in bc.dofs if (key, d) not in in_step]
         if not dofs:
             continue
         for d in dofs:
-            in_step[(bc.fem_set.name, d)] = _load_case(bc)
+            in_step[(key, d)] = _load_case(bc)
         inst_name = get_instance_name(bc.fem_set, True)
         lines = [f" {inst_name}, {d}, {d}, 0." for d in dofs]
         out.append(render_block("Boundary", [], lines, [f"Name: {bc.name} at zero: load case {_load_case(bc)}"]))
@@ -158,11 +172,12 @@ def prescribed_in_case_str(step: Step, case: str, bcs) -> str:
     from ada.fem.formats import conversion_report
 
     out = []
-    in_case: dict[tuple[str, int], str] = {}
+    in_case: dict[tuple[tuple[int, str], int], str] = {}
     for bc in bcs:
         if not is_settlement(bc) or _load_case(bc) not in (None, case):
             continue
-        clash = sorted({in_case[(bc.fem_set.name, d)] for d in bc.dofs if (bc.fem_set.name, d) in in_case})
+        key = _set_key(bc)
+        clash = sorted({in_case[(key, d)] for d in bc.dofs if (key, d) in in_case})
         if clash:
             conversion_report.current().omitted(
                 STAGE,
@@ -175,7 +190,7 @@ def prescribed_in_case_str(step: Step, case: str, bcs) -> str:
                 kept=clash,
             )
             continue
-        in_case.update({(bc.fem_set.name, d): bc.name for d in bc.dofs})
+        in_case.update({(key, d): bc.name for d in bc.dofs})
         out.append(bc_str(bc, True))
     return "\n".join(out)
 

@@ -53,7 +53,7 @@ def get_instance_name(obj, written_on_assembly_level: bool) -> str:
 
     if written_on_assembly_level is True and obj_on_assembly_level is False:
         if obj.parent is None:
-            raise AttributeError
+            raise AttributeError(f"{type(obj).__name__} {obj_ref!r} belongs to no FEM, so the deck cannot name it")
         return f"{obj.parent.instance_name}.{obj_ref}"
     else:
         return str(obj_ref)
