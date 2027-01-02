@@ -158,7 +158,7 @@ def native_read_ifc_into(
     classes: dict[str, str] = {}
     # Scan records of the products read as shapes: their property sets and material dress the shape.
     others: dict[str, dict] = {}
-    by_guid = _native_members_by_guid(ifc_path, classes, others if members else None)
+    by_guid = _native_members_by_guid(ifc_path, classes, others)
     if not members:
         others.update(by_guid)
         by_guid = {}
