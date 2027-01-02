@@ -270,13 +270,20 @@ def test_a_body_of_several_items_is_cut_once(tmp_path, place, gap, mm, pinned_ba
     expected = _slab_without(SQUARE, blind, slab=whole)
     _assert_is(pinned_backend, obj.shape_global(), expected, m)
 
-    # The first shape read is the whole object; one of several solids is followed by each of them
+    # Read back every solid of the written STEP file (OCC wraps multi-solid objects in a leading
+    # compound followed by each solid; the streaming writer emits each solid directly).
     assembly.to_stp(tmp_path / "a.stp")
     data = (tmp_path / "a.stp").read_bytes()
     assert data.count(b"MANIFOLD_SOLID_BREP(") == 1 + gap
-    whole = pinned_backend.read_step_shapes(data, "M")[0].shape
-    assert len(pinned_backend.solids(whole)) == 1 + gap
-    _assert_is(pinned_backend, whole, expected, m)
+    read = pinned_backend.read_step_shapes(data, "M")
+    compounds = [r.shape for r in read if len(pinned_backend.solids(r.shape)) > 1]
+    solids = [s for sh in (compounds[:1] or [r.shape for r in read]) for s in pinned_backend.solids(sh)]
+    assert len(solids) == 1 + gap
+    parts = [_measured(pinned_backend, s) for s in solids]
+    total_vol = sum(v for v, _ in parts)
+    centre = sum(v * c for v, c in parts) / total_vol
+    assert total_vol == pytest.approx(expected[0], abs=1e-5)
+    np.testing.assert_allclose(centre, m[:3, :3] @ expected[1] + m[:3, 3], atol=1e-4)
 
 
 def test_a_body_the_ifc_kernel_built_is_taken_as_it_is(tmp_path, monkeypatch):

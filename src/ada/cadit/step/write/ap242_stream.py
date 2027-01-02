@@ -31,6 +31,7 @@ from __future__ import annotations
 import io
 import logging
 import math
+import pathlib
 from dataclasses import dataclass, field, replace
 
 from ada.cad.step_members import step_string
@@ -1544,10 +1545,26 @@ def _curve_to_segs(curve, *, is_outer):
         Circle,
         Edge,
         IndexedPolyCurve,
+        PolyLine,
+        PolyLoop,
     )
 
     if isinstance(curve, Circle):
         return circle_loop(_xy(curve.position.location), float(curve.radius), ccw=is_outer)
+
+    if isinstance(curve, (PolyLine, PolyLoop)):
+        raw = curve.points if isinstance(curve, PolyLine) else curve.polygon
+        pts = []
+        for p in raw:
+            xy = _xy(p)
+            if not pts or abs(xy[0] - pts[-1][0]) > 1e-12 or abs(xy[1] - pts[-1][1]) > 1e-12:
+                pts.append(xy)
+        if len(pts) >= 2 and abs(pts[-1][0] - pts[0][0]) <= 1e-12 and abs(pts[-1][1] - pts[0][1]) <= 1e-12:
+            pts.pop()
+        if len(pts) < 3:
+            logger.warning("degenerate %s with %d distinct point(s)", type(curve).__name__, len(pts))
+            return None
+        return _orient(polygon_loop(pts), ccw=is_outer)
 
     if isinstance(curve, IndexedPolyCurve):
         segs = []
@@ -1699,8 +1716,9 @@ def extrusion_from_geometry(geom, *, name="obj", color=None, translate=(0.0, 0.0
     inners = []
     for inner in getattr(profile, "inner_curves", []) or []:
         loop = _curve_to_segs(inner, is_outer=False)
-        if loop is not None:
-            inners.append(loop)
+        if loop is None:
+            return None
+        inners.append(loop)
 
     return Extrusion(
         origin=origin,
@@ -1860,6 +1878,7 @@ def write_step_stream(
     progress_callback=None,
     fuse_fem=True,
     merge_strategy=None,
+    log_summary=True,
 ):
     """Stream every supported physical object under ``part`` to a STEP file.
 
@@ -1884,7 +1903,9 @@ def write_step_stream(
     lu, lp = _units_to_step(part)
     tally = StreamTally()
 
-    with open(destination_file, "w") as fh:
+    dest = pathlib.Path(destination_file)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with open(dest, "w") as fh:
         writer = Ap242StreamWriter(
             fh,
             schema=schema,
@@ -1904,8 +1925,9 @@ def write_step_stream(
         writer.end()
 
     stats = tally.stats()
-    tally.log()
-    logger.info("write_step_stream: emitted %d, skipped %d of %d", stats["emitted"], stats["skipped"], total)
+    if log_summary:
+        tally.log()
+        logger.info("write_step_stream: emitted %d, skipped %d of %d", stats["emitted"], stats["skipped"], total)
     return stats
 
 
@@ -1965,6 +1987,11 @@ class StreamTally:
 
 def write_stream_object(writer: Ap242StreamWriter, obj, root) -> tuple[bool, bool, str | None]:
     """Write one physical object: ``(written, written as facets, why not)``."""
+    from ada.api.plates import PlateCurved
+
+    if isinstance(obj, PlateCurved) and obj.has_own_body:
+        return False, False, "curved plate has backend body"
+
     geom, name, color, world = _object_geom_meta(obj)
     if geom is None:
         return False, False, "no solid geometry"
@@ -2054,15 +2081,7 @@ def write_stream_object(writer: Ap242StreamWriter, obj, root) -> tuple[bool, boo
 
     g, voids = geom.geometry, []
     if isinstance(g, SHELLS):
-        import ada.geom.surfaces as su
-        from ada.api.plates import PlateCurved
-
-        from .solid_shells import solids_of
-
-        if isinstance(obj, PlateCurved) and not _bounds_a_solid(g, name):
-            g = su.ShellBasedSurfaceModel([g])
-        else:
-            ((g, voids),), _ = solids_of(g)
+        g, voids = _classify_shell(g, obj, name)
         writer.closed_edge_flags = True  # what a reader made of a solid has them as the file states them
     try:
         item = writer.add_brep(g, name=name, color=color, transform=transform, parent_path=parent_path, voids=voids)
@@ -2071,21 +2090,66 @@ def write_stream_object(writer: Ap242StreamWriter, obj, root) -> tuple[bool, boo
     return outcome(item is not None)
 
 
-def _bounds_a_solid(shell, name) -> bool:
-    """Whether a CAD kernel finds a valid solid in the closed shell made for the thickness of a face: where the face
-    turns too far it cuts through itself. True when there is no kernel to ask."""
-    from .cut_solids import shell_solid
+def _is_topologically_open(cfs) -> bool:
+    """Whether a bare ``ConnectedFaceSet`` has free boundary edges (or no faces / non-periodic
+    boundless faces), indicating an open surface shell."""
+    from collections import Counter
 
+    from ada.cadit.ngeom.deserialize import _edge_keys
+
+    faces = getattr(cfs, "cfs_faces", None) or []
+    if not faces:
+        return True
+    edge_use = Counter(key for f in faces for key in _edge_keys(f))
+    if not edge_use:
+        import ada.geom.surfaces as su
+
+        return not any(isinstance(f.face_surface, (su.SphericalSurface, su.ToroidalSurface)) for f in faces)
+    return any(n % 2 == 1 for n in edge_use.values())
+
+
+def _classify_shell(g, obj, name):
+    """Classify a ``ClosedShell`` or ``ConnectedFaceSet`` before B-rep emission.
+
+    When a CAD backend is available, validates that the faces bound a valid solid via
+    ``cut_solids.shell_solid``:
+    - Open shells (free boundary edges) become ``OpenShell`` (``OPEN_SHELL`` surface model).
+    - Topologically closed shells that fail solid validation (e.g. self-intersecting shells)
+      become ``ShellBasedSurfaceModel([ClosedShell(...)])`` with a warning.
+    - Valid solids proceed through ``solids_of`` to separate outer shell and cavities.
+
+    When no CAD backend is installed, falls back to the topological open-shell check.
+    """
+    import ada.geom.surfaces as su
+    from ada.api.plates import PlateCurved
+
+    from . import cut_solids
+    from .solid_shells import solids_of
+
+    is_open = type(g) is su.ConnectedFaceSet and _is_topologically_open(g)
     try:
         from ada.cad import active_backend
 
         backend = active_backend()
-    except Exception:  # noqa: BLE001 - no backend installed
-        return True
-    if shell_solid(shell, backend, thickened=True, as_stated=True) is not None:
-        return True
-    logger.warning("STEP: %r is written as a shell: its faces close, but bound no valid solid", name)
-    return False
+    except Exception:  # noqa: BLE001 - no CAD backend installed; trust the topological check
+        backend = None
+
+    if backend is not None:
+        if isinstance(obj, PlateCurved):
+            solid = cut_solids.shell_solid(g, backend, True, True)
+        else:
+            solid = cut_solids.shell_solid(g, backend)
+        if solid is None:
+            if is_open:
+                return su.OpenShell(cfs_faces=g.cfs_faces), []
+            logger.warning("STEP: %r is written as a shell: its faces close, but bound no valid solid", name)
+            closed = g if isinstance(g, su.ClosedShell) else su.ClosedShell(cfs_faces=g.cfs_faces)
+            return su.ShellBasedSurfaceModel([closed]), []
+    elif is_open:
+        return su.OpenShell(cfs_faces=g.cfs_faces), []
+
+    ((outer, voids),), _ = solids_of(g)
+    return outer, voids
 
 
 def _exact_solids(geom) -> tuple[list | None, str | None]:
@@ -2222,6 +2286,15 @@ def _object_parent_path(obj, root):
     return levels or None
 
 
+def _linear_to_srgb(c: float) -> float:
+    """Linear RGB [0, 1] -> sRGB [0, 1] (IEC 61966-2-1), matching STEP COLOUR_RGB."""
+    if c <= 0.0:
+        return 0.0
+    if c >= 1.0:
+        return 1.0
+    return c * 12.92 if c <= 0.0031308 else 1.055 * c ** (1.0 / 2.4) - 0.055
+
+
 def _object_geom_meta(obj):
     """(geom, name, color, world) for a physical object, or (None, ...) if it has no usable solid geometry. ``geom``
     is local to the object and ``world`` its 4x4 placement in the world (None for the identity). Shared by the
@@ -2243,7 +2316,9 @@ def _object_geom_meta(obj):
     obj_color = getattr(obj, "color", None)
     if obj_color is not None and getattr(obj_color, "rgb", None) is not None:
         try:
-            color = tuple(float(c) for c in obj_color.rgb)
+            # ada stores linear RGB while STEP COLOUR_RGB carries sRGB (matching the B-rep writer).
+            # Convert here rather than in _emit_color so STEP->STEP keeps source file numbers unchanged.
+            color = tuple(_linear_to_srgb(float(c)) for c in obj_color.rgb)
         except Exception:
             color = None
 
