@@ -186,7 +186,7 @@ jobs:
           git config user.email "semantic-release@users.noreply.github.com"
 
       - name: Tag + release per the merged PR's release label
-        uses: Krande/deputy@v0.13.0
+        uses: Krande/deputy@v0.13.1
         with:
           command: tag-on-merge
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -213,7 +213,7 @@ jobs:
 
       # The action installs deputy; `--help` is all it runs here.
       - name: Install deputy
-        uses: Krande/deputy@v0.13.0
+        uses: Krande/deputy@v0.13.1
         with:
           command: tag-on-merge
           args: --help
