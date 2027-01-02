@@ -51,6 +51,7 @@ from ..partition_export import export_check, export_input, stored_run, stored_ru
 from ..partition_feed import DONE, RUN_FILES, FeedError
 from ..scope import Scope
 from .deps import RestContext, rest_context, scope_from_path
+from .key_access import require_key_access
 
 router = APIRouter()
 
@@ -102,12 +103,14 @@ def _run_options(body: dict, *, default_tag: str) -> tuple[str, dict]:
 async def api_fem_partition_run(
     request: Request,
     scope_obj: Scope = Depends(scope_from_path),
+    user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     body = await request.json()
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="the body must be a JSON object")
     specs_key = _key(body, "specs_key", ".json")
+    await require_key_access(ctx, request, user, scope_obj, specs_key)
     feature, options = _run_options(body, default_tag="run")
     ctx.jobs.require(feature)
     version = await _version(ctx, scope_obj, specs_key)
@@ -179,7 +182,7 @@ def _selection_group(body: dict) -> dict:
 
 
 async def _refuse_unreadable_members(
-    ctx: RestContext, scope_obj: Scope, reads, group: dict, geometry_provider: str | None
+    ctx: RestContext, request: Request, user: User, scope_obj: Scope, reads, group: dict, geometry_provider: str | None
 ) -> None:
     """Refuse, before anything is queued, a member there is no exact geometry behind: a source
     core cannot re-read into objects (a GLB), a file that is not there, or -- unless another
@@ -193,6 +196,7 @@ async def _refuse_unreadable_members(
         target = member["target"]
         if target["kind"] == "file":
             key = target["source_key"]
+            await require_key_access(ctx, request, user, scope_obj, key)
             ext = pathlib.PurePosixPath(key).suffix.lower()
             if ext not in SELECTION_SOURCE_EXTS:
                 raise HTTPException(
@@ -268,7 +272,7 @@ async def api_fem_partition_from_selection(
 
     reads = _reads(ctx, scope_obj, request)
     provider = (raw_provider or "").strip() or None
-    await _refuse_unreadable_members(ctx, scope_obj, reads, group, provider)
+    await _refuse_unreadable_members(ctx, request, user, scope_obj, reads, group, provider)
     resolved, content = await _resolve_group(reads, group)
     if provider and all(
         m["target"]["kind"] == "file" or m["target"].get("provider") == provider for m in resolved["members"]
@@ -389,12 +393,14 @@ async def api_fem_partition_run_export_check(
 async def api_fem_mesh_quality(
     request: Request,
     scope_obj: Scope = Depends(scope_from_path),
+    user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     body = await request.json()
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="the body must be a JSON object")
     mesh_key = _key(body, "mesh_key", ".vol.bin")
+    await require_key_access(ctx, request, user, scope_obj, mesh_key)
     ctx.jobs.require("fem_quality")
     version = await _version(ctx, scope_obj, mesh_key)
     derived_key = f"_derived/fem_quality/{_digest(mesh_key, version)}.quality.json"

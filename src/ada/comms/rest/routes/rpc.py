@@ -15,7 +15,7 @@ from ..auth import User
 from ..handlers import MalformedEnvelope, dispatch
 from ..scope import Scope
 from .deps import RestContext, rest_context, scope_from_header, worker_advertised_exts
-from .run_access import require_keys
+from .key_access import require_key_access
 
 router = APIRouter()
 
@@ -47,7 +47,7 @@ async def api_rpc(
             ctx.storage,
             scope,
             exts_provider=lambda: worker_advertised_exts(ctx.queue, ctx.worker_registry),
-            may_view=lambda key: require_keys(ctx, request, user, scope, key),
+            may_view=lambda key: require_key_access(ctx, request, user, scope, key),
         )
     except HTTPException:
         raise  # an answer (a run's file the caller may not see), not a fault

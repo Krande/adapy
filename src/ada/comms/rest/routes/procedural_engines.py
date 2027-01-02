@@ -31,6 +31,7 @@ from .deps import (
     rest_context,
     scope_from_path,
 )
+from .key_access import require_key_access
 
 router = APIRouter()
 
@@ -329,6 +330,7 @@ async def api_procedural_engines_resolve(
     request: Request,
     engine_id: str,
     scope_obj: Scope = Depends(scope_from_path),
+    user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     """Resolve an engine to a BROWSER-runnable descriptor for the in-browser
@@ -364,6 +366,7 @@ async def api_procedural_engines_resolve(
         wheel_url = None
         ready = False
         if wheel_key and ctx.storage.supports_presigned_uploads:
+            await require_key_access(ctx, request, user, scope_obj, wheel_key)
             meta = await ctx.storage.head(scope_obj, wheel_key)
             if meta is not None:
                 wheel_url = await ctx.storage.presigned_get_url(scope_obj, wheel_key, expires_in_seconds=15 * 60)
@@ -416,6 +419,8 @@ async def api_procedural_engines_update(
         normalized = validate_engine_doc(doc)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=f"invalid engine doc: {e}")
+    # wheel_key is owned by the build worker (catalog.py), never user-supplied.
+    normalized["wheel_key"] = (row.get("doc") or {}).get("wheel_key")
     try:
         new_rev = await db_module.update_procedural_engine(
             pool,
