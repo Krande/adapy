@@ -7,6 +7,7 @@
 // source in the store. The local-open path marks the names it loads; a load from storage clears
 // the mark for its key.
 
+import {useMemo} from "react";
 import {create} from "zustand";
 
 const local = new Map<string, {size: number | null; file: File | null}>();
@@ -66,13 +67,8 @@ export function localSourceFile(name: string): File | null {
   return local.get(name)?.file ?? null;
 }
 
-/** `name` was loaded from storage: whatever was opened from disk under it before is gone. */
-export function forgetLocalSource(name: string): void {
-  if (local.delete(name)) changed();
-}
-
 /** What is in the scene under `name` from here on is a stored file, whatever it was; whether it was none.
- *  For the loads that don't go through `loadModel`. */
+ *  Said at the end of a load, by `loadModel` and by the loads that don't go through it. */
 export function noteStoredSource(name: string): boolean {
   const was = hasNoStoredSource(name);
   show(name, () => {
@@ -116,4 +112,15 @@ export const noStoredSourceNote = (name: string, what: "converted again" | "chec
 export function useStoredSource(name: string | null): string | null {
   useSourceMarks();
   return name !== null && hasNoStoredSource(name) ? null : name;
+}
+
+/** Those of the loaded `names` with a stored file behind them (`names` itself when all have); re-renders
+ *  when that changes. What asks whether a stored file is loaded asks this set, not the scene's names. */
+export function useStoredSources(names: ReadonlySet<string>): ReadonlySet<string> {
+  const changes = useSourceMarks((s) => s.changes);
+  return useMemo(() => {
+    const stored = [...names].filter((n) => !hasNoStoredSource(n));
+    return stored.length === names.size ? names : new Set(stored);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [names, changes]);
 }
