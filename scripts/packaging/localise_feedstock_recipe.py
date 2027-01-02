@@ -1,4 +1,4 @@
-"""Point a conda-forge feedstock recipe at a local checkout instead of a release tarball.
+"""Point a conda-forge feedstock recipe at an archive of a local checkout instead of a released one.
 
 WHY THIS EXISTS. Everything adapy's own suite runs, it runs from a checkout — so no
 test of ours can see what the *package* contains. Two real failures came from
@@ -16,6 +16,9 @@ building the package. This rewrites the feedstock's recipe so `rattler-build` bu
 THIS checkout rather than a published tarball, which makes the feedstock's own
 definition — what is installed, which test files ship, which tests it runs — a thing
 CI can check before a release rather than after.
+
+The archive is the kind a release carries (release_packages.py makes both), taken by address and checksum like a
+released one, so what is unpacked and built here is what conda-forge will unpack and build.
 
 The rewrite is deliberately textual and minimal. A YAML round-trip would drop the
 recipe's comments, and those comments are load-bearing: one of them records why a
@@ -71,8 +74,8 @@ class RecipeRewriteError(RuntimeError):
     """The recipe did not look the way this tool needs it to."""
 
 
-def localise(recipe_text: str, checkout: str, version: str | None = None) -> str:
-    """Return `recipe_text` with its source replaced by `checkout`.
+def localise(recipe_text: str, archive: str, sha256: str, version: str | None = None) -> str:
+    """Return `recipe_text` with its source replaced by the file `archive`, an absolute path where it is built.
 
     ``version`` overrides ``context.version`` when given. That matters because the
     original value is the released version, and building a checkout that is ahead of
@@ -87,23 +90,21 @@ def localise(recipe_text: str, checkout: str, version: str | None = None) -> str
         "  # Rewritten by scripts/packaging/localise_feedstock_recipe.py: build THIS checkout\n"
         "  # rather than a published tarball, so packaging faults are visible before\n"
         "  # a release rather than after one.\n"
-        f"  path: {checkout}\n"
-        # rattler-build leaves out what git ignores, by default and without a word. What feedstock_build.sh
-        # copied is what must be built, the built viewer included.
-        "  use_gitignore: false\n"
+        f"  url: file://{archive}\n"
+        f"  sha256: {sha256}\n"
         # The blank line the original block ended with, so the file reads the same
         # way after rewriting as it did before.
         + "\n"
     )
     # A FUNCTION, not the string: `re.sub` reads backslashes in a replacement as
-    # escapes, so a Windows checkout path (`C:\work\adapy`) either corrupts the
+    # escapes, so a path with one (`C:\work\adapy`) either corrupts the
     # output or raises `bad escape \w`. Returning it from a lambda takes it
     # literally, which is the only correct reading of a filesystem path.
     new_text, count = _SOURCE_BLOCK.subn(lambda _: replacement, recipe_text, count=1)
     if count != 1:
         raise RecipeRewriteError("could not isolate the `source:` block")
-    if "url:" in new_text.split("outputs:", 1)[0] and "path:" not in new_text.split("outputs:", 1)[0]:
-        raise RecipeRewriteError("the source block still fetches a url after rewriting")
+    if len(re.findall(r"^[ \t-]*url:", new_text.split("outputs:", 1)[0], re.MULTILINE)) != 1:
+        raise RecipeRewriteError("the recipe still fetches another url after rewriting")
 
     if version is not None:
         # Only the FIRST version line, which is `context.version`. The outputs refer
@@ -165,7 +166,8 @@ def project_version(pyproject: pathlib.Path) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("recipe", type=pathlib.Path, help="the feedstock's recipe/recipe.yaml")
-    parser.add_argument("--checkout", required=True, help="path the recipe should build from")
+    parser.add_argument("--archive", required=True, help="absolute path of the archive, where the recipe is built")
+    parser.add_argument("--sha256", required=True, help="the archive's checksum")
     parser.add_argument("--pyproject", type=pathlib.Path, default=None, help="take the version from here")
     parser.add_argument("--pixi", type=pathlib.Path, required=True, help="take the ada-cpp range from this pixi.toml")
     parser.add_argument("-o", "--output", type=pathlib.Path, default=None, help="write here (default: in place)")
@@ -173,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     version = project_version(args.pyproject) if args.pyproject else None
-    rewritten = localise(args.recipe.read_text(encoding="utf-8"), args.checkout, version)
+    rewritten = localise(args.recipe.read_text(encoding="utf-8"), args.archive, args.sha256, version)
     pin = adacpp_pin(args.pixi)
     rewritten, own = pin_adacpp(rewritten, pin)
     if args.test_workers:
@@ -184,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         rewritten = faster
     (args.output or args.recipe).write_text(rewritten, encoding="utf-8")
-    print(f"recipe now builds {args.checkout}" + (f" as version {version}" if version else ""))
+    print(f"recipe now builds {args.archive}" + (f" as version {version}" if version else ""))
     print(f"recipe now requires ada-cpp {pin}, the pin in {args.pixi}")
     if own != pin:
         print(

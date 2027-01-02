@@ -36,17 +36,20 @@ conflict in them.
   several pull requests for the push, another release label or none, an error) the bundle is brought up to
   date. If the label is changed to a release after the workflow read it, the push of that release is refused
   while the bundle is out of date; "Re-run all jobs" then builds it and releases.
-- `release-on-new-tag.yaml` checks the stamp of the tag once more before it publishes.
+- What is published doesn't use the committed bundle: see [The viewer in a release](#the-viewer-in-a-release).
 
 After a skipped merge that changed the frontend, `check` on main lists the inputs that moved since the bundle
-was built, and fails; a manual start of the publishing workflow there fails with it. That is no fault to
-repair. Whoever uses such a viewer is told:
+was built, and fails. That is no fault to repair. Whoever uses such a viewer is told:
 
 - In a checkout `show()` compares the bundle's stamp with `src/frontend` and logs one warning per process
   (`ada/visit/rendering/viewer_age.py`). It names `pixi run -e frontend wbuild`.
 - A package built from such a tree (`pip install` of a checkout or a git URL, an sdist and the wheel built from
   it) gets the note `index.zip.outdated` beside the viewer from `setup.py`, and `show()` logs a warning with
   it. The build itself never fails for it.
+
+A wheel or an sdist can't be built without `index.zip`: the build stops and names
+`pixi run -e frontend wbuild`. `ADA_BUILD_WITHOUT_VIEWER=1` in the environment builds one all the same, in which
+`show()` fails; a wheel built from such an sdist needs it again. An editable install needs no viewer.
 
 A viewer that fits, as in every release, gives neither. A bundle its stamp doesn't describe, because it was
 built with another command or replaced on purpose, has an unknown age and gives none either.
@@ -75,6 +78,52 @@ with the sources and fails when the bundle is stale. `check --built` always does
 To try a change of the release workflow, start "Create Tag on PR Merge" by hand: by default it builds, checks
 and commits in its own checkout, prints the next version, and pushes and tags nothing. A pull request that
 changes the workflow or its scripts runs that trial too.
+
+### The viewer in a release
+
+A pushed tag starts `release-on-new-tag.yaml`. Its jobs:
+
+| Job | Does | May write to |
+|---|---|---|
+| `viewer` | builds the bundle from the tag's sources with `.github/actions/viewer-from-sources`, from no cache, and checks it | nothing |
+| `packages` | builds the wheel, the sdist and the source archive with it, then opens the finished files (`scripts/packaging/release_packages.py check`) | nothing |
+| `archive` | attaches the source archive to the GitHub release (`scripts/packaging/attach_archive.py`) | the repository's contents |
+| `macos` | runs the tests on macOS | issues |
+| `pypi` | waits for `macos` and `packages`, publishes the wheel and the sdist | PyPI, with its token |
+
+`packages` passes only if each file holds the bundle whose stamp fits the tag's sources, whose page names the
+tag's commit, and which has the WebGPU renderer. Otherwise nothing is published. "Re-run all jobs" builds it all
+again; if that fails too, the fix goes to main and into a new release, and the tag stays as it is.
+
+The source archive, `adapy-<version>-with-viewer.tar.gz`, holds the files of the tag as GitHub's own archive does,
+with the bundle just built in place of the committed one. The same commit and bundle give the same bytes. Its
+sha256 is in the log of `packages` and in the file `adapy-<version>-with-viewer.tar.gz.sha256` beside it. It is
+attached a few minutes after the tag, without waiting for macOS. Once attached it never changes: a second run finds
+the same bytes and leaves them, or stops. That needs the repository's setting for immutable releases to be off, as
+it forbids to attach anything to a release that is out.
+
+The release tool makes the GitHub release just after it pushed the tag. `archive` waits up to five minutes for it.
+If it stays away, because the tool failed in between, make it with
+`gh release create <tag> --verify-tag --generate-notes` and use "Re-run failed jobs"; running the release tool again
+makes none.
+
+A manual start of the workflow on a branch builds and checks all of it and publishes nothing. `publish-image.yaml`
+builds the bundle for the docs image in the same way.
+
+#### What the conda-forge recipe needs
+
+The recipe in `conda-forge/ada-py-feedstock` builds from GitHub's automatic archive of the tag, and so with the
+committed bundle. To build from the attached archive, its `source` becomes, from the first release that has one:
+
+```yaml
+source:
+  url: https://github.com/Krande/adapy/releases/download/v${{ version }}/adapy-${{ version }}-with-viewer.tar.gz
+  sha256: <the hash in adapy-<version>-with-viewer.tar.gz.sha256 of that release>
+```
+
+Nothing else changes: both archives have one folder at the top, with the same files in it. The check
+"Conda package (feedstock recipe)" of a pull request already builds the recipe this way, from an archive of the
+pull request made by the same script (`scripts/packaging/feedstock_build.sh`).
 
 ### The viewer in CI
 

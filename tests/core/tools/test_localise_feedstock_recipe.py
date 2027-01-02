@@ -49,6 +49,7 @@ from localise_feedstock_recipe import (  # noqa: E402
     run_tests_in_parallel,
 )
 
+SHA = "a" * 64
 RECIPE = """schema_version: 1
 
 context:
@@ -81,29 +82,29 @@ outputs:
 """
 
 
-def test_the_tarball_is_replaced_by_the_checkout():
-    out = localise(RECIPE, "/work/adapy")
-    assert "path: /work/adapy" in out
-    # Neither half of the fetch may survive: a leftover `url` would be built INSTEAD
-    # of the checkout on some rattler versions, which is the one failure mode that
-    # would make this whole check silently test the released package again.
-    source_block = out.split("build:", 1)[0]
-    assert "url:" not in source_block
-    assert "sha256:" not in source_block
+def test_the_released_archive_is_replaced_by_the_one_of_the_checkout():
+    out = localise(RECIPE, "/work/adapy.tar.gz", SHA)
+    # Neither half of the old fetch may survive, or this whole check would silently test
+    # the released package again.
+    source = [line.strip() for line in out.split("build:", 1)[0].split("source:\n")[1].splitlines()]
+    assert [line for line in source if line and not line.startswith("#")] == [
+        "url: file:///work/adapy.tar.gz",
+        f"sha256: {SHA}",
+    ]
 
 
 def test_the_comments_survive():
     # The rewrite is textual precisely to keep these. The deselect comment is the
     # only record of WHY that test is excluded from the package build; a YAML
     # round-trip would drop it and the next person would delete the deselect.
-    out = localise(RECIPE, "/work/adapy")
+    out = localise(RECIPE, "/work/adapy.tar.gz", SHA)
     assert "it is a repo lint, not a package test." in out
 
 
 def test_the_version_can_be_overridden_and_only_the_context_one_moves():
     # Building a checkout ahead of the released version while still claiming the old
     # number is the confusion this tool exists to remove.
-    out = localise(RECIPE, "/work/adapy", version="0.67.0")
+    out = localise(RECIPE, "/work/adapy.tar.gz", SHA, version="0.67.0")
     assert 'version: "0.67.0"' in out
     assert 'version: "0.64.1"' not in out
     # The outputs refer to it indirectly and must keep doing so, or the built
@@ -112,12 +113,12 @@ def test_the_version_can_be_overridden_and_only_the_context_one_moves():
 
 
 def test_the_version_is_left_alone_when_not_asked_for():
-    out = localise(RECIPE, "/work/adapy")
+    out = localise(RECIPE, "/work/adapy.tar.gz", SHA)
     assert 'version: "0.64.1"' in out
 
 
 def test_the_rest_of_the_recipe_is_untouched():
-    out = localise(RECIPE, "/work/adapy", version="0.67.0")
+    out = localise(RECIPE, "/work/adapy.tar.gz", SHA, version="0.67.0")
     for fragment in ("schema_version: 1", "name: ada-py", "python_min:", "- tests", "- files", "number: 0"):
         assert fragment in out, fragment
 
@@ -127,12 +128,12 @@ def test_a_recipe_with_no_source_is_refused_rather_than_silently_built():
     # localise would fetch the released tarball and report a pass that says nothing
     # about the checkout.
     with pytest.raises(RecipeRewriteError, match="no `source:` block"):
-        localise("schema_version: 1\ncontext:\n  name: x\n", "/work/adapy")
+        localise("schema_version: 1\ncontext:\n  name: x\n", "/work/adapy.tar.gz", SHA)
 
 
 def test_the_version_override_refuses_when_there_is_nothing_to_override():
     with pytest.raises(RecipeRewriteError, match="context.version"):
-        localise("source:\n  url: x\n\nbuild:\n  number: 0\n", "/work/adapy", version="1.0.0")
+        localise("source:\n  url: x\n\nbuild:\n  number: 0\n", "/work/adapy.tar.gz", SHA, version="1.0.0")
 
 
 def test_the_project_version_is_read_from_pyproject(tmp_path):
@@ -155,8 +156,8 @@ def test_it_localises_the_real_feedstock_recipe_shape(tmp_path):
     assertion that matters is that a rewrite leaves NO fetch behind, which is the
     thing that would make the check pass while testing the released package.
     """
-    out = localise(RECIPE, str(tmp_path), version="9.9.9")
-    assert out.count("path:") == 1
+    out = localise(RECIPE, str(tmp_path), SHA, version="9.9.9")
+    assert out.count("url:") == 1
     assert "https://github.com/" not in out
 
 
@@ -224,9 +225,8 @@ def _run_main(tmp_path, recipe: str) -> str:
     """The recipe that main() writes for `recipe`, with the pins of PIXI."""
     (tmp_path / "recipe.yaml").write_text(recipe, encoding="utf-8")
     (tmp_path / "pixi.toml").write_text(PIXI, encoding="utf-8")
-    assert (
-        main([str(tmp_path / "recipe.yaml"), "--checkout", "/work/adapy", "--pixi", str(tmp_path / "pixi.toml")]) == 0
-    )
+    source = ["--archive", "/work/adapy.tar.gz", "--sha256", SHA]
+    assert main([str(tmp_path / "recipe.yaml"), *source, "--pixi", str(tmp_path / "pixi.toml")]) == 0
     return (tmp_path / "recipe.yaml").read_text(encoding="utf-8")
 
 

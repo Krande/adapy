@@ -2,8 +2,8 @@ name: Build the viewer bundle
 description: >-
   Puts the viewer bundle (index.zip and its stamp) of exactly the checked-out sources in place, from the
   Actions cache or by building it, checks it, and uploads it as the artifact `viewer-bundle` for the
-  other jobs of the run (./.github/actions/viewer-bundle). Needs a Linux runner and a checkout. The
-  release job must not use it: it takes no cached bundle.
+  other jobs of the run (./.github/actions/viewer-bundle). Needs a Linux runner and a checkout. A
+  release must not use it, as it takes no cached bundle: ./.github/actions/viewer-from-sources.
 runs:
   using: composite
   steps:

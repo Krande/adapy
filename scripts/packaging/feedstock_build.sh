@@ -2,7 +2,9 @@
 # Build and test THIS checkout with the ada-py feedstock's recipe, in the way conda-forge does.
 #
 # WHAT DIFFERS FROM CONDA-FORGE'S BUILD. localise_feedstock_recipe.py changes the recipe first:
-#   * the source is this checkout, under the version it declares, instead of a release tarball;
+#   * the source is an archive of this checkout, under the version it declares, instead of a released one. It is
+#     made by the script that makes the archive of a release (release_packages.py), and taken by address and
+#     checksum as conda-forge takes that one;
 #   * `ada-cpp` is required at the range pixi.toml pins, so that a new ada-cpp release reaches this
 #     build only with the pin, and a raised pin is not tested against an older ada-cpp. A warning
 #     gives the line the feedstock's recipe needs when its own differs;
@@ -24,7 +26,7 @@
 # package doesn't ship. It does not check what the package contains, so it is not for a change of what is packaged.
 # The tests lie inside the feedstock's git checkout here too.
 #
-# Usage: scripts/packaging/feedstock_build.sh [WORKDIR]      (needs docker, git, rsync and python3 on the host;
+# Usage: scripts/packaging/feedstock_build.sh [WORKDIR]      (needs docker, git and python3.11+ on the host;
 #                                                             with FEEDSTOCK_TESTS pixi instead of docker)
 #   FEEDSTOCK_TESTS    test files to run without building the package, relative to the checkout, separated by blanks
 #   FEEDSTOCK_CONFIG   .ci_support variant to build (default: linux_64_)
@@ -50,28 +52,23 @@ git -C "$FEEDSTOCK" fetch -q --depth 1 https://github.com/conda-forge/ada-py-fee
 git -C "$FEEDSTOCK" checkout -q FETCH_HEAD
 
 # The source must live INSIDE the feedstock: build-locally.py mounts only the feedstock root into
-# the container. Tracked plus untracked-but-not-ignored files, so a local run builds the working
-# tree you are looking at, not the last commit; deleted-but-tracked files are skipped. The viewer
-# bundle is a build product, so it is copied whatever git makes of it: without it the package builds
-# just as well and has no viewer.
-VIEWER=src/ada/visit/rendering/resources/index.zip
-if [ ! -f "$REPO/$VIEWER" ]; then
-    echo "$VIEWER is missing: build it with \`pixi run -e frontend wbuild\`" >&2
-    exit 1
-fi
-SRC="$FEEDSTOCK/adapy-src"
-mkdir -p "$SRC"
-(cd "$REPO" && { git ls-files -z --cached --others --exclude-standard; printf '%s\0' "$VIEWER" "$VIEWER.inputs"; } |
-    rsync -a --from0 --ignore-missing-args --files-from=- ./ "$SRC/")
+# the container. --worktree: a local run builds the working tree you are looking at, not the last commit.
+# Without a built viewer there is no archive.
+SOURCE="$FEEDSTOCK/adapy-source"
+python3 "$REPO/scripts/packaging/release_packages.py" --root "$REPO" archive --worktree --out "$SOURCE"
+read -r SHA256 ARCHIVE < <(cat "$SOURCE"/*.sha256)
 
 localise() {
     python3 "$REPO/scripts/packaging/localise_feedstock_recipe.py" "$FEEDSTOCK/recipe/recipe.yaml" \
-        --checkout "$1" --pyproject "$REPO/pyproject.toml" --pixi "$REPO/pixi.toml" \
+        --archive "$1/$ARCHIVE" --sha256 "$SHA256" --pyproject "$REPO/pyproject.toml" --pixi "$REPO/pixi.toml" \
         --test-workers "${FEEDSTOCK_TEST_WORKERS:-4}"
 }
 
 if [ -n "${FEEDSTOCK_TESTS:-}" ]; then
-    localise "$SRC"
+    localise "$SOURCE"
+    SRC="$SOURCE/unpacked"
+    mkdir "$SRC"
+    tar -xzf "$SOURCE/$ARCHIVE" -C "$SRC" --strip-components=1
     read -r -a TESTS <<< "$FEEDSTOCK_TESTS"
     RUN="$FEEDSTOCK/build_artifacts/packaged-tests"
     pixi exec --spec python --spec pyyaml python "$REPO/scripts/packaging/packaged_tests.py" \
@@ -105,7 +102,7 @@ if [ -z "$MOUNT" ]; then
     exit 1
 fi
 
-localise "$MOUNT/adapy-src"
+localise "$MOUNT/adapy-source"
 sed -n '1,25p' "$FEEDSTOCK/recipe/recipe.yaml"
 
 cd "$FEEDSTOCK"

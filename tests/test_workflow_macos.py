@@ -76,8 +76,20 @@ def test_both_macos_jobs_run_the_same_steps():
 
 def test_publishing_waits_for_macos():
     calling = [name for name, job in RELEASE.items() if job.get("uses") == "./.github/workflows/macos-tests.yml"]
-    assert calling == [RELEASE["pypi"]["needs"]]
-    assert "if" not in RELEASE["pypi"]
+    assert calling == ["macos"]
+    assert RELEASE["pypi"]["needs"] == ["macos", "packages"]
+    # No status function, which would publish after a failure too.
+    assert RELEASE["pypi"]["if"] == "startsWith(github.ref, 'refs/tags/')"
+
+
+def test_the_source_archive_does_not_wait_for_macos():
+    waits, seen = ["archive"], set()
+    while waits:
+        name = waits.pop()
+        seen.add(name)
+        needs = RELEASE[name].get("needs", [])
+        waits += [needs] if isinstance(needs, str) else needs
+    assert seen == {"archive", "packages", "viewer"}
 
 
 def test_retry_watches_both_workflows():

@@ -1,8 +1,12 @@
 name: Viewer bundle of this run
 description: >-
-  Replaces the committed viewer bundle by the one this run's `viewer` job built
-  (./.github/actions/viewer-build), and fails unless it is the viewer of the checked-out sources.
-  Needs a checkout and Python; works on Linux, Windows and macOS.
+  Replaces the committed viewer bundle by the one another job of this run built
+  (./.github/actions/viewer-build, or ./.github/actions/viewer-from-sources for a release), and fails unless it
+  is the viewer of the checked-out sources. Needs a checkout and Python; works on Linux, Windows and macOS.
+inputs:
+  artifact:
+    description: The artifact that job uploaded.
+    default: viewer-bundle
 runs:
   using: composite
   steps:
@@ -14,7 +18,7 @@ runs:
     - name: Download the bundle
       uses: actions/download-artifact@v8
       with:
-        name: viewer-bundle
+        name: ${{ inputs.artifact }}
         path: src/ada/visit/rendering/resources
 
     # The runner's own Python: `python3` on Linux and macOS, `python` on Windows.
