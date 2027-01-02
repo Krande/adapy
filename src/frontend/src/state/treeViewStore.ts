@@ -79,7 +79,12 @@ export interface TreeViewState {
     treeData: TreeNodeData | null;
     tree: TreeApi<any> | null;
     setTreeData: (data: TreeNodeData) => void;
-    clearTreeData: () => void;
+    /** Empty the tree: what it listed is off the screen. The rows of a model that are still being built go too
+     *  (`model_worker/addModelTree`), unless `keepPending`: only the last listed model went, and others may be
+     *  on their way. */
+    clearTreeData: (options?: {keepPending?: boolean}) => void;
+    /** Counts the times the tree was emptied together with what was on its way to it. */
+    treeClears: number;
     /** O(1) selection-sync lookup by the only globally-unique identity a picked
      *  range has: the loaded model's key plus the GLB's numeric node id. */
     findNodeByRangeId: (modelKey: string, rangeId: string) => TreeNodeData | null;
@@ -125,9 +130,10 @@ export const useTreeViewStore = create<TreeViewState>((set) => ({
         rangeIndex = indexByModel(data);
         set({treeData: data});
     },
-    clearTreeData: () => {
+    treeClears: 0,
+    clearTreeData: (options) => {
         rangeIndex = new Map();
-        set({treeData: null});
+        set((s) => ({treeData: null, treeClears: options?.keepPending ? s.treeClears : s.treeClears + 1}));
     },
     findNodeByRangeId: (modelKey, rangeId) => rangeIndex.get(modelKey)?.get(`${modelKey}|${rangeId}`) ?? null,
     isTreeCollapsed: true,

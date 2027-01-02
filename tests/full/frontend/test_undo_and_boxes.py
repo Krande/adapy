@@ -28,6 +28,8 @@ from .test_render_backends import (
     _open_viewer,
     _pixels,
     _row_of_boxes,
+    _start_viewer_at,
+    _store_model,
     _until,
     _until_framed_and_steady,
     _until_ready_for_a_scene,
@@ -313,3 +315,31 @@ async def test_the_model_built_into_the_page_is_no_step_to_undo(backend, tmp_pat
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("backend", ["three", NATIVE])
+async def test_a_step_whose_model_does_not_load_is_said_and_can_be_tried_again(local_viewer, backend, tmp_path):
+    await asyncio.to_thread(_store_model, local_viewer, tmp_path, "linked.glb")
+    async with async_playwright() as playwright:
+        browser, page = await _start_viewer_at(playwright, local_viewer.url("linked.glb"), backend)
+        try:
+            await _until(page, lambda: _model_on_screen(page), "the model to be drawn", 40)
+
+            async def gone():
+                return not await _model_on_screen(page)
+
+            await page.keyboard.press("Control+z")
+            await _until(page, gone, "the model to be taken away again")
+            await page.route("**/*linked.glb*", lambda route: route.abort())
+            await page.keyboard.press("Control+y")
+            notice = page.get_by_test_id("notice-toast")
+            await notice.wait_for(timeout=40000)
+            assert (
+                await notice.locator("span").inner_text() == "Could not redo: load linked.glb. You can try Redo again."
+            )
+            assert await gone()
+            await page.unroute("**/*linked.glb*")
+            await page.keyboard.press("Control+y")
+            await _until(page, lambda: _model_on_screen(page), "the model to be loaded by the second try", 40)
+        finally:
+            await browser.close()

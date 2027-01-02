@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import pytest
 
-import ada_cli.main
-from ada_cli.formats import RESULT_FORMATS, infer_result_format
+pytest.importorskip("ada_cli")  # the conda package has the library without the command line
+
+import ada_cli.main  # noqa: E402
+from ada_cli.formats import RESULT_FORMATS, infer_result_format  # noqa: E402
 
 _SIN = "fem_files/cantilever/sesam/static/shell/STATIC_SHELL_CANTILEVER_SESAMR1.SIN"
 _RMED_SHELL = "fem_files/cantilever/code_aster/static_shell_cantilever_code_aster.rmed"
@@ -213,6 +215,108 @@ def test_results_compare_on_different_meshes_is_a_usage_error(example_files, sho
     err = capsys.readouterr().err
     assert "the meshes differ" in err
     assert "--no-check-mesh" in err
+    assert shown == []
+
+
+def _two_results(monkeypatch, tmp_path, base_steps, other_steps, base_value=1.0, other_value=2.0) -> list[str]:
+    """Two result files whose reader gives one field ``U`` at these steps, with one value in each."""
+    import numpy as np
+
+    from ada.api import cli as cli_module
+    from ada.fem.results.common import FEAResult, FemNodes, Mesh
+    from ada.fem.results.field_data import NodalFieldData
+
+    results = {}
+    for name, steps, value in (("base", base_steps, base_value), ("other", other_steps, other_value)):
+        path = tmp_path / f"{name}.frd"
+        path.write_text(name)
+        mesh = Mesh(elements=[], nodes=FemNodes(coords=np.zeros((1, 3)), identifiers=np.array([1])))
+        fields = [
+            NodalFieldData("U", s, ["X"], np.array([[1.0, v]]))
+            for s, v in zip(steps, np.broadcast_to(value, len(steps)))
+        ]
+        results[str(path)] = FEAResult(name, "test", fields, mesh)
+    monkeypatch.setattr(cli_module, "_load_results", lambda path, super_element=None: results[str(path)])
+    return list(results)
+
+
+def test_results_compare_at_times_between_whole_numbers(monkeypatch, tmp_path, shown, capsys):
+    files = _two_results(monkeypatch, tmp_path, [0.25, 0.5, 0.75], [0.25, 0.5, 1.0])
+
+    assert ada_cli.main.main(["results", "compare", *files]) == 0
+    out = capsys.readouterr().out
+    assert "steps=2, compared=2, differing=2" in out
+    assert "steps only in base:  1, not compared: 0.75" in out
+    assert "steps only in other: 1, not compared: 1\n" in out
+    assert len(shown) == 1
+
+
+def test_results_compare_fails_when_nothing_was_compared(monkeypatch, tmp_path, shown, capsys):
+    files = _two_results(monkeypatch, tmp_path, [0.25, 0.5], [0.3, 0.6])
+
+    assert ada_cli.main.main(["results", "compare", *files]) == 1
+    captured = capsys.readouterr()
+    assert "NOTHING COMPARED" in captured.out
+    assert "steps only in base:  2, not compared: 0.25, 0.5" in captured.out
+    assert "steps only in other: 2, not compared: 0.3, 0.6" in captured.out
+    assert "nothing was compared" in captured.err
+    assert shown == []
+
+
+@pytest.mark.parametrize("other_steps,other_value", [([1], float("nan")), ([1, 2], [1.0, float("nan")])])
+def test_results_compare_fails_for_a_value_only_one_side_has(
+    monkeypatch, tmp_path, shown, capsys, other_steps, other_value
+):
+    files = _two_results(monkeypatch, tmp_path, other_steps, other_steps, other_value=other_value)
+
+    assert ada_cli.main.main(["results", "compare", *files]) == 1
+    captured = capsys.readouterr()
+    assert "differing=1" in captured.out
+    assert "one-sided values: 1 only in base, 0 only in other" in captured.out
+    # What could be compared is shown; without any of it there is nothing to show.
+    assert len(shown) == len(other_steps) - 1
+    assert ("1 only in base" if shown else "nothing was compared") in captured.err
+
+
+@pytest.mark.parametrize("beside_values,code", [(False, 1), (True, 0)])
+@pytest.mark.parametrize("in_chunks", [False, True])
+def test_results_compare_of_a_field_without_rows(monkeypatch, tmp_path, shown, capsys, beside_values, code, in_chunks):
+    import numpy as np
+
+    from ada.api import cli as cli_module
+    from ada.fem.results.field_data import NodalFieldData
+
+    files = _two_results(monkeypatch, tmp_path, [1] * beside_values, [1] * beside_values, other_value=1.0)
+    for path in files:
+        cli_module._load_results(path).results.append(NodalFieldData("E", 1, ["X"], np.empty((0, 2))))
+    if in_chunks:
+
+        class Chunks:
+            def __init__(self, result):
+                self.header, self.steps = result, [1]
+
+            def iter_chunks(self):
+                yield (1, 0), self.header.results
+
+            def close(self):
+                pass
+
+        load = cli_module._load_results
+        monkeypatch.setattr(cli_module, "_open_result_chunks", lambda path, super_element=None: Chunks(load(path)))
+
+    assert ada_cli.main.main(["results", "compare", *files]) == code
+    captured = capsys.readouterr()
+    assert f"compared={int(beside_values)}, differing=0, unmatched=1" in captured.out
+    assert "no shared rows:   1 field/step(s): E" in captured.out
+    assert ("nothing was compared: no rows in either" in captured.err) == (not beside_values)
+    assert len(shown) == int(beside_values)
+
+
+def test_results_compare_of_a_field_neither_has_is_a_usage_error(monkeypatch, tmp_path, shown, capsys):
+    files = _two_results(monkeypatch, tmp_path, [0.25], [0.25])
+
+    assert ada_cli.main.main(["results", "compare", *files, "--fields", "typo"]) == 2
+    assert "--fields: neither result has typo" in capsys.readouterr().err
     assert shown == []
 
 

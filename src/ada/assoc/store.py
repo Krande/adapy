@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -55,9 +56,11 @@ __all__ = [
     "MirroredLinkStore",
     "intent_key",
     "query_rows",
+    "runs_of",
     "sheet_key",
     "sheet_writes",
     "state_key",
+    "summary_of",
 ]
 
 ASSOC_PREFIX = "_assoc/"
@@ -105,6 +108,22 @@ def intent_key(intent: Intent) -> str:
     return f"{INTENTS_PREFIX}{hashlib.sha256(raw.encode('utf-8')).hexdigest()[:32]}.json"
 
 
+#: A simulation run's file in a text, and its run's id: in Python and in Postgres.
+RUN_IN_TEXT = r"_simulations/(?:\.?/)*([0-9A-Za-z-]+)"
+
+
+def runs_of(row: LinkRow) -> dict[str, bool]:
+    """``{run id: whether an element of the row is of its files}`` for every simulation run a row names: by
+    its elements, its document and whatever its data holds."""
+    data = row.data
+    elements = [row.element_key, *row.anc, data.get("other_key") or ""]
+    other = [row.doc_key, json.dumps(data, default=str, ensure_ascii=False)]
+    if row.kind == "sim_run":
+        other.append(f"_simulations/{data.get('run_id')}/")
+    named = {run: False for run in re.findall(RUN_IN_TEXT, " ".join(other))}
+    return {**named, **{run: True for run in re.findall(RUN_IN_TEXT, " ".join(elements))}}
+
+
 @dataclass
 class LinkQuery:
     """What a links query asks for. ``under``: element keys -- a row is under one when it is the
@@ -122,6 +141,8 @@ class LinkQuery:
     limit: int = 100
     #: Only ``sim_run`` rows in these statuses (the sweeper: the active ones).
     sim_statuses: Sequence[str] | None = None
+    #: No row that names one of these simulation runs (their ids): :func:`runs_of`.
+    without_runs: Sequence[str] = ()
 
     def matches(self, row: LinkRow) -> bool:
         if self.kinds is not None and row.kind not in self.kinds:
@@ -139,10 +160,11 @@ class LinkQuery:
         if self.sim_statuses is not None and row.kind == "sim_run":
             if row.data.get("status") not in self.sim_statuses:
                 return False
-        return True
+        return not self.without_runs or runs_of(row).keys().isdisjoint(self.without_runs)
 
 
-def _summary(flagged: Sequence[Mapping[str, Any]]) -> dict:
+def summary_of(flagged: Sequence[Mapping[str, Any]]) -> dict:
+    """The counts of some flagged rows, as a query's ``summary`` holds them."""
     kinds: dict[str, int] = {}
     sims: dict[str, int] = {}
     elements: set[str] = set()
@@ -186,7 +208,7 @@ def query_rows(
         flagged = [d for d in flagged if not d["stale"] and not d["orphan"]]
     if q.latest_only:
         flagged = [d for d in flagged if not d["superseded"]]
-    summary = _summary(flagged)
+    summary = summary_of(flagged)
     groups = group_rows(flagged)
     if q.cursor:
         groups = [g for g in groups if g["group"] > q.cursor]
@@ -212,6 +234,15 @@ class LinkStore:
 
     async def query(self, q: LinkQuery) -> dict:
         raise NotImplementedError
+
+    async def runs_named(self, q: LinkQuery, limit: int) -> dict[str, bool]:
+        """:func:`runs_of` of every row matching ``q`` (its paging ignored): at most ``limit`` runs."""
+        named: dict[str, bool] = {}
+        for row in await self.rows(q):
+            for run, of_element in runs_of(row).items():
+                if run in named or len(named) < limit:
+                    named[run] = named.get(run, False) or of_element
+        return named
 
     async def take_intent(self, intent: Intent, run_id: str | None = None) -> bool:
         """Claim ``intent``: True when this call took it, False when it was already taken."""
@@ -369,6 +400,9 @@ class MirroredLinkStore(LinkStore):
 
     async def query(self, q):
         return await self.pg.query(q)
+
+    async def runs_named(self, q, limit):
+        return await self.pg.runs_named(q, limit)
 
     async def take_intent(self, intent, run_id=None):
         return await self.pg.take_intent(intent, run_id)

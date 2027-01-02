@@ -19,6 +19,7 @@ import {useCameraControlsStore} from "@/state/cameraControlsStore";
 import {useVisibilityStore} from "@/state/visibilityStore";
 import {dragAction, mouseButtonOf, wheelZoomFactor, type CameraAction} from "@/utils/camera/cameraMapping";
 import {acquireSharedRenderer, startOnSharedCanvas, useWebGpuAdapter} from "@/viewport/adacpp/rendererModule";
+import {CullCounts, type PanelCounters} from "./cullCounts";
 import type {FrameRecorder, TargetsRemade} from "./frameRecorder";
 import {rolledUpAxis} from "@/utils/camera/roll";
 import {nativeViewPose} from "./viewPose";
@@ -330,7 +331,7 @@ export class NativeScene {
     readonly onBoundsChanged = new Set<() => void>();
     /** The box the view frames instead of the whole model's (the Scene extents helper), or null. */
     private extentsBounds: Bounds | null = null;
-    /** Called before the models on screen are replaced, while what is selected and hidden in them
+    /** Called before the models on screen are replaced or cleared, while what is selected and hidden in them
      *  can still be read. */
     readonly onReplacing = new Set<() => void>();
     /** Asked at each press before the camera: return a handler to take the drag (it gets every move
@@ -344,6 +345,21 @@ export class NativeScene {
     // (state/sceneFrameStore), shared with the three.js viewport, the loaders and every readout.
     /** The renderer stopped (device lost, a failed frame): the caller falls back. */
     onFailure: ((reason: string) => void) | null = null;
+    /** The graphics card stopped while this scene was drawn with it; after `onFailure`. Not called for a device
+     *  the page let go of itself. */
+    get onDeviceLost(): (() => void) | null {
+        return this.deviceLostListener;
+    }
+    set onDeviceLost(listener: (() => void) | null) {
+        this.deviceLostListener = listener;
+        if (!listener || !this.deviceLostUntold || this.disposed) return;
+        this.deviceLostUntold = false;
+        listener();
+    }
+    private deviceLostListener: (() => void) | null = null;
+    /** The card stopped before anyone asked to be told (it can be gone before the first frame): whoever attaches
+     *  `onDeviceLost` first is. */
+    private deviceLostUntold = false;
     /** Why it stopped, kept for a caller that attaches `onFailure` after the fact: a device can be lost
      *  before the first frame. */
     failure: string | null = null;
@@ -480,7 +496,12 @@ export class NativeScene {
         resize.observe(container);
         this.cleanups.push(() => resize.disconnect());
         void device.lost.then((info) => {
-            if (!this.disposed) this.fail(`WebGPU device lost: ${info.message}`);
+            if (this.disposed) return;
+            const running = !this.failure && info.reason !== "destroyed";
+            this.fail(`WebGPU device lost: ${info.message}`);
+            if (!running) return;
+            if (this.deviceLostListener) this.deviceLostListener();
+            else this.deviceLostUntold = true;
         });
         this.addGrid();
         // The "Ground grid" toggle (state/groundGridStore).
@@ -741,17 +762,24 @@ export class NativeScene {
     unloadSource(sourceName: string): boolean {
         const model = [...this.models.values()].find((m) => m.sourceName === sourceName);
         if (!model) return false;
-        this.dropModel(model.key);
+        this.unloadModels([model.key]);
+        return true;
+    }
+
+    /** Take the models `keys` off the screen. */
+    unloadModels(keys: readonly string[]): void {
+        if (!keys.length) return;
+        for (const key of keys) this.dropModel(key);
         this.rebuild();
         this.refreshAnimation();
         this.tellLoaded();
         this.pushStates();
-        return true;
     }
 
     /** Take every model off the screen (Clear / Remove all): the loaded models and any result mesh,
      *  with their selection, hidden state and animation. The grid and helpers stay. */
     clearModels(): void {
+        for (const listener of this.onReplacing) listener();
         for (const key of [...this.models.keys()]) this.dropModel(key);
         // The result layers no model holds (a result's element edges, its undeformed outline):
         // removed, not detached. Detaching is for when the renderer drops everything it draws; it
@@ -2965,6 +2993,7 @@ export class NativeScene {
             const t3 = recorder ? performance.now() : 0;
             this.trackInFlight();
             this.frameCounters.drawn++;
+            this.drawnEpoch = this.sceneEpoch;
             this.lingerUntil = now + LINGER_MS;
             if (this.measureFrames) this.timeFrame(now);
             for (const listener of this.onFrame) listener();
@@ -3047,6 +3076,22 @@ export class NativeScene {
     /** The renderer's counters for the last frame: clusters, triangles, draw calls, cull time. */
     renderStats(): AdacppStats {
         return this.renderer.stats();
+    }
+
+    private readonly cullCounts = new CullCounts();
+    /** The `sceneEpoch` of the last frame drawn. */
+    private drawnEpoch = -1;
+
+    /** `renderStats` for the stats panel, on each of its refreshes: with GPU culling, the drawn and occluded
+     *  counts are read back from the GPU, null until they are known. */
+    panelStats(): PanelCounters {
+        const epoch = this.drawnEpoch === this.sceneEpoch ? this.sceneEpoch : null;
+        return this.cullCounts.refresh(this.renderer, this.renderStats(), this.frameCounters.drawn, epoch);
+    }
+
+    /** The stats panel was closed: a count still being read is not wanted. */
+    panelClosed(): void {
+        this.cullCounts.forget();
     }
 
     /** A frame recording in progress (the stats panel's Record): handed each drawn frame's phases. */
@@ -3537,6 +3582,7 @@ export class NativeScene {
     dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
+        this.cullCounts.forget();
         if (this.settleTimer) clearTimeout(this.settleTimer);
         if (this.outlineTimer) clearTimeout(this.outlineTimer);
         sameFrameQueue.delete(this);
