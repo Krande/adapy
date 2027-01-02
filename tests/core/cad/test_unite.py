@@ -29,7 +29,24 @@ def test_what_is_united(pinned_backend, corners, volumes):
         assert sorted(pinned_backend.volume(s) for s in pinned_backend.solids(shape)) == pytest.approx(volumes)
 
 
+def _twenty_apart():
+    return _boxes(*((3 * i, 0, 0) for i in range(20)))
+
+
 def test_solids_apart_are_not_fused(pinned_backend, monkeypatch):
+    boxes = _twenty_apart()
+    try:
+        pinned_backend.serialize_cells(boxes)
+    except NotImplementedError as e:
+        pytest.skip(f"this build of the {pinned_backend.name} backend puts no shapes side by side ({e})")
     monkeypatch.setattr(type(pinned_backend), "boolean", lambda *a, **k: pytest.fail("fused"))
-    shape = unite.united(pinned_backend, _boxes(*((3 * i, 0, 0) for i in range(20))))
-    assert len(pinned_backend.solids(shape)) == 20
+    assert len(pinned_backend.solids(unite.united(pinned_backend, boxes))) == 20
+
+
+def test_solids_apart_stay_apart_where_they_have_to_be_fused(pinned_backend, monkeypatch):
+    def lacking(*args, **kwargs):
+        raise NotImplementedError("no shapes side by side")
+
+    monkeypatch.setattr(type(pinned_backend), "serialize_cells", lacking)
+    shape = unite.united(pinned_backend, _twenty_apart())
+    assert [pinned_backend.volume(s) for s in pinned_backend.solids(shape)] == pytest.approx([1] * 20)
