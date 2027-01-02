@@ -785,21 +785,8 @@ class _Encoder:
           frame, so transform the global axis into position-local here."""
         import math
 
-        import numpy as np
-
         pos = ras.position
-        xdir = np.asarray(pos.ref_direction if pos.ref_direction is not None else (1.0, 0.0, 0.0), dtype=float)
-        zdir = np.asarray(pos.axis if pos.axis is not None else (0.0, 0.0, 1.0), dtype=float)
-        xdir = xdir / (np.linalg.norm(xdir) or 1.0)
-        zdir = zdir / (np.linalg.norm(zdir) or 1.0)
-        ydir = np.cross(zdir, xdir)
-        rot = np.column_stack([xdir, ydir, zdir])  # local->world; rot.T is world->local
-        origin = np.asarray(pos.location, dtype=float)
-
-        ax_loc_world = np.asarray(ras.axis.location, dtype=float)
-        ax_dir_world = np.asarray(ras.axis.axis, dtype=float)
-        local_loc = rot.T @ (ax_loc_world - origin)
-        local_dir = rot.T @ ax_dir_world
+        local_loc, local_dir = local_revolution_axis(pos, ras.axis)
 
         face = self._profile_face(ras.swept_area)
         axis_rec = self._add(_PLACEMENT1, self.v3(tuple(local_loc)) + self.v3(tuple(local_dir)))
@@ -1406,6 +1393,25 @@ def general_directrix_frames(directrix, fixed_reference):
     up /= np.where(np.linalg.norm(up, axis=1, keepdims=True) < 1e-12, 1.0, np.linalg.norm(up, axis=1, keepdims=True))
     # profile u (local x) -> lateral, profile v (local y) -> up
     return pts, lateral, up
+
+
+def local_revolution_axis(position, axis) -> tuple[np.ndarray, np.ndarray]:
+    """Location and direction of a revolution ``axis`` in the system of ``position``, which both are stated beside.
+
+    What rounding leaves of an axis in the plane of the profile (the plane z = 0 of that system) beside that plane is
+    taken off: IFC asks for an axis that is exactly in it."""
+    x = np.asarray(position.ref_direction if position.ref_direction is not None else (1.0, 0.0, 0.0), dtype=float)
+    z = np.asarray(position.axis if position.axis is not None else (0.0, 0.0, 1.0), dtype=float)
+    x = x / (np.linalg.norm(x) or 1.0)
+    z = z / (np.linalg.norm(z) or 1.0)
+    rot = np.column_stack([x, np.cross(z, x), z])  # local->world; rot.T is world->local
+    origin, at = np.asarray(position.location, dtype=float), np.asarray(axis.location, dtype=float)
+    location, direction = rot.T @ (at - origin), rot.T @ np.asarray(axis.axis, dtype=float)
+    if abs(direction[2]) <= 1e-12 * np.linalg.norm(direction):
+        direction[2] = 0.0
+    if abs(location[2]) <= 1e-12 * (np.linalg.norm(origin) + np.linalg.norm(at)):
+        location[2] = 0.0
+    return location, direction
 
 
 def _frame_vectors(pos) -> tuple[tuple, tuple, tuple]:

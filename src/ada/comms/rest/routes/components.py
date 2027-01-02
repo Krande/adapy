@@ -35,7 +35,13 @@ from ..components_manifest import (
 from ..job_transport import JobRequest
 from ..scope import Scope
 from ..scope import can_access as scope_can_access
-from .deps import RestContext, parse_scope, resolve_project_scope, rest_context
+from .deps import (
+    RestContext,
+    parse_scope,
+    resolve_project_scope,
+    rest_context,
+    scope_from_path,
+)
 
 router = APIRouter()
 
@@ -161,10 +167,7 @@ async def api_components_build(
     if not isinstance(extra_kwargs, dict):
         raise HTTPException(status_code=400, detail="extra_handler_kwargs must be a dict")
 
-    scope_obj = parse_scope(scope, user)
-    scope_obj = await resolve_project_scope(getattr(request.app.state, "db_pool", None), scope_obj)
-    if not await scope_can_access(user, scope_obj, getattr(request.app.state, "db_pool", None)):
-        raise HTTPException(status_code=403, detail="forbidden")
+    scope_obj = await scope_from_path(scope, request, user)
 
     # No source file for component_build — use a synthetic source_key
     # that captures spec_name + inputs hash so cache hits work for

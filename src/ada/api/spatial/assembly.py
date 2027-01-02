@@ -49,6 +49,8 @@ class FemJob:
     scratch_dir: pathlib.Path
     #: ``to_fem``'s keyword arguments other than ``execute`` and ``overwrite``.
     options: dict = field(default_factory=dict)
+    #: The digests of the model kept beside the deck (``ada.fem.formats.model_digest``), empty when there are none.
+    model_digests: frozenset[str] = frozenset()
 
     def run(self, overwrite: bool = False, **options) -> "FEAResult":
         """Run the analysis and read its results: the deck already written, or with ``overwrite`` the model
@@ -59,6 +61,14 @@ class FemJob:
                 self.name, self.fem_format, scratch_dir=self.scratch_dir, execute=True, overwrite=True, **run_options
             )
         from ada.fem.formats.execute import execute_fem
+        from ada.fem.formats.model_digest import read_record
+
+        analysis_dir = self.scratch_dir / self.name
+        if self.model_digests and read_record(analysis_dir, self.fem_format) != self.model_digests:
+            raise FileExistsError(
+                f'The deck in "{analysis_dir}" has been replaced since this analysis was written. Pass '
+                '"overwrite=True" to write the model again and run it.'
+            )
 
         execute_fem(
             self.name,
@@ -291,6 +301,16 @@ class Assembly(Part):
         ``executed`` False and no fields, whose ``execute()`` runs the deck written here (``execute(overwrite=True)``
         writes the model again and runs it again).
 
+        With ``overwrite`` False and a result file already there:
+
+        * the result of a finished run of this model is read, without writing or solving;
+        * the result of another model is refused (``FileExistsError``). A digest of the model, kept beside the deck,
+          tells them apart (``ada.fem.formats.model_digest``). A result without one is read with a warning;
+        * ``return_fea_results=False`` or ``write_input_files_only=True``, which ask for the model to be written, are
+          refused (``FileExistsError``);
+        * a failed run is written and run again with ``execute``, else refused (``FEASolveFailed``). One that left
+          no word on how it ended is refused in both cases.
+
         ``lazy``: the results read case by case, as ``ada.from_fem_res(path, lazy=True)`` reads them -- the mesh,
         the model data a structural check reads and ``FEAResult.cases`` (Sesam and Code_Aster) -- instead of every
         step read up front.
@@ -318,7 +338,7 @@ class Assembly(Part):
         :param run_ext: Run analysis externally or wait for complete
         :param cpus: Number of cpus for running the analysis
         :param gpus: Number of gpus for running the analysis (wherever relevant)
-        :param overwrite: Overwrite existing input file deck
+        :param overwrite: Replace the analysis folder of this name: an earlier deck and its results
         :param fem_converter: Set desired fem converter. Use either 'default' or 'meshio'.
         :param exit_on_complete:
         :param run_in_shell:
@@ -352,7 +372,7 @@ class Assembly(Part):
         """
         from ada.fem import formulations as fem_formulations
         from ada.fem.exceptions.fea_execution import FEASolveFailed
-        from ada.fem.formats import conversion_report
+        from ada.fem.formats import conversion_report, model_digest
         from ada.fem.formats.execute import check_previous_run, execute_fem
         from ada.fem.formats.general import (
             FEATypes,
@@ -412,33 +432,63 @@ class Assembly(Part):
             res_path = fem_res_files.get(fem_format, None)
 
             has_result = res_path is not None and res_path.exists()  # meshio can write formats with no result file
+            analysis_dir = scratch_dir / name
+            digest_options = dict(
+                metadata=metadata,
+                formulations=formulations,
+                fem_converter=str(getattr(fem_converter, "value", fem_converter)),
+                model_data_only=model_data_only,
+            )
             reuse = False
-            if has_result and overwrite is False and return_fea_results is True and write_input_files_only is False:
+            if has_result and not overwrite and not write_input_files_only:
                 # A failed run can leave a result file (a partial MED file, a .frd header): reused only when the
                 # run that wrote it said it finished. Otherwise the model is written and run again, or, not to be
                 # run, refused.
                 try:
                     check_previous_run(name, fem_format, scratch_dir)
                 except FEASolveFailed as err:
-                    if not execute:
+                    if return_fea_results and not execute:
                         raise
-                    logger.warning(
-                        f"The run that wrote {res_path} did not finish (<{err.code}>): writing and running again"
-                    )
-                    overwrite = True
-                else:
-                    logger.info(f"FEM result file already exists: {res_path}")
-                    if report_file is not None:
-                        report.note(
-                            "to_fem",
-                            "reused result",
-                            name,
-                            "the result of a finished run was reused; the model was not written again",
-                            result=str(res_path),
+                    if err.verdict_unknown:
+                        raise FileExistsError(
+                            f'Whether the run that wrote "{res_path}" finished is unknown ({err.message}). Pass '
+                            '"overwrite=True" to replace its deck and result.'
+                        ) from err
+                    if execute:
+                        logger.warning(
+                            f"The run that wrote {res_path} did not finish (<{err.code}>): writing and running again"
                         )
-                    reuse = True
+                        overwrite = True
+                else:
+                    reuse = return_fea_results is True
 
-            if not reuse:
+            if reuse:
+                job.model_digests = model_digest.read_record(analysis_dir, fem_format)
+                digest = model_digest.try_model_digest(self, **digest_options) if job.model_digests else None
+                if digest is None:
+                    logger.warning(
+                        f"Reading the existing result {res_path}: there is no record of the model it was solved for, so "
+                        'it may be of another one. Pass "overwrite=True" to write and solve this model'
+                    )
+                elif digest not in job.model_digests:
+                    raise FileExistsError(
+                        f'"{res_path}" is the result of another model than this one, or of this one with other writing '
+                        'options. Pass "overwrite=True" to replace it, or use another name or "scratch_dir". '
+                        "ada.from_fem_res reads it as it is."
+                    )
+                logger.info(f"FEM result file already exists: {res_path}")
+                if report_file is not None:
+                    report.note(
+                        "to_fem",
+                        "reused result",
+                        name,
+                        "the result of a finished run was reused; the model was not written again",
+                        result=str(res_path),
+                    )
+            else:
+                # A deck that is only written is handed on, and takes no record with it.
+                size = model_digest.model_size(self)
+                digests = [] if write_input_files_only else [model_digest.try_model_digest(self, **digest_options)]
                 with fem_formulations.use(formulations):
                     write_to_fem(
                         self,
@@ -451,6 +501,13 @@ class Assembly(Part):
                         make_zip_file,
                         model_data_only,
                     )
+                if digests and model_digest.model_size(self) != size:
+                    # The Abaqus writer replaces beam offsets and hinges by constraints in the model itself: with the
+                    # result, the model is known by what it was and by what it is now.
+                    digests.append(model_digest.try_model_digest(self, **digest_options))
+                if digests and None not in digests:
+                    model_digest.write_record(analysis_dir, fem_format, digests)
+                    job.model_digests = frozenset(digests)
 
         if reuse:
             return job.read(executed=True)
@@ -808,6 +865,8 @@ class Assembly(Part):
                 # Only the path: the store keeps the assembly's own file (as after any read).
                 self._ifc_store.ifc_file_path = source
 
+        if self._ifc_store.units_changed:
+            self._ifc_store.follow_units_of_assembly()
         return self._ifc_store
 
     @ifc_store.setter

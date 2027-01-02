@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Iterable
 
+from ada.base.units import Units
+from ada.geom.points import Point
+
 from .eq_types import EquipRepr
 from .part import Part
 
 if TYPE_CHECKING:
-    from ada import LoadConceptCase, Point
+    from ada import LoadConceptCase
     from ada.api.systems import Port, System
 
 
@@ -29,10 +32,9 @@ class Equipment(Part):
         tag: str | None = None,
         metadata: dict | None = None,
         guid: str | None = None,
+        units: Units | str = Units.M,
     ):
-        from ada import Point
-
-        super(Equipment, self).__init__(name=name, metadata=metadata, guid=guid)
+        super(Equipment, self).__init__(name=name, metadata=metadata, guid=guid, units=units)
         self.mass = mass
         self.cog = cog
         if not isinstance(origin, Point):
@@ -58,6 +60,27 @@ class Equipment(Part):
         self.ports: list[Port] = []
         for port in ports if ports is not None else []:
             self.add_port(port)
+
+    @property
+    def units(self):
+        return self._units
+
+    @units.setter
+    def units(self, value):
+        """Converts the box, its footprint and centre of gravity, and where the ports are. The nominal diameter of a
+        port is in metres in any model."""
+        if isinstance(value, str):
+            value = Units.from_str(value)
+        if value != self._units:
+            scale_factor = Units.get_scale_factor(self._units, value)
+            self.lx, self.ly, self.lz = (length * scale_factor for length in (self.lx, self.ly, self.lz))
+            self.origin = Point(*(c * scale_factor for c in self.origin))
+            if self.cog is not None:
+                self.cog = Point(*(c * scale_factor for c in self.cog))
+            self.footprint = [tuple(c * scale_factor for c in corners) for corners in self.footprint]
+            for port in self.ports:
+                port.position = Point(*(c * scale_factor for c in port.position))
+        Part.units.fset(self, value)
 
     def add_port(self, port: Port) -> Port:
         """Attach a port to this equipment (sets ``port.parent``)."""

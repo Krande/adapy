@@ -7,10 +7,11 @@ import {mb} from "@/utils/feedback/feedbackModel";
 import {ACTION_CLASS, ALERT_CLASS, NOTE_CLASS} from "./feedbackStyles";
 import {Tip} from "./Tip";
 
-// "Show us" in the Feedback form: capture the view or the whole window, add images, record the steps (a bug only), and
-// what is attached so far. Pure markup; the panel does the work.
+// "Show us" in the Feedback form: capture the view or the whole window, add images, record the viewer, and what is
+// attached so far. Pure markup; the panel does the work.
 
 export interface FeedbackAttachmentsProps {
+    /** A bug is recorded by doing its steps again; anything else by showing what is meant. */
     bug: boolean;
     /** Docs / UX: about the interface, so a picture of the whole window comes first. */
     docs: boolean;
@@ -88,38 +89,36 @@ export const FeedbackAttachments: React.FC<FeedbackAttachmentsProps> = (p) => {
                         if (files.length) p.onAddFiles(files);
                     }}
                 />
-                {p.bug && (
-                    <Tip text="Closes this form while you do the steps again. The viewer notes what you do, the camera and the console. The open models are referred to where they are stored, not uploaded again.">
-                        {(tip) => (
-                            <button
-                                type="button"
-                                className="rounded-sm bg-red-800 px-2 py-1 text-xs text-red-50 hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-blue-400 disabled:opacity-50"
-                                onClick={p.onRecord}
-                                disabled={p.recording}
-                                aria-describedby={tip}
-                                data-feedback-record=""
-                            >
-                                <span aria-hidden="true">● </span>
-                                {p.recording ? "Recording…" : recorded ? "Record again" : "Record"}
-                            </button>
-                        )}
-                    </Tip>
-                )}
+                <Tip
+                    text={`Closes this form while you ${p.bug ? "do the steps again" : "show what you mean"}. The viewer notes what you do, the camera and the console. The open models are referred to where they are stored, not uploaded again.`}
+                >
+                    {(tip) => (
+                        <button
+                            type="button"
+                            className="rounded-sm bg-red-800 px-2 py-1 text-xs text-red-50 hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-blue-400 disabled:opacity-50"
+                            onClick={p.onRecord}
+                            disabled={p.recording}
+                            aria-describedby={tip}
+                            data-feedback-record=""
+                        >
+                            <span aria-hidden="true">● </span>
+                            {p.recording ? "Recording…" : recorded ? "Record again" : "Record"}
+                        </button>
+                    )}
+                </Tip>
                 <span className="text-gray-400">or paste or drop an image</span>
             </div>
             {p.docs && !p.onCaptureWindow && (
                 <p className={NOTE_CLASS}>This browser cannot take a picture of the menus and panels. Take a screenshot with your device and add it here.</p>
             )}
-            {p.bug && (
-                <Tip text={`Used when you press Record: you pick what is filmed. Up to ${mb(p.limits.video_bytes)}, kept on this server.`}>
-                    {(tip) => (
-                        <label className="flex items-center gap-2">
-                            <input type="checkbox" checked={p.withScreen} onChange={(e) => p.onWithScreen(e.target.checked)} aria-describedby={tip} />
-                            Record my screen too
-                        </label>
-                    )}
-                </Tip>
-            )}
+            <Tip text={`Used when you press Record: you pick what is filmed. Up to ${mb(p.limits.video_bytes)}, kept on this server.`}>
+                {(tip) => (
+                    <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={p.withScreen} onChange={(e) => p.onWithScreen(e.target.checked)} aria-describedby={tip} />
+                        Record my screen too
+                    </label>
+                )}
+            </Tip>
             {p.images.length > 0 && (
                 <ul className="flex flex-wrap gap-2" data-feedback-images={p.images.length}>
                     {p.images.map((im, i) => (
@@ -156,7 +155,6 @@ export const FeedbackAttachments: React.FC<FeedbackAttachmentsProps> = (p) => {
                             Remove
                         </button>
                     </div>
-                    {!p.bug && <p className={NOTE_CLASS}>The recording is only sent with a bug. It is kept here if you change back.</p>}
                     {p.recordingNote && <p className={NOTE_CLASS}>{p.recordingNote}</p>}
                 </div>
             )}

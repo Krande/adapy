@@ -47,9 +47,9 @@ class PrimExtrude(Shape):
             value = Units.from_str(value)
         if value != self._units:
             scale_factor = Units.get_scale_factor(self._units, value)
-            self.placement = self.placement.with_scaled_origin(scale_factor)
+            self._scale_position(scale_factor)
             tol = Units.get_general_point_tol(value)
-            self.poly.scale(scale_factor, tol)
+            self._poly = self.poly.scaled(scale_factor, tol)
             self._extrude_depth = self._extrude_depth * scale_factor
             self._units = value
             self._convert_booleans(value)

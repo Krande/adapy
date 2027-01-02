@@ -32,10 +32,11 @@ export interface ClashJointMember {
   readonly end: string | null;
 }
 
-/** What a geometric pass measured at a contact. Absent fields were NOT measured. */
+/** What a geometric pass measured at a contact, in metres and m². Absent fields were NOT measured. */
 export interface ClashContact {
   readonly normal: readonly [number, number, number] | null;
   readonly penetrationDepth: number | null;
+  readonly gap: number | null;
   readonly nearPoints: readonly (readonly [number, number, number])[];
   readonly contactArea: number | null;
   readonly securityMargin: number | null;
@@ -45,6 +46,7 @@ export interface ClashContact {
 
 export interface ClashJoint {
   readonly id: string;
+  /** In metres, as the scene is, whatever unit the document is in. */
   readonly centre: readonly [number, number, number];
   readonly members: readonly ClashJointMember[];
   readonly typeKey: string;
@@ -111,12 +113,25 @@ const READABLE_CLASH_RESULT_SCHEMAS: readonly string[] = ["ada.clash/result@1", 
 /** Core's own checker id (`ada/clash/builtin_names.py`). */
 export const BUILTIN_CHECKER = "adapy";
 
-function parseContact(c: WireClashContact | null | undefined): ClashContact | null {
+/** How many metres a document's unit of length is: `m` where it names none. */
+function metresPer(units: string | null | undefined): number {
+  if (units === undefined || units === null || units === "m") return 1;
+  if (units === "mm") return 1e-3;
+  throw new ClashResultError(`unknown unit of length ${JSON.stringify(units)} in a clash result`);
+}
+
+type Point = readonly [number, number, number];
+const scaled = (p: Point, k: number): Point => (k === 1 ? p : [p[0] * k, p[1] * k, p[2] * k]);
+
+/** `units` is the unit of the result's points, for a contact that names none; its sizes are in metres. Its `extras` stay as the checker wrote them. */
+function parseContact(c: WireClashContact | null | undefined, units: string | null | undefined): ClashContact | null {
   if (!c) return null;
+  const k = metresPer(c.units ?? units);
   return {
     normal: c.normal ?? null,
     penetrationDepth: c.penetration_depth ?? null,
-    nearPoints: c.near_points ?? [],
+    gap: c.gap ?? null,
+    nearPoints: (c.near_points ?? []).map((p) => scaled(p, k)),
     contactArea: c.contact_area ?? null,
     securityMargin: c.security_margin ?? null,
     incomingAngleDeg: c.incoming_angle_deg ?? null,
@@ -129,10 +144,12 @@ function parseContact(c: WireClashContact | null | undefined): ClashContact | nu
             ![
               "normal",
               "penetration_depth",
+              "gap",
               "near_points",
               "contact_area",
               "security_margin",
               "incoming_angle_deg",
+              "units",
               "extras",
             ].includes(k),
         ),
@@ -166,9 +183,10 @@ export function parseClashResult(doc: unknown): ClashResult {
         "Refusing rather than reading the fields it recognises.",
     );
   }
+  const metres = metresPer(raw.units);
   const joints: ClashJoint[] = (raw.joints ?? []).map((j: WireClashJoint) => ({
     id: j.id,
-    centre: j.centre,
+    centre: scaled(j.centre, metres),
     members: (j.members ?? []).map((m) => ({
       name: m.name,
       kind: m.kind,
@@ -184,7 +202,7 @@ export function parseClashResult(doc: unknown): ClashResult {
     // Defaulted, not required: a document written before joints carried their producer still
     // reads, and reads as what it was -- core's beam pass was the only one there.
     origin: j.origin ?? "beam-beam",
-    contact: parseContact(j.contact),
+    contact: parseContact(j.contact, raw.units),
   }));
   const jointsById = new Map(joints.map((j) => [j.id, j] as const));
   const groups: ClashGroup[] = (raw.groups ?? []).map((g: WireClashGroup) => ({

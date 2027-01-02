@@ -199,3 +199,12 @@ def test_a_result_at_1_still_reads():
 def test_an_unknown_schema_is_still_refused():
     with pytest.raises(ClashResultError):
         parse_clash_result({"schema": "ada.clash/result@99"})
+
+
+def test_a_contact_without_a_gap_keeps_it_unsaid():
+    """A document from before ``gap`` was stated: absent is not the same as 0."""
+    old = ClashContact.from_dict({"penetration_depth": 0.003})
+    assert old.penetration_depth == 0.003 and old.gap is None and "gap" not in old.to_dict()
+    new = ClashContact.from_dict({"penetration_depth": 0.0, "gap": 0.003})
+    assert new.gap == 0.003 and new["gap"] == 0.003 and not new.extras
+    assert ClashContact.from_dict(new.to_dict()) == new

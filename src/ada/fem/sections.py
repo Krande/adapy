@@ -305,7 +305,13 @@ class FemSection(FemBase):
 
     @section.setter
     def section(self, value):
+        if value is self._section:
+            return
         self._section = value
+        # A section finds the mesh that uses it by its refs when its unit changes. The old one's are left as they are:
+        # they can be what the caller walks, and taking one out takes longer the more there are.
+        if value is not None:
+            value.refs.append(self)
 
     @property
     def material(self) -> Material:

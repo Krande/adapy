@@ -105,7 +105,7 @@ export function unflip(): void {
     // Drop the compared model's tree root (restore the pre-flip tree + scope).
     const ts = useTreeViewStore.getState();
     if (prevTreeData) ts.setTreeData(prevTreeData);
-    else ts.clearTreeData();
+    else ts.clearTreeData({keepPending: true}); // (the model before it may still be on its way there)
     ts.setScope(prevScopeId, prevScopeName);
     requestRender();
 }

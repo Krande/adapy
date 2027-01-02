@@ -598,7 +598,8 @@ class FEAResultStreamAdapter:
         Cached as ``self._elem_field_groups`` so callers (specs +
         iterators) walk the FEAResult.results list once. Skip
         ElementFieldData with an unknown elem_type — the GLB has no
-        geometry for it so colouring it would have nowhere to land."""
+        geometry for it so colouring it would have nowhere to land —
+        and one whose rows are not laid out as the bake reads them."""
 
         from ada.fem.results.field_data import ElementFieldData
         from ada.fem.shapes.mesh_types import ada_to_str_type
@@ -612,7 +613,8 @@ class FEAResultStreamAdapter:
         for r in self._loaded().results:
             if not isinstance(r, ElementFieldData):
                 continue
-            if r.elem_type is None:
+            if r.elem_type is None or r.elem_labels is not None:
+                # No cell type, or values without the (element, point) columns the bake reads.
                 continue
             elem_type_str = ada_to_str_type.get(r.elem_type)
             if elem_type_str is None:
@@ -873,22 +875,24 @@ class FEAResultStreamAdapter:
                 continue
 
             if ecc:
+                # Square to that axis, which the correction below is measured in
+                axis = (p1 - p0) / np.linalg.norm(p1 - p0)
+                up = np.asarray(elem.fem_sec.local_z, dtype=float)
+                up = up - float(up @ axis) * axis
                 beam = Beam(
                     f"BM{elem.id}",
                     p0,
                     p1,
                     sec=sec,
                     mat=elem.fem_sec.material,
-                    up=elem.fem_sec.local_z,
+                    up=up if np.linalg.norm(up) > 1e-9 else elem.fem_sec.local_z,
                     parent=dummy_part,
                 )
                 # The axis already carries the eccentricity, so what is left is where
                 # adapy draws the profile against its centroid (beam_placement): the
-                # shift for a zero eccentricity. Only an end with an offset gets it,
-                # which is what a half-eccentric element means.
+                # shift for a zero eccentricity. Both ends get it: an end that states no
+                # offset has its centroid on its node.
                 correction = eccentric_shift(beam, np.zeros(3), centroids)
-                shift0 = correction if ecc[0] is not None else None
-                shift1 = correction if ecc[-1] is not None else None
                 # NEGATED on the way in. Beam.e1/e2 are not applied as written:
                 # BeamJustification.curve_offset_local does `off = -e` ("local
                 # offsets start from -e"), so handing it the geometric translation
@@ -896,10 +900,8 @@ class FEAResultStreamAdapter:
                 # symmetric in EXTENT that still lands a face on the plate, which
                 # is why a flush check alone did not catch it -- it put the wide
                 # flange against the plate and the web tip out in the air.
-                if shift0 is not None:
-                    beam.e1 = -shift0
-                if shift1 is not None:
-                    beam.e2 = -shift1
+                if correction is not None:
+                    beam.e1 = beam.e2 = -correction
             else:
                 beam = line_elem_to_beam(elem, dummy_part, "BM")
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from itertools import chain
 from typing import TYPE_CHECKING, Iterable
 
@@ -152,9 +153,6 @@ def get_beam_sections_from_inp(bulk_str: str, fem: FEM) -> Iterable[FemSection]:
             n_segments = int(float(geo_props.split(",")[0]))
             sec = channel_from_arbitrary(profile_name, block.data_lines[:n_segments], fem)
             n1_line = block.data_lines[n_segments]
-            # The verbatim copy is every geometry line: the writer re-emits it as the section's
-            # data, and one line of an ARBITRARY section is a truncated section.
-            geo_props = "\n".join(block.data_lines[:n_segments])
         else:
             sec = interpret_section(profile_name, section_type, geo_props)
         if sec is None:
@@ -166,6 +164,10 @@ def get_beam_sections_from_inp(bulk_str: str, fem: FEM) -> Iterable[FemSection]:
             section_type=section_type,
             line1=geo_props,
         )
+        if sec.type == sec.TYPES.CHANNEL:
+            # Read as a channel about its centroid, and written as that (``write_sections.channel_arbitrary_lines``). The
+            # lines of the deck may have the nodes elsewhere.
+            del metadata["line1"], metadata["section_type"]
         res = fem.parent.sections.add(sec)
         if res is not None:
             sec = res
@@ -189,6 +191,8 @@ def channel_from_arbitrary(profile_name: str, lines, fem: FEM):
     adapy has no typed profile for an arbitrary section."""
     from ada import Section
 
+    from ..write.write_sections import walls_centroid
+
     first = [float(x) for x in lines[0].split(",") if x.strip()]
     rest = [[float(x) for x in line.split(",") if x.strip()] for line in lines[1:]]
     if len(first) != 6 or first[0] != 3 or len(rest) != 2 or any(len(r) != 3 for r in rest):
@@ -196,12 +200,31 @@ def channel_from_arbitrary(profile_name: str, lines, fem: FEM):
         return None
     _, x1, y1, x2, y2, t_fbtn = first
     (x3, y3, t_w), (x4, y4, t_ftop) = rest
-    if not (x2 == 0.0 and x3 == 0.0 and x1 == x4 and y1 == y2 and y3 == y4 and x1 > 0 and y3 > y1):
+    if not (x2 == x3 and y1 == y2 and y3 == y4 and min(x1, x4) > x2 and y3 > y1):
         logger.warning("abaqus read: an ARBITRARY beam section other than a channel is not supported")
         return None
-    w = x1 + t_w / 2
-    h = (y3 - y1) + (t_fbtn + t_ftop) / 2
-    return Section(profile_name, "UNP", h=h, w_top=w, w_btn=w, t_w=t_w, t_ftop=t_ftop, t_fbtn=t_fbtn, parent=fem)
+    # Rounded where the differences of the coordinates have their last digits
+    w_btn, w_top, h = (round(v, 12) for v in (x1 - x2 + t_w / 2, x4 - x3 + t_w / 2, y3 - y1 + (t_fbtn + t_ftop) / 2))
+    sec = Section(profile_name, "UNP", h=h, w_top=w_top, w_btn=w_btn, t_w=t_w, t_ftop=t_ftop, t_fbtn=t_fbtn, parent=fem)
+    _report_nodes_off_centroid(sec, walls_centroid([(x1, y1), (x2, y2), (x3, y3), (x4, y4)], (t_fbtn, t_w, t_ftop)))
+    return sec
+
+
+def _report_nodes_off_centroid(sec, centroid) -> None:
+    """Report a channel whose element nodes, the origin of the coordinates, are not on its ``centroid``: a deck once had
+    them on the centreline of the web."""
+    from ada.fem.formats import conversion_report
+
+    distance = math.hypot(*centroid)
+    if distance <= 1e-5 * sec.h:
+        return
+    conversion_report.current().approximated(
+        "abaqus reader",
+        "Beam Section",
+        sec.name,
+        f"the nodes of a channel are {distance:g} from its centroid in the deck; they are read as being on it",
+        distance=distance,
+    )
 
 
 def get_solid_sections_from_inp(bulk_str, fem: FEM):

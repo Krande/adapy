@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import pathlib
+from dataclasses import replace
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
@@ -34,6 +35,7 @@ from ..browser_jobs import job_fields
 from ..replacing import ask, one_writer, rewritten
 from ..scope import Scope
 from .deps import RestContext, optional_pool, rest_context, scope_from_path
+from .run_access import hidden_runs, require_runs, run_id_of_key, run_keys_in
 
 router = APIRouter()
 
@@ -66,8 +68,27 @@ async def _read_object(ctx: RestContext, scope: Scope, key: str):
         raise HTTPException(status_code=409, detail=f"{key} is not a readable FEA object: {exc}") from None
 
 
+def _without(obj, hidden: set[str]):
+    """``obj`` without the solver runs that name a hidden run."""
+    return replace(obj, runs=[run for run in obj.runs if not hidden.intersection(run_keys_in(run.to_dict()))])
+
+
+async def _seen_object(ctx: RestContext, request: Request, user: User, scope: Scope, obj):
+    """``obj`` as the caller may see it: refused when a file it is made of is a simulation run's that the
+    caller may not see, and without the solver runs that name one. So a run that is added shuts nobody
+    out of the object. A file of a run that was deleted refuses nothing."""
+    await require_runs(ctx, request, user, scope, run_keys_in(obj.files()))
+    return _without(obj, await hidden_runs(ctx, request, user, scope, _named_by_runs(obj)))
+
+
+def _named_by_runs(obj) -> list[str]:
+    """The files of simulation runs the object's solver runs name."""
+    return list(run_keys_in(*(run.to_dict() for run in obj.runs)).values())
+
+
 @router.get("/scopes/{scope}/fea/objects")
 async def api_fea_object_list(
+    request: Request,
     scope_obj: Scope = Depends(scope_from_path),
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
@@ -80,16 +101,23 @@ async def api_fea_object_list(
     )
 
     entries = await ctx.storage.list(scope_obj)
-    items: list[dict] = []
+    found: list[tuple[str, FeaAnalysis]] = []
     for entry in entries:
         key = entry.key
         if key.startswith(("_derived/", "_simulations/", "_fea_objects/")) or not is_fea_object_key(key):
             continue
         try:
             data = await ctx.storage.get_bytes(scope_obj, key)
-            obj = FeaAnalysis.loads(data)
+            found.append((key, FeaAnalysis.loads(data)))
         except (Exception, FeaAnalysisError):  # noqa: BLE001
             continue
+    named = [key for _, obj in found for key in (*obj.files(), *_named_by_runs(obj))]
+    hidden = await hidden_runs(ctx, request, user, scope_obj, named)
+    items: list[dict] = []
+    for key, obj in found:
+        if hidden.intersection(map(run_id_of_key, obj.files())):
+            continue
+        obj = _without(obj, hidden)
         solvers = sorted({r.solver for r in obj.runs})
         latest_by_solver: dict[str, dict] = {}
         for r in obj.runs:
@@ -138,43 +166,11 @@ async def api_fea_object_download(
     if obj is None:
         raise HTTPException(status_code=404, detail=f"no FEA object at {clean!r}")
 
-    keys_to_fetch: set[str] = set()
-    if obj.source_cad is not None:
-        sc = obj.source_cad
-        for k in (
-            sc.key,
-            sc.input_manifest_key,
-            sc.adjusted_step_key,
-            sc.input_glb_key,
-            sc.input_topo_key,
-            sc.adjusted_glb_key,
-            sc.adjusted_key,
-            sc.partition_key,
-        ):
-            if k:
-                keys_to_fetch.add(k.lstrip("/"))
-    if obj.partition is not None:
-        pt = obj.partition
-        for k in (
-            pt.partition_doc_key,
-            pt.partition_step_key,
-            pt.excludes_key,
-            pt.journal_key,
-            pt.specs_key,
-            pt.report_key,
-            pt.topo_key,
-        ):
-            if k:
-                keys_to_fetch.add(k.lstrip("/"))
-    if include_mesh:
-        for k in (obj.mesh.key, obj.mesh.npz_key, obj.mesh.glb_key):
-            if k:
-                keys_to_fetch.add(k.lstrip("/"))
+    # Before any of its files is read.
+    obj = await _seen_object(ctx, request, user, scope_obj, obj)
+    keys_to_fetch = set(obj.files(mesh=include_mesh))
     if include_results:
-        for r in obj.runs:
-            for k in (r.result_key, r.deck_key):
-                if k:
-                    keys_to_fetch.add(k.lstrip("/"))
+        keys_to_fetch.update(key for run in obj.runs for key in run.files())
 
     blobs: dict[str, bytes] = {}
     for blob_key in sorted(keys_to_fetch):
@@ -206,6 +202,7 @@ async def api_fea_object_download(
 @router.get("/scopes/{scope}/fea/objects/{key:path}")
 async def api_fea_object_get(
     key: str,
+    request: Request,
     scope_obj: Scope = Depends(scope_from_path),
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
@@ -216,6 +213,7 @@ async def api_fea_object_get(
     obj = await _read_object(ctx, scope_obj, clean)
     if obj is None:
         raise HTTPException(status_code=404, detail=f"no FEA object at {clean!r}")
+    obj = await _seen_object(ctx, request, user, scope_obj, obj)
     return JSONResponse({"key": clean, "object": obj.to_dict(), "mesh_bound_conditions": mesh_bound_conditions(obj)})
 
 
@@ -229,15 +227,20 @@ async def api_fea_object_save(
 ) -> JSONResponse:
     """Make an object or change one. Who may: :mod:`..replacing`. A solver run that is not in the object yet is
     anybody's to add (``append_run`` and nothing else): it replaces nothing, and the object stays its
-    uploader's."""
+    uploader's.
+
+    Who may see the simulation runs the object names is asked first, of the object as it is stored and as
+    it will be. Solver runs the caller may not see stay in it and are not in the answer; a save that would
+    replace one (``runs``, or ``append_run`` with its id) is refused."""
     key = _check_key(body.get("key"))
     async with one_writer(scope_obj, key):  # from the read on: of two runs added at once, both are kept
-        obj, changed = await _save_object(body, key, optional_pool(request), scope_obj, user, ctx)
+        obj, changed = await _save_object(body, key, request, scope_obj, user, ctx)
+    obj = _without(obj, await hidden_runs(ctx, request, user, scope_obj, _named_by_runs(obj)))
     await ctx.audit(request, user, scope_obj, "fea_object_save", key=key, status="ok")
     return JSONResponse({"key": key, "object": obj.to_dict(), "changed": changed})
 
 
-async def _save_object(body: dict, key: str, pool, scope_obj: Scope, user: User, ctx: RestContext):
+async def _save_object(body: dict, key: str, request: Request, scope_obj: Scope, user: User, ctx: RestContext):
     from ada.simulation.fea_object import (
         MESH_FORMATS,
         FeaAnalysis,
@@ -258,10 +261,18 @@ async def _save_object(body: dict, key: str, pool, scope_obj: Scope, user: User,
         and not any(k in body for k in ("mesh_key", "setup", "fea_setup", "source_cad", "partition", "runs", "name"))
     )
 
+    mesh_key = (body.get("mesh_key") or (existing.mesh.key if existing else "")).strip().lstrip("/")
+    # What the request names was asked about with the request; what the object names already is not in it.
+    # Asked before who may replace the object.
+    if existing is not None:
+        added_raw = append_raw if isinstance(append_raw, list) else [append_raw]
+        added_ids = {str(r["id"]) for r in added_raw if isinstance(r, dict) and r.get("id")}
+        replaced = [r for r in existing.runs if body.get("runs") is not None or r.id in added_ids]
+        named = run_keys_in(existing.files(), *(run.to_dict() for run in replaced))
+        await require_runs(ctx, request, user, scope_obj, named)
     if only_append_run:
         mesh = existing.mesh
     else:
-        mesh_key = (body.get("mesh_key") or (existing.mesh.key if existing else "")).strip().lstrip("/")
         if not mesh_key:
             raise HTTPException(status_code=400, detail="'mesh_key' (the mesh this object analyses) is required")
         if pathlib.PurePosixPath(mesh_key).suffix.lower() not in MESH_FORMATS:
@@ -358,7 +369,7 @@ async def _save_object(body: dict, key: str, pool, scope_obj: Scope, user: User,
             changed = True
     except FeaAnalysisError as exc:
         raise HTTPException(status_code=400, detail=f"invalid FEA object: {exc}") from None
-    data = obj.dumps().encode("utf-8")
+    data, pool = obj.dumps().encode("utf-8"), optional_pool(request)
     if only_append_run and _new_runs(existing, added):
         await rewritten(pool, scope_obj, key, before, await ctx.storage.put_bytes(scope_obj, key, data))
     else:
@@ -397,6 +408,7 @@ async def api_fea_object_export(
     obj = await _read_object(ctx, scope_obj, key)
     if obj is None:
         raise HTTPException(status_code=404, detail=f"no FEA object at {key!r}")
+    await _seen_object(ctx, request, user, scope_obj, obj)
     derived_key = f"_derived/{key}.export/{obj.revision}/{fmt}.zip"
     job = await ctx.jobs.submit(
         JobRequest(

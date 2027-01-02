@@ -1,5 +1,5 @@
-// Draws the core dialog `openCoreDialog` opened (`./coreDialogs`): About, Export, Set colour. Mounted once by a
-// composed layout, inside the viewer provider (the export reads the viewer's stores); each
+// Draws the core dialog `openCoreDialog` opened (`./coreDialogs`): About, Export, Set colour. Mounted once, by
+// `ComposedLayout` around every layout, inside the viewer provider (the export reads the viewer's stores); each
 // dialog's code loads the first time it opens.
 
 import React, {Suspense} from "react";
@@ -7,7 +7,7 @@ import React, {Suspense} from "react";
 import {useRecording} from "@/utils/feedback/recordingState";
 import {useWindowCapture} from "@/utils/feedback/windowCaptureState";
 
-import {closeCoreDialog, useCoreDialog, type CoreDialogRequest} from "./coreDialogs";
+import {closeCoreDialog, useCoreDialog} from "./coreDialogs";
 
 const AboutDialog = React.lazy(() => import("@/components/ui/AboutDialog"));
 const ReportIssueDialog = React.lazy(() => import("@/components/ui/ReportIssueDialog"));
@@ -17,9 +17,7 @@ const WindowCaptureBar = React.lazy(() => import("@/components/feedback/WindowCa
 const ExportDialog = React.lazy(() => import("@/components/export/ExportDialog"));
 const ObjectColourDialog = React.lazy(() => import("@/components/ui/ObjectColourDialog"));
 
-/** `only`: the kinds this host draws; every kind when left out. A layout without menus has no
- *  About or Export to open, but it has the palette, whose "Set colour of selection…" opens a dialog. */
-export const CoreDialogsHost: React.FC<{only?: readonly CoreDialogRequest["kind"][]}> = ({only}) => {
+export const CoreDialogsHost: React.FC = () => {
     const open = useCoreDialog();
     const recording = useRecording().active;
     const capturing = useWindowCapture().active;
@@ -31,7 +29,7 @@ export const CoreDialogsHost: React.FC<{only?: readonly CoreDialogRequest["kind"
                 {capturing && <WindowCaptureBar />}
             </Suspense>
         ) : null;
-    if (!open || (only && !only.includes(open.kind))) return bar;
+    if (!open) return bar;
     return (
         <Suspense fallback={null}>
             {bar}

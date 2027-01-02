@@ -7,9 +7,11 @@
 //
 // A crevice is one of:
 //   "gap"   -- two faces of different bodies, near-parallel (opposing normals within
-//              `parallelTolDeg`), overlapping in projection, with a gap 0 < g <= maxGap;
+//              `parallelTolDeg`), overlapping in projection, with a mean gap 0 < g <= maxGap
+//              over the overlap;
 //   "acute" -- two faces of different bodies that touch along a line and open from it at an angle
 //              under `maxAngleDeg`, with no joint (a filled crevice / weld) recorded there.
+//              Each stretch of the line on both faces is one of its own.
 // Each comes with its body pair, gap, opening angle, area (gap) or length (acute) and location.
 //
 // The Python mirror is `ada.clash.crevices` (same definition, same defaults); the shared cases are
@@ -198,22 +200,30 @@ interface GapHit {
   triangles: number[];
 }
 
-/** The gap crevice between face `fa` and the opposing face `fb`, or null. */
+/** The gap crevice between face `fa` and the opposing face `fb`, or null.
+ *
+ *  Both faces are seen along the direction halfway between their normals, and the gap is the distance of
+ *  their planes at the middle of the overlap -- its mean over the overlap. So neither face comes first: the
+ *  answer is the same with the two exchanged. */
 export function gapBetween(fa: PlanarFace, fb: PlanarFace, opts: CreviceOptions): GapHit | null {
   if (dot(fa.n, fb.n) > -Math.cos(opts.parallelTolDeg * DEG)) return null;
-  let g = 0;
-  for (let i = 0; i < fb.tris.length; i += 3) g += dot(fa.n, [fb.tris[i], fb.tris[i + 1], fb.tris[i + 2]]) - fa.d;
-  g /= fb.tris.length / 3;
-  if (!(g > opts.touchTol && g <= opts.maxGap)) return null;
-  const [u, v] = basis(fa.n);
-  const o: Vec3 = [fa.n[0] * fa.d, fa.n[1] * fa.d, fa.n[2] * fa.d];
-  const pa = project(fa.tris, o, u, v);
-  const pb = project(fb.tris, o, u, v);
+  const n = unit(sub(fa.n, fb.n));
+  // The planes' distance along n where p is seen: linear in p, the same anywhere along n.
+  const c = dot(fa.n, n);
+  const slope = [0, 1, 2].map((k) => (fa.n[k] + fb.n[k]) / c) as Vec3;
+  const offset = (fa.d + fb.d) / c;
+  for (const f of [fa, fb]) {
+    // The overlap is within both faces, so its gap is between what each one's corners see.
+    const [lo, hi] = reach(f, [0, 0, 0], slope);
+    if (hi - offset <= opts.touchTol || lo - offset > opts.maxGap) return null;
+  }
+  const [u, v] = basis(n);
+  const pa = project(fa.tris, [0, 0, 0], u, v);
+  const pb = project(fb.tris, [0, 0, 0], u, v);
   let area = 0;
   let cx = 0;
   let cy = 0;
-  const triangles: number[] = [];
-  const lift = (p: P2) => [0, 1, 2].map((k) => o[k] + u[k] * p[0] + v[k] * p[1] + fa.n[k] * (g / 2));
+  const pieces: P2[][] = [];
   for (const ta of pa)
     for (const tb of pb) {
       const poly = clipPoly(tb, ta);
@@ -222,14 +232,26 @@ export function gapBetween(fa: PlanarFace, fb: PlanarFace, opts: CreviceOptions)
       if (a <= 0) continue;
       area += a;
       for (let k = 1; k + 1 < poly.length; k++) {
-        const w = polyArea([poly[0], poly[k], poly[k + 1]]);
-        cx += (w * (poly[0][0] + poly[k][0] + poly[k + 1][0])) / 3;
-        cy += (w * (poly[0][1] + poly[k][1] + poly[k + 1][1])) / 3;
-        triangles.push(...lift(poly[0]), ...lift(poly[k]), ...lift(poly[k + 1]));
+        const piece = [poly[0], poly[k], poly[k + 1]];
+        const w = polyArea(piece);
+        cx += (w * (piece[0][0] + piece[1][0] + piece[2][0])) / 3;
+        cy += (w * (piece[0][1] + piece[1][1] + piece[2][1])) / 3;
+        pieces.push(piece);
       }
     }
-  if (area < opts.minArea) return null;
-  return { gap: g, area, location: lift([cx / area, cy / area]) as Vec3, triangles };
+  if (area < opts.minArea || area <= 0) return null;
+  const seen = (p: P2) => [0, 1, 2].map((k) => u[k] * p[0] + v[k] * p[1]) as Vec3;
+  const gapAt = (q: Vec3) => dot(slope, q) - offset;
+  // Halfway between the planes: on the first one, and half its gap on.
+  const lift = (p: P2) => {
+    const q = seen(p);
+    const t = (fa.d - dot(fa.n, q)) / c + gapAt(q) / 2;
+    return [q[0] + n[0] * t, q[1] + n[1] * t, q[2] + n[2] * t];
+  };
+  const middle: P2 = [cx / area, cy / area];
+  const gap = gapAt(seen(middle));
+  if (!(gap > opts.touchTol && gap <= opts.maxGap)) return null;
+  return { gap, area, location: lift(middle) as Vec3, triangles: pieces.flatMap((piece) => piece.flatMap(lift)) };
 }
 
 /** Where the line p0 + t w runs inside triangle `tri` (in the triangle's plane), or null. */
@@ -257,17 +279,23 @@ function lineInTriangle(tri: number[], k: number, n: Vec3, p0: Vec3, w: Vec3, to
   return lo <= hi ? [lo, hi] : null;
 }
 
-/** Where line (p0, w) runs inside face `f`: the hull of its triangles' intervals, or null. */
-function lineInFace(f: PlanarFace, p0: Vec3, w: Vec3, tol: number): [number, number] | null {
-  let lo = Infinity;
-  let hi = -Infinity;
+/** The stretches of line (p0, w) inside face `f`, in order. Its triangles' stretches are one where they
+ *  meet; a face is every triangle in a plane, so it may be in several pieces, and the line leave it between
+ *  them. */
+function lineInFace(f: PlanarFace, p0: Vec3, w: Vec3, tol: number): [number, number][] {
+  const found: [number, number][] = [];
   for (let k = 0; k + 8 < f.tris.length; k += 9) {
     const r = lineInTriangle(f.tris, k, f.n, p0, w, tol);
-    if (!r) continue;
-    lo = Math.min(lo, r[0]);
-    hi = Math.max(hi, r[1]);
+    if (r) found.push(r);
   }
-  return lo <= hi ? [lo, hi] : null;
+  found.sort((a, b) => a[0] - b[0]);
+  const out: [number, number][] = [];
+  for (const r of found) {
+    const last = out[out.length - 1];
+    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+    else out.push(r);
+  }
+  return out;
 }
 
 /** How far face `f` reaches from the line (through p0) in direction e: [min, max] over its vertices. */
@@ -289,19 +317,17 @@ interface AcuteHit {
   segment: number[];
 }
 
-/** The acute crevice where faces `fa` and `fb` touch along a line, or null. */
-export function acuteBetween(fa: PlanarFace, fb: PlanarFace, opts: CreviceOptions): AcuteHit | null {
+/** The acute crevices where faces `fa` and `fb` touch along a line: one for each stretch of it on both. */
+export function acuteStretches(fa: PlanarFace, fb: PlanarFace, opts: CreviceOptions): AcuteHit[] {
   const c = dot(fa.n, fb.n);
   const denom = 1 - c * c;
-  if (denom < 1e-9) return null;
+  if (denom < 1e-9) return [];
   const w = unit(cross(fa.n, fb.n));
   const p0: Vec3 = [0, 1, 2].map((k) => ((fa.d - fb.d * c) * fa.n[k] + (fb.d - fa.d * c) * fb.n[k]) / denom) as Vec3;
   const ia = lineInFace(fa, p0, w, opts.touchTol);
-  const ib = lineInFace(fb, p0, w, opts.touchTol);
-  if (!ia || !ib) return null;
-  const lo = Math.max(ia[0], ib[0]);
-  const hi = Math.min(ia[1], ib[1]);
-  if (hi - lo <= opts.touchTol) return null;
+  const ib = ia.length ? lineInFace(fb, p0, w, opts.touchTol) : [];
+  const common = ia.flatMap((a) => ib.map((b) => [Math.max(a[0], b[0]), Math.min(a[1], b[1])])).filter(([lo, hi]) => hi - lo > opts.touchTol);
+  if (!common.length) return [];
   // Each face's direction away from the line, on the outer side of the other face.
   const side = (f: PlanarFace, other: PlanarFace): { e: Vec3; oneSided: boolean } | null => {
     let e = unit(cross(w, f.n));
@@ -313,11 +339,16 @@ export function acuteBetween(fa: PlanarFace, fb: PlanarFace, opts: CreviceOption
   const sa = side(fa, fb);
   const sb = side(fb, fa);
   // Both faces running through the line is an intersection, not a crevice.
-  if (!sa || !sb || (!sa.oneSided && !sb.oneSided)) return null;
+  if (!sa || !sb || (!sa.oneSided && !sb.oneSided)) return [];
   const angleDeg = Math.acos(Math.max(-1, Math.min(1, dot(sa.e, sb.e)))) / DEG;
-  if (!(angleDeg > opts.parallelTolDeg && angleDeg < opts.maxAngleDeg)) return null;
+  if (!(angleDeg > opts.parallelTolDeg && angleDeg < opts.maxAngleDeg)) return [];
   const at = (t: number) => [0, 1, 2].map((k) => p0[k] + w[k] * t);
-  return { angleDeg, length: hi - lo, location: at((lo + hi) / 2) as Vec3, segment: [...at(lo), ...at(hi)] };
+  return common.map(([lo, hi]) => ({ angleDeg, length: hi - lo, location: at((lo + hi) / 2) as Vec3, segment: [...at(lo), ...at(hi)] }));
+}
+
+/** The longest of the `acuteStretches` of `fa` and `fb`, or null. */
+export function acuteBetween(fa: PlanarFace, fb: PlanarFace, opts: CreviceOptions): AcuteHit | null {
+  return acuteStretches(fa, fb, opts).reduce<AcuteHit | null>((best, a) => (best && best.length >= a.length ? best : a), null);
 }
 
 // ── bodies ─────────────────────────────────────────────────────────────────────────────────────
@@ -369,11 +400,11 @@ export function findCrevices(bodies: readonly BodySoup[], opts: CreviceOptions, 
           out.push({ id: `crevice-${out.length + 1}`, kind: "gap", bodies: names, gap: g.gap, angleDeg: 0, area: g.area, length: null, location: g.location, triangles: g.triangles, segment: [] });
           continue;
         }
-        const a = acuteBetween(fa, fb, opts);
-        if (!a) continue;
-        const r = Math.max(a.length / 2, opts.maxGap * 10);
-        if (near.some((p) => norm(sub(p, a.location)) <= r)) continue;
-        out.push({ id: `crevice-${out.length + 1}`, kind: "acute", bodies: names, gap: 0, angleDeg: a.angleDeg, area: null, length: a.length, location: a.location, triangles: [], segment: a.segment });
+        for (const a of acuteStretches(fa, fb, opts)) {
+          const r = Math.max(a.length / 2, opts.maxGap * 10);
+          if (near.some((p) => norm(sub(p, a.location)) <= r)) continue;
+          out.push({ id: `crevice-${out.length + 1}`, kind: "acute", bodies: names, gap: 0, angleDeg: a.angleDeg, area: null, length: a.length, location: a.location, triangles: [], segment: a.segment });
+        }
       }
   }
   return out;

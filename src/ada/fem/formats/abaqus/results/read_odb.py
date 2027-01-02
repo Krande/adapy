@@ -25,6 +25,7 @@ import pathlib
 import shlex
 import sqlite3
 import subprocess
+import uuid
 import warnings
 from dataclasses import dataclass
 from itertools import product
@@ -54,7 +55,10 @@ ODB_EXPORTER_ENV = "ADA_ODB_EXPORTER"
 
 @dataclass(frozen=True)
 class OdbExporter:
-    """Writes the results SQLite for an ODB: ``export(odb_path, sqlite_path)``."""
+    """Writes the results SQLite for an ODB: ``export(odb_path, sqlite_path)``.
+
+    ``sqlite_path`` is a temporary name beside the final one. The file is renamed when ``export`` returns, so the
+    exporter must have closed it by then (Windows can't rename an open file), and must raise when it fails."""
 
     name: str
     export: Callable[[pathlib.Path, pathlib.Path], None]
@@ -173,6 +177,10 @@ def convert_odb_to_sqlite(
 
     ``sqlite_path`` defaults to the ``.sqlite`` beside the ODB, which is reused while it is newer
     than the ODB (``overwrite`` forces a new export).
+
+    The exporters commit as they go, so a failed export leaves a readable file with a part of the results. It is
+    written under a temporary name in the same folder, and renamed only when the exporter is done: a file at
+    ``sqlite_path`` is always complete. After a failure the temporary file is removed and an earlier export stays.
     """
     odb_path = pathlib.Path(odb_path).resolve()
     sqlite_path = odb_path.with_suffix(".sqlite") if sqlite_path is None else pathlib.Path(sqlite_path).resolve()
@@ -181,11 +189,19 @@ def convert_odb_to_sqlite(
 
     chosen = get_odb_exporter(exporter)
     logger.info(f'Exporting "{odb_path.name}" to "{sqlite_path.name}" with the "{chosen.name}" ODB exporter')
-    if sqlite_path.exists():
-        sqlite_path.unlink()
-    chosen.export(odb_path, sqlite_path)
-    if not sqlite_path.exists():
-        raise RuntimeError(f'the "{chosen.name}" ODB exporter wrote no {sqlite_path}')
+    partial = sqlite_path.with_name(f"{sqlite_path.stem}.partial-{uuid.uuid4().hex[:8]}{sqlite_path.suffix}")
+    try:
+        chosen.export(odb_path, partial)
+        if not partial.exists():
+            raise RuntimeError(f'the "{chosen.name}" ODB exporter wrote no results for {sqlite_path}')
+        os.replace(partial, sqlite_path)
+    finally:
+        # SQLite's own files beside the database too, left by an exporter that was stopped
+        for leftover in (partial, *(partial.with_name(partial.name + end) for end in ("-journal", "-wal", "-shm"))):
+            try:
+                leftover.unlink(missing_ok=True)
+            except OSError as e:  # must not hide why the export failed
+                logger.warning(f"could not remove the partial ODB export {leftover}: {e}")
     return sqlite_path
 
 

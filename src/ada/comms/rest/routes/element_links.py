@@ -21,18 +21,20 @@ group stores it). Without Postgres every route still answers, from the files bac
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
-from typing import Any
+from dataclasses import replace
+from typing import Any, Iterable
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from ada.assoc.keys import file_key, is_element_key, node_key
-from ada.assoc.records import ACTIVE_SIM_STATUSES, params_hash
+from ada.assoc.records import ACTIVE_SIM_STATUSES, LinkRow, group_rows, params_hash
 from ada.assoc.resolve import target_anchor
-from ada.assoc.store import MAX_LIMIT, Intent, LinkQuery
+from ada.assoc.store import MAX_LIMIT, Intent, LinkQuery, runs_of, summary_of
 from ada.config import logger
 
 from .. import auth as auth_module
@@ -41,6 +43,7 @@ from ..assoc_reindex import ensure_indexed, reindex_scope, reindex_state, start_
 from ..auth import User
 from ..scope import Scope
 from .deps import RestContext, optional_pool, rest_context, scope_from_path
+from .run_access import hidden_runs, require_keys, run_file
 
 router = APIRouter()
 
@@ -48,6 +51,8 @@ _CK = re.compile(r"^[0-9a-f]{16}$")
 _KINDS = ("contact", "connection", "weld", "subject", "sim_run")
 #: The most connections one batch call starts; ``next`` goes on from there.
 BATCH_PAGE = 100
+#: The most simulation runs one links query asks about for all of its pages.
+MOST_RUNS = 200
 POLICIES = ("missing", "failed", "all")
 #: What a batch caller is told about a connection whose run raised unexpectedly; the exception
 #: itself is logged on the server.
@@ -112,7 +117,8 @@ def _member_keys(member: dict) -> list[str]:
     return [anchor] if anchor else []
 
 
-async def _group_keys(ctx: RestContext, scope_obj: Scope, group_id: str) -> list[str]:
+async def _group_keys(ctx: RestContext, request: Request, user: User, scope_obj: Scope, group_id: str) -> list[str]:
+    """The element keys of a saved group's members, for a caller who may see all of their files."""
     try:
         doc = json.loads(await ctx.storage.get_bytes(scope_obj, GROUPS_BLOB_KEY))
     except (FileNotFoundError, KeyError, ValueError):
@@ -125,10 +131,11 @@ async def _group_keys(ctx: RestContext, scope_obj: Scope, group_id: str) -> list
     for m in group.get("members") or ():
         if isinstance(m, dict):
             keys.extend(_member_keys(m))
+    await require_keys(ctx, request, user, scope_obj, keys)
     return list(dict.fromkeys(keys))
 
 
-async def _under(ctx: RestContext, scope_obj: Scope, body: dict) -> list[str] | None:
+async def _under(ctx: RestContext, request: Request, user: User, scope_obj: Scope, body: dict) -> list[str] | None:
     """The keys a body's ``nodes`` / ``group_id`` name; None when it names neither."""
     keys: list[str] = []
     named = False
@@ -140,7 +147,7 @@ async def _under(ctx: RestContext, scope_obj: Scope, body: dict) -> list[str] | 
             keys.extend(keys_of_ref(ref))
     if body.get("group_id"):
         named = True
-        keys.extend(await _group_keys(ctx, scope_obj, str(body["group_id"])))
+        keys.extend(await _group_keys(ctx, request, user, scope_obj, str(body["group_id"])))
     return list(dict.fromkeys(keys)) if named else None
 
 
@@ -169,10 +176,61 @@ def _query_from(body: dict, under: list[str] | None) -> LinkQuery:
     )
 
 
-async def _answer(ctx: RestContext, request: Request, scope_obj: Scope, q: LinkQuery, extra: dict) -> dict:
+async def _hidden(ctx: RestContext, request: Request, user: User, scope_obj: Scope, named: dict[str, bool]) -> set[str]:
+    """The simulation runs of ``named`` (``ada.assoc.store.runs_of``) the caller may not see."""
+    return await hidden_runs(ctx, request, user, scope_obj, map(run_file, named))
+
+
+async def _require_elements(
+    ctx: RestContext, request: Request, user: User, scope_obj: Scope, named: dict[str, bool]
+) -> set[str]:
+    """:func:`_hidden`, refused when one of them has an element among those of the rows."""
+    hidden = await _hidden(ctx, request, user, scope_obj, named)
+    await require_keys(ctx, request, user, scope_obj, [run_file(run) for run in sorted(hidden) if named[run]])
+    return hidden
+
+
+def _runs_of_rows(rows: Iterable[LinkRow]) -> dict[str, bool]:
+    named: dict[str, bool] = {}
+    for row in rows:
+        for run, of_element in runs_of(row).items():
+            named[run] = named.get(run, False) or of_element
+    return named
+
+
+async def _seen(ctx: RestContext, request: Request, user: User, scope_obj: Scope, rows: list[dict], ask) -> list[dict]:
+    """Rows of a page without those that name a run the caller may not see. ``ask``: :func:`_hidden`, or
+    :func:`_require_elements` where an element of such a run refuses."""
+    if optional_pool(request) is None:
+        return rows
+    hidden = await ask(ctx, request, user, scope_obj, _runs_of_rows(map(LinkRow.from_dict, rows)))
+    return [d for d in rows if hidden.isdisjoint(runs_of(LinkRow.from_dict(d)))]
+
+
+async def _answer(ctx: RestContext, request: Request, user: User, scope_obj: Scope, q: LinkQuery, extra: dict) -> dict:
+    """A page of ``q`` without the rows that name a simulation run the caller may not see: the store
+    leaves them out of the page, its counts and its cursor alike. An element of such a run refuses a
+    query for connections, whose elements are known from the rows alone.
+
+    Of a query whose rows name more than :data:`MOST_RUNS` runs only those of the page are asked about:
+    its ``summary`` then counts the page's rows, and says so (``partial``)."""
     pool = optional_pool(request)
     reindexing = await ensure_indexed(ctx.storage, scope_obj, pool=pool)
-    page = await link_store(ctx.storage, scope_obj, pool).query(q)
+    store = link_store(ctx.storage, scope_obj, pool)
+    # Side by side: mostly nothing is hidden, and the page stands.
+    page, named = (
+        await asyncio.gather(store.query(q), store.runs_named(q, MOST_RUNS + 1))
+        if pool is not None
+        else (await store.query(q), {})
+    )
+    ask = _hidden if q.cks is None else _require_elements
+    if len(named) <= MOST_RUNS:
+        hidden = await ask(ctx, request, user, scope_obj, named)
+        if hidden:
+            page = await store.query(replace(q, without_runs=sorted(hidden)))
+    else:
+        rows = await _seen(ctx, request, user, scope_obj, [d for g in page["groups"] for d in g["rows"]], ask)
+        page.update(groups=group_rows(rows), summary={**summary_of(rows), "partial": True})
     active = any(
         d["kind"] == "sim_run" and (d.get("data") or {}).get("status") in ACTIVE_SIM_STATUSES
         for g in page["groups"]
@@ -187,6 +245,7 @@ async def api_element_links_query(
     request: Request,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """The links under some nodes. Body ``{nodes?: [NodeRef], group_id?, keys?, cks?, kinds?,
     include_stale? (true), latest_only? (false), cursor?, limit? (100, at most 500)}``: ``nodes`` /
@@ -194,18 +253,19 @@ async def api_element_links_query(
     connections; ``kinds`` among contact, connection, weld, subject, sim_run.
 
     ``{summary: {rows, elements, groups, kinds, sim_runs, stale, orphan, superseded}, groups: [{group,
-    ck, kinds, rows}], next, keys, active, reindexing}``: ``summary`` counts every matching row;
+    ck, kinds, rows}], next, keys, active, reindexing}``: ``summary`` counts every matching row, or those
+    of the page alone when it holds ``partial: true`` (rows that name a great many simulation runs);
     ``groups`` is one page, ``next`` the cursor of the next (null at the end); each row carries its
     ``stale`` / ``orphan`` / ``superseded`` flags. ``active``: a run on the page is queued or running
     (worth asking again). ``reindexing``: the scope's links are being built from its documents for
     the first time, so the answer may still grow."""
-    under = await _under(ctx, scope_obj, body)
+    under = await _under(ctx, request, user, scope_obj, body)
     if under is not None and not under:
         raise HTTPException(status_code=404, detail="the nodes named no element")
     q = _query_from(body, under)
     if under is None and q.element_keys is None and q.cks is None:
         raise HTTPException(status_code=400, detail="name 'nodes', 'group_id', 'keys' or 'cks'")
-    return JSONResponse(await _answer(ctx, request, scope_obj, q, {"keys": under or q.element_keys or []}))
+    return JSONResponse(await _answer(ctx, request, user, scope_obj, q, {"keys": under or q.element_keys or []}))
 
 
 @router.get("/scopes/{scope}/elements/{key:path}/links")
@@ -218,6 +278,7 @@ async def api_element_links(
     latest_only: bool = False,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """One element's links and its descendants', as the query answers them (``key``: an element key,
     URL-encoded; ``kinds`` comma-separated)."""
@@ -225,7 +286,7 @@ async def api_element_links(
         raise HTTPException(status_code=400, detail=f"{key!r} is not an element key")
     body = {"kinds": kinds.split(",") if kinds else None, "cursor": cursor, "limit": limit, "latest_only": latest_only}
     q = _query_from(body, [key])
-    return JSONResponse(await _answer(ctx, request, scope_obj, q, {"keys": [key]}))
+    return JSONResponse(await _answer(ctx, request, user, scope_obj, q, {"keys": [key]}))
 
 
 @router.get("/scopes/{scope}/connections/{ck}")
@@ -234,6 +295,7 @@ async def api_connection_links(
     request: Request,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """One connection's links: ``{ck, members, connections, welds, subjects, sim_runs, contacts}``
     (rows, flagged; ``contacts`` are its members' contacts with each other)."""
@@ -243,6 +305,7 @@ async def api_connection_links(
     store = link_store(ctx.storage, scope_obj, pool)
     page = await store.query(LinkQuery(cks=[ck], limit=1))
     rows = [d for g in page["groups"] for d in g["rows"]]
+    rows = await _seen(ctx, request, user, scope_obj, rows, _require_elements)
     if not rows:
         raise HTTPException(status_code=404, detail=f"no links of connection {ck!r} in this scope")
     by_kind: dict[str, list] = {k: [] for k in _KINDS}
@@ -250,9 +313,8 @@ async def api_connection_links(
         by_kind[d["kind"]].append(d)
     members = sorted({d["element_key"] for d in rows})
     contacts = await store.query(LinkQuery(element_keys=members, kinds=["contact"], limit=MAX_LIMIT))
-    by_kind["contact"] = [
-        d for g in contacts["groups"] for d in g["rows"] if (d.get("data") or {}).get("other_key") in members
-    ]
+    between = [d for g in contacts["groups"] for d in g["rows"] if (d.get("data") or {}).get("other_key") in members]
+    by_kind["contact"] = await _seen(ctx, request, user, scope_obj, between, _require_elements)
     return JSONResponse(
         {
             "ck": ck,
@@ -294,12 +356,21 @@ async def api_element_links_reindex(
     return JSONResponse({"started": True})
 
 
-async def _built_connections(store, q: LinkQuery) -> dict[str, dict]:
+async def _built_connections(
+    ctx: RestContext, request: Request, user: User, scope_obj: Scope, store, q: LinkQuery
+) -> dict[str, dict]:
     """Every connection (by ck) the rows of ``q`` hold, with its newest built detail, its subject (the
-    newest) and its runs."""
+    newest) and its runs, for a caller who may see the files of all their elements. A detail or a subject
+    that names a run the caller may not see is not among them. Runs are: what they are for is whether a
+    connection needs one more of a provider the caller may start, and no answer names them."""
     rows = await store.rows(
         LinkQuery(under=q.under, element_keys=q.element_keys, cks=q.cks, kinds=["connection", "subject", "sim_run"])
     )
+    if optional_pool(request) is not None:
+        named = {run: el for run, el in _runs_of_rows(rows).items() if el}
+        named.update({run: named.get(run, False) for run in _runs_of_rows(r for r in rows if r.kind != "sim_run")})
+        hidden = await _require_elements(ctx, request, user, scope_obj, named)
+        rows = [r for r in rows if r.kind == "sim_run" or hidden.isdisjoint(runs_of(r))]
     out: dict[str, dict] = {}
     for r in rows:
         if not r.ck:
@@ -334,19 +405,25 @@ async def api_element_subjects(
     model, each rebuilding its run's members and joints (``ada.clash.subjects``).
     ``{jobs: [{job_id, detail_id, cks}], missing, have}``."""
     from .. import clash_details
-    from .clash_check import _route_with_reader, _spec_capability
+    from .clash_access import require_source
+    from .clash_check import _route_with_reader, _spec_capability, source_of_detail
     from .clash_contacts import _submit
 
-    under = await _under(ctx, scope_obj, body)
+    under = await _under(ctx, request, user, scope_obj, body)
     q = _query_from({"cks": body.get("cks")}, under)
     if under is None and q.cks is None:
         raise HTTPException(status_code=400, detail="name 'nodes', 'group_id' or 'cks'")
     pool = optional_pool(request)
-    conns = await _built_connections(link_store(ctx.storage, scope_obj, pool), q)
+    conns = await _built_connections(ctx, request, user, scope_obj, link_store(ctx.storage, scope_obj, pool), q)
     missing = [c for c in conns.values() if c["built"] and c["subject"] is None and c["detail"]]
     by_detail: dict[str, list[dict]] = {}
     for c in missing:
         by_detail.setdefault(str(c["detail"]["detail_id"]), []).append(c)
+    if pool is not None:
+        # A job rebuilds its model from what that was made from.
+        for detail_id in sorted(by_detail):
+            source = await source_of_detail(ctx, user, scope_obj, detail_id)
+            await require_source(ctx, request, user, scope_obj, source)
     jobs = []
     if not body.get("dry_run") and by_detail:
         ctx.jobs.require("clash_detail")
@@ -434,7 +511,7 @@ async def api_simulation_batch_start(
         parameters = validate_parameters(described["parameters_schema"], body.get("parameters"))
     except ParameterError as exc:
         raise HTTPException(status_code=400, detail=f"invalid parameters: {exc}") from exc
-    under = await _under(ctx, scope_obj, body)
+    under = await _under(ctx, request, user, scope_obj, body)
     q = _query_from({"cks": body.get("cks")}, under)
     if under is None and q.cks is None:
         raise HTTPException(status_code=400, detail="name 'nodes', 'group_id' or 'cks'")
@@ -449,7 +526,7 @@ async def api_simulation_batch_start(
 
     pool = optional_pool(request)
     store = link_store(ctx.storage, scope_obj, pool)
-    conns = await _built_connections(store, q)
+    conns = await _built_connections(ctx, request, user, scope_obj, store, q)
     cks = sorted(ck for ck in conns if not body.get("cursor") or ck > str(body["cursor"]))
     page, rest = cks[:limit], cks[limit:]
     ph = params_hash(parameters)

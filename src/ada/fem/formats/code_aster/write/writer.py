@@ -7,7 +7,7 @@ import numpy as np
 
 from ada.config import logger
 from ada.fem.formats.prescribed import prescribed_dofs
-from ada.fem.formats.utils import get_fem_model_from_assembly
+from ada.fem.formats.utils import append_suffix, get_fem_model_from_assembly
 from ada.fem.utils import is_quad8_shell_elem, is_tri6_shell_elem
 
 from ..compatibility import check_compatibility
@@ -107,15 +107,15 @@ def to_fem(assembly: Assembly, name, analysis_dir, metadata=None, model_data_onl
         # The eccentric beams' offset nodes and rigid links (write_eccentricity): in the MED file and the .comm,
         # not in the model; the sidecar maps the offset nodes back for the SIN conversion.
         ecc = eccentric_mesh(p)
-        filename = (analysis_dir / name).with_suffix(".med")
+        filename = append_suffix(analysis_dir / name, ".med")
         med_cells = write_to_med(name, p, filename, cells, ecc)
-        sidecar = ecc_sidecar_path(analysis_dir / name)
+        sidecar = ecc_sidecar_path(filename)
         if ecc is not None:
             ecc.dump(sidecar)
         elif sidecar.exists():
             sidecar.unlink()
 
-        dump_name_map(name_map, (analysis_dir / name).with_suffix(".name_map.json"))
+        dump_name_map(name_map, append_suffix(analysis_dir / name, ".name_map.json"))
 
         # FEM lineage + tessellation sidecar — viewer's RMED stream reader
         # picks this up to tessellate line elements as 3D extruded solids
@@ -128,7 +128,7 @@ def to_fem(assembly: Assembly, name, analysis_dir, metadata=None, model_data_onl
 
         dump_beams_sidecar(
             assembly,
-            (analysis_dir / name).with_suffix(".adapy_fem.json"),
+            append_suffix(analysis_dir / name, ".adapy_fem.json"),
             shell_pressures=case_shell_pressures(all_steps(assembly), p),
             statics=statics_payload(assembly, p, skins, discretes, med_cells, ecc),
         )
@@ -137,7 +137,7 @@ def to_fem(assembly: Assembly, name, analysis_dir, metadata=None, model_data_onl
             return
 
         with (
-            open((analysis_dir / name).with_suffix(".comm"), "w") as f,
+            open(append_suffix(analysis_dir / name, ".comm"), "w") as f,
             concept_names.deck(),
             skins_deck(skins),
             discretes_deck(discretes),

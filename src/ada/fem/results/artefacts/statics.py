@@ -36,13 +36,14 @@ Format-neutral and numpy only: the readers fill a :class:`Statics` (``FEAStreamR
 from __future__ import annotations
 
 import json
-import math
 import os
 import pathlib
 import struct
 from dataclasses import dataclass, field
 
 import numpy as np
+
+from ada.fem.shapes.face_area import face_area, face_points
 
 from .formats import (
     STATICS_HEADER_BYTES,
@@ -195,16 +196,6 @@ _SOLID_FACES = {
     "pyramid": ((0, 3, 2, 1), (0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4)),
 }
 _CORNERS = {"triangle": 3, "quad": 4}
-_G = 1.0 / math.sqrt(3.0)
-#: Bilinear shape functions at the 2 x 2 Gauss points and their derivatives: exact for a load that is bilinear on a
-#: bilinear face, its moment included.
-_XI = np.array([(-_G, -_G), (_G, -_G), (_G, _G), (-_G, _G)])
-_SIGN = np.array([(-1, -1), (1, -1), (1, 1), (-1, 1)], dtype=float)
-_Q_N = 0.25 * (1 + _XI[:, None, 0] * _SIGN[None, :, 0]) * (1 + _XI[:, None, 1] * _SIGN[None, :, 1])
-_Q_DX = 0.25 * _SIGN[None, :, 0] * (1 + _XI[:, None, 1] * _SIGN[None, :, 1])
-_Q_DY = 0.25 * _SIGN[None, :, 1] * (1 + _XI[:, None, 0] * _SIGN[None, :, 0])
-#: Three-point triangle rule, exact to the second degree.
-_T_N = np.array([(4, 1, 1), (1, 4, 1), (1, 1, 4)], dtype=float) / 6.0
 
 
 def _base_type(cell_type: str) -> str:
@@ -237,7 +228,7 @@ def element_geometry(geom, line_ends: np.ndarray | None = None) -> ElementGeomet
             line_at += n
             measure, centre, kind = np.linalg.norm(ends[:, 1] - ends[:, 0], axis=1), ends.mean(axis=1), 1
         elif base in _CORNERS:
-            measure, centre = _face_area(points[refs[:, : _CORNERS[base]]])
+            measure, centre = face_area(points[refs[:, : _CORNERS[base]]])
             kind = 2
         elif base in _SOLID_FACES:
             measure, centre = _solid_volume(points, refs, _SOLID_FACES[base])
@@ -250,24 +241,6 @@ def element_geometry(geom, line_ends: np.ndarray | None = None) -> ElementGeomet
     if not measures:
         return ElementGeometry(np.zeros(0), np.zeros((0, 3)), np.zeros(0, dtype=np.int8))
     return ElementGeometry(np.concatenate(measures), np.concatenate(centres), np.concatenate(kinds))
-
-
-def _face_points(xyz: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """``(shape functions (g, corners), points (n, g, 3), area vectors (n, g, 3))`` of faces ``xyz`` (n, 3|4, 3)."""
-    if xyz.shape[1] == 3:
-        area = np.cross(xyz[:, 1] - xyz[:, 0], xyz[:, 2] - xyz[:, 0]) / 6.0
-        return _T_N, np.einsum("gc,ncd->ngd", _T_N, xyz), np.repeat(area[:, None], 3, axis=1)
-    normal = np.cross(np.einsum("gc,ncd->ngd", _Q_DX, xyz), np.einsum("gc,ncd->ngd", _Q_DY, xyz))
-    return _Q_N, np.einsum("gc,ncd->ngd", _Q_N, xyz), normal
-
-
-def _face_area(xyz: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    _, at, normal = _face_points(xyz)
-    size = np.linalg.norm(normal, axis=2)
-    area = size.sum(axis=1)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        centre = np.einsum("ng,ngd->nd", size, at) / area[:, None]
-    return area, np.where(area[:, None] > 0, centre, xyz.mean(axis=1))
 
 
 def _solid_volume(points: np.ndarray, refs: np.ndarray, faces) -> tuple[np.ndarray, np.ndarray]:
@@ -337,7 +310,7 @@ def _load_sum(statics: Statics, case: StaticCase, points: np.ndarray, about: np.
         for corners, rows in ((3, nodes[:, 3] == nodes[:, 2]), (4, nodes[:, 3] != nodes[:, 2])):
             if not rows.any():
                 continue
-            shape, at, area = _face_points(points[nodes[rows][:, :corners].astype(np.int64)])
+            shape, at, area = face_points(points[nodes[rows][:, :corners].astype(np.int64)])
             if scalar:
                 force = np.einsum("gc,nc->ng", shape, corner_values[rows][:, :corners])[:, :, None] * area
             else:
