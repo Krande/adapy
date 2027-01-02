@@ -70,12 +70,12 @@ def _centreline(seg) -> np.ndarray:
     return points if matrix is None else points @ matrix[:3, :3].T + matrix[:3, 3]
 
 
-def _body(seg) -> tuple[np.ndarray, float]:
-    """Bounds in the world and volume. Built here: ``solid_occ`` keeps bodies by guid, which a file preserves."""
+def _body(seg, in_world=True) -> tuple[np.ndarray, float]:
+    """Bounds and volume. Built here: ``solid_occ`` keeps bodies by guid, which a file preserves."""
     be = active_backend()
     shape = be.build(seg.solid_geom())
     matrix = seg.world_matrix()
-    if matrix is not None:
+    if in_world and matrix is not None:
         shape = be.transform(shape, matrix, copy=True)
     return np.asarray(be.bbox(shape), dtype=float), be.volume(shape)
 
@@ -89,10 +89,11 @@ def _body(seg) -> tuple[np.ndarray, float]:
     ids=["straight", "one_bend", "bends_in_space", "placed_and_turned"],
 )
 def test_pipe_survives_a_written_file(tmp_path, points, placement, writer, file_unit, model_unit):
-    pipe = ada.Pipe("pi", points, ada.Section("PSec", "PIPE", r=0.05, wt=0.005))
-    part = ada.Part("P", placement=placement() if placement else None)
-    a = ada.Assembly("A") / (part / pipe)
-    a.units = file_unit
+    f = ada.Units.get_scale_factor("m", file_unit)
+    sec = ada.Section("PSec", "PIPE", r=0.05 * f, wt=0.005 * f, units=file_unit)
+    pipe = ada.Pipe("pi", [tuple(c * f for c in p) for p in points], sec, units=file_unit)
+    place = placement().with_scaled_origin(f) if placement else None
+    a = ada.Assembly("A", units=file_unit) / (ada.Part("P", placement=place, units=file_unit) / pipe)
     expected = list(pipe.segments)
     assert sum(isinstance(s, ada.PipeSegElbow) for s in expected) == len(points) - 2
 
@@ -116,12 +117,12 @@ def test_pipe_survives_a_written_file(tmp_path, points, placement, writer, file_
             assert seg.arc_seg.radius == seg.bend_radius
         assert seg.section.type == exp.section.type == ada.Section.TYPES.TUBULAR
         assert (seg.section.r, seg.section.wt) == pytest.approx((exp.section.r * scale, exp.section.wt * scale))
-        # Bends rebuilt in mm can be tighter than the pipe is wide. Such a body folds over itself, and whether the
-        # kernel builds it depends on the last digits, so it is compared only where no conversion changes them
-        folds = isinstance(exp, ada.PipeSegElbow) and exp.bend_radius < exp.section.r
-        if folds and file_unit != model_unit:
-            continue
-        (bounds, volume), (exp_bounds, exp_volume) = _body(seg), _body(exp)
+        # In the system of the pipe, and where that is in the world. The kernel's box around a turned bend can be up to
+        # 8 mm too wide, and whether it is depends on the last digits
+        matrix, exp_matrix = (np.eye(4) if m is None else m for m in (seg.world_matrix(), exp.world_matrix()))
+        np.testing.assert_allclose(matrix[:3, :3], exp_matrix[:3, :3], rtol=0, atol=1e-9)
+        np.testing.assert_allclose(matrix[:3, 3], exp_matrix[:3, 3] * scale, rtol=0, atol=tol)
+        (bounds, volume), (exp_bounds, exp_volume) = _body(seg, in_world=False), _body(exp, in_world=False)
         # The kernel widens the bounds of a bend by 1e-7 of the unit it is built in, so by another length in each unit
         widened = 1e-7 * (1 + scale)
         np.testing.assert_allclose(bounds, exp_bounds * scale, rtol=0, atol=tol + widened)

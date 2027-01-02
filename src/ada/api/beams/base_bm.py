@@ -27,6 +27,7 @@ from ada.geom.points import Point
 from ada.materials import Material
 from ada.materials.utils import get_material
 from ada.sections import Section
+from ada.sections.concept import SECTION_DIMENSIONS
 from ada.sections.string_to_section import interpret_section_str
 
 if TYPE_CHECKING:
@@ -92,7 +93,7 @@ class BeamHinge:
 
 def _dimensions(sec: Section) -> tuple:
     """What can change in a section in place. The units stand for the outline of a section given by curves."""
-    return sec.units, sec.h, sec.w_top, sec.w_btn, sec.t_w, sec.t_ftop, sec.t_fbtn, sec.r, sec.r_inner, sec.wt
+    return sec.units, *(getattr(sec, name) for name in SECTION_DIMENSIONS)
 
 
 class Beam(BackendGeom):
@@ -460,6 +461,8 @@ class Beam(BackendGeom):
             pen.units = value
         scale = Units.get_scale_factor(self._units, value)
         self._e1, self._e2 = (None if e is None else Direction(*(e * scale)) for e in (self._e1, self._e2))
+        self._placement = self._placement.with_scaled_origin(scale)
+        self._orientation = self._orientation.with_scaled_origin(scale)
 
         self._units = value
         self._geometry_changed()

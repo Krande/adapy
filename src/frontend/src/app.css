@@ -112,3 +112,15 @@ body {
     box-shadow: inset 0 0 6px rgba(0, 0, 0, 0.3);
     outline: 1px solid rgb(17, 17, 17);
 }
+/* A phone's bottom sheet is open (layout/phoneSheets.ts): nothing of the 3D view is drawn over it or
+   takes a press meant for it. The view's overlays have z-indexes of their own, some as high as the
+   layer the sheets are in and later in the document; made a stacking context, the view keeps them
+   all under that layer. What sits at the view's bottom edge is behind the sheet whatever its height,
+   and would shine through a translucent panel colour: it is hidden until the sheet closes.
+   Invisible only: a result playing on goes on. */
+[data-phone-sheet] [data-view-with-overlays] {
+    isolation: isolate;
+}
+[data-phone-sheet] [data-view-bottom-overlay] {
+    visibility: hidden;
+}

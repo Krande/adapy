@@ -122,3 +122,32 @@ test("a scene whose load failed after it was cleared tells everyone its objects 
     assert.equal(scene.objects.length, 0);
     assert.ok(told > 0 && changed > 0);
 });
+
+test("a file from disk or a shared copy that takes a stored file's name is not described as that file", async () => {
+    const {describeLoadedModel, describeStoredModel, startSceneRecording} = await import("@/utils/scene/sceneRestore");
+    const {markLocalSource, shownSource, STORED_SOURCE} = await import("@/utils/groups/localSources");
+    startSceneRecording();
+    const v = viewport([]);
+    const stored = async () => {
+        useLoadQueueStore.getState().enqueue({name: "a.glb"});
+        while (useLoadQueueStore.getState().current) await settle(5);
+        await settle(5);
+    };
+    try {
+        await stored();
+        assert.ok(describeLoadedModel("a.glb"), "a stored file can be loaded again");
+        markLocalSource("a.glb", 8);
+        assert.equal(shownSource("a.glb"), STORED_SOURCE, "still on screen while the file from disk loads");
+        await loadModel(from("a.glb"));
+        assert.equal(describeLoadedModel("a.glb"), null);
+        await loadModel({...from("a.glb"), sharedCopy: true});
+        assert.equal(describeLoadedModel("a.glb"), null);
+        assert.ok(describeStoredModel("a.glb"), "the stored one is still known");
+        useModelState.getState().unregisterLoadedSource("a.glb");
+        await stored();
+        assert.equal(shownSource("a.glb"), STORED_SOURCE);
+        assert.ok(describeLoadedModel("a.glb"));
+    } finally {
+        v.close();
+    }
+});

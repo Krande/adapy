@@ -17,6 +17,7 @@ import { create } from "zustand";
 
 import { capabilities } from "@/services/capabilities";
 import type { ModelStatsSource } from "@/services/capabilities";
+import { showNotice } from "@/state/noticeToast";
 import type { ModelStats, StatsTabKey } from "@/utils/stats/modelStats";
 
 export interface StatsState {
@@ -120,8 +121,10 @@ export const useStatsStore = create<StatsState>((set, get) => {
       set({ exporting: true, exportMenuOpen: false });
       try {
         await capabilities.stats.exportStats(source, fmt, activeTab);
-      } catch {
-        // A failed export is non-fatal; leave the panel as-is.
+      } catch (err) {
+        // Non-fatal: the panel stays as it is, and the export can be tried again from it.
+        console.warn("[stats] exporting the statistics failed:", err);
+        showNotice("The statistics could not be exported. Check your connection and try again.", { stay: true });
       } finally {
         set({ exporting: false });
       }

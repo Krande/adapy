@@ -454,7 +454,18 @@ function channel<T>(): {on: (listener: (value: T) => void) => () => void; emit: 
             subscribers.add(listener);
             return () => void subscribers.delete(listener);
         },
-        emit: (value) => subscribers.forEach((l) => l(value)),
+        // Each is told, whatever another does with it; the first failure goes to whoever announced.
+        emit: (value) => {
+            const errors: unknown[] = [];
+            subscribers.forEach((l) => {
+                try {
+                    l(value);
+                } catch (err) {
+                    errors.push(err);
+                }
+            });
+            if (errors.length) throw errors[0];
+        },
     };
 }
 

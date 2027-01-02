@@ -6,12 +6,15 @@ from typing import TYPE_CHECKING, Any, List
 
 from ada.api.containers import Beams, Connections
 from ada.api.member_frames import MemberFrames
+from ada.api.nodes import Node
 from ada.api.spatial.part import Part
 from ada.base.physical_objects import BackendGeom
+from ada.base.units import Units
 from ada.config import logger
+from ada.geom.points import Point
 
 if TYPE_CHECKING:
-    from ada import Beam, Node
+    from ada import Beam
 
 
 @dataclass
@@ -57,7 +60,8 @@ class JointBase(BackendGeom, ABC):
     num_mem: int
 
     def __init__(self, name, members: List[Beam], centre: Any[float], parent: Connections = None):
-        super(JointBase, self).__init__(name, parent=parent)
+        # The centre is where the members meet, in their unit
+        super(JointBase, self).__init__(name, parent=parent, units=members[0].units if members else Units.M)
         self._init_check(members)
         self._centre = centre
         self._beams = Beams(members)
@@ -84,7 +88,7 @@ class JointBase(BackendGeom, ABC):
         from ada import PrimBox
 
         p1, p2 = mem_base.bbox().minmax
-        mem_incoming.add_boolean(PrimBox(f"{self.name}_neg", p1, p2))
+        mem_incoming.add_boolean(PrimBox(f"{self.name}_neg", p1, p2, units=mem_base.units))
 
     def _get_landing_member(self, members) -> Beam:
         frames = MemberFrames()
@@ -106,6 +110,25 @@ class JointBase(BackendGeom, ABC):
     @property
     def beams(self) -> Beams:
         return self._beams
+
+    @property
+    def units(self):
+        return self._units
+
+    @units.setter
+    def units(self, value):
+        """Converts the centre. The members belong to a part, and are converted with it."""
+        if isinstance(value, str):
+            value = Units.from_str(value)
+        if value == self._units:
+            return
+        scale_factor = Units.get_scale_factor(self._units, value)
+        if isinstance(self._centre, Node):
+            self._centre.units = value
+        elif self._centre is not None:
+            self._centre = Point(*(float(c) * scale_factor for c in self._centre))
+        self._placement = self._placement.with_scaled_origin(scale_factor)
+        self._units = value
 
     @property
     def centre(self) -> Node:

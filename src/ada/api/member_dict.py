@@ -205,13 +205,11 @@ def section_outline(section: Section | None, ndigits: int = NDIGITS) -> dict:
     return out
 
 
-_PARAMETRIC_KEYS = ("h", "w_top", "w_btn", "t_w", "t_ftop", "t_fbtn", "r", "r_inner", "wt")
-
-
 def section_from_dict(d: dict, units="m") -> Section:
     """The section a section dict describes: a POLY from its ``outer`` (and ``inner``) outline, else a section of
     its ``type`` with the dimensions it gives, else the section ada makes from its ``name``."""
     from ada import Section
+    from ada.sections.concept import SECTION_DIMENSIONS
 
     name = str(d.get("name") or "")
     kind = str(d.get("type") or "").upper()
@@ -224,7 +222,7 @@ def section_from_dict(d: dict, units="m") -> Section:
             inner_poly=outline_from_list(inner) if inner else None,
             units=units,
         )
-    dims = {k: float(d[k]) for k in _PARAMETRIC_KEYS if isinstance(d.get(k), (int, float))}
+    dims = {k: float(d[k]) for k in SECTION_DIMENSIONS if isinstance(d.get(k), (int, float))}
     if kind and kind != "POLY" and dims:
         return Section(name or kind, kind, units=units, **dims)
     if name:

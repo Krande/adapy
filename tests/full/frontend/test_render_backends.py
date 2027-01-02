@@ -639,7 +639,7 @@ async def _link_notice(page: Page, file: str) -> str:
     await _until(page, notice.is_visible, f"the notice about {file}", 40)
     said = await notice.locator("span").inner_text()
     assert await page.get_by_label(f"Dismiss error for {file}").count() == 0, "the activity toast lists it as well"
-    about = notice.locator("xpath=../*").filter(has_text=file)
+    about = notice.locator("xpath=../../*").filter(has_text=file)
     assert await about.count() == 1, f"more than one toast about {file}: {await about.all_inner_texts()}"
     return said
 

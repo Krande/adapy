@@ -458,7 +458,7 @@ def test_one_made_while_a_publish_still_writes_is_not_taken_for_the_finished_one
 
 
 def test_fifty_patches_in_a_row_read_the_trees_twice(files, reads, monkeypatch):
-    monkeypatch.setattr(co.OverviewMaker, "GAP_S", 3.0)
+    monkeypatch.setattr(co.OverviewMaker, "GAP_S", 3600.0)  # however long the fifty take
     _tree(files)
     _geometry(files)
     for n in range(50):
@@ -467,6 +467,9 @@ def test_fifty_patches_in_a_row_read_the_trees_twice(files, reads, monkeypatch):
         assert summary["overviews"] == {PLANT: "made" if n == 0 else "later"}
     maker = worker_overviews.overview_maker(files.storage)
     assert maker.waiting == 1
+    # The gap has passed.
+    monkeypatch.setattr(co.OverviewMaker, "GAP_S", 0.0)
+    maker._later = dict.fromkeys(maker._later, 0.0)
 
     async def idle_worker():
         slots = _JobSlots(1)

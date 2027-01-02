@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import cached_property, lru_cache
@@ -602,11 +603,13 @@ class Placement:
         length unit. The axes, ``scale`` and ``parent`` carry over. A new object rather than an
         in-place edit, so a placement shared by several owners is not scaled once per owner;
         a zero origin (or ``factor == 1``) returns ``self``."""
-        origin = np.asarray(self.origin, dtype=float)
-        if factor == 1.0 or not origin.any():
+        origin = [float(c) for c in self.origin]
+        if factor == 1.0 or not any(origin):
             return self
-        scaled = Placement(origin=origin * factor, xdir=self.xdir, ydir=self.ydir, zdir=self.zdir, scale=self.scale)
-        scaled.parent = self.parent
+        # Copied rather than constructed: the axes need not be computed for this, or computed again
+        scaled = copy.copy(self)
+        scaled.origin = Point(*(c * factor for c in origin))
+        scaled._is_identity = scaled._abs_memo = None
         return scaled
 
     def copy_to(self) -> Placement:

@@ -356,6 +356,71 @@ def test_filing_keeps_attachments_home_and_posts_a_clean_issue(tmp_path, fdb):
         app.dependency_overrides.clear()
 
 
+@pytest.mark.parametrize("private", [True, False])
+@pytest.mark.parametrize("category", list(fb.CATEGORIES))
+def test_a_recording_of_any_category_is_kept_and_only_counted_in_the_issue(tmp_path, fdb, category, private):
+    fdb["forge"] = _FakeForge(private=private)
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        app.state.db_pool = object()
+        _as(app, _user())
+        sent = _feedback(category=category, trace=_trace(), video="data:video/webm;base64," + B64(WEBM))
+        rid = client.post("/api/feedback", json=sent).json()["id"]
+        alone = client.post("/api/feedback", json=_feedback(category=category, trace=_trace())).json()["id"]
+
+        _as(app, _user(sub="admin-1", is_admin=True))
+        items = {i["id"]: i for i in client.get("/api/feedback/mine?all=1").json()["items"]}
+        assert items[rid]["category"] == category
+        assert items[rid]["attachments"] == ["recording.webm", "trace.json"]
+        assert items[alone]["attachments"] == ["trace.json"]
+        assert set(client.get(f"/api/admin/issue-reports/{rid}").json()["assets"]) == {"recording.webm", "trace.json"}
+        for at in (f"/api/feedback/{rid}/assets", f"/api/admin/issue-reports/{rid}/assets"):
+            film, trace = client.get(f"{at}/recording.webm"), client.get(f"{at}/trace.json")
+            assert film.status_code == trace.status_code == 200
+            assert film.content == WEBM and len(trace.json()["events"]) == 4
+        _as(app, _user(sub="member-2"))
+        assert client.get(f"/api/feedback/{rid}/assets/recording.webm").status_code == 404
+
+        issue, without_film = fdb["forge"].created
+        assert issue["labels"][-1] == f"feedback:{category}"
+        for told, film in ((issue, "attached"), (without_film, "no")):
+            assert "- Recorded trace: 4 event(s)" in told["body"] and f"- Screen recording: {film}" in told["body"]
+            for kept in (
+                "recording.webm",
+                "trace.json",
+                "deck.ifc",
+                "project:p1",
+                "hide 1 object",
+                "fetch failed",
+                fb.TRACE_FORMAT,
+                B64(WEBM),
+                TOKEN,
+            ):
+                assert kept not in told["body"] and kept not in told["title"], kept
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("category", list(fb.CATEGORIES))
+def test_a_recording_too_large_or_of_a_wrong_kind_is_refused_in_any_category(tmp_path, fdb, monkeypatch, category):
+    monkeypatch.setattr(fb, "VIDEO_MAX_BYTES", 1000)
+    monkeypatch.setattr(fb, "TRACE_MAX_BYTES", 1000)
+    long = json.dumps({"format": fb.TRACE_FORMAT, "events": [], "env": {"x": "y" * 1000}})
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        app.state.db_pool = object()
+        _as(app, _user())
+        for bad, field in (
+            ({"video": B64(WEBM + b"\x00" * 1000)}, "video"),
+            ({"video": B64(PNG)}, "video"),
+            ({"trace": long}, "trace"),
+            ({"trace": json.dumps({"format": "other", "events": []})}, "trace"),
+        ):
+            r = client.post("/api/feedback", json=_feedback(category=category, **bad))
+            assert r.status_code == 422 and r.json()["missing"] == [field], bad
+        assert fdb["rows"] == {}
+        app.dependency_overrides.clear()
+
+
 def test_a_public_repository_gets_no_notes(tmp_path, fdb):
     for private in (False, None):  # public, or the forge could not say
         fdb["forge"] = _FakeForge(private=private)

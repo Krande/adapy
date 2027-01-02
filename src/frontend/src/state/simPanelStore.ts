@@ -2,6 +2,8 @@ import {create} from "zustand";
 import {persist} from "zustand/middleware";
 
 import {simTabKey, type RememberedSimTab} from "@/components/simulation/simPanelTabs";
+import {CORE_PANEL_IDS} from "@/layout/corePanelIds";
+import {bringPhoneSheetForward, openBehindPhoneSheet} from "@/layout/phoneSheets";
 import {useAnimationStore} from "./animationStore";
 import {useFeaAnimationStore} from "./feaAnimationStore";
 
@@ -32,9 +34,12 @@ export function currentSimTabKey(): string {
     return simTabKey(useFeaAnimationStore.getState().sourceName, sceneHasResults());
 }
 
-/** Open the Simulation panel on `tab`. */
-export function openSimulationPanel(tab: string): void {
+/** Open the Simulation panel on `tab`. `unasked`: it opens by itself, and on a phone goes behind the
+ *  sheet the user is in (`@/layout/phoneSheets`). */
+export function openSimulationPanel(tab: string, {unasked = false}: {unasked?: boolean} = {}): void {
     useSimPanelStore.getState().remember(tab, currentSimTabKey());
     const anim = useAnimationStore.getState();
+    if (!unasked) bringPhoneSheetForward(CORE_PANEL_IDS.simulation);
+    else if (!anim.isControlsVisible) openBehindPhoneSheet(CORE_PANEL_IDS.simulation);
     if (!anim.isControlsVisible) anim.setIsControlsVisible(true);
 }
