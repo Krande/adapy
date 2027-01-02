@@ -918,6 +918,7 @@ class LocalJobTransport(_BaseTransport):
                 options=dict(opts.get("options") or {}),
                 published_by=str(opts.get("published_by_id") or "unknown"),
                 published_by_display=opts.get("published_by_display"),
+                published_by_is_admin=bool(opts.get("published_by_is_admin", False)),
                 published_via=str(opts.get("published_via") or "user"),
                 dry_run=bool(opts.get("dry_run")),
                 replace_existing=bool(opts.get("replace")),
@@ -925,6 +926,7 @@ class LocalJobTransport(_BaseTransport):
                 storage=self._storage,
                 scope=req.scope,
                 overviews=self._overviews,
+                db_pool=self._pool() if callable(self._pool) else self._pool,
             )
         except LookupError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc

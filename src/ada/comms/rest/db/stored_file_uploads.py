@@ -38,6 +38,18 @@ async def stored_files_recorded(pool: asyncpg.Pool, scope: str, keys: list[str])
     return {r["key"]: r["version"] for r in rows}
 
 
+async def stored_files_uploaders(pool: asyncpg.Pool, scope: str, keys: list[str]) -> dict[str, tuple[str, str]]:
+    """``{key: (version, user_sub)}`` for those of ``keys`` that have a recorded uploader."""
+    if not keys:
+        return {}
+    rows = await pool.fetch(
+        "SELECT key, version, user_sub FROM stored_file_uploads WHERE scope = $1 AND key = ANY($2::text[])",
+        scope,
+        keys,
+    )
+    return {r["key"]: (r["version"], r["user_sub"]) for r in rows}
+
+
 async def stored_file_renamed(pool: asyncpg.Pool, scope: str, old_key: str, old: str, new_key: str, new: str) -> None:
     """Version ``old`` of the file at ``old_key`` lies at ``new_key`` now, as version ``new``: its uploader goes
     with it, in place of whoever was recorded there."""
@@ -68,4 +80,15 @@ async def stored_file_rewritten(pool: asyncpg.Pool, scope: str, key: str, old: s
         key,
         old,
         new,
+    )
+
+
+async def delete_stored_file_uploads(pool: asyncpg.Pool, scope: str, keys: list[str]) -> None:
+    """Remove recorded uploader rows for ``keys`` in ``scope`` (e.g. after deleting the objects)."""
+    if not keys:
+        return
+    await pool.execute(
+        "DELETE FROM stored_file_uploads WHERE scope = $1 AND key = ANY($2::text[])",
+        scope,
+        keys,
     )

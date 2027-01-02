@@ -303,6 +303,7 @@ class FileEntry:
     key: str
     size: int
     last_modified: str | None = None
+    e_tag: str | None = None
 
 
 @dataclass
@@ -516,10 +517,12 @@ class Storage:
     def _entry(self, scope: Scope, meta) -> FileEntry:
         lm = meta.get("last_modified") if isinstance(meta, dict) else getattr(meta, "last_modified", None)
         lm_iso = lm.isoformat() if hasattr(lm, "isoformat") else (str(lm) if lm else None)
+        etag = meta.get("e_tag") if isinstance(meta, dict) else getattr(meta, "e_tag", None)
         return FileEntry(
             key=self._strip_scope_prefix(scope, meta["path"]),
             size=int(meta["size"]),
             last_modified=lm_iso,
+            e_tag=str(etag) if etag else None,
         )
 
     async def list(self, scope: Scope, *, skip_prefixes: Sequence[str] = ()) -> list[FileEntry]:

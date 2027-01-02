@@ -408,10 +408,10 @@ class _SyncStorageFacade:
 
     def put_bytes(
         self, key: str, data: bytes, content_encoding: "str | None" = None, pre_compressed: bool = False
-    ) -> None:
+    ) -> "dict | None":
         # `pre_compressed` only when asked: a stand-in storage need not know the keyword.
         extra = {"pre_compressed": True} if pre_compressed else {}
-        self._run(self._s.put_bytes(self._scope, key, data, content_encoding=content_encoding, **extra))
+        return self._run(self._s.put_bytes(self._scope, key, data, content_encoding=content_encoding, **extra))
 
     def put_path(self, key: str, src, content_encoding: "str | None" = None, pre_compressed: bool = False) -> dict:
         """Stream a file already on local disk to ``key`` -- :meth:`Storage.put_path`, so a large

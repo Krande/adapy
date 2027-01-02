@@ -55,6 +55,11 @@ async def upsert_user(
     )
 
 
+async def user_is_admin(pool: asyncpg.Pool, sub: str) -> bool:
+    """Whether ``users.is_admin`` is True for ``sub``; False if missing or NULL."""
+    return bool(await pool.fetchval("SELECT is_admin FROM users WHERE sub = $1", sub))
+
+
 def _iso(ts) -> str | None:
     return ts.isoformat() if ts else None
 

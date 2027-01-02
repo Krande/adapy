@@ -43,6 +43,7 @@ import time
 import traceback as tb_module
 
 import asyncpg
+from fastapi import HTTPException
 
 from ada.assets.keys import ASSET_PREFIX, STAGING_SEGMENT
 from ada.assets.manifest import Actor
@@ -55,6 +56,8 @@ from ada.assets.publish import (
 from ada.assets.publishers import AssetPublisherError, asset_publisher
 from ada.config import logger
 
+from .. import db as db_module
+from ..auth import User
 from ..collection_overview import collections_of_keys
 from ..db.attribute_index import (
     ATTRIBUTE_INDEX_PATCH_ROLE,
@@ -266,6 +269,16 @@ async def _run_asset_publish(
         display=opts.get("published_by_display"),
         application=opts.get("published_by_application"),
     )
+    if "published_by_is_admin" in opts:
+        published_by_is_admin = bool(opts["published_by_is_admin"])
+    elif db_pool is not None and published_by.id not in ("", "unknown", "system"):
+        try:
+            published_by_is_admin = await db_module.user_is_admin(db_pool, published_by.id)
+        except Exception:  # noqa: BLE001 - fail closed when admin status cannot be verified
+            logger.warning("worker: asset_publish %s could not look up admin flag for %s", job_id, published_by.id)
+            published_by_is_admin = False
+    else:
+        published_by_is_admin = False
     published_via = str(opts.get("published_via") or "user")
 
     # What each phase took, in the summary beside the outcome: a provider sweep records it per
@@ -314,23 +327,76 @@ async def _run_asset_publish(
         try:
             touched = {k.rsplit("/", 1)[0] for k in (w.key for w in plan.writes)}
             occupied: set[str] = set()
+            occupied_entries = {}
             for prefix in sorted(touched):
                 if not prefix.startswith(f"{ASSET_PREFIX}/"):
                     continue
                 entries = await storage.list_prefix(scope, f"{prefix}/")
-                occupied.update(e.key for e in entries)
+                for entry in entries:
+                    occupied.add(entry.key)
+                    occupied_entries[entry.key] = entry
         except Exception as exc:
             logger.exception("worker: asset_publish occupancy check failed for job %s", job_id)
             await queue.update(job_id, status=JOB_STATUS_ERROR, stage="publish", error=str(exc))
             await _audit_done(db_pool, job_id, "error", str(exc), started_at)
             return
 
+        if replace_existing and not dry_run and occupied_entries:
+            from ..replacing import check_may_replace_published
+
+            try:
+                await check_may_replace_published(
+                    storage,
+                    db_pool,
+                    scope,
+                    occupied_entries,
+                    (w.key for w in plan.writes),
+                    published_by_id=published_by.id,
+                    published_via=published_via,
+                    published_by_is_admin=published_by_is_admin,
+                )
+            except Exception as exc:  # noqa: BLE001 - refusal or DB lookup failure must abort before any write
+                msg = getattr(exc, "detail", str(exc))
+                logger.error("worker: asset_publish %s refused: %s", job_id, msg)
+                await queue.update(job_id, status=JOB_STATUS_ERROR, stage="publish", error=msg)
+                await _audit_done(db_pool, job_id, "error", msg, started_at)
+                return
+
+        from ..replacing import ReplaceRefused, is_ruled_scope, write_published_key
+
+        use_may_write = not dry_run and published_via == "user" and is_ruled_scope(scope)
+        actor = User(
+            sub=published_by.id,
+            email="",
+            display_name=published_by.display or "",
+            groups=frozenset(),
+            is_admin=published_by_is_admin,
+        )
+        written_count = 0
+
         def _write(key: str, data: bytes) -> None:
+            nonlocal written_count
             # A hierarchy spine arrives gzip-compressed from apply_publish_plan (gzip at rest):
             # store it as-is and label it, so the blob route and presigned reads carry its
             # Content-Encoding.
             encoding = stored_encoding(data)
-            sync_storage.put_bytes(key, data, content_encoding=encoding, pre_compressed=encoding is not None)
+            if use_may_write:
+                asyncio.run_coroutine_threadsafe(
+                    write_published_key(
+                        storage,
+                        db_pool,
+                        actor,
+                        scope,
+                        key,
+                        data,
+                        content_encoding=encoding,
+                        pre_compressed=encoding is not None,
+                    ),
+                    loop,
+                ).result()
+            else:
+                sync_storage.put_bytes(key, data, content_encoding=encoding, pre_compressed=encoding is not None)
+            written_count += 1
 
         timings["occupancy_ms"] = round((time.perf_counter() - t0) * 1000)
         t0 = time.perf_counter()
@@ -349,18 +415,28 @@ async def _run_asset_publish(
                     provider=str(provider_id),
                 ),
             )
-        except PublishError as exc:
+        except (PublishError, ReplaceRefused, HTTPException) as exc:
             # The refusals core makes on purpose: the owner gate, an occupied revision, a plan
-            # whose order would leave a manifest describing blobs that are not there yet.
-            logger.error("worker: asset_publish %s refused: %s", job_id, exc)
-            await queue.update(job_id, status=JOB_STATUS_ERROR, stage="publish", error=str(exc))
-            await _audit_done(db_pool, job_id, "error", str(exc), started_at)
+            # whose order would leave a manifest describing blobs that are not there yet, or a
+            # concurrent write / DB-lookup refusal from may_write.
+            msg = getattr(exc, "detail", str(exc))
+            logger.error("worker: asset_publish %s refused: %s", job_id, msg)
+            await queue.update(job_id, status=JOB_STATUS_ERROR, stage="publish", error=msg)
+            await _audit_done(db_pool, job_id, "error", msg, started_at)
             return
         except Exception as exc:
             logger.exception("worker: asset_publish write failed for job %s", job_id)
             await queue.update(job_id, status=JOB_STATUS_ERROR, stage="publish", error=str(exc))
             await _audit_done(db_pool, job_id, "error", str(exc), started_at, traceback=tb_module.format_exc())
             return
+
+        if use_may_write and db_pool is None and written_count > 0:
+            msg = (
+                "this worker has no database pool (DATABASE_URL unset): the uploader was not recorded, "
+                "so only an administrator may replace or delete these published files"
+            )
+            logger.warning("worker: asset_publish %s: %s", job_id, msg)
+            warnings.append(msg)
 
         timings["write_ms"] = round((time.perf_counter() - t0) * 1000)
         timings["writes"] = len(plan.writes)
