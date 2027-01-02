@@ -155,7 +155,7 @@ def write_step_leaving_nothing_out(model, out_path: pathlib.Path, schema: str | 
     without a single solid is written again, whole, by the streaming writer; it is kept when it holds more."""
     from ada.config import logger
 
-    stats = model.to_stp(str(out_path), schema=schema) or {"emitted": 0, "skipped": 0}
+    stats = model.to_stp(str(out_path), writer="occ", schema=schema) or {"emitted": 0, "skipped": 0}
     if _step_has_solids(out_path) or not stats["skipped"]:
         return stats
     names = stats.get("skipped_names", [])
@@ -167,7 +167,11 @@ def write_step_leaving_nothing_out(model, out_path: pathlib.Path, schema: str | 
         len(names),
         name_list(names),
     )
-    return model.to_stp(str(out_path), writer="stream", fuse_fem=False, schema=schema)
+    stream_stats = model.to_stp(str(out_path), writer="stream", fuse_fem=False, schema=schema) or {
+        "emitted": 0,
+        "skipped": 0,
+    }
+    return {**stream_stats, "writer": "stream"}
 
 
 def _write_ifc_model_as_step(src_path: pathlib.Path, on_progress: ProgressFn, out_path: pathlib.Path) -> dict:
@@ -220,7 +224,8 @@ def _via_ada_to_step(
         except BaseException:
             out_path.unlink(missing_ok=True)
             raise
-        engine_record.ran("occ STEP writer", {**stats, "total": stats["emitted"] + stats["skipped"]})
+        engine = "python STEP writer" if stats.get("writer") == "stream" else "occ STEP writer"
+        engine_record.ran(engine, {**stats, "total": stats["emitted"] + stats["skipped"]})
         on_progress("ready", 1.0)
         return out_path
     model = _load_with_ada(src_path, source_ext)
@@ -300,7 +305,8 @@ def _via_ada_to_step(
                 )
             stats = write_step_leaving_nothing_out(model, out_path)
             if stats.get("skipped") or stats.get("faceted"):
-                engine_record.ran("occ STEP writer", {**stats, "total": stats["emitted"] + stats["skipped"]})
+                engine = "python STEP writer" if stats.get("writer") == "stream" else "occ STEP writer"
+                engine_record.ran(engine, {**stats, "total": stats["emitted"] + stats["skipped"]})
         on_progress("ready", 1.0)
         returned_path = True
         return out_path

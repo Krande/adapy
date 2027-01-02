@@ -118,10 +118,12 @@ def build_design_data_extension(
                 # not the planar polygon Plate.get_cog()/.get_mass() assume) -- left without
                 # mass/cog, same as before this feature; the mass overlay's "Other" bucket, not
                 # "Plates", picks up anything that reaches the scene with neither set.
-                object_metadata[obj.name] = curved_plate_metadata(obj.name, obj.t, obj.material)
+                object_metadata[obj.name] = curved_plate_metadata(obj.name, obj.t, obj.material, units=obj.units)
             elif isinstance(obj, Plate):
                 mass_kg, cog = _plate_mass_cog(obj, mass_cache)
-                object_metadata[obj.name] = plate_metadata(obj.name, obj.t, obj.material, mass_kg=mass_kg, cog=cog)
+                object_metadata[obj.name] = plate_metadata(
+                    obj.name, obj.t, obj.material, mass_kg=mass_kg, cog=cog, units=obj.units
+                )
             elif isinstance(obj, MassPoint):
                 # A concept point mass: already carried into the scene as its own MassGlyph
                 # (`build_mass_glyphs`, below) -- the mass overlay reads that, not
@@ -275,18 +277,27 @@ def _weld_metadata(weld) -> dict:
     metadata dict — `{"type": "weld", ...}` distinguishes weld entries
     from beam/plate ones that already live in the same map.
     """
+    from ada.base.units import Units
+
+    scale = Units.get_scale_factor(getattr(weld, "units", Units.M), Units.M)
+
+    def _s(v):
+        if v is None:
+            return None
+        return v if scale == 1.0 else v * scale
+
     meta = {
         "type": "weld",
         "weld_type": weld.type.value if weld.type is not None else None,
-        "throat": weld.throat,
-        "leg1": weld.leg1,
-        "leg2": weld.leg2,
+        "throat": _s(weld.throat),
+        "leg1": _s(weld.leg1),
+        "leg2": _s(weld.leg2),
         "sided": weld.sided,
         "intermittent": (
             {
-                "pitch": weld.intermittent.pitch,
-                "length_on": weld.intermittent.length_on,
-                "length_off": weld.intermittent.length_off,
+                "pitch": _s(weld.intermittent.pitch),
+                "length_on": _s(weld.intermittent.length_on),
+                "length_off": _s(weld.intermittent.length_off),
             }
             if weld.intermittent is not None
             else None
@@ -295,11 +306,11 @@ def _weld_metadata(weld) -> dict:
         "members": [m.name for m in weld.members if getattr(m, "name", None)],
     }
     # Where the weld runs, read from its line (the sweep curve, else p1 -> p2): its ``length`` (m) for
-    # the inspector, and ``at``, the point halfway along it by length, where the viewer labels it. Left
-    # out for a weld with no line (a bead given as a shape).
+    # the inspector, and ``at``, the point halfway along it by length (model coordinates), where the
+    # viewer labels it. Left out for a weld with no line (a bead given as a shape).
     line = weld_line(weld)
     if len(line) >= 2:
-        meta["length"] = _polyline_length(line)
+        meta["length"] = _polyline_length(line) * scale
         meta["at"] = _halfway_along(line)
     return meta
 
@@ -355,8 +366,10 @@ def _build_design_stats(part_or_assembly, *, mass_cache=None):
 
     from ada import Beam, Plate
     from ada.api.mass_cache import mass_props
+    from ada.base.units import Units
     from ada.config import logger
     from ada.extension import design_extension_schema as design_ext
+    from ada.materials.unit_values import density
 
     counts: Counter[str] = Counter()
     vol_total = 0.0
@@ -386,11 +399,13 @@ def _build_design_stats(part_or_assembly, *, mass_cache=None):
             continue
 
         if vol > 0:
-            vol_total += vol
-            cog_vol_accum += cog * vol
+            scale = Units.get_scale_factor(obj.units, Units.M)
+            vol_m3 = vol if scale == 1.0 else vol * (scale**3)
+            vol_total += vol_m3
+            cog_vol_accum += cog * vol_m3
 
         try:
-            rho = float(obj.material.model.rho)
+            rho = float(density(obj.material, obj.units))
         except (AttributeError, TypeError):
             rho = None
 

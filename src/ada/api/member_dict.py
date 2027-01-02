@@ -95,7 +95,7 @@ def _fillet_corner(arc, prev_seg, next_seg, tol: float = 1e-6):
     return (float(corner[0]), float(corner[1])), float(r)
 
 
-def _points_from_segments(segments) -> list[tuple[float, float, float | None]]:
+def _points_from_segments(segments, tol: float = 1e-6) -> list[tuple[float, float, float | None]]:
     """A loop of line and arc segments as corner points with fillet radii. An arc that is not a fillet between
     two lines is kept as its start and middle points (a polygon through it)."""
     from ada.api.curves import ArcSegment
@@ -104,7 +104,7 @@ def _points_from_segments(segments) -> list[tuple[float, float, float | None]]:
     corners = {}
     for i, seg in enumerate(segments):
         if isinstance(seg, ArcSegment):
-            corners[i] = _fillet_corner(seg, segments[i - 1], segments[(i + 1) % n])
+            corners[i] = _fillet_corner(seg, segments[i - 1], segments[(i + 1) % n], tol=tol)
     out = []
     for i, seg in enumerate(segments):
         if isinstance(seg, ArcSegment):
@@ -136,7 +136,7 @@ def _in_reading_order(points: list) -> list:
     return turned if not is_clockwise(turned) else points
 
 
-def outline_to_list(curve: CurvePoly2d | None, ndigits: int = NDIGITS) -> list[list] | None:
+def outline_to_list(curve: CurvePoly2d | None, ndigits: int = NDIGITS, scale: float = 1.0) -> list[list] | None:
     """A closed 2D outline as ``[[x, y], [x, y, r], ...]``: its points in its own plane, ``r`` where a point's
     corner is rounded. None for no curve.
 
@@ -150,15 +150,15 @@ def outline_to_list(curve: CurvePoly2d | None, ndigits: int = NDIGITS) -> list[l
     radii = dict(getattr(curve, "radiis", None) or {})
     segments = getattr(curve, "_segments", None)  # built only for a curve made from segments, or once drawn
     if not radii and segments and any(isinstance(s, ArcSegment) for s in segments):
-        points = _points_from_segments(segments)
+        points = _points_from_segments(segments, tol=1e-6 / scale)
     else:
         points = [(float(p[0]), float(p[1]), radii.get(i)) for i, p in enumerate(curve.points2d)]
     points = _in_reading_order(points)
     out = []
     for x, y, r in points:
-        item = [num(x, ndigits), num(y, ndigits)]
+        item = [num(x * scale, ndigits), num(y * scale, ndigits)]
         if r:
-            rr = num(r, ndigits)
+            rr = num(r * scale, ndigits)
             if rr:
                 item.append(rr)
         out.append(item)
@@ -187,16 +187,19 @@ def _type_name(section) -> str | None:
 
 
 def section_outline(section: Section | None, ndigits: int = NDIGITS) -> dict:
-    """``{"outer": [...], "inner": [...]}`` for a POLY section (``inner`` only where it has a void); empty for
-    any other section, which its name and dimensions describe."""
+    """``{"outer": [...], "inner": [...]}`` (in metres) for a POLY section (``inner`` only where it has a void);
+    empty for any other section, which its name and dimensions describe."""
     if section is None or str(_type_name(section) or "").upper() != "POLY":
         return {}
+    from ada.base.units import Units
+
+    scale = Units.get_scale_factor(getattr(section, "units", Units.M), Units.M)
     out = {}
     try:
-        outer = outline_to_list(getattr(section, "poly_outer", None), ndigits)
+        outer = outline_to_list(getattr(section, "poly_outer", None), ndigits, scale=scale)
         if outer:
             out["outer"] = outer
-            inner = outline_to_list(getattr(section, "poly_inner", None), ndigits)
+            inner = outline_to_list(getattr(section, "poly_inner", None), ndigits, scale=scale)
             if inner:
                 out["inner"] = inner
     except Exception as exc:  # noqa: BLE001 - metadata never fails a scene for what it cannot say
@@ -330,7 +333,7 @@ class UnknownPrimitive(ValueError):
     """A boolean whose primitive the dict does not describe (``note``)."""
 
 
-def primitive_from_dict(d: dict, name: str):
+def primitive_from_dict(d: dict, name: str, units="m"):
     """The primitive :func:`primitive_to_dict` wrote. Raises :class:`UnknownPrimitive` for one it could not."""
     from ada import (
         BoolHalfSpace,
@@ -344,7 +347,7 @@ def primitive_from_dict(d: dict, name: str):
     )
 
     kind = d.get("kind")
-    kwargs: dict[str, Any] = {}
+    kwargs: dict[str, Any] = {"units": units}
     if d.get("place"):
         p = d["place"]
         kwargs["placement"] = Placement(origin=p["origin"], xdir=p.get("xdir"), zdir=p.get("zdir"))
@@ -365,11 +368,11 @@ def primitive_from_dict(d: dict, name: str):
             name, pts, float(d["angle"]), origin=d["origin"], xdir=d["xdir"], normal=d["normal"], **kwargs
         )
     if kind == "half_space":
-        return BoolHalfSpace(d["origin"], d["normal"], flip=bool(d.get("flip")), name=name)
+        return BoolHalfSpace(d["origin"], d["normal"], flip=bool(d.get("flip")), name=name, units=units)
     raise UnknownPrimitive(f"boolean {name!r}: {kind!r} cannot be made ({d.get('note') or 'unknown kind'})")
 
 
-def booleans_from_list(items: list[dict] | None, prefix: str = "bool", strict: bool = True) -> list[Boolean]:
+def booleans_from_list(items: list[dict] | None, prefix: str = "bool", strict: bool = True, units="m") -> list[Boolean]:
     """The booleans :func:`booleans_to_list` wrote, as ``ada.Boolean``. A primitive that was not written
     (``note``) raises :class:`UnknownPrimitive` when ``strict``; else it is left out with a warning."""
     from ada import Boolean
@@ -379,7 +382,7 @@ def booleans_from_list(items: list[dict] | None, prefix: str = "bool", strict: b
     for i, d in enumerate(items or []):
         name = f"{prefix}_{i + 1}"
         try:
-            prim = primitive_from_dict(d, name)
+            prim = primitive_from_dict(d, name, units=units)
         except UnknownPrimitive:
             if strict:
                 raise
@@ -390,9 +393,10 @@ def booleans_from_list(items: list[dict] | None, prefix: str = "bool", strict: b
     return out
 
 
-def add_booleans(beam: Beam, items: list[dict] | None, strict: bool = True) -> Beam:
+def add_booleans(beam: Beam, items: list[dict] | None, strict: bool = True, units=None) -> Beam:
     """Re-add the booleans of a :func:`booleans_to_list` to ``beam``; the beam."""
-    for b in booleans_from_list(items, prefix=f"{beam.name}_bool", strict=strict):
+    bool_units = beam.units if units is None else units
+    for b in booleans_from_list(items, prefix=f"{beam.name}_bool", strict=strict, units=bool_units):
         beam.add_boolean(b.primitive, b.bool_op)
     return beam
 
@@ -404,16 +408,22 @@ def beam_from_metadata(meta: dict) -> Beam:
     """The beam a ``beam_metadata`` dict describes: its name, axis (``n1``, ``n2``, ``up``), section (by outline
     for a POLY), material by name, and booleans."""
     import ada
+    from ada.base.units import Units
 
     axis = meta.get("axis") or meta
-    kwargs: dict[str, Any] = {}
+    raw_units = meta.get("units", Units.M)
+    units = Units.from_str(raw_units) if isinstance(raw_units, str) else raw_units
+    sec = section_from_dict(meta["section"])
+    if units != Units.M:
+        sec.units = units
+    kwargs: dict[str, Any] = {"units": units}
     if axis.get("up"):
         kwargs["up"] = tuple(axis["up"])
     mat = (meta.get("material") or {}).get("name")
     if mat:
         kwargs["mat"] = mat
-    beam = ada.Beam(meta["name"], tuple(axis["n1"]), tuple(axis["n2"]), section_from_dict(meta["section"]), **kwargs)
-    return add_booleans(beam, meta.get("booleans"))
+    beam = ada.Beam(meta["name"], tuple(axis["n1"]), tuple(axis["n2"]), sec, **kwargs)
+    return add_booleans(beam, meta.get("booleans"), units=units)
 
 
 __all__ = [

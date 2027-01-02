@@ -63,7 +63,7 @@ def _check(path, angle, radius):
 
 @pytest.mark.parametrize(("angle", "radius", "nudge"), NUDGED)
 def test_a_rounded_bend_keeps_its_volume(tmp_path, angle, radius, nudge):
-    stats = _model(angle, radius, nudge).to_stp(tmp_path / "out.stp")
+    stats = _model(angle, radius, nudge).to_stp(tmp_path / "out.stp", writer="occ")
 
     assert stats == {"emitted": 1, "skipped": 0}
     _check(tmp_path / "out.stp", angle, radius)
@@ -114,7 +114,7 @@ def test_a_beam_cut_in_two_is_compared_solid_by_solid(tmp_path, monkeypatch, war
     backend, model, path = active_backend(), _model(45.0, 0.4), tmp_path / "out.stp"
     next(model.get_all_physical_objects()).add_boolean(ada.PrimBox("cut", (0.3, -1, -1), (0.5, 1, 1)))
 
-    model.to_stp(path)
+    model.to_stp(path, writer="occ")
 
     assert "but a CAD kernel reads" not in warnings.text
     metre = backend.volume(ada.Beam("straight", (0, 0, 0), (1, 0, 0), "IPE200").solid_occ())

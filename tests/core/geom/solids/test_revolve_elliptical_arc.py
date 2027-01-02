@@ -63,13 +63,23 @@ def test_the_half_ellipsoid_takes_a_bore(backend):
     assert backend.volume(backend.build(dish.solid_geom())) == pytest.approx(HALF_ELLIPSOID - bore, rel=1e-6)
 
 
-def test_the_half_ellipsoid_is_written_with_its_ellipse(tmp_path):
+def test_the_half_ellipsoid_is_written_with_its_ellipse(tmp_path, backend):
     a = ada.Assembly("a") / [ada.Part("p") / [_dish()]]
     a.to_stp(tmp_path / "dish.stp")
+    a.to_stp(tmp_path / "dish_occ.stp", writer="occ")
     a.to_ifc(tmp_path / "dish.ifc")
     step = (tmp_path / "dish.stp").read_text(errors="replace").upper()
+    step_occ = (tmp_path / "dish_occ.stp").read_text(errors="replace").upper()
     ifc = (tmp_path / "dish.ifc").read_text(errors="replace").upper()
-    assert "ELLIPSE(" in step
+    # Default streaming writer emits an exact SURFACE_OF_REVOLUTION (rational NURBS quarter-ellipse)
+    # that reads back with the exact half-ellipsoid volume; the B-rep writer emits ELLIPSE directly.
+    assert "SURFACE_OF_REVOLUTION(" in step
+    solids = [
+        s for r in backend.read_step_shapes((tmp_path / "dish.stp").read_bytes(), "M") for s in backend.solids(r.shape)
+    ]
+    assert len(solids) == 1
+    assert backend.volume(solids[0]) == pytest.approx(HALF_ELLIPSOID, rel=1e-6)
+    assert "ELLIPSE(" in step_occ
     assert "IFCREVOLVEDAREASOLID" in ifc and "IFCELLIPSE" in ifc
     assert "IFCTRIANGULATEDFACESET" not in ifc
 

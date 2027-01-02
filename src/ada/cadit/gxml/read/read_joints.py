@@ -68,9 +68,14 @@ class GenieJoint(JointBase):
 
     @property
     def stub_weight(self) -> float:
+        from ada.base.units import Units
+        from ada.materials.unit_values import density
+
         weight_sum = 0
         for bm in self.stubs:
-            weight_sum += bm.length * bm.section.properties.Ax * bm.material.model.rho
+            sec_scale = Units.get_scale_factor(bm.section.units, bm.units)
+            area = float(bm.section.properties.Ax) * (sec_scale**2)
+            weight_sum += bm.length * area * density(bm.material, bm.units)
         return weight_sum
 
 

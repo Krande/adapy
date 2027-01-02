@@ -138,7 +138,7 @@ test("a file from disk or a shared copy that takes a stored file's name is not d
         assert.ok(describeLoadedModel("a.glb"), "a stored file can be loaded again");
         markLocalSource("a.glb", 8);
         assert.equal(shownSource("a.glb"), STORED_SOURCE, "still on screen while the file from disk loads");
-        await loadModel(from("a.glb"));
+        await loadModel({...from("a.glb"), bytes: {from: "bytes", bytes: new Uint8Array(8)}});
         assert.equal(describeLoadedModel("a.glb"), null);
         await loadModel({...from("a.glb"), sharedCopy: true});
         assert.equal(describeLoadedModel("a.glb"), null);

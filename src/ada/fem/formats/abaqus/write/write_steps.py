@@ -166,11 +166,11 @@ def field_output_str(step: _step_types):
 
 
 def interactions_str(step: _step_types):
-    from .write_interactions import interaction_str
+    from .write_interactions import interaction_str, model_interactions_in_step
 
-    if len(step.interactions) == 0:
-        return "** No Interactions"
-    return "\n".join([interaction_str(interact) for interact in step.interactions.values()])
+    interactions = [*step.interactions.values(), *model_interactions_in_step(step)]
+    interactions = [interaction_str(interact, type(step) is StepExplicit) for interact in interactions]
+    return "\n".join(interactions) if interactions else "** No Interactions"
 
 
 def all_bc_str(step: _step_types):

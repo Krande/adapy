@@ -22,7 +22,7 @@ import {duringSceneReplace} from "@/state/sceneReplace";
 import {beginLoadMetrics} from "@/utils/scene/loadMetrics";
 import {readStoredModel} from "@/utils/scene/storedBlob";
 import {disposeObject3D} from "@/utils/scene/dispose_object";
-import {noteSharedCopy, shownSource} from "@/utils/groups/localSources";
+import {noteSharedCopy, noteStoredSource, shownSource} from "@/utils/groups/localSources";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import {useStatsStore} from "@/state/statsStore";
 import type {SourceUpAxis} from "@/utils/scene/sourceUpAxis";
@@ -440,7 +440,11 @@ async function loadAndRegisterInFrame(source: LoadModelSource, ticket?: LoadTick
         disposeObject3D(group);
         return abandon();
     }
-    if (sourceName) noteSharedCopy(sourceName, source.sharedCopy === true);
+    // What is in the scene under the name is this model from here on, and not before: a load that fails or
+    // is given up leaves what was there, with its mark. A file from disk is loaded from its bytes, so what
+    // was read from storage or sent by the server is none.
+    if (sourceName && !source.sharedCopy && bytes.from !== "bytes") noteStoredSource(sourceName);
+    else if (sourceName) noteSharedCopy(sourceName, source.sharedCopy === true);
     // Remembered so that a switch to the other viewport can load the same models there.
     recordModelLoad(source);
 

@@ -37,7 +37,6 @@ CALCULIX_GAPS = {
     "steps_steady_state": (ValueError, "the Calculix writer has no steady-state dynamics step"),
     "loads": (UnsupportedLoadType, "a pressure on shell face 0 names neither SPOS nor SNEG"),
     "read_back_deck": (IncompatibleElements, "a read deck's elements carry no FemSection, which Calculix needs"),
-    "sets_empty": (ValueError, "the Calculix set writer raises on an empty set (Abaqus logs and drops it)"),
     # The Calculix writer used to drop every constraint; it now writes kinematic couplings and refuses the rest
     # rather than describing a different model.
     # *Equation is written; a *Tie is refused (ccx 2.23 loops without end on its MPCs, write_constraints).
