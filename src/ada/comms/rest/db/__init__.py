@@ -326,6 +326,7 @@ from .projects import (
     project_id_from_slug,
     remove_project_member,
     upsert_user,
+    user_is_admin,
 )
 from .provider_grants import (
     grant_access,
@@ -390,11 +391,13 @@ from .source_nodes import (
     record_source_nodes,
 )
 from .stored_file_uploads import (
+    delete_stored_file_uploads,
     record_stored_file_upload,
     stored_file_renamed,
     stored_file_rewritten,
     stored_file_uploader,
     stored_files_recorded,
+    stored_files_uploaders,
 )
 from .user_preferences import (
     delete_user_preference,
@@ -413,6 +416,7 @@ __all__ = [
     "close_pool",
     "Project",
     "upsert_user",
+    "user_is_admin",
     "list_users",
     "list_user_projects",
     "is_project_member",
@@ -452,6 +456,8 @@ __all__ = [
     "stored_file_rewritten",
     "stored_file_renamed",
     "stored_files_recorded",
+    "stored_files_uploaders",
+    "delete_stored_file_uploads",
     "get_user_preference",
     "set_user_preference",
     "delete_user_preference",

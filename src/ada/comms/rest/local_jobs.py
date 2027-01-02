@@ -1135,6 +1135,8 @@ def start_asset_publish(
     storage: Any,
     scope: Any,
     overviews: OverviewMaker,
+    db_pool: Any = None,
+    published_by_is_admin: bool = False,
 ) -> LocalJob:
     """Run an ``asset_publish`` in a thread. The queue-less half of the publish surface.
 
@@ -1177,9 +1179,60 @@ def start_asset_publish(
             if job.status != STATUS_RUNNING:
                 return
             occupied: set[str] = set()
+            occupied_entries: dict[str, Any] = {}
             for prefix in sorted({w.key.rsplit("/", 1)[0] for w in plan.writes}):
-                occupied.update(sync_storage.list_keys(f"{prefix}/"))
+                entries = asyncio.run_coroutine_threadsafe(storage.list_prefix(scope, f"{prefix}/"), loop).result()
+                for entry in entries:
+                    occupied.add(entry.key)
+                    occupied_entries[entry.key] = entry
+            if replace_existing and not dry_run and occupied_entries:
+                from ada.comms.rest.replacing import check_may_replace_published
+
+                asyncio.run_coroutine_threadsafe(
+                    check_may_replace_published(
+                        storage,
+                        db_pool,
+                        scope,
+                        occupied_entries,
+                        (w.key for w in plan.writes),
+                        published_by_id=published_by,
+                        published_via=published_via,
+                        published_by_is_admin=published_by_is_admin,
+                    ),
+                    loop,
+                ).result()
             _apply_update(job, {"stage": "publish", "progress": 0.6})
+            from ada.comms.rest.auth import User
+            from ada.comms.rest.replacing import is_ruled_scope, write_published_key
+
+            use_may_write = not dry_run and published_via == "user" and is_ruled_scope(scope)
+            actor = User(
+                sub=published_by,
+                email="",
+                display_name=published_by_display or "",
+                groups=frozenset(),
+                is_admin=published_by_is_admin,
+            )
+
+            def _write(key: str, data: bytes) -> None:
+                encoding = stored_encoding(data)
+                if use_may_write:
+                    asyncio.run_coroutine_threadsafe(
+                        write_published_key(
+                            storage,
+                            db_pool,
+                            actor,
+                            scope,
+                            key,
+                            data,
+                            content_encoding=encoding,
+                            pre_compressed=encoding is not None,
+                        ),
+                        loop,
+                    ).result()
+                else:
+                    sync_storage.put_bytes(key, data, content_encoding=encoding, pre_compressed=encoding is not None)
+
             outcome = apply_publish_plan(
                 plan,
                 published_by=Actor(id=published_by, display=published_by_display),
@@ -1188,9 +1241,7 @@ def start_asset_publish(
                 replace_existing=replace_existing,
                 occupied=occupied,
                 # A spine arrives gzip-compressed (gzip at rest): stored as-is, and labelled.
-                write=lambda key, data: sync_storage.put_bytes(
-                    key, data, content_encoding=stored_encoding(data), pre_compressed=stored_encoding(data) is not None
-                ),
+                write=_write,
                 provider=provider_id,
             )
             payload = outcome.to_dict()
@@ -1216,6 +1267,15 @@ def start_asset_publish(
             _apply_update(job, {"status": STATUS_DONE, "stage": "done", "progress": 1.0})
         except Exception as exc:  # noqa: BLE001 — the publish's failure is data, not ours
             if job.status != STATUS_RUNNING:
+                return
+            from fastapi import HTTPException
+
+            from ada.assets.publish import PublishError
+
+            if isinstance(exc, (PublishError, PermissionError, HTTPException)):
+                msg = getattr(exc, "detail", str(exc))
+                logger.warning("local asset publish %s (%s) refused: %s", job.job_id, provider_id, msg)
+                _apply_update(job, {"error": msg, "status": STATUS_ERROR, "stage": "error"})
                 return
             logger.exception("local asset publish %s (%s) failed", job.job_id, provider_id)
             _apply_update(job, {"error": f"{type(exc).__name__}: {exc}", "status": STATUS_ERROR, "stage": "error"})

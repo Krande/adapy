@@ -304,6 +304,8 @@ export interface WireAssetSource {
   derived_files: number;
   derived_size: number;
   last_modified: string | null;
+  /** Whether the signed-in user may delete this source (absent on older servers). */
+  can_delete?: boolean;
 }
 
 export const assetSourcesApi = {

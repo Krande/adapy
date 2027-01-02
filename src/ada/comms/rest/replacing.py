@@ -27,7 +27,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import weakref
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Mapping,
+    Sequence,
+)
+from typing import TypeVar
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -39,7 +47,9 @@ from .auth import User
 from .converters.keys import is_viewer_shared_file
 from .derived_cache import version_of
 from .scope import Scope
-from .storage import Storage
+from .storage import FileEntry, Storage
+
+_K = TypeVar("_K")
 
 #: ``code`` in the body of a refusal, which tells it from the other 409s of the same routes.
 REFUSAL_CODE = "file_not_yours"
@@ -107,6 +117,75 @@ async def check_may_write(
     raise ReplaceRefused(_plain(key), uploader_known=uploader is not None, product=current is not None)
 
 
+def is_ruled_scope(scope: Scope) -> bool:
+    """Whether ``scope`` enforces per-uploader ownership rules."""
+    return scope.kind in _RULED_SCOPES
+
+
+async def record_upload(
+    storage: Storage, pool, user_sub: str, scope: Scope, key: str, written: dict | None = None
+) -> None:
+    """Remember that ``user_sub`` stored ``key`` in ``scope``. ``written``: what the storage answered
+    (``e_tag``), or None to look. A failure is logged and leaves the uploader unknown; the file stays stored."""
+    if (
+        pool is None
+        or scope.kind not in _RULED_SCOPES
+        or not user_sub
+        or user_sub in ("unknown", "system")
+        or is_viewer_shared_file(_plain(key))
+    ):
+        return
+    try:
+        version = version_of(written) or version_of(await storage.head(scope, key))
+        if version is not None:
+            await db_module.record_stored_file_upload(pool, scope.prefix(), _plain(key), version, user_sub)
+    except Exception:  # noqa: BLE001
+        logger.warning("could not record who uploaded a file; only an administrator replaces it", exc_info=True)
+
+
+async def record_uploads(
+    storage: Storage, pool, user_sub: str, scope: Scope, written_items: Sequence[tuple[str, dict | None]]
+) -> None:
+    """Record ``user_sub`` as uploader for each ``(key, written)`` pair stored in ``scope``."""
+    if pool is None or scope.kind not in _RULED_SCOPES or not user_sub or user_sub in ("unknown", "system"):
+        return
+    for key, written in written_items:
+        await record_upload(storage, pool, user_sub, scope, key, written)
+
+
+async def forget_uploads(pool, scope: Scope, keys: Sequence[str]) -> None:
+    """Remove recorded uploaders for deleted ``keys`` in ``scope`` (best-effort)."""
+    if pool is None or scope.kind not in _RULED_SCOPES or not keys:
+        return
+    plain = {_plain(k) for k in keys if _plain(k)}
+    expanded = sorted(plain | {k.removesuffix(".gz") for k in plain if k.endswith(".gz")})
+    if not expanded:
+        return
+    try:
+        await db_module.delete_stored_file_uploads(pool, scope.prefix(), expanded)
+    except Exception:  # noqa: BLE001 - objects are already deleted; log and continue
+        logger.warning("could not remove uploader records for deleted files", exc_info=True)
+
+
+async def write_published_key(
+    storage: Storage,
+    pool,
+    actor: User,
+    scope: Scope,
+    key: str,
+    data: bytes,
+    *,
+    content_encoding: str | None = None,
+    pre_compressed: bool = False,
+) -> dict | None:
+    """Write one published key under :func:`may_write`, recording its uploader immediately inside the lock."""
+    extra = {"pre_compressed": True} if pre_compressed else {}
+    async with may_write(storage, pool, actor, scope, key) as write:
+        written = await storage.put_bytes(scope, key, data, content_encoding=content_encoding, **extra)
+        await write.stored(written)
+        return written
+
+
 class Write:
     """A write that may go ahead."""
 
@@ -118,16 +197,7 @@ class Write:
     async def stored(self, written: dict | None = None) -> None:
         """The file is stored: remember who uploaded it. ``written``: what the storage answered (``e_tag``), or
         None to look. A failure is logged and leaves the uploader unknown; the file is stored all the same."""
-        if self._pool is None or self._scope.kind not in _RULED_SCOPES or is_viewer_shared_file(_plain(self._key)):
-            return
-        try:
-            version = version_of(written) or version_of(await self._storage.head(self._scope, self._key))
-            if version is not None:
-                await db_module.record_stored_file_upload(
-                    self._pool, self._scope.prefix(), _plain(self._key), version, self._user.sub
-                )
-        except Exception:  # noqa: BLE001
-            logger.warning("could not record who uploaded a file; only an administrator replaces it", exc_info=True)
+        await record_upload(self._storage, self._pool, self._user.sub, self._scope, self._key, written)
 
 
 _LOCKS: weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock] = weakref.WeakValueDictionary()
@@ -168,6 +238,117 @@ async def is_own(pool, user: User, scope: Scope, key: str, head: dict) -> bool:
 
 async def uploader_known(pool, scope: Scope, key: str, head: dict) -> bool:
     return await _uploader(pool, scope, key, head) is not None
+
+
+async def _lookup_uploaders(pool, scope: Scope, keys: list[str], *, strict: bool) -> dict[str, tuple[str, str]] | None:
+    try:
+        return await db_module.stored_files_uploaders(pool, scope.prefix(), keys)
+    except Exception as exc:
+        if strict:
+            logger.exception("could not look up who uploaded files")
+            raise HTTPException(status_code=503, detail="cannot tell now who may delete this asset; try again") from exc
+        logger.warning("could not look up who uploaded files", exc_info=True)
+        return None
+
+
+async def _all_owned_by(
+    storage: Storage,
+    scope: Scope,
+    user: User,
+    entries: Sequence[FileEntry],
+    rows: Mapping[str, tuple[str, str]],
+) -> bool:
+    if not entries:
+        return False
+    for entry in entries:
+        row = rows.get(_plain(entry.key))
+        if row is None or row[1] != user.sub:
+            return False
+        etag = version_of({"e_tag": entry.e_tag}) if entry.e_tag else version_of(await storage.head(scope, entry.key))
+        if etag is None or etag != row[0]:
+            return False
+    return True
+
+
+async def may_delete_shared(
+    storage: Storage,
+    pool,
+    user: User,
+    scope: Scope,
+    entries: Sequence[FileEntry],
+    *,
+    strict: bool = True,
+) -> bool:
+    """May ``user`` delete published asset ``entries`` in ``scope``?
+
+    Outside the shared scope, or for an administrator, always allowed (scope access was already checked).
+    In the shared scope, every entry must have a recorded uploader matching ``user.sub`` for its current
+    version; without a database or for unknown/mixed uploaders, non-admins are refused.
+    """
+    if scope.kind != "shared" or user.is_admin:
+        return True
+    if pool is None or not entries:
+        return False
+    rows = await _lookup_uploaders(pool, scope, [_plain(e.key) for e in entries], strict=strict)
+    if rows is None:
+        return False
+    return await _all_owned_by(storage, scope, user, entries, rows)
+
+
+async def deletable_groups(
+    storage: Storage,
+    pool,
+    user: User,
+    scope: Scope,
+    groups: Mapping[_K, Sequence[FileEntry]],
+) -> dict[_K, bool]:
+    """Batched :func:`may_delete_shared` over many groups (one DB query across all groups)."""
+    if scope.kind != "shared" or user.is_admin:
+        return {k: True for k in groups}
+    if pool is None or not groups:
+        return {k: False for k in groups}
+    all_keys = list({_plain(e.key) for entries in groups.values() for e in entries})
+    if not all_keys:
+        return {k: False for k in groups}
+    rows = await _lookup_uploaders(pool, scope, all_keys, strict=False)
+    if rows is None:
+        return {k: False for k in groups}
+    return {k: await _all_owned_by(storage, scope, user, entries, rows) for k, entries in groups.items()}
+
+
+async def check_may_replace_published(
+    storage: Storage,
+    pool,
+    scope: Scope,
+    occupied_entries: Mapping[str, FileEntry],
+    planned_keys: Iterable[str],
+    *,
+    published_by_id: str,
+    published_via: str,
+    published_by_is_admin: bool,
+) -> None:
+    """Refuse a ``replace=True`` asset publish in the shared scope unless the caller is an admin
+    or already owns every occupied target key."""
+    if scope.kind != "shared" or published_by_is_admin or published_via != "user":
+        return
+    planned_plain = {_plain(k) for k in planned_keys}
+    clashing = [
+        e
+        for e in occupied_entries.values()
+        if _plain(e.key) in planned_plain or _plain(e.key).removesuffix(".gz") in planned_plain
+    ]
+    if not clashing:
+        return
+    if pool is None:
+        raise PermissionError(
+            "this worker has no database pool (DATABASE_URL unset), so replacing shared assets requires "
+            "database access on the worker or an administrator"
+        )
+    if not published_by_id or published_by_id in ("unknown", "system"):
+        raise PermissionError("only an administrator or the person who published these assets may replace them")
+    actor = User(sub=published_by_id, email="", display_name="", groups=frozenset(), is_admin=False)
+    if not await may_delete_shared(storage, pool, actor, scope, clashing):
+        raise PermissionError("only an administrator or the person who published these assets may replace them")
 
 
 # The server's own rewrites and moves. The file stays its uploader's; one without a known uploader stays so.

@@ -96,7 +96,7 @@ that stores a user's file.
 
 | Scope | Add | Replace | Delete, rename, move |
 |---|---|---|---|
-| Shared | every signed-in user | the uploader, administrators | administrators |
+| Shared | every signed-in user | the uploader, administrators | administrators; publishers may unpublish their own assets and sources |
 | Project | members, administrators | the uploader, administrators | administrators; members delete under `assets/` and clear the temporary files |
 | Personal | its user | its user | its user |
 | Corpora, providers | administrators | administrators | administrators |
