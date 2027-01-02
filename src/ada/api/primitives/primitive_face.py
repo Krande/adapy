@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from ada.api.curves import CurvePoly2d
 from ada.api.primitives.base import Shape
+from ada.base.units import Units
 from ada.geom import Geometry
 from ada.geom.surfaces import CurveBoundedPlane, Plane
 
@@ -32,6 +33,21 @@ class PrimFace(Shape):
     @property
     def poly(self) -> CurvePoly2d:
         return self._poly
+
+    @property
+    def units(self):
+        return self._units
+
+    @units.setter
+    def units(self, value):
+        if isinstance(value, str):
+            value = Units.from_str(value)
+        if value != self._units:
+            scale_factor = Units.get_scale_factor(self._units, value)
+            self._scale_position(scale_factor)
+            self._poly = self.poly.scaled(scale_factor, Units.get_general_point_tol(value))
+            self._units = value
+            self._convert_booleans(value)
 
     def solid_occ(self) -> ShapeHandle:
         from ada.cad.shape_cache import get_solid_occ

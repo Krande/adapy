@@ -178,11 +178,9 @@ def _unrotated(obj) -> bool:
     return _pure_translation(placement.get_absolute_placement(include_rotations=True)) is not None
 
 
-_SECTION_DIMS = ("h", "w_top", "w_btn", "t_w", "t_ftop", "t_fbtn", "r", "r_inner", "wt")
-
-
 def _section_key(sec) -> tuple | None:
     from ada.sections.categories import BaseTypes
+    from ada.sections.concept import SECTION_DIMENSIONS
 
     t = sec.type
     if t not in _CACHED_SECTION_TYPES:
@@ -192,7 +190,7 @@ def _section_key(sec) -> tuple | None:
         extra = _num(getattr(sec.properties, "Cgz", None))
     elif t == BaseTypes.GENERAL:
         extra = _num(getattr(sec.properties, "Ax", None))
-    return (t, str(sec.name), _hashable(sec.units), *(_num(getattr(sec, k, None)) for k in _SECTION_DIMS), extra)
+    return (t, str(sec.name), _hashable(sec.units), *(_num(getattr(sec, k, None)) for k in SECTION_DIMENSIONS), extra)
 
 
 def _cached_section_types() -> frozenset:

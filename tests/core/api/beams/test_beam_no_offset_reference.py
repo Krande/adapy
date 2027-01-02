@@ -1,7 +1,8 @@
 """``Config().geom_beam_no_offset_reference``: what a beam that states no offset has on its node line.
 
 "centroid" (the default) puts the section's centroid there, as GeniE does; "origin" puts the profile origin
-there -- an angle's or a bulb flat's web top, a T's mid-height. For an I or a box the two are one point. Every
+there -- an angle's or a bulb flat's web top, a T's mid-height, the back of a channel's web (which has tests of its own
+in ``test_channel_centroid_line``). For an I or a box the two are one point. Every
 consumer follows the one setting: the solid, the bounding box, the COG, the FEM eccentricity (and the Sesam
 GECCEN it is written as) and the readers that bring a beam back.
 """

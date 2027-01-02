@@ -88,6 +88,7 @@ from .deps import (
     rest_context,
     scope_from_path,
 )
+from .key_access import require_key_access
 from .run_access import require_keys, require_runs
 
 router = APIRouter()
@@ -282,7 +283,9 @@ async def start_run(ctx: RestContext, request: Request, user: User, scope_obj: S
     if subject is not None:
         # The subject is one of the run's input files: the provider reads it through the context.
         inputs = [subject["key"], *(k for k in inputs if k != subject["key"])]
-    # A file of another run is an input where that run may be seen.
+    # Every input file must pass key access (refusing _prefs/, restricted runs, and unsafe keys).
+    for key in inputs:
+        await require_key_access(ctx, request, user, scope_obj, key)
     await require_keys(ctx, request, user, scope_obj, inputs)
     for key in inputs:
         pending = pending_uploads.get(scope_obj, key)

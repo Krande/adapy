@@ -278,8 +278,14 @@ _URL_SCHEMES = ("https://", "http://")
 #: Characters that end a URL in running text (and so its host + path part).
 _URL_END = frozenset(" \t\r\n\f\v'\"<>")
 # Credentials in any other shape: bearer tokens, ``token=``/``signature=`` pairs, AWS-style keys.
+# In step with ``SECRET_PAIRS`` and ``PASSWORDS`` (feedbackModel.ts). A scheme and what follows it are one value.
 _SECRET_PAIRS = re.compile(
-    r"(?i)\b(x-amz-[a-z-]+|signature|token|access[_-]?token|api[_-]?key|password|secret|credential)=([^\s&'\"<>]+)"
+    r"(?i)\b(x-amz-[a-z-]{1,60}|signature|token|access[_-]?token|api[_-]?key|secret|credential)="
+    r"(?:digest[ \t][^\r\n]*|(?:(?:bearer|basic|negotiate|ntlm|token|apikey)[ \t]+)?[^\s&'\"<>]+)"
+)
+# A password may have spaces: the rest of the line, but for a query string. Its first word may be hidden already.
+_PASSWORDS = re.compile(
+    r"(?i)\b(password)=" r"(?:(?:<redacted>|[^\s&'\"<>]+)(?=&[\w.%\[\]-]+=)|(?:<redacted>|[^\s&'\"<>])[^\r\n]*)"
 )
 _BEARER = re.compile(r"(?i)\bbearer\s+[a-z0-9._~+/=-]{8,}")
 
@@ -294,6 +300,7 @@ def redact(text: str | None) -> str:
         text = text[:REDACT_MAX_CHARS] + "\n[... truncated]"
     out = _redact_url_queries(text)
     out = _SECRET_PAIRS.sub(lambda m: f"{m.group(1)}=<redacted>", out)
+    out = _PASSWORDS.sub(lambda m: f"{m.group(1)}=<redacted>", out)
     return _BEARER.sub("Bearer <redacted>", out)
 
 

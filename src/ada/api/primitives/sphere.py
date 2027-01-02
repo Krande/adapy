@@ -41,9 +41,7 @@ class PrimSphere(Shape):
             value = Units.from_str(value)
         if value != self._units:
             scale_factor = Units.get_scale_factor(self._units, value)
-            self.placement = self.placement.with_scaled_origin(scale_factor)
-
-            self.cog = [x * scale_factor for x in self.cog]
+            self._scale_position(scale_factor)
             self.radius = self.radius * scale_factor
             # OCC body cached transiently — never stored in the
             # serialisable ``_geom`` slot. The parametric (cog,

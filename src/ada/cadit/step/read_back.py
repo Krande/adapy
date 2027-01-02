@@ -155,8 +155,8 @@ def _as_the_reader_cuts(ifc_file) -> None:
 
 def _united(backend, product, solids: list) -> list | None:
     """The ``(solid, handle)`` of a product, united where the IFC reader unites them, or None where that fails."""
+    from ada.cad.unite import united
     from ada.cadit.ifc.read.read_shapes import reads_as_union
-    from ada.geom.booleans import BoolOpEnum
 
     try:
         if not reads_as_union(product):
@@ -164,9 +164,7 @@ def _united(backend, product, solids: list) -> list | None:
     except Exception:  # noqa: BLE001 - the product is not read either, and found to be missing
         return solids
     try:
-        body = solids[0][1]
-        for _, handle in solids[1:]:
-            body = backend.boolean(BoolOpEnum.UNION, body, handle)
+        body = united(backend, [handle for _, handle in solids])
         name, made = solids[0][0].name, []
         for handle in backend.solids(body):
             made.append((_measured(backend, handle, name), handle))
