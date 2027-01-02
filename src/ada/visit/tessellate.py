@@ -42,18 +42,6 @@ if TYPE_CHECKING:
 __getattr__, __dir__ = lazy_reexport(__name__, "ada.cad.mesh", OCC_MESHING_NAMES, warn=False)
 
 
-def _is_topods_shape(shape) -> bool:
-    """True if ``shape`` is a raw pythonocc ``TopoDS_Shape``. Returns False when
-    pythonocc isn't installed (e.g. the adacpp-only environment) so the
-    tessellation dispatch falls through to the active backend's tessellate verb
-    rather than blowing up on the import. See the internal design notes Phase 2."""
-    try:
-        from OCC.Core.TopoDS import TopoDS_Shape
-    except ModuleNotFoundError:
-        return False
-    return isinstance(shape, TopoDS_Shape)
-
-
 # Per-conversion tally of silent NGEOM(libtess2/adacpp-*)->OCC tessellation fallbacks. Incremented
 # at the single choke point (_log_tess_fallback), which is only reached when a stream pipeline was
 # actually selected — so every hit is a genuine "the OCC-free path fell back to OCC" event. The
@@ -146,7 +134,8 @@ def consume_mesh_distortion_stats() -> dict:
 
 @dataclass(frozen=True)
 class TessellationFailure:
-    """One object left out of a tessellation because building or meshing its geometry raised.
+    """One object left out of a tessellation because building or meshing its geometry raised, or a curved
+    plate drawn from its flat outline because only part of its face could be meshed.
 
     ``stage`` is where it failed: ``geometry`` (building the object's solid/shell/line geometry)
     or ``tessellate`` (meshing a geometry that did build). ``path`` is the object's parent names,
@@ -267,68 +256,6 @@ def _mesh_store_area(ms) -> float:
         return 0.0
     tris = verts[faces]
     return float(np.sum(0.5 * np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)))
-
-
-def _natural_bound_curved_solid(ada_obj):
-    """Rebuild a PlateCurved's solid from its surface over the face's *natural*
-    UV bounds, discarding the trim wire.
-
-    A handful of imported B-spline plate faces carry malformed pcurves (the
-    wire backtracks / duplicates an edge in UV), so BRepMesh grids only ~half
-    the face — the "missing triangles". The underlying surface is sound and its
-    UV box equals the plate's (rectangular) boundary, so a face built straight
-    from the surface over ``UVBounds`` re-meshes fully. Returns an OCC solid
-    (prism by thickness ``t`` along the surface normal), or the bare face when
-    ``t == 0``, or ``None`` if the rebuild can't be done."""
-    face_fn = getattr(ada_obj, "_face_occ", None)
-    if not callable(face_fn):
-        return None
-    try:
-        from OCC.Core.BRep import BRep_Tool
-        from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-        from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakePrism
-        from OCC.Core.BRepTools import breptools
-        from OCC.Core.GeomLProp import GeomLProp_SLProps
-        from OCC.Core.gp import gp_Vec
-
-        face = face_fn()
-        if not _is_topods_shape(face):
-            return None
-        surf = BRep_Tool.Surface(face)
-        umin, umax, vmin, vmax = breptools.UVBounds(face)
-        mf = BRepBuilderAPI_MakeFace(surf, umin, umax, vmin, vmax, 1e-6)
-        if not mf.IsDone():
-            return None
-        nb = mf.Face()
-        t = getattr(ada_obj, "t", None) or 0.0
-        if not t:
-            return nb
-        props = GeomLProp_SLProps(surf, (umin + umax) / 2.0, (vmin + vmax) / 2.0, 1, 1e-6)
-        if not props.IsNormalDefined():
-            return nb
-        n = props.Normal()
-        return BRepPrimAPI_MakePrism(nb, gp_Vec(n.X(), n.Y(), n.Z()).Multiplied(t)).Shape()
-    except Exception as e:  # OCC missing / pathological surface
-        logger.debug("natural-bound curved rebuild failed: %s", e)
-        return None
-
-
-def _shapefix_for_mesh(occ_geom):
-    """Run ``ShapeFix_Shape`` on an OCC body so faces that lack p-curves become meshable,
-    returning the fixed shape (or ``None`` if pythonocc is absent / the fix fails or no-ops).
-    Used as a last-ditch retry when BRepMesh produced zero triangles."""
-    if not _is_topods_shape(occ_geom):
-        return None
-    try:
-        from OCC.Core.ShapeFix import ShapeFix_Shape
-
-        sf = ShapeFix_Shape(occ_geom)
-        sf.Perform()
-        fixed = sf.Shape()
-        return fixed if fixed is not None and not fixed.IsNull() else None
-    except Exception as e:  # OCC missing, or ShapeFix raised on a pathological body
-        logger.debug(f"ShapeFix mesh-retry unavailable/failed: {e}")
-        return None
 
 
 @dataclass
@@ -530,18 +457,6 @@ class BatchTessellator:
         else:
             tess_shape = tessellate_shape(occ_geom, self.quality, self.render_edges, self.parallel)
             indices = tess_shape.faces
-            # BRepMesh grids nothing when a face is missing its p-curves (the 2D
-            # parametric representation it needs to triangulate) — common for imported
-            # B-reps: a bspline/NURBS face trimmed by 3D-only boundary curves
-            # (IfcPolyline pcurves, IfcIntersectionCurve, SAT sheet bodies). The face is
-            # valid (it exports to STEP) but renders empty. ShapeFix builds the missing
-            # p-curves; retry the mesh once before giving up. Guarded so a non-OCC handle
-            # or a fix failure just falls through to the empty result.
-            if len(indices) == 0:
-                fixed = _shapefix_for_mesh(occ_geom)
-                if fixed is not None:
-                    tess_shape = tessellate_shape(fixed, self.quality, self.render_edges, self.parallel)
-                    indices = tess_shape.faces
             if len(indices) == 0 and not _has_faces(occ_geom):
                 # Wire-only body (e.g. a GEOMETRIC_CURVE_SET STEP wireframe read
                 # back through the OCC fallback reader): there is no face to
@@ -850,6 +765,28 @@ class BatchTessellator:
                 return ms
         logger.error("PlateCurved %r: every fallback failed (%s); plate dropped", name, last_err)
         return None
+
+    def _mesh_without_boundary(self, plate, node_ref, flat_area: float) -> tuple[MeshStore | None, str | None]:
+        """The mesh of a curved plate from its surface alone, over the box of its face's 2D boundary, or
+        None and the reason.
+
+        For a plate whose 2D boundary runs back on itself, so that only part of the face is meshed. An
+        approximation: the boundary that trims the face is dropped (``CadBackend.face_over_parameter_box``).
+        The area of the plate's flat outline, ``flat_area``, guards it: the caller asks only when the mesh
+        has less than 1.85 times that (top and bottom together have 2), and the result is taken only from
+        1.85 to 3.5 times. More means a surface that goes on beyond the plate. A plate without an outline
+        (``_flat_fallback_pts``) has nothing to compare with, and its mesh is never checked."""
+        try:
+            face = plate._face_occ()
+            backend = backend_for_body(face) or active_backend()
+            solid = backend.face_over_parameter_box(face, getattr(plate, "t", None) or 0.0)
+            mesh = self.tessellate_occ_geom(solid, node_ref, plate.color)
+        except Exception as e:  # noqa: BLE001 - told by the caller, which draws the plate flat
+            return None, str(e) or type(e).__name__
+        area = _mesh_store_area(mesh)
+        if 1.85 * flat_area <= area <= 3.5 * flat_area:
+            return mesh, None
+        return None, f"its surface without that boundary has {area:.4g} m^2, which does not fit the plate"
 
     def _tessellate_geom_via_stream(
         self, geom: Geometry, node_ref, force_pipeline: str = None, angular_deg: float | None = None
@@ -1175,27 +1112,19 @@ class BatchTessellator:
                                         flat_area = 0.5 * float(_np.linalg.norm(nrm))
                                         if flat_area > 1e-6 and mesh_area < 1.85 * flat_area:
                                             mesh_ok = False
-                                            rebuilt = _natural_bound_curved_solid(ada_obj)
-                                            if rebuilt is not None:
-                                                ms_rb = self.tessellate_occ_geom(rebuilt, node_ref, obj.color)
-                                                rb_area = _mesh_store_area(ms_rb)
-                                                # Accept the repaired curve when it now
-                                                # covers (>=1.85x) without overshooting
-                                                # the trim (<=3.5x rules out a surface
-                                                # whose natural box exceeds the real
-                                                # plate — those keep the flat fallback).
-                                                if 1.85 * flat_area <= rb_area <= 3.5 * flat_area:
-                                                    logger.warning(
-                                                        "PlateCurved %r: trim-wire tessellation under-covered "
-                                                        "(%.2f m^2 < %.2f); rebuilt from surface natural bounds "
-                                                        "(%.2f m^2)",
-                                                        getattr(ada_obj, "name", "?"),
-                                                        mesh_area,
-                                                        2.0 * flat_area,
-                                                        rb_area,
-                                                    )
-                                                    yield ms_rb
-                                                    continue
+                                            ms_rb, not_rebuilt = self._mesh_without_boundary(obj, node_ref, flat_area)
+                                            if ms_rb is not None:
+                                                logger.warning(
+                                                    "PlateCurved %r: trim-wire tessellation under-covered "
+                                                    "(%.2f m^2 < %.2f); rebuilt from surface natural bounds "
+                                                    "(%.2f m^2)",
+                                                    getattr(ada_obj, "name", "?"),
+                                                    mesh_area,
+                                                    2.0 * flat_area,
+                                                    _mesh_store_area(ms_rb),
+                                                )
+                                                yield ms_rb
+                                                continue
                                             logger.warning(
                                                 "PlateCurved %r: curved mesh area %.2f m^2 vs %.2f expected "
                                                 "(< 1.85x flat footprint %.2f) — degenerate tessellation, "
@@ -1205,6 +1134,16 @@ class BatchTessellator:
                                                 2.0 * flat_area,
                                                 flat_area,
                                             )
+                                            # A bare face has one side: under 1.85x does not mean that part of
+                                            # it is missing.
+                                            least = flat_area * (2.0 if getattr(ada_obj, "t", None) else 1.0)
+                                            if mesh_area < 0.925 * least:
+                                                partly = ValueError(
+                                                    f"only {mesh_area:.4g} m^2 of at least {least:.4g} m^2 of the curved "
+                                                    "plate could be meshed, as the 2D boundary of its face is missing or "
+                                                    f"runs back on itself, and it was not rebuilt: {not_rebuilt}"
+                                                )
+                                                record_tessellation_failure(ada_obj, "tessellate", partly, log=False)
                                 except Exception:
                                     pass
                             if mesh_ok:
