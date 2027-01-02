@@ -47,11 +47,12 @@ class BeamTapered(Beam):
     ):
         super().__init__(name=name, n1=n1, n2=n2, sec=sec, **kwargs)
 
+        scale = Units.get_scale_factor(Units.MM, self.units)
         if isinstance(sec, str) and tap is None:
-            sec, tap = interpret_section_str(sec)
+            sec, tap = interpret_section_str(sec, s=scale, units=self.units)
 
         if isinstance(tap, str):
-            tap, _ = interpret_section_str(tap)
+            tap, _ = interpret_section_str(tap, s=scale, units=self.units)
 
         self._taper = tap
         self._taper.refs.append(self)

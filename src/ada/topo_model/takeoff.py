@@ -39,6 +39,8 @@ from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
+from ada.base.units import Units
+
 if TYPE_CHECKING:
     from ada import Part
     from ada.api.mass_cache import MassCache
@@ -161,15 +163,18 @@ def classify_discipline(obj) -> Discipline:
 
 
 def _rho(obj) -> float:
-    """Material density (kg/m^3) for an object, defaulting to steel if absent."""
+    """Material density (kg/m^3, SI) for an object, defaulting to steel if absent."""
+    from ada.materials.unit_values import density
+
     mat = getattr(obj, "material", None)
     model = getattr(mat, "model", None)
-    rho = getattr(model, "rho", None)
-    return float(rho) if rho else 7850.0
+    if getattr(model, "rho", None):
+        return float(density(mat, Units.M))
+    return 7850.0
 
 
 def _section_area(section) -> float:
-    """Cross-section steel area ``Ax`` (m^2); ``0.0`` if it cannot be resolved."""
+    """Cross-section steel area ``Ax`` in ``section.units^2``; ``0.0`` if it cannot be resolved."""
     try:
         return float(section.properties.Ax)
     except Exception:
@@ -180,20 +185,23 @@ def _pipe_size_label(section) -> str:
     """Nominal outer-diameter label for a round pipe section (e.g. ``"Ø60 mm"``)."""
     r = getattr(section, "r", None)
     if r:
-        return f"Ø{round(float(r) * 2 * 1000):g} mm"
+        mm = Units.get_scale_factor(getattr(section, "units", Units.M), Units.MM)
+        return f"Ø{round(float(r) * 2 * mm):g} mm"
     return section.name
 
 
 def _box_size_label(section) -> str:
     """``width×height`` label (mm) for a rectangular duct section."""
-    w = float(getattr(section, "w_top", 0.0) or 0.0) * 1000
-    h = float(getattr(section, "h", 0.0) or 0.0) * 1000
+    mm = Units.get_scale_factor(getattr(section, "units", Units.M), Units.MM)
+    w = float(getattr(section, "w_top", 0.0) or 0.0) * mm
+    h = float(getattr(section, "h", 0.0) or 0.0) * mm
     return f"{w:g}×{h:g}"
 
 
 def _tray_size_label(section) -> str:
     """Tray-width label (mm). The channel web height carries the tray width."""
-    h = float(getattr(section, "h", 0.0) or 0.0) * 1000
+    mm = Units.get_scale_factor(getattr(section, "units", Units.M), Units.MM)
+    h = float(getattr(section, "h", 0.0) or 0.0) * mm
     return f"{h:g} mm"
 
 
@@ -238,16 +246,20 @@ def model_takeoff(part: "Part", *, source_name: str | None = None, mass_cache: "
     import ada
     from ada.api.mass_cache import mass_props
 
+    part_m = Units.get_scale_factor(part.units, Units.M)
+
     disc_acc: dict[str, _Acc] = {k: _Acc() for k in DISCIPLINE_ORDER}
     non_disc_acc: dict[str, _Acc] = {k: _Acc() for k in NON_DISCIPLINE_ORDER}
 
     bbox_min = np.full(3, np.inf)
     bbox_max = np.full(3, -np.inf)
 
-    def _grow_bbox(*points) -> None:
+    def _grow_bbox(*points, scale: float = part_m) -> None:
         nonlocal bbox_min, bbox_max
         for p in points:
             arr = np.asarray(p, dtype=float)
+            if scale != 1.0:
+                arr = arr * scale
             bbox_min = np.minimum(bbox_min, arr)
             bbox_max = np.maximum(bbox_max, arr)
 
@@ -260,15 +272,17 @@ def model_takeoff(part: "Part", *, source_name: str | None = None, mass_cache: "
         props = mass_props(bm, mass_cache)
         if not props.has_cog_and_mass:
             continue
-        cog, mass_kg = props.cog, props.mass
-        length = float(bm.length)
+        bm_m = Units.get_scale_factor(bm.units, Units.M)
+        cog = props.cog if bm_m == 1.0 else np.asarray(props.cog, dtype=float) * bm_m
+        mass_kg = props.mass
+        length = float(bm.length) * bm_m
         sec = bm.section.name
         row = beams_by_section.setdefault(sec, {"section": sec, "count": 0, "length": 0.0, "mass": 0.0})
         row["count"] += 1
         row["length"] += length
         row["mass"] += mass_kg / _KG_PER_TONNE
         disc_acc["structural"].add(cog, mass_kg)
-        _grow_bbox(bm.n1.p, bm.n2.p)
+        _grow_bbox(bm.n1.p, bm.n2.p, scale=bm_m)
         major.append((bm.name, "structural", mass_kg / _KG_PER_TONNE, [round(float(v), 3) for v in cog]))
 
     # --- structural: plates by thickness ----------------------------------
@@ -277,13 +291,14 @@ def model_takeoff(part: "Part", *, source_name: str | None = None, mass_cache: "
         props = mass_props(pl, mass_cache)
         if not props.has_cog_and_mass:
             continue
+        pl_m = Units.get_scale_factor(pl.units, Units.M)
         try:
-            area = float(pl.poly.get_area())
+            area = float(pl.poly.get_area()) * (pl_m**2)
             mass_kg = float(props.mass)
         except Exception:
             continue
-        cog = props.cog
-        thk = round(float(pl.t), 6)
+        cog = props.cog if pl_m == 1.0 else np.asarray(props.cog, dtype=float) * pl_m
+        thk = round(float(pl.t) * pl_m, 6)
         label = f"PL{round(thk * 1000):g}"
         row = plates_by_thk.setdefault(thk, {"label": label, "thickness": thk, "count": 0, "area": 0.0, "mass": 0.0})
         row["count"] += 1
@@ -291,7 +306,7 @@ def model_takeoff(part: "Part", *, source_name: str | None = None, mass_cache: "
         row["mass"] += mass_kg / _KG_PER_TONNE
         disc_acc["structural"].add(cog, mass_kg)
         for pt in pl.poly.points3d:
-            _grow_bbox(pt)
+            _grow_bbox(pt, scale=pl_m)
         major.append((pl.name, "structural", mass_kg / _KG_PER_TONNE, [round(float(v), 3) for v in cog]))
 
     # --- piping: pipes -> segments by nominal size ------------------------
@@ -304,11 +319,14 @@ def model_takeoff(part: "Part", *, source_name: str | None = None, mass_cache: "
         pipe_mass_kg = 0.0
         pipe_moment = np.zeros(3)
         for seg in pipe.segments:
+            seg_u = getattr(seg, "units", pipe.units)
+            seg_m = Units.get_scale_factor(seg_u, Units.M)
+            sec_m = Units.get_scale_factor(getattr(seg.section, "units", seg_u), Units.M)
             rho = _rho(seg)
-            area = _section_area(seg.section)
+            area = _section_area(seg.section) * (sec_m**2)
             if isinstance(seg, PipeSegStraight):
-                length = float(seg.length)
-                mid = (np.asarray(seg.p1.p) + np.asarray(seg.p2.p)) / 2.0
+                length = float(seg.length) * seg_m
+                mid = ((np.asarray(seg.p1.p) + np.asarray(seg.p2.p)) / 2.0) * seg_m
                 mass_kg = area * length * rho
                 size = _pipe_size_label(seg.section)
                 row = pipe_by_size.setdefault(size, {"size": size, "segments": 0, "length": 0.0, "mass": 0.0})
@@ -316,13 +334,13 @@ def model_takeoff(part: "Part", *, source_name: str | None = None, mass_cache: "
                 row["length"] += length
                 row["mass"] += mass_kg / _KG_PER_TONNE
                 disc_acc["piping"].add(mid, mass_kg)
-                _grow_bbox(seg.p1.p, seg.p2.p)
+                _grow_bbox(seg.p1.p, seg.p2.p, scale=seg_m)
             elif isinstance(seg, PipeSegElbow):
                 n_elbows += 1
                 p1 = np.asarray(seg.p1.p if hasattr(seg.p1, "p") else seg.p1)
                 p3 = np.asarray(seg.p3.p if hasattr(seg.p3, "p") else seg.p3)
-                length = float(np.linalg.norm(p3 - p1))
-                mid = (p1 + p3) / 2.0
+                length = float(np.linalg.norm(p3 - p1)) * seg_m
+                mid = ((p1 + p3) / 2.0) * seg_m
                 mass_kg = area * length * rho
                 disc_acc["piping"].add(mid, mass_kg)
             else:
@@ -345,19 +363,22 @@ def model_takeoff(part: "Part", *, source_name: str | None = None, mass_cache: "
         n2 = getattr(obj, "n2", None)
         if n1 is None or n2 is None:
             continue
+        obj_u = getattr(obj, "units", part.units)
+        obj_m = Units.get_scale_factor(obj_u, Units.M)
         p1 = np.asarray(n1.p)
         p2 = np.asarray(n2.p)
-        length = float(np.linalg.norm(p2 - p1))
-        mid = (p1 + p2) / 2.0
+        length = float(np.linalg.norm(p2 - p1)) * obj_m
+        mid = ((p1 + p2) / 2.0) * obj_m
         section = obj.section
-        area_x = _section_area(section)
+        sec_m = Units.get_scale_factor(getattr(section, "units", obj_u), Units.M)
+        area_x = _section_area(section) * (sec_m**2)
         rho = _rho(obj)
         mass_kg = area_x * length * rho
-        _grow_bbox(p1, p2)
+        _grow_bbox(p1, p2, scale=obj_m)
         if seg_class == "IfcDuctSegment":
             size = _box_size_label(section)
-            w = float(getattr(section, "w_top", 0.0) or 0.0)
-            h = float(getattr(section, "h", 0.0) or 0.0)
+            w = float(getattr(section, "w_top", 0.0) or 0.0) * sec_m
+            h = float(getattr(section, "h", 0.0) or 0.0) * sec_m
             surf = 2.0 * (w + h) * length
             row = duct_by_size.setdefault(size, {"size": size, "segments": 0, "length": 0.0, "area": 0.0, "mass": 0.0})
             row["segments"] += 1
@@ -397,7 +418,9 @@ def model_takeoff(part: "Part", *, source_name: str | None = None, mass_cache: "
                 key = "point_masses"  # unset or "point": a plain point mass
         else:
             key = "equipment"  # a non-MassPoint Shape with a mass: an equipment placeholder
-        non_disc_acc[key].add(cog, float(mass))
+        obj_m = Units.get_scale_factor(getattr(obj, "units", part.units), Units.M)
+        cog_m = cog if obj_m == 1.0 else np.asarray(cog, dtype=float) * obj_m
+        non_disc_acc[key].add(cog_m, float(mass))
 
     # --- roll-up ----------------------------------------------------------
     def _round_rows(rows: list[dict], numeric: tuple[str, ...]) -> list[dict]:

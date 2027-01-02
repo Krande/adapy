@@ -35,9 +35,10 @@ engine pass over a viewer GLB (``ada.clash.contacts.check_glb``), a run's annota
 
 WHERE THE THICKNESS COMES FROM. From the members where they are known (a plate's ``t``, a beam
 section's thinnest wall or flange, :func:`member_shape`), else from the members' meshes (a
-plate-like mesh's thinnest extent, :func:`mesh_shape`; a beam's mesh does not tell its wall). A run
+mesh's thinnest extent where that is thin for its width, :func:`mesh_shape`; no other mesh tells its wall). A run
 over a GLB judges by the meshes when it is measured and again by the rebuilt members when it is
-annotated. Where neither member's thickness is known, :data:`FALLBACK_THICKNESS` stands in: with the
+annotated. Every limit here is in metres, whatever unit the members are in (``ada.clash.lengths``).
+Where neither member's thickness is known, :data:`FALLBACK_THICKNESS` stands in: with the
 default ratio a contact must then be 2 mm wide -- twice the strip a line contact is given, and
 narrower than any plate edge.
 
@@ -47,7 +48,7 @@ as they were measured, also when annotated again (``ContactCriteria.from_options
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 import numpy as np
@@ -64,12 +65,15 @@ __all__ = [
     "ENGINE_MIN_CONTACT_AREA",
     "FALLBACK_THICKNESS",
     "ContactCriteria",
+    "ELONGATED",
     "MemberShape",
+    "MeshBody",
     "engine_min_contact_area",
     "is_below_min_area",
     "is_edge_contact",
     "is_run_in",
     "member_shape",
+    "mesh_body",
     "mesh_shape",
     "overlap",
     "patch_width",
@@ -87,9 +91,17 @@ DEFAULT_MIN_CONTACT_WIDTH_RATIO = 0.5
 #: The thickness used where neither member's is known [m]: the thinnest plate or wall a structural
 #: member is expected to have.
 FALLBACK_THICKNESS = 0.004
-#: A mesh whose longest extent is at least this many times its second is a beam (as
-#: ``ada.clash.contacts.ELONGATED``); a stubbier one is plate-like and its thinnest extent its thickness.
-_ELONGATED = 3.0
+#: A mesh is a PLATE where its thinnest extent is at most this fraction of its second: no rolled or welded
+#: section is that flat.
+PLATE_THINNESS = 1 / 5
+#: The same for a mesh at least :data:`ELONGATED` times as long as wide, which may be a flat bar: those are up to
+#: about 15 times as wide as thick, and a bar has ends.
+LONG_PLATE_THINNESS = 1 / 20
+#: How many times its second extent a mesh's longest must be to be long.
+ELONGATED = 3.0
+#: A body has ends where its points reach this many times as far along its axis as across it. One nearly as long as
+#: wide (a cube) has no axis a mesh can tell, so it has none.
+_HAS_AXIS = 1.25
 
 
 @dataclass(frozen=True)
@@ -102,6 +114,21 @@ class MemberShape:
     ends: tuple[tuple[float, float, float], ...] = ()
     #: How far its solid reaches from its axis [m]: half its cross-section's diagonal.
     reach: float = 0.0
+    #: How far along its axis from an end a contact is still at that end; None where ``reach`` alone tells. A
+    #: stocky body needs it: its ends' reaches cover all of its sides.
+    end_zone: float | None = None
+
+    def scaled(self, factor: float) -> "MemberShape":
+        """The same shape with its lengths times ``factor``: of a member in another unit than metres, in metres."""
+        if factor == 1.0:
+            return self
+        return replace(
+            self,
+            thickness=None if self.thickness is None else self.thickness * factor,
+            ends=tuple(tuple(c * factor for c in end) for end in self.ends),
+            reach=self.reach * factor,
+            end_zone=None if self.end_zone is None else self.end_zone * factor,
+        )
 
 
 def _positive(values) -> list[float]:
@@ -118,8 +145,8 @@ def _positive(values) -> list[float]:
 
 def member_shape(member: Any, frames: MemberFrames | None = None) -> MemberShape | None:
     """A rebuilt member's shape: a plate's thickness, a beam's thinnest wall or flange, ends and
-    reach. None for anything else. The ends are world points, as a contact's are; ``frames`` keeps the
-    placements resolved over many members."""
+    reach, in the member's own unit (:meth:`MemberShape.scaled`). None for anything else. The ends are world
+    points, as a contact's are; ``frames`` keeps the placements resolved over many members."""
     from ada import Beam, Plate
     from ada.api.member_frames import MemberFrames
 
@@ -141,26 +168,60 @@ def member_shape(member: Any, frames: MemberFrames | None = None) -> MemberShape
     return None
 
 
-def mesh_shape(vertices: Any) -> MemberShape | None:
-    """A member's shape read off its mesh (``(n, 3)`` vertices): a plate-like mesh's thinnest extent
-    is its thickness; an elongated mesh is a beam with its two ends on its principal axis, whose wall
-    the mesh does not tell. None for fewer than two distinct points."""
+@dataclass(frozen=True)
+class MeshBody:
+    """What a member's mesh tells of it: a plate (``thickness``), or a body, which has two ``ends`` on its principal
+    axis unless it is about as long as wide."""
+
+    centroid: np.ndarray
+    #: A plate's thickness; None for a body, whose wall the mesh does not tell.
+    thickness: float | None
+    #: The two ends of a body, in the order of its principal axis.
+    ends: tuple[np.ndarray, ...]
+    #: Its extents along its principal axes, by how far its points spread along them.
+    extents: np.ndarray
+
+
+def mesh_body(vertices: Any) -> MeshBody | None:
+    """What the mesh of ``vertices`` (``(n, 3)``) is. A plate is told by how thin it is for its width, not by its
+    length, so a short piece of a beam is a body with two ends as the long beam is. None for fewer than two
+    distinct points."""
     pts = np.asarray(vertices, dtype=float).reshape(-1, 3)
     if len(pts) < 2:
         return None
     centroid = pts.mean(axis=0)
-    _, _, vt = np.linalg.svd(pts - centroid, full_matrices=False)
+    _, spread, vt = np.linalg.svd(pts - centroid, full_matrices=False)
     proj = (pts - centroid) @ vt.T
-    extent = np.zeros(3)
-    extent[: proj.shape[1]] = proj.max(axis=0) - proj.min(axis=0)
-    if extent[0] <= 0.0:
+    extents = np.zeros(3)
+    extents[: proj.shape[1]] = proj.max(axis=0) - proj.min(axis=0)
+    if extents[0] <= 0.0:
         return None
-    if extent[1] > 0.0 and extent[0] / extent[1] < _ELONGATED:
-        thin = float(extent[2])
+    length, width, thin = (float(e) for e in extents)
+    thinness = LONG_PLATE_THINNESS if length >= ELONGATED * width else PLATE_THINNESS
+    if width > 0.0 and thin <= thinness * width:
+        return MeshBody(centroid, thin, (), extents)
+    if len(spread) > 1 and spread[0] < _HAS_AXIS * spread[1]:
+        return MeshBody(centroid, None, (), extents)
+    ends = tuple(centroid + vt[0] * float(x) for x in (proj[:, 0].min(), proj[:, 0].max()))
+    return MeshBody(centroid, None, ends, extents)
+
+
+def mesh_shape(vertices: Any) -> MemberShape | None:
+    """A member's shape read off its mesh (``(n, 3)`` vertices, :func:`mesh_body`): a plate's thinnest extent
+    is its thickness; anything else has its two ends, where it has an axis, and a wall the mesh does not tell.
+    None for fewer than two distinct points."""
+    body = mesh_body(vertices)
+    if body is None:
+        return None
+    length, width, thin = (float(e) for e in body.extents)
+    if body.thickness is not None:
         return MemberShape(thickness=thin if thin > 0.0 else None, reach=thin / 2.0)
-    axis = vt[0]
-    ends = tuple(tuple(float(c) for c in centroid + axis * float(x)) for x in (proj[:, 0].min(), proj[:, 0].max()))
-    return MemberShape(thickness=None, ends=ends, reach=0.5 * float(np.hypot(extent[1], extent[2])))
+    return MemberShape(
+        thickness=None,
+        ends=tuple(tuple(float(c) for c in end) for end in body.ends),
+        reach=0.5 * float(np.hypot(width, thin)),
+        end_zone=length / 4.0 if length < ELONGATED * width else None,
+    )
 
 
 def _patch_points(patches) -> np.ndarray:
@@ -192,16 +253,26 @@ def patch_width(contact_area: float, patches) -> float | None:
 def runs_into(a: MemberShape | None, b: MemberShape | None, centre, margin: float = 0.0) -> bool:
     """Whether either member's END is at the contact: one runs into the other. An end is there when
     the contact's centre is within the two members' reach of it (the end face and the other member's
-    side, from their axes), plus ``margin``."""
+    side, from their axes), plus ``margin`` -- and, for a stocky member, not along its side
+    (``MemberShape.end_zone``)."""
     if a is None or b is None:
         return False
     c = np.asarray(centre, dtype=float)
     for this, other in ((a, b), (b, a)):
         reach = this.reach + other.reach + max(float(margin), 0.0)
         for end in this.ends:
-            if float(np.linalg.norm(c - np.asarray(end, dtype=float))) <= reach:
+            off = c - np.asarray(end, dtype=float)
+            if float(np.linalg.norm(off)) <= reach and not _along_side(this, off):
                 return True
     return False
+
+
+def _along_side(shape: MemberShape, off: np.ndarray) -> bool:
+    """Whether a point ``off`` from one of ``shape``'s ends is further along its axis than its ``end_zone``."""
+    if shape.end_zone is None:
+        return False
+    axis = np.subtract(shape.ends[1], shape.ends[0])
+    return abs(float(off @ axis)) > shape.end_zone * float(np.linalg.norm(axis))
 
 
 def overlap(distance: float) -> float:

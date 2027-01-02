@@ -16,7 +16,7 @@ ROLES ON THE RUN. Annotating a run (:func:`annotate_applicable`) writes each cla
 ``{"incoming": k, "landing": l}``, member indices -- so a viewer can tell the two apart without
 rebuilding anything. From the bound members where they resolve them; where they do not (a model whose
 provider cannot be read into members in this process, a name that does not bind), from the members'
-MESHES in the GLB (:func:`mesh_anchors`: an elongated mesh's two ends on its principal axis, else its
+MESHES in the GLB (:func:`mesh_anchors`: a beam-like mesh's two ends on its principal axis, a plate's
 centroid), judged by the same nearest-anchor rule.
 """
 
@@ -29,6 +29,10 @@ from datetime import datetime, timezone
 from functools import cache
 from typing import Any, Callable, Mapping, Sequence
 
+from ada.clash.contact_criteria import (  # noqa: F401 - re-exported, from where it was
+    ELONGATED,
+)
+from ada.clash.lengths import metres_per_unit, units_of
 from ada.clash.sidecar import ContactRecord, ContactRun, run_from_glb_contacts
 from ada.config import logger
 
@@ -137,6 +141,8 @@ def _judged(run: ContactRun, binding: MemberBinding | None, mesh_of: Callable[[]
         if k not in shapes:
             member = binding.member(k) if binding is not None else None
             found = member_shape(member, binding.frames) if member is not None else None
+            if found is not None:
+                found = found.scaled(metres_per_unit(units_of([member])))
             if found is None and k in mesh_of():
                 found = mesh_shape(mesh_of()[k])
             shapes[k] = found
@@ -218,8 +224,8 @@ def bind_members(run: ContactRun, model) -> MemberBinding:
 
 def found_for(run: ContactRun, record: ContactRecord, binding: MemberBinding):
     """The stored clash as the ``_Found`` a clash pass returns -- incoming-first, landing resolved,
-    the contact typed, its patch polygons in ``contact.extras["patches"]``. Raises ``LookupError``
-    when either member does not bind."""
+    the contact typed, its points in the members' unit, its patch polygons in ``contact.extras["patches"]``. Raises
+    ``LookupError`` when either member does not bind, or the two are in different units."""
     from ada.clash.convex_contact import found_from_contact
     from ada.clash.result import ClashContact
 
@@ -228,18 +234,23 @@ def found_for(run: ContactRun, record: ContactRecord, binding: MemberBinding):
         if binding.member(k) is None:
             raise LookupError(binding.reason(k))
     members = [binding.member(i), binding.member(j)]
+    try:
+        # A run is in metres, as its GLB is. The members may not be, and a contact's points are in their unit.
+        per_metre = 1.0 / metres_per_unit(units_of(members))
+    except ValueError as exc:
+        raise LookupError(str(exc)) from exc
     found = found_from_contact(
         members,
         {
             "i": 0,
             "j": 1,
-            "near1": record.near_points[0],
-            "near2": record.near_points[1],
+            "near1": [v * per_metre for v in record.near_points[0]],
+            "near2": [v * per_metre for v in record.near_points[1]],
             "normal": record.normal,
             "penetration_depth": record.distance,
             "contact_area": record.contact_area,
             # The patch decides which member's end is at the contact, where it can (`pick_incoming`).
-            "patches": record.patches,
+            "patches": record.patches if per_metre == 1.0 else [p.scaled(per_metre) for p in record.patches],
         },
         float(run.options.get("security_margin", 0.0)),
         binding.frames,
@@ -272,33 +283,20 @@ def founds_by_id(run: ContactRun, model, ids: Sequence[str]) -> tuple[dict[str, 
     return by_id, problems
 
 
-#: A mesh whose longest extent is at least this many times its second is read as a BEAM (two ends on
-#: its long axis); anything stubbier as a plate-like part (its centroid, endless) -- the two anchor
-#: kinds ``ada.clash.convex_contact`` gives a rebuilt beam and plate.
-ELONGATED = 3.0
-
-
 def mesh_anchors(vertices) -> list[tuple[Any, str | None]] | None:
-    """Where a member can be met, read off its MESH (``(n, 3)`` vertices, any frame): an elongated
-    mesh's two ends on its principal axis (through its centroid), else its centroid twice -- the
-    stand-in for the axes a GLB does not carry. ``None`` for fewer than two distinct points."""
-    import numpy as np
+    """Where a member can be met, read off its MESH (``(n, 3)`` vertices, any frame): a body's two ends on its
+    principal axis (through its centroid), however short it is, else -- a plate, a body with no axis -- its
+    centroid twice (``contact_criteria.mesh_body``): the two anchor kinds ``ada.clash.convex_contact`` gives a
+    rebuilt beam and plate, and the stand-in for the axes a GLB does not carry. ``None`` for fewer than two
+    distinct points."""
+    from ada.clash.contact_criteria import mesh_body
 
-    pts = np.asarray(vertices, dtype=float).reshape(-1, 3)
-    if len(pts) < 2:
+    body = mesh_body(vertices)
+    if body is None:
         return None
-    centroid = pts.mean(axis=0)
-    _, _, vt = np.linalg.svd(pts - centroid, full_matrices=False)
-    proj = (pts - centroid) @ vt.T
-    extent = proj.max(axis=0) - proj.min(axis=0)
-    length = float(extent[0])
-    if length <= 0.0:
-        return None
-    width = float(extent[1]) if len(extent) > 1 else 0.0
-    if width > 0.0 and length / width < ELONGATED:
-        return [(centroid, None), (centroid, None)]
-    axis = vt[0]
-    return [(centroid + axis * float(proj[:, 0].min()), "start"), (centroid + axis * float(proj[:, 0].max()), "end")]
+    if not body.ends:
+        return [(body.centroid, None), (body.centroid, None)]
+    return [(body.ends[0], "start"), (body.ends[1], "end")]
 
 
 def roles_from_found(record: ContactRecord, found, binding: MemberBinding) -> dict | None:

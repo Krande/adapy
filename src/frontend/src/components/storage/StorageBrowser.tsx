@@ -7,6 +7,7 @@ import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import {useLoadQueueStore} from "@/state/loadQueueStore";
 import {useCellBuilderStore} from "@/state/cellBuilderStore";
 import {request_list_of_files_from_server} from "@/utils/server_info/handlers/request_list_of_files_from_server";
+import {useStoredSources} from "@/utils/groups/localSources";
 import {buildFileTree, collectFolderPaths, partitionUiHidden} from "@/utils/storage/fileTree";
 import {sourceWorkbooks} from "@/utils/storage/modelSource";
 import {useBuildSidecars} from "@/hooks/useBuildSidecars";
@@ -93,8 +94,10 @@ export const StorageBody: React.FC<StorageBodyProps> = ({
     );
     const {sidecars} = useBuildSidecars(files);
     const conversionJobs = useConversionStore((s) => s.jobs);
-    const loadedSourceNames = useModelState((s) => s.loadedSourceNames);
-    const anyLoaded = loadedSourceNames.size > 0;
+    const sceneSourceNames = useModelState((s) => s.loadedSourceNames);
+    const anyLoaded = sceneSourceNames.size > 0;
+    // The rows are stored files: a model of one's name that came from elsewhere is not that file.
+    const loadedSourceNames = useStoredSources(sceneSourceNames);
     const currentScope = useScopeStore((s) => s.current);
     // Active "Show all" run — disables the per-row toggles while we're
     // overlaying every file in sequence, so the user can't kick off a

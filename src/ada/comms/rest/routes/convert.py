@@ -42,6 +42,7 @@ from .deps import (
     scope_from_path,
     worker_advertised_utilities,
 )
+from .key_access import require_key_access
 from .report_scope import (
     keep_job,
     plain_conversion,
@@ -117,6 +118,7 @@ async def api_scope_convert(
             conversion_options = cleaned
     if not source_key:
         raise HTTPException(status_code=400, detail="source_key required")
+    await require_key_access(ctx, request, user, scope_obj, source_key)
     pending = pending_uploads.get(scope_obj, source_key)
     if pending is not None:
         raise HTTPException(status_code=409, detail=pending_upload_detail(source_key, pending))
@@ -269,6 +271,7 @@ async def api_scope_utility(
         raise HTTPException(status_code=400, detail="utility_name required")
     if not isinstance(raw_kwargs, dict):
         raise HTTPException(status_code=400, detail="kwargs must be an object")
+    await require_key_access(ctx, request, user, scope_obj, source_key)
     pending = pending_uploads.get(scope_obj, source_key)
     if pending is not None:
         raise HTTPException(status_code=409, detail=pending_upload_detail(source_key, pending))

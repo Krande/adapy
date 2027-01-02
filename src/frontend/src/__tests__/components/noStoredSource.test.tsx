@@ -19,7 +19,7 @@ const {useClashCheckStore} = await import("@/state/clashCheckStore");
 const {useModelState} = await import("@/state/modelState");
 const {useSceneInfoStore} = await import("@/state/sceneInfoStore");
 const {useScopeStore} = await import("@/state/scopeStore");
-const {forgetLocalSource, markLocalSource, noteSharedCopy} = await import("@/utils/groups/localSources");
+const {markLocalSource, noteSharedCopy, noteStoredSource} = await import("@/utils/groups/localSources");
 
 const NAME = "frame.ifc";
 const HEADER = "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;";
@@ -43,7 +43,7 @@ beforeEach(() => {
         requests.push(`${init?.method ?? "GET"} ${u} ${String(init?.body ?? "")}`);
         if (/\/files(\?|$)/.test(u)) return Response.json({files: [{key: NAME, size: 5 * 1024 ** 2, last_modified: null}]});
         if (u.includes("/blobs/")) return new Response(HEADER);
-        return Response.json({overlays: [], items: []});
+        return Response.json({overlays: [{key: "_overlays/frame.count.glb", size: 1, last_modified: null}], items: []});
     }) as typeof globalThis.fetch;
     const current = {kind: "project" as const, id: "p1", name: "Test project"};
     useScopeStore.setState({current, available: [current]});
@@ -53,8 +53,7 @@ beforeEach(() => {
 afterEach(async () => {
     await act(async () => root?.unmount());
     root = null;
-    noteSharedCopy(NAME, false);
-    forgetLocalSource(NAME);
+    noteStoredSource(NAME);
     globalThis.fetch = fetch;
 });
 
@@ -71,6 +70,14 @@ test("a stored file: its size and schema are read, and it can be converted again
     assert.ok(about().length >= 2);
 });
 
+const COUNT = {name: "count", description: "", kwargs: [], inputs: [], affects: [], returns: ""};
+
+test("a stored file: its saved overlays are listed", async () => {
+    useSceneInfoStore.setState({utilities: [COUNT], selectedUtility: "count"});
+    await render(<UtilitiesSection />);
+    assert.match(text(), /Saved overlays \(1\)/);
+});
+
 for (const [what, mark, words] of KINDS) {
     test(`the Source panel of ${what} asks the server nothing and offers no conversion, until a stored file takes its place`, async () => {
         mark();
@@ -82,7 +89,7 @@ for (const [what, mark, words] of KINDS) {
         if (what === "a file from disk") assert.match(text(), /2(\.0)? KB/);
         assert.ok(!buttons().some((b) => b.textContent === "Re-convert"));
         // The same name, so nothing of the loaded models changes.
-        await act(async () => (noteSharedCopy(NAME, false), forgetLocalSource(NAME)));
+        await act(async () => noteStoredSource(NAME));
         await settle();
         assert.match(text(), /IFC \(IFC4\)/);
         assert.ok(!text().includes(words) && buttons().some((b) => b.textContent === "Re-convert"));
@@ -101,9 +108,18 @@ for (const [what, mark, words] of KINDS) {
         assert.deepEqual(about(), []);
     });
 
+    test(`the stored file's saved overlays are not listed for ${what}, until the stored file takes its place`, async () => {
+        mark();
+        useSceneInfoStore.setState({utilities: [COUNT], selectedUtility: "count"});
+        await render(<UtilitiesSection />);
+        assert.doesNotMatch(text(), /Saved overlays/);
+        await act(async () => noteStoredSource(NAME));
+        assert.match(text(), /Saved overlays \(1\)/);
+    });
+
     test(`no utility runs on ${what}`, async () => {
         mark();
-        useSceneInfoStore.setState({utilities: [{name: "count", description: "", kwargs: [], inputs: [], affects: [], returns: ""}], selectedUtility: "count"});
+        useSceneInfoStore.setState({utilities: [COUNT], selectedUtility: "count"});
         await render(<UtilitiesSection />);
         await fire(buttons().find((b) => b.textContent.trim() === "Run") ?? assert.fail("no Run"), "onClick");
         await settle();

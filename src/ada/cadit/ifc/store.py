@@ -78,6 +78,8 @@ class IfcStore:
     profile_places: dict = field(default_factory=dict)
     # The ids in ``f`` of the products read with a body that has their openings cut out already
     cut_bodies: set[int] = field(default_factory=set)
+    # Ids of the products whose body has several items that were read as one body
+    read_as_one: set[int] = field(default_factory=set)
 
     def __getstate__(self):
         # ifcopenshell.file, ifcopenshell.geom.settings and entity_instance
@@ -356,6 +358,7 @@ class IfcStore:
 
         self.reader = IfcReader(self)
         self.cut_bodies.clear()  # ids of the file read before
+        self.read_as_one.clear()
 
         # Rebind the Assembly's guid to the IfcProject's stable GlobalId
         # so re-exports keep the same lineage anchor across roundtrips.

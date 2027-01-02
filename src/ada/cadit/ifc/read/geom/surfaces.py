@@ -206,13 +206,24 @@ def l_shape_profile_def(ifc_entity: ifcopenshell.entity_instance) -> geo_su.Arbi
     return _outline(ifc_entity, corners)
 
 
+def _closed(curve):
+    """An outline back at its first point, which some programs do not list again: the solid of one that is not lacks
+    the side between its ends."""
+    if not isinstance(curve, geo_cu.PolyLine) or len(curve.points) < 3:
+        return curve
+    points = np.array([p[:2] for p in curve.points], dtype=float)
+    if np.linalg.norm(points[0] - points[-1]) <= 1e-9 * np.ptp(points, axis=0).max():
+        return curve
+    return geo_cu.PolyLine([*curve.points, curve.points[0]])
+
+
 def arbitrary_closed_profile_def(ifc_entity: ifcopenshell.entity_instance) -> geo_su.ArbitraryProfileDef:
-    outer_curve = get_curve(ifc_entity.OuterCurve)
+    outer_curve = _closed(get_curve(ifc_entity.OuterCurve))
 
     inner_curves = []
     if hasattr(ifc_entity, "InnerCurves"):
         for inner_curve in ifc_entity.InnerCurves:
-            inner_curves.append(get_curve(inner_curve))
+            inner_curves.append(_closed(get_curve(inner_curve)))
 
     return geo_su.ArbitraryProfileDef(
         profile_type=geo_su.ProfileType.from_str(ifc_entity.ProfileType),

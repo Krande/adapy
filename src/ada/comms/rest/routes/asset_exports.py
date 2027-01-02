@@ -2012,12 +2012,17 @@ async def file_meta(storage, scope_obj: Scope, key: str) -> dict | None:
 @router.get("/scopes/{scope}/files/meta")
 async def api_file_meta(
     key: str,
+    request: Request,
     scope_obj: Scope = Depends(scope_from_path),
+    user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     """``ada.files/meta@1`` for a file of this scope (see the module docstring)."""
+    from .key_access import require_key_access
+
     if not key or not key.strip("/"):
         raise HTTPException(status_code=400, detail="'key' is required")
+    await require_key_access(ctx, request, user, scope_obj, key)
     doc = await file_meta(ctx.storage, scope_obj, key)
     if doc is None:
         raise HTTPException(status_code=404, detail=f"no provenance for {key!r}")

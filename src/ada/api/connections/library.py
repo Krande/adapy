@@ -403,6 +403,7 @@ def _joint_properties(
     from ada import Beam
     from ada.api.object_metadata import beam_metadata, plate_metadata
     from ada.api.weld_symbols import weld_symbol_svg
+    from ada.base.units import Units
     from ada.visit.scene_handling.scene_from_part import _weld_metadata
 
     role_of = {f"sample_{role}": role for role in roles}
@@ -411,12 +412,12 @@ def _joint_properties(
         meta = (
             beam_metadata(m.name, m.section, m.material)
             if isinstance(m, Beam)
-            else plate_metadata(m.name, m.t, m.material)
+            else plate_metadata(m.name, m.t, m.material, units=m.units)
         )
         meta["role"] = role_of.get(m.name)
         meta["booleans"] = len(m.booleans)
         if isinstance(m, Beam):
-            meta["length"] = float(m.length)
+            meta["length"] = float(m.length) * Units.get_scale_factor(m.units, Units.M)
             meta["axis"] = [_xyz(m.n1.p), _xyz(m.n2.p)]
         else:
             meta["centre"] = _xyz(m.poly.get_centroid())

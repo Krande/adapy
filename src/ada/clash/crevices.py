@@ -10,9 +10,11 @@ near but apart -- pass those as ``pairs`` here. Without them every pair whose bo
 A crevice is one of:
 
 * ``"gap"``   -- two faces of different bodies, near-parallel (opposing normals within
-  ``parallel_tol_deg``), overlapping in projection, with a gap ``0 < g <= max_gap``;
+  ``parallel_tol_deg``), overlapping in projection, with a mean gap ``0 < g <= max_gap`` over the
+  overlap;
 * ``"acute"`` -- two faces of different bodies touching along a line and opening from it at an
-  angle under ``max_angle_deg``, with no joint (a filled crevice / weld) recorded there.
+  angle under ``max_angle_deg``, with no joint (a filled crevice / weld) recorded there. Each
+  stretch of the line on both faces is one of its own.
 
 Bodies are triangle soups (``(n, 3, 3)`` or ``(n, 9)`` arrays) in model units: pure numpy, no CAD
 kernel (a B-rep body is tessellated through :mod:`ada.cad` by the caller).
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Iterable, Mapping, Sequence
 
 import numpy as np
@@ -79,7 +82,7 @@ class _Face:
     d: float
     tris: list[np.ndarray] = field(default_factory=list)
 
-    @property
+    @cached_property  # read once the face has all its triangles
     def verts(self) -> np.ndarray:
         return np.concatenate(self.tris).reshape(-1, 3)
 
@@ -146,14 +149,25 @@ def _project(face: _Face, o, u, v) -> list[list]:
 
 
 def gap_between(fa: _Face, fb: _Face, opts: CreviceOptions):
-    """``(gap, area, location)`` of the gap crevice between ``fa`` and opposing ``fb``, or None."""
+    """``(gap, area, location)`` of the gap crevice between ``fa`` and opposing ``fb``, or None.
+
+    Both faces are seen along the direction halfway between their normals, and the gap is the distance of their
+    planes at the middle of the overlap -- its mean over the overlap. So neither face comes first: the answer is
+    the same with the two exchanged."""
     if float(fa.n @ fb.n) > -math.cos(math.radians(opts.parallel_tol_deg)):
         return None
-    g = float(np.mean(fb.verts @ fa.n - fa.d))
-    if not (opts.touch_tol < g <= opts.max_gap):
-        return None
-    u, v = _basis(fa.n)
-    o = fa.n * fa.d
+    n = fa.n - fb.n
+    n /= np.linalg.norm(n)
+    # The planes' distance along n where p is seen: linear in p, the same anywhere along n.
+    c = float(fa.n @ n)
+    slope, offset = (fa.n + fb.n) / c, (fa.d + fb.d) / c
+    for f in (fa, fb):
+        # The overlap is within both faces, so its gap is between what each one's corners see.
+        seen = f.verts @ slope
+        if float(seen.max()) - offset <= opts.touch_tol or float(seen.min()) - offset > opts.max_gap:
+            return None
+    u, v = _basis(n)
+    o = np.zeros(3)
     area = cx = cy = 0.0
     for ta in _project(fa, o, u, v):
         for tb in _project(fb, o, u, v):
@@ -168,14 +182,20 @@ def gap_between(fa: _Face, fb: _Face, opts: CreviceOptions):
                 w = _area([poly[0], poly[k], poly[k + 1]])
                 cx += w * (poly[0][0] + poly[k][0] + poly[k + 1][0]) / 3
                 cy += w * (poly[0][1] + poly[k][1] + poly[k + 1][1]) / 3
-    if area < opts.min_area:
+    if area < opts.min_area or area <= 0.0:
         return None
-    loc = o + u * (cx / area) + v * (cy / area) + fa.n * (g / 2)
+    middle = u * (cx / area) + v * (cy / area)
+    g = float(slope @ middle) - offset
+    if not (opts.touch_tol < g <= opts.max_gap):
+        return None
+    loc = middle + n * ((fa.d - float(fa.n @ middle)) / c + g / 2)
     return g, area, tuple(float(x) for x in loc)
 
 
-def _line_in_face(f: _Face, p0, w, tol):
-    lo, hi = math.inf, -math.inf
+def _line_in_face(f: _Face, p0, w, tol) -> list[tuple[float, float]]:
+    """The stretches of the line ``p0 + t w`` in the face, in order. Its triangles' stretches are one where they
+    meet; a face is every triangle in a plane, so it may be in several pieces, and the line leave it between them."""
+    found = []
     for t in f.tris:
         tlo, thi, ok = -math.inf, math.inf, True
         for i in range(3):
@@ -197,27 +217,33 @@ def _line_in_face(f: _Face, p0, w, tol):
             else:
                 thi = min(thi, x)
         if ok and tlo <= thi:
-            lo, hi = min(lo, tlo), max(hi, thi)
-    return (lo, hi) if lo <= hi else None
+            found.append((tlo, thi))
+    found.sort()
+    out: list[tuple[float, float]] = []
+    for lo, hi in found:
+        if out and lo <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], hi))
+        else:
+            out.append((lo, hi))
+    return out
 
 
-def acute_between(fa: _Face, fb: _Face, opts: CreviceOptions):
-    """``(angle_deg, length, location, segment)`` where ``fa`` and ``fb`` touch along a line and
-    open at an acute angle, or None."""
+def acute_stretches(fa: _Face, fb: _Face, opts: CreviceOptions) -> list[tuple]:
+    """``(angle_deg, length, location, segment)`` for each stretch of the line where ``fa`` and ``fb`` touch and
+    open at an acute angle."""
     c = float(fa.n @ fb.n)
     denom = 1 - c * c
     if denom < 1e-9:
-        return None
+        return []
     w = np.cross(fa.n, fb.n)
     w /= np.linalg.norm(w)
     p0 = ((fa.d - fb.d * c) * fa.n + (fb.d - fa.d * c) * fb.n) / denom
     ia = _line_in_face(fa, p0, w, opts.touch_tol)
-    ib = _line_in_face(fb, p0, w, opts.touch_tol)
-    if ia is None or ib is None:
-        return None
-    lo, hi = max(ia[0], ib[0]), min(ia[1], ib[1])
-    if hi - lo <= opts.touch_tol:
-        return None
+    ib = _line_in_face(fb, p0, w, opts.touch_tol) if ia else []
+    common = [(max(a[0], b[0]), min(a[1], b[1])) for a in ia for b in ib]
+    common = [(lo, hi) for lo, hi in common if hi - lo > opts.touch_tol]
+    if not common:
+        return []
 
     def side(f: _Face, other: _Face):
         e = np.cross(w, f.n)
@@ -231,12 +257,20 @@ def acute_between(fa: _Face, fb: _Face, opts: CreviceOptions):
 
     sa, sb = side(fa, fb), side(fb, fa)
     if sa is None or sb is None or (not sa[1] and not sb[1]):
-        return None
+        return []
     angle = math.degrees(math.acos(max(-1.0, min(1.0, float(sa[0] @ sb[0])))))
     if not (opts.parallel_tol_deg < angle < opts.max_angle_deg):
-        return None
-    a, b = p0 + w * lo, p0 + w * hi
-    return angle, hi - lo, tuple(float(x) for x in (a + b) / 2), [*map(float, a), *map(float, b)]
+        return []
+    out = []
+    for lo, hi in common:
+        a, b = p0 + w * lo, p0 + w * hi
+        out.append((angle, hi - lo, tuple(float(x) for x in (a + b) / 2), [*map(float, a), *map(float, b)]))
+    return out
+
+
+def acute_between(fa: _Face, fb: _Face, opts: CreviceOptions):
+    """The longest of the :func:`acute_stretches` of ``fa`` and ``fb``, or None."""
+    return max(acute_stretches(fa, fb, opts), key=lambda a: a[1], default=None)
 
 
 def _box(soup: np.ndarray) -> np.ndarray:
@@ -296,11 +330,9 @@ def find_crevices(
                 if g is not None:
                     out.append(Crevice("gap", pair, g[0], 0.0, g[1], None, g[2]))
                     continue
-                a = acute_between(fa, fb, opts)
-                if a is None:
-                    continue
-                reach = max(a[1] / 2, opts.max_gap * 10)
-                if any(float(np.linalg.norm(p - np.asarray(a[2]))) <= reach for p in near):
-                    continue
-                out.append(Crevice("acute", pair, 0.0, a[0], None, a[1], a[2], a[3]))
+                for a in acute_stretches(fa, fb, opts):
+                    reach = max(a[1] / 2, opts.max_gap * 10)
+                    if any(float(np.linalg.norm(p - np.asarray(a[2]))) <= reach for p in near):
+                        continue
+                    out.append(Crevice("acute", pair, 0.0, a[0], None, a[1], a[2], a[3]))
     return out

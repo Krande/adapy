@@ -417,7 +417,7 @@ the JSON, `u32` or `f32`.
 | `lines` | element row and both end points; the first `n_axes` are the line elements themselves, offsets included; the rest are the stretches line loads act on, so a load on a part of an element has the ends of that part |
 | `faces` | element row and corner nodes (a triangle repeats its last) of the faces that carry loads |
 | `point_masses` | node, mass in x, y and z |
-| `cases` | per basic case: `n` and `name` as in the manifest's steps (where every step has the same value, `step` says which one is meant: `{fields, value, k}`, the `k`-th step of that value in the fields whose names start with `fields`), `acceleration`, `nodal_loads`, `line_loads` (force per length at both ends), `pressures` (positive along the right-hand normal of the face's nodes; `uniform` one value, `varying` one per corner), `tractions` (force per area by components), `reactions` (the supports', on the structure; `null`: none in the result), `springs` (node, force and moment on the structure of each spring to ground; no key: none), `left_out`, `check` |
+| `cases` | per basic case: `n` and `name` as in the manifest's steps (where every step has the same value, `step` says which one is meant: `{fields, value, k}`, the `k`-th step of that value in the fields whose names start with `fields`), `acceleration` (the whole model's), `rigid_acceleration` (`{point, linear, angular}`; no key: none), `nodal_accelerations` (values per node, with `nodes` where they are not all named; no key: none), `nodal_loads`, `line_loads` (force per length at both ends), `pressures` (positive along the right-hand normal of the face's nodes; `uniform` one value, `varying` one per corner), `tractions` (force per area by components), `reactions` (the supports', on the structure; `null`: none in the result), `springs` (node, force and moment on the structure of each spring to ground; no key: none), `left_out`, `check` |
 | `combinations` | `terms` as `[basic case, factor]`, never cut off, and `check`; `stored_reactions`: the sum of the reactions the source has for the combination itself |
 | `refused` | cases that are not static or can't be added up, with the reason |
 | `left_out` | what is not in the file for any case: `kind`, `count`, `why`; `mass_only`: matters only with an acceleration |
@@ -425,7 +425,22 @@ the JSON, `u32` or `f32`.
 **Versions.** Version 2 added `springs`, and `springs` in each `check`. The number went up because a reader that does
 not know them would add up a part of the model without the forces that hold it, and get a wrong sum with no sign of it;
 it refuses the file instead. Both readers still read version 1: such a file has no spring forces and lists its springs
-under `left_out`.
+under `left_out`. Version 3 added `rigid_acceleration` and `nodal_accelerations` for the same reason: a reader without
+them would leave that inertia out. A file of version 1 or 2 has neither, and names the source's under `left_out`.
+
+**Accelerations.** A case's acceleration is the sum of the three: mass times it is the force on the structure. A rigid
+body's at `r` is `linear + angular x (r - point)`, at the real ends of a line element, offsets included. A node's value
+goes with the node, also for an end with an offset. The acceleration is linear between an element's corners and the
+mass is spread evenly, so an element's force and moment are integrals over it: `artefacts/inertia.py`, and
+`elementInertia` with `accelerationField` in `feaStatics.ts`, one fixture for both. Mass times the acceleration at the
+centre is not enough: more of the force acts where the acceleration is larger. The integrals are exact for lines,
+triangles, flat quads and solids; a point mass has the acceleration of its node. A quad that is not
+flat is added up closely: while the normals at its corners lean by at most 0.1 (as a sine) from that of its middle, its
+force is off by at most 1e-4 of mass times the largest acceleration, and its moment by 3e-4 of that times its longer
+diagonal. A quad warped further, a folded element of any size, and one whose mid-side nodes have accelerations that are not linear between its corners, is counted under the case's `left_out`
+(`inertia of an element`) when the acceleration varies over it. A rotation's speed has no key of its own: its
+acceleration goes with the square of the speed, so the file holds that acceleration, and a combination adds up its
+cases' forces. The values per node take 12 bytes a node, or 16 for each node named; a rigid body's about 100 bytes a case.
 
 **The check.** For every case and combination `check_model` adds up inertia, loads, reactions and spring forces over the
 whole model, as force and as moment about the middle of the bounding box. A static model's sum is zero; what is there
@@ -438,14 +453,17 @@ reactions (`RSUMREAC`) holds the springs' forces too, so it is compared with sup
 
 **Coverage**, by the reader's `try_statics`:
 
-- **Sesam** `.SIN` and `.SIF` (`sesam/results/statics.py`): gravity and acceleration (`BGRAV`), nodal loads
-  (`BNLOAD`), line loads (`BELOAD1`), pressures and surface loads (`BEUSLO`, `BELLO2`), point and element masses,
+- **Sesam** `.SIN` and `.SIF` (`sesam/results/statics.py`): gravity and acceleration (`BGRAV`), accelerations
+  at nodes (`BNACCLO`) and of a turning body (`BRIGAC`), nodal loads (`BNLOAD`), line loads (`BELOAD1`), pressures and surface loads (`BEUSLO`, `BELLO2`), point and element masses,
   reactions (`RVNODREA`), springs to ground, combinations with their nested ones resolved. Load records of any other
   kind, held nodes without a reaction, masses with an offset, eccentricities of shells and
   eccentricities that are not in the file are listed under `left_out`.
-  A `BELOAD1` record with `OPT` 0 can repeat the self-weight that `BGRAV` already stands for, which Sestra counts
+  `BNACCLO` and `BRIGAC` give the body's own acceleration, so the force is minus mass times it; the file has them with
+  the sign turned. The angular part of a `BNACCLO` record and the linear part of a `BRIGAC` record were in no result
+  that could be compared with the solver's sums: they are listed under `left_out` where they are not zero.
+  A `BELOAD1` record with `OPT` 0 can repeat the inertia that these or `BGRAV` already stand for, which Sestra counts
   once. Each such record is compared with its own beam: it is taken for the repeat, and is no load, only if it is on
-  the whole beam and its force per length is the beam's mass per length times the case's acceleration, by component
+  the whole beam and its force per length is the beam's mass per length times the case's acceleration there, by component
   and at both ends, within 1e-4 of its size. One such record for a beam and case is the repeat; a second one, any
   other `OPT` 0 record that isn't all zeros, and any on a beam of unknown mass, stays under `left_out`.
   The force of a spring to ground (element type 18) is in no record of the result. It is minus its stiffness

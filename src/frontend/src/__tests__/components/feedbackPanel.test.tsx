@@ -41,6 +41,21 @@ test("console lines are scrubbed before they leave the browser", () => {
   assert.equal(model.scrubText("x".repeat(5000)).length, 2000);
 });
 
+// As on the server: test_redact_takes_a_value_whole.
+for (const [text, out] of [
+  ["token=Bearer s3cr3tVALUE0123 failed", "token=<redacted> failed"],
+  ["api_key=Basic Qz7Xw9Kv3J== failed", "api_key=<redacted> failed"],
+  ['token=Digest username="Qz7X", response="w9Kv"\nnext', "token=<redacted>\nnext"],
+  ["password=my long pass\nnext", "password=<redacted>\nnext"],
+  ["password=<redacted> long pass", "password=<redacted>"],
+  ["password=x&page=2 failed", "password=<redacted>&page=2 failed"],
+  ["token=x&page=2 failed", "token=<redacted>&page=2 failed"],
+  ["token=Bearer\nnext", "token=<redacted>\nnext"],
+  ["password field is empty", "password field is empty"],
+]) {
+  test(`a secret's value is scrubbed whole: ${JSON.stringify(text)}`, () => assert.equal(model.scrubText(text), out));
+}
+
 test("attachment limits", () => {
   assert.equal(model.imageProblem({ type: "image/svg+xml", size: 10 }, 0), "Attach a PNG, JPEG or WebP image.");
   assert.match(model.imageProblem({ type: "image/png", size: 9 * 1024 * 1024 }, 0) ?? "", /at most 8 MB/);
@@ -182,6 +197,15 @@ test("the privacy note follows the server's setting, word for word", () => {
   assert.equal(
     text(renderToStaticMarkup(<FeedbackPrivacyNote notesToTracker={false} />)),
     `Your title goes to the issue tracker, where the maintainers see it; your notes stay on this server. Keep secrets and customer or project names out of the title. ${kept}`,
+  );
+});
+
+test("the privacy note says that the console lines and the trace are attached to the issue when they are", () => {
+  assert.equal(
+    text(renderToStaticMarkup(<FeedbackPrivacyNote notesToTracker logsToTracker />)),
+    "Your title and notes go to the issue tracker, where the maintainers see them. Don't write secrets, customer or project names you would not put there. " +
+      "The console lines and the recording's trace are attached to the issue too, without the names of the models your feedback refers to. " +
+      "Images, screen recordings and the model's name and path stay on this server, visible to you and its administrators.",
   );
 });
 
