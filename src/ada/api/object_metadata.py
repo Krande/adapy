@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from ada.base.units import Units
 from ada.config import logger
 
 if TYPE_CHECKING:
@@ -37,14 +38,22 @@ def _maybe_float(value: Any) -> float | None:
         return None
 
 
+def _scaled_float(value: Any, scale: float) -> float | None:
+    v = _maybe_float(value)
+    if v is None:
+        return None
+    return v if scale == 1.0 else v * scale
+
+
 def section_to_dict(section: Section | None) -> dict | None:
-    """Flatten a :class:`ada.Section` into a JSON-friendly dict.
+    """Flatten a :class:`ada.Section` into a JSON-friendly dict with dimensions in metres (SI).
 
     ``None`` in → ``None`` out. Unknown attributes silently become ``None``
     so callers don't need to discriminate I-profile vs tubular vs box at
     serialization time."""
     if section is None:
         return None
+    scale = Units.get_scale_factor(getattr(section, "units", Units.M), Units.M)
     sec_type = getattr(section, "type", None)
     if sec_type is None:
         type_name = None
@@ -55,18 +64,18 @@ def section_to_dict(section: Section | None) -> dict | None:
     out = {
         "name": getattr(section, "name", None),
         "type": type_name,
-        "h": _maybe_float(getattr(section, "h", None)),
-        "w_top": _maybe_float(getattr(section, "w_top", None)),
-        "w_btn": _maybe_float(getattr(section, "w_btn", None)),
-        "t_w": _maybe_float(getattr(section, "t_w", None)),
-        "t_ftop": _maybe_float(getattr(section, "t_ftop", None)),
-        "t_fbtn": _maybe_float(getattr(section, "t_fbtn", None)),
-        "r": _maybe_float(getattr(section, "r", None)),
-        "wt": _maybe_float(getattr(section, "wt", None)),
+        "h": _scaled_float(getattr(section, "h", None), scale),
+        "w_top": _scaled_float(getattr(section, "w_top", None), scale),
+        "w_btn": _scaled_float(getattr(section, "w_btn", None), scale),
+        "t_w": _scaled_float(getattr(section, "t_w", None), scale),
+        "t_ftop": _scaled_float(getattr(section, "t_ftop", None), scale),
+        "t_fbtn": _scaled_float(getattr(section, "t_fbtn", None), scale),
+        "r": _scaled_float(getattr(section, "r", None), scale),
+        "wt": _scaled_float(getattr(section, "wt", None), scale),
     }
     # The inner corner radius (IfcRectangleHollowProfileDef.InnerFilletRadius) only where it is set: None means
     # ``r`` less the wall, and the metadata stays compact for every section that does not have one.
-    r_inner = _maybe_float(getattr(section, "r_inner", None))
+    r_inner = _scaled_float(getattr(section, "r_inner", None), scale)
     if r_inner is not None:
         out["r_inner"] = r_inner
     # A section given only as an outline (a polygon section) says nothing by name, but an outline
@@ -178,27 +187,29 @@ def outline_rectangle(curve, tol: float = 1e-6) -> tuple[float, float, float, fl
 
 
 def outline_box_dims(section) -> dict[str, float]:
-    """The box keys a polygon section's outlines give: ``h``, ``w_top``, ``w_btn`` and ``r`` (the
+    """The box keys (in metres) a polygon section's outlines give: ``h``, ``w_top``, ``w_btn`` and ``r`` (the
     outer corner radius, 0 for square corners) from an outer outline that :func:`outline_rectangle`
     reads as a rectangle, and ``t_w``, ``t_ftop``, ``t_fbtn`` from an inner one inside it. Empty for
     a section with no such outline."""
     outer_curve = getattr(section, "poly_outer", None)
     if outer_curve is None:
         return {}
-    outer = outline_rectangle(outer_curve)
+    scale = Units.get_scale_factor(getattr(section, "units", Units.M), Units.M)
+    tol = 1e-6 / scale
+    outer = outline_rectangle(outer_curve, tol=tol)
     if outer is None:
         return {}
     oxmin, oxmax, oymin, oymax, r = outer
     dims = {"h": oymax - oymin, "w_top": oxmax - oxmin, "w_btn": oxmax - oxmin, "r": r}
     inner_curve = getattr(section, "poly_inner", None)
-    inner = outline_rectangle(inner_curve) if inner_curve is not None else None
+    inner = outline_rectangle(inner_curve, tol=tol) if inner_curve is not None else None
     if inner is not None:
         ixmin, ixmax, iymin, iymax, _ = inner
         if oxmin < ixmin < ixmax < oxmax and oymin < iymin < iymax < oymax:
             dims["t_w"] = ((ixmin - oxmin) + (oxmax - ixmax)) / 2.0
             dims["t_ftop"] = oymax - iymax
             dims["t_fbtn"] = iymin - oymin
-    return {k: float(v) for k, v in dims.items()}
+    return {k: float(v) if scale == 1.0 else float(v) * scale for k, v in dims.items()}
 
 
 def material_to_dict(material: Material | None) -> dict | None:
@@ -287,6 +298,12 @@ def beam_metadata(
         "section": section_to_dict(section),
         "material": material_to_dict(material),
     }
+    if beam is not None:
+        beam_units = getattr(beam, "units", Units.M)
+        if isinstance(beam_units, str):
+            beam_units = Units.from_str(beam_units)
+        if beam_units != Units.M:
+            meta["units"] = beam_units.value
     axis = beam_axis(beam) if beam is not None else None
     if axis is not None:
         meta["axis"] = axis
@@ -308,15 +325,17 @@ def curved_plate_metadata(
     *,
     mass_kg: float | None = None,
     cog=None,
+    units: Units | str = Units.M,
 ) -> dict:
     """Info-panel metadata for a ``PlateCurved``. Mirrors :func:`plate_metadata`
-    (thickness + material) so a curved plate surfaces the same properties a flat
+    (thickness in metres + SI material) so a curved plate surfaces the same properties a flat
     plate does; only the ``type`` discriminator differs so the panel can label
     it ``Curved Plate``."""
+    scale = Units.get_scale_factor(units, Units.M)
     meta = {
         "type": "PlateCurved",
         "name": name,
-        "thickness": _maybe_float(thickness),
+        "thickness": _scaled_float(thickness, scale),
         "material": material_to_dict(material),
     }
     meta.update(_mass_cog_fields(mass_kg, cog))
@@ -330,11 +349,13 @@ def plate_metadata(
     *,
     mass_kg: float | None = None,
     cog=None,
+    units: Units | str = Units.M,
 ) -> dict:
+    scale = Units.get_scale_factor(units, Units.M)
     meta = {
         "type": "Plate",
         "name": name,
-        "thickness": _maybe_float(thickness),
+        "thickness": _scaled_float(thickness, scale),
         "material": material_to_dict(material),
     }
     meta.update(_mass_cog_fields(mass_kg, cog))

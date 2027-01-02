@@ -1700,6 +1700,7 @@ class Part(BackendGeom):
                 gs.open_gui()
 
             fem = gs.get_fem(name=name if name is not None else f"{self.name}-FEM")
+            fem.keep_units(self.units)
 
         point_masses = []
         for mass_shape, cog_absolute in masses:
