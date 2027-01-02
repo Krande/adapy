@@ -101,6 +101,25 @@ def test_redact():
     assert "https://store.example.com/bucket/model.sin" in out
 
 
+@pytest.mark.parametrize(
+    "text, out",
+    [
+        ("token=Bearer s3cr3tVALUE0123 failed", "token=<redacted> failed"),
+        ("api_key=Basic Qz7Xw9Kv3J== failed", "api_key=<redacted> failed"),
+        ('token=Digest username="Qz7X", response="w9Kv"\nnext', "token=<redacted>\nnext"),
+        ("password=my long pass\nnext", "password=<redacted>\nnext"),
+        ("password=<redacted> long pass", "password=<redacted>"),
+        ("password=x&page=2 failed", "password=<redacted>&page=2 failed"),
+        ("token=x&page=2 failed", "token=<redacted>&page=2 failed"),
+        ("token=Bearer\nnext", "token=<redacted>\nnext"),
+        ("password field is empty", "password field is empty"),
+        ("x-amz-security-token=abc end", "x-amz-security-token=<redacted> end"),
+    ],
+)
+def test_redact_takes_a_value_whole(text, out):
+    assert ir.redact(text) == out == ir.redact(ir.redact(text))
+
+
 def test_audit_issue_body_is_redacted_and_links_back():
     body = audit_issue.issue_body(
         fp="0123456789abcdef",

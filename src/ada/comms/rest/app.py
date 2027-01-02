@@ -398,7 +398,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             # The issues of reports whose files did not all arrive in time (report_share_post.py).
             app.state.report_post_task = asyncio.create_task(
-                report_post_loop(app.state.db_pool),
+                report_post_loop(app.state.db_pool, storage),
                 name="report-post",
             )
         # Large uploads that were never ended (waiting_uploads.py).
