@@ -11,6 +11,9 @@ from __future__ import annotations
 import math
 import struct
 
+import numpy as np
+import pytest
+
 import ada.geom.curves as cu
 import ada.geom.surfaces as su
 from ada.cadit.ngeom import NGEOM_VERSION, serialize_geometries
@@ -269,3 +272,85 @@ def test_face_coverage_counters_reset_on_consume():
     serialize_geometries([("shell", su.OpenShell(cfs_faces=[_square_face()]))])
     assert consume_face_stats()["total"] == 1
     assert consume_face_stats() == {}, "a second consume must see a cleared counter"
+
+
+def test_a_record_is_not_that_of_an_object_that_is_gone():
+    """The curves of a parametric profile and the planes of plain faces are made while a buffer is written: the id() of
+    one that is gone is that of the next one made, and was taken for the same."""
+    import gc
+
+    from ada.cadit.ngeom.serialize import _Encoder
+
+    encoder = _Encoder()
+    for i in range(50):
+        face = su.Face([su.FaceBound(cu.PolyLoop([Point(0, 0, i), Point(1, 0, i), Point(1, 1, i)]), True)])
+        curve = cu.PolyLine([Point(0, 0, i), Point(1, 0, i), Point(0, 1, i)])
+        records = encoder.curve(curve), encoder.surface(encoder._infer_plane(face.bounds[0].bound))
+        del curve
+        gc.collect(0)
+        assert records[0] != records[1] and len(set(encoder._memo.values())) == 2 * (i + 1)
+
+
+def test_a_face_set_of_several_solids_is_parted_by_their_numbers_of_faces():
+    from ada.cadit.ngeom.faceted import faceted_solids, is_face_set_of
+
+    def box(x):
+        corners = [Point(x + i, j, k) for k in (0, 1) for j in (0, 1) for i in (0, 1)]
+        loops = [(0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)]
+        return [su.Face([su.FaceBound(cu.PolyLoop([corners[i] for i in loop]), True)]) for loop in loops]
+
+    faces = box(0) + box(1)
+    blob = serialize_geometries([("boxes", su.ClosedShell(faces))])
+    assert is_face_set_of(blob, 12) and not is_face_set_of(blob, 11) and not is_face_set_of(blob, 13)
+    first, second = faceted_solids(blob, (6, 6))
+    assert first.outer.cfs_faces == faces[:6] and second.outer.cfs_faces == faces[6:]
+    assert faceted_solids(blob, (5, 7)) is None  # neither closes
+    assert faceted_solids(blob, (6, 5)) is None
+
+
+def _plane_as_arrays_have_it(points):
+    """Newell's normal of a polygon and the direction of its first edge in that plane, one numpy call after the other"""
+    pts = np.asarray(points, float)
+    normal = np.zeros(3)
+    for i in range(len(pts)):
+        normal += np.cross(pts[i], pts[(i + 1) % len(pts)])
+    axis = normal / float(np.linalg.norm(normal))
+    ref = pts[1] - pts[0]
+    ref = ref - float(np.dot(ref, axis)) * axis
+    if np.linalg.norm(ref) < 1e-9:
+        ref = np.cross(axis, (1.0, 0.0, 0.0) if abs(axis[0]) < 0.9 else (0.0, 1.0, 0.0))
+    return [*pts[0], *axis, *(ref / float(np.linalg.norm(ref)))]
+
+
+def _inferred(points):
+    from ada.cadit.ngeom.serialize import _Encoder
+
+    place = _Encoder()._infer_plane(cu.PolyLoop([Point(*p) for p in points])).position
+    return [float(v) for part in (place.location, place.axis, place.ref_direction) for v in part]
+
+
+@pytest.mark.parametrize("first_edge", ["long", "without a length"])
+@pytest.mark.parametrize("flat", [1.0, 1e-6])
+@pytest.mark.parametrize("corners", [3, 4, 50, 1000])
+def test_the_plane_of_a_polygon_is_to_the_last_digit_that_of_arrays(corners, flat, first_edge):
+    rng = np.random.default_rng(corners)
+    for along_x in (False, True):
+        axes = np.eye(3)[[1, 2, 0]] if along_x else np.linalg.qr(rng.normal(size=(3, 3)))[0]
+        turn = np.sort(rng.random(corners)) * 2 * math.pi
+        points = np.c_[np.cos(turn), flat * np.sin(turn), np.zeros(corners)] @ axes + rng.normal(size=3)
+        if first_edge != "long":
+            points = np.vstack([points[:1], points])
+        assert _inferred(points.tolist()) == _plane_as_arrays_have_it(points)
+
+
+@pytest.mark.parametrize("points", [[(0, 0, 0)] * 3, [(0, 0, 0), (1, 1, 1), (2, 2, 2)], [(0, 0, 0), (1, 0, 0)]])
+def test_a_polygon_without_an_area_has_no_plane(points):
+    from ada.cadit.ngeom.serialize import _Unsupported
+
+    with pytest.raises(_Unsupported, match="degenerate planar face"):
+        _inferred(points)
+
+
+def test_a_polygon_of_two_coordinates_has_no_plane():
+    with pytest.raises(ValueError):
+        _inferred([(0, 0), (1, 0), (1, 1)])

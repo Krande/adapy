@@ -30,6 +30,7 @@ from ada.cad import (
 from ada.cad.no_kernel import NoCadKernelError
 from ada.cad.registry import DEFAULT_STREAM_TESS_ANGULAR_DEG
 from ada.cad.step_members import rewrite_names
+from ada.cad.unite import apply_operations
 from ada.config import logger
 from ada.geom.curve_utils import runs_along_curve, same_point
 
@@ -688,9 +689,7 @@ class AdacppBackend:
             )
 
         # Apply booleans natively (operands built recursively in adacpp).
-        for op in geometry.bool_operations:
-            shape = self.boolean(op.operator, shape, self.build(op.second_operand))
-        return shape
+        return apply_operations(self, shape, geometry.bool_operations, self.build)
 
     def _has_polygon_solids(self) -> bool:
         """Whether this ada-cpp builds a solid from point loops in one call (``solid_from_polygons``,
@@ -896,9 +895,7 @@ class AdacppBackend:
                 shape = built[first]
                 for k in voids:
                     shape = self.boolean(BoolOpEnum.DIFFERENCE, shape, built[k])
-                for op in geometry.bool_operations:
-                    shape = self.boolean(op.operator, shape, self.build(op.second_operand))
-                shapes[i] = shape
+                shapes[i] = apply_operations(self, shape, geometry.bool_operations, self.build)
             except Exception as exc:  # noqa: BLE001 - reported per geometry, by design
                 shapes[i] = None
                 errors[i] = f"{type(exc).__name__}: {exc}"
