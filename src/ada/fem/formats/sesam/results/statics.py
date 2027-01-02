@@ -15,12 +15,23 @@ equipment is there only as the mass or the loads the deck has for it.
 Loads, by load case (``LLC``), all in global axes unless said:
 
 ``BGRAV``    the acceleration field; mass times it is the force on the structure.
+``BNACCLO``  ``LLC LOTYP COMPLX - / NODENO NDOF A1..Andof``: the body's own acceleration at a node, in the node's own
+    frame where ``BNDOF`` gives it one. A node with no record has none.
+``BRIGAC``   ``LLC - - - / X Y Z - / A1..A6``: the acceleration of the body turning about the point ``X Y Z``, of which
+    ``A4..A6`` is the angular part.
+    The force of both is minus mass times the acceleration, so they are kept with their sign turned. Linear between an
+    element's corners, they are taken at a beam's nodes (``BNACCLO``) and at its eccentric ends (``BRIGAC``). Measured
+    on beams and plates: only so are the sums the solver's own. Not measured, but as adapy writes them: a node's
+    frame, and a point that is not the origin; ``RSUMLOAD`` would tell. ``A4..A6`` of ``BNACCLO`` and ``A1..A3`` of
+    ``BRIGAC`` are known from neither, and counted as left out. A rotation's speed is in neither record: a deck has
+    its acceleration as ``BNACCLO``, and ``BRIGVE`` is no load to Sestra.
 ``BNLOAD``   nodal force and moment, in the node's own frame where ``BNDOF`` gives it one.
 ``BELOAD1``  ``LLC LOTYP COMPLX OPT / ELNO L1 L2 NDOF / INTNO R1..R6``: a line load on a beam from ``L1`` past its
     start to ``L2`` before its end. Read with ``OPT`` 1. A record with ``OPT`` 0 can repeat the self-weight ``BGRAV``
-    already stands for, which Sestra counts once. It is taken for that, and is no load of its own, only when it is on
-    a whole beam (``L1`` = ``L2`` = 0) and its force per length is the beam's own mass per length times the case's
-    acceleration, by component and at both ends, within 1e-4 of its size; and only once for a beam and case. Any
+    (or ``BNACCLO`` or ``BRIGAC``) already stands for, which Sestra counts once. It is taken for that, and is no load
+    of its own, only when it is on a whole beam (``L1`` = ``L2`` = 0) and its force per length is the beam's own mass
+    per length times the case's acceleration at that end, by component and at both ends, within 1e-4 of its size; and
+    only once for a beam and case. Any
     other with an ``OPT`` that is not 1 is left out by number, unless all its values are zero.
 ``BELLO2``   a line load on the edge of a linear shell (:data:`_EDGES`), or on a whole beam.
 ``BEUSLO``   ``LOTYP`` 1 a pressure, positive along a shell's normal whatever its ``SIDE``, or into a solid's side;
@@ -51,12 +62,14 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ada.fem.results.artefacts.inertia import Acceleration
 from ada.fem.results.artefacts.statics import (
     LeftOut,
     StaticCase,
     StaticCombination,
     Statics,
     corner_pressures,
+    count_inexact_inertia,
     element_geometry,
 )
 
@@ -82,7 +95,7 @@ _MASS, _GROUND_SPRING = 11, 18
 _NO_LOAD = frozenset(
     {"BNBCD", "BNMASS", "BNDOF", "BNTRCOS", "BLDEP", "BELFIX", "BEISTE", "BNDISPL", "BNDAMP", "BNINCO", "BQDP"}
 )
-_READ = frozenset({"BGRAV", "BNLOAD", "BELOAD1", "BELLO2", "BEUSLO"})
+_READ = frozenset({"BGRAV", "BNACCLO", "BRIGAC", "BNLOAD", "BELOAD1", "BELLO2", "BEUSLO"})
 
 _ICALTY = {1: "an eigenvalue analysis: a mode has no size of its own", 9: "a buckling mode has no size of its own"}
 
@@ -421,10 +434,37 @@ class _Loads:
     """Every load case's tables, by LLC."""
 
     accel: dict[int, np.ndarray]
+    #: Of a rigid body, each record's point and angular part; and at nodes. As the format has them: mass times it is
+    #: the force on the structure.
+    rigid: dict[int, list[tuple[np.ndarray, np.ndarray]]]
+    nodal_accel: _Table
     nodal: _Table
     lines: _Table
     pressures: _Table
     tractions: _Table
+
+    def accelerate(self, case: StaticCase, terms: list[tuple[int, float]], n_points: int) -> StaticCase:
+        """Give ``case`` the acceleration of the load cases ``terms``, each times its factor."""
+        fields = [factor * self.accel[llc] for llc, factor in terms if llc in self.accel]
+        if fields:
+            case.acceleration = tuple(float(v) for v in sum(fields))
+        turning = [(point, factor * angular) for llc, factor in terms for point, angular in self.rigid.get(llc, ())]
+        if turning:
+            about = turning[0][0]
+            linear = sum(np.cross(angular, about - point) for point, angular in turning)
+            parts = (about, linear, sum(angular for _, angular in turning))
+            case.rigid_acceleration = tuple(tuple(float(v) for v in part) for part in parts)
+        if any(llc in self.nodal_accel for llc, _ in terms):
+            total = np.zeros((n_points, 3))
+            for llc, factor in terms:
+                for at, values in self.nodal_accel.get(llc, ()):
+                    np.add.at(total, at, factor * values)
+            rows = np.flatnonzero(total.any(axis=1))
+            if 16 * len(rows) < 12 * n_points:  # bytes: a node's number and its values, or the values of all
+                case.nodal_acceleration_nodes, total = rows.astype(np.uint32), total[rows]
+            if len(rows):
+                case.nodal_acceleration_values = total.astype(np.float32)
+        return case
 
 
 def _put(table: _Table, llc: np.ndarray, rows: np.ndarray, values: np.ndarray) -> None:
@@ -456,7 +496,7 @@ def _turn_results(values: np.ndarray, internal: np.ndarray, itrans: np.ndarray, 
 
 def _read_loads(records, model: _Model, places: _Places, per_length: np.ndarray, out: _LeftOut) -> _Loads:
     """``per_length``: a beam's own mass per length, by element row."""
-    loads = _Loads({}, defaultdict(list), defaultdict(list), defaultdict(list), defaultdict(list))
+    loads = _Loads({}, defaultdict(list), *(defaultdict(list) for _ in range(5)))
 
     table = _rows(records, "BGRAV")
     accel = table.take(np.arange(len(table)), 4, 3)
@@ -465,6 +505,7 @@ def _read_loads(records, model: _Model, places: _Places, per_length: np.ndarray,
             loads.accel[int(llc)] = loads.accel.get(int(llc), 0.0) + a
         else:
             out.add("BGRAV", "a record of another layout", [llc])
+    _read_accelerations(records, model, loads, out)
 
     table = _rows(records, "BNLOAD", (0, 4))
     llc, internal, ndof = table.int(0), table.int(4), table.int(5)
@@ -488,6 +529,38 @@ def _read_loads(records, model: _Model, places: _Places, per_length: np.ndarray,
     return loads
 
 
+def _read_accelerations(records, model: _Model, loads: _Loads, out: _LeftOut) -> None:
+    """The accelerations that differ over the model: at nodes (``BNACCLO``) and of a rigid body (``BRIGAC``)."""
+    table = _rows(records, "BNACCLO", (0, 4))
+    llc, internal, ndof = table.int(0), table.int(4), table.int(5)
+    at = model.node(internal)
+    values = table.take(np.arange(len(table)), 6, 6)
+    values[ndof == 3, 3:] = 0.0
+    real = np.isin(table.int(1), (0, 1)) & (table.int(2) == 0) & np.isin(ndof, (3, 6)) & np.isfinite(values).all(axis=1)
+    out.add("BNACCLO", "not a real nodal acceleration", llc[~real])
+    out.add("BNACCLO", "its node is not in the mesh", llc[real & (at < 0)])
+    keep = np.flatnonzero(real & (at >= 0))
+    why = "its angular part, which was never compared with a solver's sums"
+    out.add("BNACCLO", why, llc[keep[values[keep, 3:].any(axis=1)]])
+    framed = keep[np.isin(internal[keep], list(model.transforms))]
+    values[framed] = _to_global(values[framed], internal[framed], model.transforms)
+    _put(loads.nodal_accel, llc[keep], at[keep], -values[keep, :3])
+
+    table = _rows(records, "BRIGAC")
+    words = table.take(np.arange(len(table)), 1, max(table.table.shape[1] - 1, 13))
+    words[np.arange(words.shape[1])[None, :] >= np.maximum(table.n - 1, 13)[:, None]] = 0.0  # past the record's end
+    # The words between the parts have no meaning here, and past them would be a phase's second set of six.
+    unknown = np.delete(words, [3, 4, 5, *range(7, 13)], axis=1).any(axis=1)
+    for i, case in enumerate(table.int(0).tolist()):
+        if unknown[i] or not np.isfinite(words[i]).all():
+            out.add("BRIGAC", "a record of another layout", [case])
+            continue
+        if words[i, 7:10].any():
+            out.add("BRIGAC", "its linear part, which was never compared with a solver's sums", [case])
+        if words[i, 10:13].any():
+            loads.rigid[case].append((words[i, 3:6], -words[i, 10:13]))
+
+
 def _unread_types(records) -> list[str]:
     """The deck's B* (boundary condition and load) record types that are neither read here nor known to be no load.
     A type nobody has met yet is taken for a load, so that it is named rather than missed."""
@@ -495,14 +568,23 @@ def _unread_types(records) -> list[str]:
 
 
 def _repeats_self_weight(
-    llc: np.ndarray, element: np.ndarray, q: np.ndarray, per_length: np.ndarray, accel: dict[int, np.ndarray]
+    llc: np.ndarray, element: np.ndarray, q: np.ndarray, per_length: np.ndarray, model: _Model, loads: _Loads
 ) -> np.ndarray:
-    """Which line loads ``q`` ``(n, 6)`` on whole beams are the beam's own weight (see the module, ``BELOAD1``)."""
-    cases, which = np.unique(llc, return_inverse=True)
-    fields = np.array([accel.get(int(case), np.full(3, np.nan)) for case in cases]).reshape(-1, 3)
-    weight = per_length[element][:, None] * fields[which]
-    off = np.abs(q - np.tile(weight, 2)).max(axis=1)
-    same = np.flatnonzero(off <= _SAME * np.linalg.norm(weight, axis=1))  # NaN: not the same
+    """Which line loads ``q`` ``(n, 6)`` on whole beams are the beam's own inertia (see the module, ``BELOAD1``)."""
+    weight = np.full((len(q), 2, 3), np.nan)
+    order = np.argsort(llc, kind="stable")
+    cases, first = np.unique(llc[order], return_index=True)
+    for case, rows in zip(cases.tolist(), np.split(order, first[1:])):
+        given = loads.accelerate(StaticCase(case), [(case, 1.0)], len(model.points))
+        if given.accelerated:
+            beams = element[rows]
+            last = np.where(model.eltyp[beams] == 23, 2, 1)
+            nodes = np.stack((model.nodes[beams, 0], model.nodes[beams, last]), axis=1)
+            field = Acceleration(given, len(model.points))
+            weight[rows] = field(model.ends[model.axis_of[beams]].reshape(-1, 2, 3), nodes)
+    weight *= per_length[element][:, None, None]
+    off = np.abs(q.reshape(-1, 2, 3) - weight).max(axis=(1, 2))
+    same = np.flatnonzero(off <= _SAME * np.linalg.norm(weight, axis=2).max(axis=1))  # NaN: not the same
     _, first = np.unique(np.stack((llc[same], element[same]), axis=1), axis=0, return_index=True)
     out = np.zeros(len(llc), dtype=bool)
     out[same[first]] = True
@@ -521,7 +603,7 @@ def _read_beam_lines(
     out.add("BELOAD1", "not a real line load of two times three components", llc[~real])
     other = real & ~axes & np.any(q != 0.0, axis=1)  # all zeros: no load, in whatever axes
     own = np.flatnonzero(other & (table.int(3) == 0) & (axis >= 0) & (l1l2 == 0.0).all(axis=1))
-    other[own[_repeats_self_weight(llc[own], element[own], q[own], per_length, loads.accel)]] = False
+    other[own[_repeats_self_weight(llc[own], element[own], q[own], per_length, model, loads)]] = False
     out.add("BELOAD1", "OPT is not 1: its components are not said to be global", llc[other])
     out.add("BELOAD1", "its element is no beam of the mesh", llc[real & axes & (axis < 0)])
     keep = np.flatnonzero(real & axes & (axis >= 0))
@@ -853,10 +935,7 @@ def _basic_cases(
             refused.append({"n": n, "name": name, "reason": reason})
             continue
         terms = [(llc, factor) for llc, factor, _ in recipe] if recipe else [(load_case_of.get(n, ieres), 1.0)]
-        case = StaticCase(n, name)
-        fields = [factor * loads.accel[llc] for llc, factor in terms if llc in loads.accel]
-        if fields:
-            case.acceleration = tuple(float(v) for v in sum(fields))
+        case = loads.accelerate(StaticCase(n, name), terms, len(model.points))
         case.load_nodes, case.load_values = _merge(terms, loads.nodal, (6,))
         case.line_rows, case.line_values = _merge(terms, loads.lines, (6,))
         case.pressure_faces, case.pressure_values = _merge(terms, loads.pressures, (4,))
@@ -962,7 +1041,7 @@ def read_statics(records, reader, mesh, geom: MeshGeometry) -> Statics:
             total = np.concatenate((values[:, :3].sum(axis=0), moments.sum(axis=0)))
             combination.stored_reactions = tuple(float(v) for v in total)
     mass_nodes, mass_values = _point_masses(records, mesh, model, out)
-    return Statics(
+    statics = Statics(
         units=_units(reader),
         element_mass=mass.astype(np.float32),
         line_elements=np.concatenate(places.elements).astype(np.uint32),
@@ -977,6 +1056,8 @@ def read_statics(records, reader, mesh, geom: MeshGeometry) -> Statics:
         refused=refused + refused_combinations,
         left_out=out.of(None),
     )
+    count_inexact_inertia(statics, geom)
+    return statics
 
 
 __all__ = ["read_statics"]

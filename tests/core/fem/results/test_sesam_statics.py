@@ -351,10 +351,191 @@ def test_a_prescribed_displacement_without_its_reaction_is_named(tmp_path, store
     assert _left(case.left_out) == ({} if stored else {"reaction": 1})
 
 
-def test_an_acceleration_that_is_not_uniform_is_listed(tmp_path):
+def _nodal_acceleration(deck, node, *values, case=1, lotyp=0, complx=0):
+    deck.add("BNACCLO", [case, lotyp, complx, 0, node, len(values), *values])
+
+
+def _turning(deck, point, angular, linear=(0, 0, 0), case=1):
+    deck.add("BRIGAC", [case, 0, 0, 0, *point, 0, *linear, *angular, 0, 0])
+
+
+@pytest.mark.parametrize("ndof", [3, 6])
+def test_accelerations_at_the_nodes_push_the_other_way(tmp_path, ndof):
+    # 0 at the foot to 3 m/s2 along x at 3 m, 10 kg a metre: 45 N along -x, two thirds up
     deck = _column()
-    deck.add("BRIGAC", [1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0])
-    assert _left(_case(deck, tmp_path).left_out) == {"BRIGAC": 1}
+    deck.hold(1)
+    for node in (1, 2, 3, 4):
+        _nodal_acceleration(deck, node, node - 1, *[0] * (ndof - 1))
+    deck.react(1, 45, 0, 0, 0, 90, 0)
+    deck.add("RSUMLOAD", [1, 0, -45, 0, 0, 0, -90, 0])
+    case = _case(deck, tmp_path)
+    # three of four nodes: every point has its values, which is shorter than with their numbers
+    assert case.nodal_acceleration_nodes is None
+    np.testing.assert_allclose(case.nodal_acceleration_values, [[0] * 3, [-1, 0, 0], [-2, 0, 0], [-3, 0, 0]])
+    assert case.check["inertia"] == pytest.approx([-45, 0, 0, 0, -45 * (2 - 1.5), 0])
+    assert case.check["complete"], case.check
+
+
+def test_a_body_turning_about_a_point(tmp_path):
+    # 2 rad/s2 about y through (0, 0, 1): 2 (z - 1) along x, and minus that for the force; 30 kg between 0 and 3 m
+    deck = _column()
+    deck.hold(1)
+    _turning(deck, (0, 0, 1), (0, 2, 0))
+    # 10 x integral of 2 (z - 1): 30 N; its moment about the foot 10 x integral of 2 z (z - 1): 90
+    deck.react(1, 30, 0, 0, 0, 90, 0)
+    case = _case(deck, tmp_path)
+    assert case.rigid_acceleration == ((0, 0, 1), (0, 0, 0), (0, -2, 0)) and case.acceleration is None
+    assert case.check["inertia"][:3] == pytest.approx([-30, 0, 0])
+    assert case.check["complete"], case.check
+
+
+def test_two_turns_about_different_points_are_one_field(tmp_path):
+    deck = _column()
+    deck.hold(1)
+    _turning(deck, (0, 0, 1), (0, 2, 0))
+    _turning(deck, (0, 0, 3), (0, -2, 0))
+    # 2 (z - 1) - 2 (z - 3) = 4 m/s2 along x all over
+    deck.react(1, 120, 0, 0, 0, 180, 0)
+    check = _case(deck, tmp_path).check
+    assert check["inertia"] == pytest.approx([-120, 0, 0, 0, 0, 0]) and check["complete"]
+
+
+def test_all_three_accelerations_with_a_point_mass_and_a_combination(tmp_path):
+    deck = _column(cases=2)
+    deck.hold(1)
+    deck.add("BNMASS", [4, 6, 5, 5, 5, 0, 0, 0])
+    deck.gravity(0, 0, -G)
+    _turning(deck, (0, 0, 0), (0, 1, 0))  # z along x
+    _nodal_acceleration(deck, 4, 6, 0, 0)  # 6 at the top, 0 a metre below
+    # along x: the turn 10 x 9 / 2 = 45 and 5 x 3 = 15, the node 10 x 6 / 2 = 30 and 5 x 6 = 30
+    # about the foot: 10 x 27 / 3 = 90 and 45; 10 x 6 x (2/2 + 1/3) = 80 and 90
+    deck.react(1, 120, 0, 350, 0, 305, 0)
+    deck.add("BNLOAD", [2, 0, 0, 0, 4, 6, 50, 0, 0, 0, 0, 0])
+    deck.react(1, -50, 0, 0, 0, -150, 0, case=2)
+    deck.add("RDRESREF", [10, 10, 1, 100, 0, 1, 10, 1, 0])
+    deck.add("RDRESCMB", [10, 0, 2, 1, 1.5, 0, 2, -2, 0])
+    statics = _statics(deck, tmp_path)
+    case = statics.cases[0]
+    assert case.nodal_acceleration_nodes.tolist() == [3]
+    assert case.check["inertia"][:3] == pytest.approx([-120, 0, -350]) and case.check["complete"], case.check
+    ten = statics.combinations[0].check
+    assert ten["inertia"][:3] == pytest.approx([-180, 0, -525]) and ten["complete"], ten
+
+
+def test_an_acceleration_at_a_node_with_a_frame_of_its_own(tmp_path):
+    deck = _column()
+    deck.hold(1)
+    # local x' = global y, y' = -x
+    deck.add("BNTRCOS", [3, 0, -1, 0, 1, 0, 0, 0, 0, 1])
+    deck.add("BNDOF", [4, 3, 3])
+    _nodal_acceleration(deck, 4, 6, 0, 0)  # 6 m/s2 along global y at the top: 30 N at 2 2/3 m, along -y
+    deck.react(1, 0, 30, 0, -80, 0, 0)
+    case = _case(deck, tmp_path)
+    np.testing.assert_allclose(case.nodal_acceleration_values, [[0, -6, 0]], atol=1e-6)
+    assert case.check["complete"], case.check
+
+
+@pytest.mark.parametrize("kind", ["BNACCLO", "BRIGAC"])
+def test_an_eccentric_beam_takes_a_turn_at_its_ends_and_a_nodes_value_as_it_is(tmp_path, kind):
+    # 4 m along x and 0.5 m above its nodes, 40 kg; about y at 1 rad/s2 through the origin: (z, 0, -x)
+    deck = _Deck([(0, 0, 0), (4, 0, 0)], [(BEAM, 1, 2)])
+    deck.numeric["GELREF1"][0][10] = 5
+    deck.add("GECCEN", [5, 0, 0, 0.5])
+    deck.hold(1)
+    if kind == "BRIGAC":
+        _turning(deck, (0, 0, 0), (0, 1, 0))
+        push = 20  # 40 kg x 0.5
+    else:
+        _nodal_acceleration(deck, 2, 0, 0, -4)
+        push = 0  # z is 0 at both nodes
+    # Down at the end: 80 N the other way, up, at 8/3 m
+    deck.react(1, push, 0, -80, 0, 80 * 8 / 3 + push / 2, 0)
+    check = _case(deck, tmp_path).check
+    assert check["inertia"][:3] == pytest.approx([-push, 0, 80]) and check["complete"], check
+
+
+@pytest.mark.parametrize("why", ["a phase", "a type", "blank", "no such node", "short", "another number"])
+def test_a_nodal_acceleration_that_cannot_be_read_is_counted(tmp_path, why):
+    deck = _column()
+    _nodal_acceleration(deck, 3, 1, 0, 0)
+    record = {
+        "a phase": [1, 0, 1, 0, 4, 6, 1, 0, 0, 0, 0, 0],
+        "a type": [1, 7, 0, 0, 4, 6, 1, 0, 0, 0, 0, 0],
+        "blank": [1, 0, 0, 0, 4, 6, float("nan"), 0, 0, 0, 0, 0],
+        "no such node": [1, 0, 0, 0, 99, 6, 1, 0, 0, 0, 0, 0],
+        "short": [1, 0, 0, 0, 4, 6, 1, 0],
+        "another number": [1, 0, 0, 0, 4, 4, 1, 0, 0, 0],
+    }[why]
+    deck.add("BNACCLO", record)
+    case = _case(deck, tmp_path)
+    assert _left(case.left_out) == {"BNACCLO": 1} and case.nodal_acceleration_nodes.tolist() == [2]
+
+
+@pytest.mark.parametrize("why", ["short", "a phase", "blank", "more words"])
+def test_a_turn_that_cannot_be_read_is_counted(tmp_path, why):
+    record = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0]
+    record = {"short": record[:12], "a phase": [1, 0, 1, *record[3:]], "more words": [*record, 0, 0, 0, 0, 3, 0]}.get(
+        why, [*record[:12], float("nan"), 0]
+    )
+    deck = _column()
+    deck.add("BRIGAC", record)
+    case = _case(deck, tmp_path)
+    assert _left(case.left_out) == {"BRIGAC": 1} and case.rigid_acceleration is None
+    assert not case.check["complete"]
+
+
+def test_the_parts_no_solver_was_compared_for_are_named_and_the_others_kept(tmp_path):
+    deck = _column(cases=2)
+    _nodal_acceleration(deck, 4, 1, 0, 0, 0, 0.5, 0)
+    _turning(deck, (0, 0, 0), (0, 2, 0), linear=(0, 0, 3), case=2)
+    first, second = _statics(deck, tmp_path).cases
+    assert [(i.kind, i.count, "angular" in i.why) for i in first.left_out] == [("BNACCLO", 1, True)]
+    assert first.nodal_acceleration_values.tolist() == [[-1, 0, 0]]
+    assert [(i.kind, i.count, "linear" in i.why) for i in second.left_out] == [("BRIGAC", 1, True)]
+    assert second.rigid_acceleration[2] == (0, -2, 0)
+
+
+@pytest.mark.parametrize("factor, repeats", [(1.0, True), (1.01, False)])
+def test_line_loads_that_repeat_an_inertia_that_varies_are_no_loads(tmp_path, factor, repeats):
+    deck = _column()
+    deck.hold(1)
+    _turning(deck, (0, 0, 0), (0, 1, 0))
+    _nodal_acceleration(deck, 4, 6, 0, 0)
+    deck.react(1, 75, 0, 0, 0, 170, 0)
+    for element, (low, high) in enumerate([(0, 1), (1, 2), (2, 3 + 6)], 1):
+        deck.add("BELOAD1", [1, 1, 0, 0, element, 0, 0, 6, 0, -10 * low, 0, 0, -10 * high * factor, 0, 0])
+    case = _case(deck, tmp_path)
+    assert _left(case.left_out) == ({} if repeats else {"BELOAD1": 3}) and not len(case.line_rows)
+    assert case.check["inertia"][0] == pytest.approx(-75) and case.check["complete"] is repeats
+
+
+def test_a_plate_that_turns_and_a_warped_one(tmp_path):
+    # 2 x 2 m at 20 kg/m2, 1 rad/s2 about x through the origin: y along z; 80 N up is 80 N down as the force
+    flat = _Deck(PLATE, [(QUAD, 1, 2, 3, 4)])
+    flat.hold(1)
+    _turning(flat, (0, 0, 0), (1, 0, 0))
+    flat.react(1, 0, 0, 80, 80 * 4 / 3, -80, 0)
+    case = _case(flat, tmp_path)
+    assert case.check["complete"], case.check
+    warped = _Deck([(0, 0, 0), (2, 0, 0.3), (2, 2, 0), (0, 2, 0.3)], [(QUAD, 1, 2, 3, 4)])
+    _turning(warped, (0, 0, 0), (1, 0, 0))
+    (tmp_path / "warped").mkdir()
+    assert _left(_case(warped, tmp_path / "warped").left_out) == {"inertia of an element": 1}
+
+
+def test_a_text_result_gives_the_same_accelerations(tmp_path):
+    from ada.fem.formats.sesam.results.sif_stream import SifStreamReader
+
+    deck = _column()
+    _turning(deck, (0, 0, 1), (0, 2, 0))
+    _nodal_acceleration(deck, 4, 6, 1, 0)
+    ours = _case(deck, tmp_path)
+    _write_text(deck, tmp_path / "text.SIF")
+    with SifStreamReader(tmp_path / "text.SIF") as reader:
+        (theirs,) = reader.try_statics(reader.read_mesh_geometry()).cases
+    assert theirs.rigid_acceleration == ours.rigid_acceleration and theirs.left_out == ours.left_out == []
+    np.testing.assert_array_equal(theirs.nodal_acceleration_nodes, ours.nodal_acceleration_nodes)
+    np.testing.assert_array_equal(theirs.nodal_acceleration_values, ours.nodal_acceleration_values)
 
 
 def test_cases_are_numbered_and_named_as_in_the_manifest(tmp_path):
@@ -425,8 +606,8 @@ def test_what_is_not_read_is_listed_by_kind_and_number(tmp_path):
     deck.gravity(0, 0, -G)
     deck.react(1, 0, 0, 300)
     deck.react(1, case=2)
-    deck.add("BNACCLO", [2, 1, 0, 0, 1, 6, 1, 0, 0, 0, 0, 0])
-    deck.add("BNACCLO", [2, 1, 0, 0, 2, 6, 1, 0, 0, 0, 0, 0])
+    deck.add("BRIGVE", [2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+    deck.add("BRIGVE", [2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2])
     deck.add("BNLOAD", [2, 1, 1, 0, 4, 6, 1, 0, 0, 0, 0, 0])  # a phase
     deck.add("BNLOAD", [2, 0, 0, 0, 99, 6, 1, 0, 0, 0, 0, 0])  # no such node
     deck.add("BELOAD1", [2, 1, 0, 0, 1, 0, 0, 6, 0, *[0, 0, -8] * 2])  # OPT 0
@@ -435,9 +616,9 @@ def test_what_is_not_read_is_listed_by_kind_and_number(tmp_path):
     assert first.check["complete"] and not first.left_out
     assert sorted((i.kind, i.count) for i in second.left_out) == [
         ("BELOAD1", 1),
-        ("BNACCLO", 2),
         ("BNLOAD", 1),
         ("BNLOAD", 1),
+        ("BRIGVE", 2),
     ]
     assert not second.check["complete"]
 
