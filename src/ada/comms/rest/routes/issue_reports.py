@@ -32,6 +32,7 @@ from .. import issue_report as ir
 from .. import report_model as rm
 from ..auth import User
 from ..scope import Scope
+from .body_limits import read_body_limited
 from .deps import RestContext, require_pool, rest_context
 
 router = APIRouter()
@@ -156,9 +157,7 @@ async def file_issue_report(
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     pool = require_pool(request)
-    raw = await request.body()
-    if len(raw) > MAX_REQUEST_BYTES:
-        raise HTTPException(status_code=413, detail=f"the report is over {MAX_REQUEST_BYTES} bytes")
+    raw = await read_body_limited(request, MAX_REQUEST_BYTES, detail=f"the report is over {MAX_REQUEST_BYTES} bytes")
     try:
         body = json.loads(raw or b"{}")
     except ValueError as exc:

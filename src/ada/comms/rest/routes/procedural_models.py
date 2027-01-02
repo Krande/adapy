@@ -46,6 +46,7 @@ from ..procedural_store import ProceduralStore
 from ..queue import JobQueue
 from ..scope import Scope
 from ..storage import Storage
+from .body_limits import read_body_limited
 from .deps import (
     DIRECT_UPLOAD_THRESHOLD_BYTES,
     RestContext,
@@ -1196,15 +1197,11 @@ async def api_procedural_compiled_put(
         raise HTTPException(status_code=400, detail="revision is ahead of the model")
     engine = (q.get("engine") or "").strip() or None
 
-    cl = request.headers.get("content-length")
-    if cl is not None:
-        try:
-            announced = int(cl)
-        except ValueError:
-            announced = -1
-        if announced > DIRECT_UPLOAD_THRESHOLD_BYTES:
-            raise HTTPException(status_code=413, detail=f"compile upload exceeds {DIRECT_UPLOAD_THRESHOLD_BYTES} bytes")
-    data = await request.body()
+    data = await read_body_limited(
+        request,
+        DIRECT_UPLOAD_THRESHOLD_BYTES,
+        detail=f"compile upload exceeds {DIRECT_UPLOAD_THRESHOLD_BYTES} bytes",
+    )
     if not data:
         raise HTTPException(status_code=400, detail="empty body")
     if data[:4] != b"glTF":
@@ -1653,11 +1650,9 @@ async def api_procedural_import_xlsx_upload(
         read_ada_meta_from_xlsx_bytes,
     )
 
-    data = await request.body()
+    data = await read_body_limited(request, DIRECT_UPLOAD_THRESHOLD_BYTES, detail="workbook too large to import")
     if not data:
         raise HTTPException(status_code=400, detail="empty body")
-    if len(data) > DIRECT_UPLOAD_THRESHOLD_BYTES:
-        raise HTTPException(status_code=413, detail="workbook too large to import")
 
     source_key = procedural_import_source_key(uuid.uuid4().hex)
     await ctx.storage.put_bytes(scope_obj, source_key, data)

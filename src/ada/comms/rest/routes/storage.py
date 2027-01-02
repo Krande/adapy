@@ -14,7 +14,10 @@ Extracted from ``create_app``; see ``routes/__init__`` for the pattern.
 
 from __future__ import annotations
 
+import io
 import posixpath
+import zipfile
+from collections.abc import AsyncIterator
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -25,7 +28,7 @@ from .. import auth as auth_module
 from .. import pending_uploads, waiting_uploads
 from ..auth import User
 from ..converters.keys import is_file_sidecar_key
-from ..derived_cache import file_meta_usable
+from ..derived_cache import file_meta_usable, version_of
 from ..overview_requests import ask_for_overviews_of_keys
 from ..presign import PresignOverridesUnavailable
 from ..replacing import (
@@ -43,6 +46,11 @@ from ..storage_ops import (
     derived_source_of,
     move_keys_to_folder,
     rename_key_cascade,
+)
+from .body_limits import (
+    read_body_limited,
+    read_storage_stream_limited,
+    validate_zip_limits,
 )
 from .deps import (
     DIRECT_UPLOAD_THRESHOLD_BYTES,
@@ -63,6 +71,14 @@ from .report_scope import scope_with_reports, watched
 from .run_access import hidden_runs, run_id_of_key
 
 router = APIRouter()
+
+#: Maximum piece size fetched per ``storage.get_range`` call when streaming a 206 byte range.
+RANGE_CHUNK_BYTES: int = 1024 * 1024
+
+#: Uncompressed archive limits for uploaded ``.adafea`` ZIP bundles.
+ADAFEA_ZIP_MAX_FILES: int = 256
+ADAFEA_ZIP_MAX_MEMBER_BYTES: int = 64 * 1024 * 1024
+ADAFEA_ZIP_MAX_TOTAL_BYTES: int = 200 * 1024 * 1024
 
 
 @router.get("/scopes/{scope}/files")
@@ -243,6 +259,12 @@ async def _read_scope(ctx: RestContext, request: Request, scope_obj: Scope, key:
         return scope_obj
 
 
+def _blob_version(head: dict | None) -> tuple[str | None, str | None, int] | None:
+    if head is None:
+        return None
+    return (version_of(head), head.get("last_modified"), int(head["size"]))
+
+
 async def _serve_blob_range(
     storage: Storage, request: Request, scope_obj: Scope, key: str, range_header: str
 ) -> Response | None:
@@ -286,21 +308,60 @@ async def _serve_blob_range(
         return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
     end = min(end, size - 1)
     length = end - start + 1
+    chunk_size = max(1, RANGE_CHUNK_BYTES)
+    first_len = min(length, chunk_size)
+    expected_ver = _blob_version(meta)
     try:
-        chunk = await storage.get_range(scope_obj, key, start, length)
+        first_chunk = await storage.get_range(scope_obj, key, start, first_len)
     except Exception as exc:
         logger.warning("blob range fetch failed for %s [%d,%d]: %s", key, start, end, exc)
         return None
-    # Content-Length is left to Starlette (derived from the body) so it
-    # can never disagree with the payload — a mismatch makes some
-    # reverse proxies emit a broken response ("Failed to fetch").
-    return Response(
-        content=chunk,
+    if len(first_chunk) < first_len:
+        logger.warning(
+            "blob range short read for %s [%d,%d]: got %d of %d", key, start, end, len(first_chunk), first_len
+        )
+        return None
+    if len(first_chunk) > first_len:
+        first_chunk = first_chunk[:first_len]
+    if length > first_len:
+        try:
+            cur_meta = await storage.head(scope_obj, key)
+        except Exception as exc:
+            logger.warning("blob range version check failed for %s: %s", key, exc)
+            return None
+        if _blob_version(cur_meta) != expected_ver:
+            logger.warning("blob changed before range stream started for %s", key)
+            return None
+
+    async def _range_chunks() -> AsyncIterator[bytes]:
+        yield first_chunk
+        offset = start + len(first_chunk)
+        remaining = length - len(first_chunk)
+        while remaining > 0:
+            before = await storage.head(scope_obj, key)
+            if _blob_version(before) != expected_ver:
+                raise RuntimeError(f"blob changed during range stream: {key}")
+            want = min(remaining, chunk_size)
+            piece = await storage.get_range(scope_obj, key, offset, want)
+            after = await storage.head(scope_obj, key)
+            if _blob_version(after) != expected_ver:
+                raise RuntimeError(f"blob changed during range stream: {key}")
+            if not piece:
+                raise RuntimeError(f"short range read for {key} at {offset}")
+            if len(piece) > remaining:
+                piece = piece[:remaining]
+            yield piece
+            offset += len(piece)
+            remaining -= len(piece)
+
+    return StreamingResponse(
+        _range_chunks(),
         status_code=206,
         media_type="application/octet-stream",
         headers={
             "Accept-Ranges": "bytes",
             "Content-Range": f"bytes {start}-{end}/{size}",
+            "Content-Length": str(length),
         },
     )
 
@@ -482,22 +543,32 @@ async def api_scope_blob_put(
     if not clean:
         raise HTTPException(status_code=400, detail="empty key")
     plugin_upload = False
+    plugin_cap: int | None = None
+    plugin_id = ""
     if is_derived_key(clean):
         # A plugin may take files a desktop client produces under its own _derived/<plugin>/ prefix
         # (its spec's ``client_uploads``, routes.model_actions); every other _derived/ key is the
         # server's.
-        from .model_actions import client_upload_allowed, derived_plugin_id, plugin_spec
+        from .model_actions import (
+            client_upload_allowed,
+            client_upload_max_bytes,
+            derived_plugin_id,
+            plugin_spec,
+        )
 
         pid = derived_plugin_id(clean)
+        plugin_id = pid or ""
+        spec = await plugin_spec(ctx, pid) if pid else None
         cl_size = request.headers.get("content-length")
         refusal = client_upload_allowed(
-            await plugin_spec(ctx, pid) if pid else None,
-            pid or "",
+            spec,
+            plugin_id,
             clean,
             int(cl_size) if cl_size and cl_size.isdigit() else None,
         )
         if refusal is not None:
             raise HTTPException(status_code=403, detail=refusal)
+        plugin_cap = client_upload_max_bytes(spec, plugin_id, clean)
         plugin_upload = True
     if is_simulation_key(clean):
         raise HTTPException(status_code=403, detail="cannot write to _simulations/")
@@ -524,33 +595,28 @@ async def api_scope_blob_put(
     ):
         raise HTTPException(status_code=415, detail=f"unsupported file type: {clean}")
 
-    # Reject before reading the body so a multi-GB upload doesn't
-    # buffer through Python first. Browsers always send
-    # Content-Length on form/file uploads; if it's missing we still
-    # fall through and the body read will succeed only for small
-    # payloads.
-    cl = request.headers.get("content-length")
-    if cl is not None:
-        try:
-            announced = int(cl)
-        except ValueError:
-            announced = -1
-        if announced > DIRECT_UPLOAD_THRESHOLD_BYTES:
-            if storage.supports_presigned_uploads:
-                detail = (
-                    f"upload exceeds {DIRECT_UPLOAD_THRESHOLD_BYTES} bytes; "
-                    "request a presigned URL via POST /api/scopes/{scope}/upload-url "
-                    "and PUT directly at the object store"
-                )
-            else:
-                detail = (
-                    f"upload exceeds {DIRECT_UPLOAD_THRESHOLD_BYTES} bytes and "
-                    "the local-storage backend cannot accept direct uploads; "
-                    "deploy with an S3-compatible backend to use larger files"
-                )
-            raise HTTPException(status_code=413, detail=detail)
+    if storage.supports_presigned_uploads:
+        too_large_detail = (
+            f"upload exceeds {DIRECT_UPLOAD_THRESHOLD_BYTES} bytes; "
+            "request a presigned URL via POST /api/scopes/{scope}/upload-url "
+            "and PUT directly at the object store"
+        )
+    else:
+        too_large_detail = (
+            f"upload exceeds {DIRECT_UPLOAD_THRESHOLD_BYTES} bytes and "
+            "the local-storage backend cannot accept direct uploads; "
+            "deploy with an S3-compatible backend to use larger files"
+        )
 
-    data = await request.body()
+    if plugin_cap is not None and plugin_cap <= DIRECT_UPLOAD_THRESHOLD_BYTES:
+        data = await read_body_limited(
+            request,
+            plugin_cap,
+            detail=f"larger than plugin {plugin_id!r} takes here ({plugin_cap} bytes)",
+            status_code=403,
+        )
+    else:
+        data = await read_body_limited(request, DIRECT_UPLOAD_THRESHOLD_BYTES, detail=too_large_detail)
     if not data:
         raise HTTPException(status_code=400, detail="empty body")
     # Asked with the body read: a refusal sent before it reaches a browser as a broken connection.
@@ -608,6 +674,16 @@ async def _import_fea_object_upload(
 
     storage = ctx.storage
     if data[:4] == b"PK\x03\x04":
+        try:
+            with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+                validate_zip_limits(
+                    zf,
+                    max_files=ADAFEA_ZIP_MAX_FILES,
+                    max_member_bytes=ADAFEA_ZIP_MAX_MEMBER_BYTES,
+                    max_total_bytes=ADAFEA_ZIP_MAX_TOTAL_BYTES,
+                )
+        except zipfile.BadZipFile as exc:
+            raise HTTPException(status_code=400, detail=f"invalid .adafea bundle: {exc}") from None
         try:
             obj, extra_blobs = unpack_adafea_bundle(data, clean)
         except FeaAnalysisError as exc:
@@ -913,20 +989,11 @@ async def api_scope_derived_put(
     except SourceReplaced as exc:
         raise changed from exc
 
-    # Same direct-upload guardrail as the source PUT path.
-    cl = request.headers.get("content-length")
-    if cl is not None:
-        try:
-            announced = int(cl)
-        except ValueError:
-            announced = -1
-        if announced > DIRECT_UPLOAD_THRESHOLD_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail=f"derived upload exceeds {DIRECT_UPLOAD_THRESHOLD_BYTES} bytes",
-            )
-
-    data = await request.body()
+    data = await read_body_limited(
+        request,
+        DIRECT_UPLOAD_THRESHOLD_BYTES,
+        detail=f"derived upload exceeds {DIRECT_UPLOAD_THRESHOLD_BYTES} bytes",
+    )
     if not data:
         raise HTTPException(status_code=400, detail="empty body")
     if fault := step_result_fault(derived_key, data[:HEAD_BYTES]):
@@ -1174,7 +1241,8 @@ async def api_scope_upload_complete(
     at = waiting_uploads.waiting_key(scope_obj, user, uploaded_as)
     try:
         async with one_writer(scope_obj, key):
-            if await storage.head(waiting, at) is None:
+            waiting_meta = await storage.head(waiting, at)
+            if waiting_meta is None:
                 answer = await waiting_uploads.earlier_answer(storage, pool, user, at, scope_obj, key)
                 if answer is None:
                     raise HTTPException(
@@ -1195,7 +1263,22 @@ async def api_scope_upload_complete(
             else:
                 write = await ask(storage, pool, user, scope_obj, key)
                 if is_fea_object_key(key) and not is_fea_object_asset_key(key):
-                    raw_bytes = await storage.get_bytes(waiting, at)
+                    if int(waiting_meta["size"]) > DIRECT_UPLOAD_THRESHOLD_BYTES:
+                        raise HTTPException(
+                            status_code=413,
+                            detail=f".adafea upload exceeds {DIRECT_UPLOAD_THRESHOLD_BYTES} bytes",
+                        )
+                    try:
+                        stream_res = await storage.open_stream(waiting, at)
+                    except FileNotFoundError:
+                        raise HTTPException(
+                            status_code=404, detail=f"object not found at {uploaded_as}; was the PUT successful?"
+                        ) from None
+                    raw_bytes = await read_storage_stream_limited(
+                        stream_res,
+                        DIRECT_UPLOAD_THRESHOLD_BYTES,
+                        detail=f".adafea upload exceeds {DIRECT_UPLOAD_THRESHOLD_BYTES} bytes",
+                    )
                     size, _ = await _import_fea_object_upload(ctx, request, user, scope_obj, key, raw_bytes)
                     await write.stored()
                 else:
@@ -1205,7 +1288,7 @@ async def api_scope_upload_complete(
     except (InvalidKey, ReplaceRefused):
         raise  # the file waits on: it can still be stored under another key
     except HTTPException as exc:
-        if exc.status_code == 400:  # not a file to keep, under any key
+        if exc.status_code in (400, 413):  # not a file to keep, under any key
             await waiting_uploads.drop_waiting(storage, at)
         raise
     except Exception as exc:

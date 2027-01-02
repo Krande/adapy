@@ -22,7 +22,9 @@ from .. import auth as auth_module
 from ..auth import User
 from ..browser_jobs import job_fields
 from ..scope import Scope
+from .body_limits import read_body_limited
 from .deps import (
+    DIRECT_UPLOAD_THRESHOLD_BYTES,
     RestContext,
     require_catalog_store,
     rest_context,
@@ -197,7 +199,11 @@ async def api_equipment_types_cad_upload(
     ext = os.path.splitext(filename)[1].lower()
     if ext not in _CATALOG_CAD_EXTS:
         raise HTTPException(status_code=415, detail=f"unsupported CAD type {ext!r}; one of {_CATALOG_CAD_EXTS}")
-    data = await request.body()
+    data = await read_body_limited(
+        request,
+        DIRECT_UPLOAD_THRESHOLD_BYTES,
+        detail=f"CAD upload exceeds {DIRECT_UPLOAD_THRESHOLD_BYTES} bytes",
+    )
     if not data:
         raise HTTPException(status_code=400, detail="empty body")
     key = equipment_cad_key(type_id, ext)
