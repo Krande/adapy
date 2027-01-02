@@ -72,6 +72,8 @@ def run_id_of_key(key: str) -> str | None:
     """The run a storage key belongs to: ``_simulations/<run id>/...``, what was made from such a file,
     and a plugin's own result for one (``_derived/<plugin>/.../file/<key>/...``). What a result was made
     from may be a result itself, of either form and to any depth. None for any other key."""
+    if _RUNS not in key:
+        return None
     parts = _parts(key)
     made = False
     begins = True  # a key begins at this part: the whole one, or that of the file a result was made from
