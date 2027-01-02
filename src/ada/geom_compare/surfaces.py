@@ -381,7 +381,7 @@ def exact_shape(obj):
     from ada.cad import shape_cache
     from ada.occ.store import OCCStore
 
-    shape_cache.invalidate(obj.guid)
+    shape_cache.invalidate(obj)
     _obj, shape = next(iter(OCCStore.shape_iterator(obj)))
     if shape is None:
         raise RuntimeError("the STEP export skips this object (no solid)")
@@ -509,7 +509,7 @@ def compare_object(
     try:
         _compare_into(res, obj, profile, tol, active_backend())
     finally:
-        shape_cache.invalidate(obj.guid)
+        shape_cache.invalidate(obj)
         res.seconds = round(time.perf_counter() - t0, 4)
         if res.status == "ok" and any(f["severity"] == "error" for f in res.findings):
             res.status = "findings"
