@@ -12,7 +12,7 @@ import {
     type UtilityKwarg,
     type UtilitySpec,
 } from "@/state/sceneInfoStore";
-import {hasNoStoredSource, noStoredSourceNote} from "@/utils/groups/localSources";
+import {hasNoStoredSource, noStoredSourceNote, useStoredSource} from "@/utils/groups/localSources";
 import {storeAskingName} from "@/services/anotherName";
 import {applyViewerOps, clearViewerOps} from "@/utils/scene/apply_viewer_ops";
 import {flipToCompared, unflip, isFlipped} from "@/utils/scene/flip_geometry";
@@ -149,7 +149,7 @@ const UtilitiesSection = () => {
     const [runInBrowser, setRunInBrowser] = React.useState<boolean>(true);
 
     // Saved utility overlays (_overlays/<model>.<utility>.glb), selectable per loaded model.
-    const loadedSourceName = useModelState((s) => s.loadedSourceName);
+    const loadedSourceName = useStoredSource(useModelState((s) => s.loadedSourceName));
     const [overlays, setOverlays] = React.useState<{key: string; size: number; last_modified: string | null}[]>([]);
     const [activeOverlays, setActiveOverlays] = React.useState<Set<string>>(new Set());
 
