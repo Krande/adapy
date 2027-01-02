@@ -29,6 +29,7 @@ from .deps import (
     scope_from_path,
     scope_of_upload,
 )
+from .key_access import require_key_access
 
 router = APIRouter()
 
@@ -210,6 +211,7 @@ async def api_equipment_types_cad_from_scope(
     request: Request,
     type_id: str,
     scope_obj: Scope = Depends(scope_from_path),
+    user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     """Attach a CAD asset by copying an existing scope file into the type."""
@@ -223,6 +225,7 @@ async def api_equipment_types_cad_from_scope(
     source = (body.get("source_key") or "").strip().lstrip("/")
     if not source:
         raise HTTPException(status_code=400, detail="source_key (str) is required")
+    await require_key_access(ctx, request, user, scope_obj, source)
     ext = os.path.splitext(source)[1].lower()
     if ext not in _CATALOG_CAD_EXTS:
         raise HTTPException(status_code=415, detail=f"unsupported CAD type {ext!r}")

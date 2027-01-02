@@ -14,6 +14,7 @@ import {notePressed, reportViewerUrl} from "@/hooks/reportLink";
 import {hide} from "@/layout/reveal";
 import type {SharedFile} from "@/services/api/feedback";
 import {modelName} from "@/utils/feedback/modelChoice";
+import {logsInWords} from "@/utils/feedback/logsWords";
 import {canOpen, copiesOver, copyInWords, copyOf, ENGINE_WORDS, sourceOf, stateInWords, whyNoneOpens} from "@/utils/feedback/reportedModels";
 import {sizeInWords, timeInWords} from "@/utils/feedback/shareWords";
 import {ShareLine} from "../feedback/ShareLine";
@@ -158,6 +159,7 @@ export const IssueReportDetail: React.FC<{
     sharing?: React.ReactNode;
 }> = ({report, screenshotUrl, onDownload, onReplay, onRepost, models, sharing}) => {
     const seq = report.assets[SEQUENCE_ASSET];
+    const logs = logsInWords(report.tracker_logs);
     return (
         <div className="space-y-4 text-sm" data-report={report.id}>
             <header className="space-y-1">
@@ -183,6 +185,11 @@ export const IssueReportDetail: React.FC<{
                         </button>
                     )}
                 </p>
+                {logs && (
+                    <p className="text-xs text-gray-300" data-tracker-logs="">
+                        Console lines and trace: {logs}
+                    </p>
+                )}
             </header>
             <Section title="What happened">
                 <p className="whitespace-pre-wrap">{report.what_happened}</p>

@@ -59,7 +59,7 @@ class BeamCurved(Beam):
         from ada.geom.placement import Axis2Placement3D
         from ada.geom.solids import FixedReferenceSweptAreaSolid
 
-        profile = geo_conv.section_to_arbitrary_profile_def_with_voids(self.section)
+        profile = geo_conv.profile_on_path(self.section)
 
         p1 = np.asarray(self.n1.p, dtype=float)
         p2 = np.asarray(self.n2.p, dtype=float)

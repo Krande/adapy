@@ -561,7 +561,9 @@ def test_an_angle_an_asymmetric_i_and_a_plain_i_in_one_file(tmp_path, pinned_bac
 
 
 def test_legacy_adapy_asymmetric_i_and_channel_files_still_read(tmp_path, pinned_backend, read):
-    """Old adapy files wrote a symmetric IFC profile plus ADA_SectionParameters; both readers keep both flanges."""
+    """Old adapy files wrote a symmetric IFC profile plus ADA_SectionParameters; both readers keep both flanges.
+
+    Such a channel has the back of its web on the line, from where an eccentricity runs: it states a zero one."""
     I = ada.Section.TYPES.IPROFILE
     U = ada.Section.TYPES.CHANNEL
     cases = [
@@ -584,7 +586,8 @@ def test_legacy_adapy_asymmetric_i_and_channel_files_still_read(tmp_path, pinned
 
         beam = read(path)
         up = np.cross(INCLINED["z"], INCLINED["x"])
-        expected = ada.Beam("bm", (1, 2, 3), (1, 2 + LENGTH * HALF, 3 + LENGTH * HALF), sec=sec, up=up)
+        offset = dict(e1=(0, 0, 0), e2=(0, 0, 0)) if sec.type == U else {}
+        expected = ada.Beam("bm", (1, 2, 3), (1, 2 + LENGTH * HALF, 3 + LENGTH * HALF), sec=sec, up=up, **offset)
         assert beam.section.equal_props(sec)
         _assert_same(_measure(pinned_backend, beam), _measure(pinned_backend, expected))
 

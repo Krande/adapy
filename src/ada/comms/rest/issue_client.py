@@ -22,7 +22,8 @@ Endpoints we exercise:
 * Debug-bundle upload: Forgejo attaches the zip to the issue
   (``POST /repos/{repo}/issues/{number}/assets``); GitHub has no issue
   attachment API, so the zip goes on one draft release kept for the purpose
-  (:data:`BUNDLE_RELEASE_TAG`) and the issue links it.
+  (:data:`BUNDLE_RELEASE_TAG`) and the issue links it. Other files go on a draft
+  release of their own (:class:`DraftRelease`).
 
 The client is intentionally minimal — we don't wrap the full forge
 APIs, just the verbs the bot uses. Errors propagate as
@@ -36,7 +37,7 @@ import ipaddress
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import AsyncIterator, Iterable, Protocol
+from typing import AsyncIterator, Awaitable, Callable, Iterable, Protocol
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -94,6 +95,18 @@ class IssueRef:
     closed_at: str | None = None
 
 
+@dataclass(frozen=True)
+class DraftRelease:
+    """A draft release that holds uploaded files on GitHub; Forgejo attaches them to the issue instead."""
+
+    tag: str
+    name: str
+    body: str
+    #: Take nothing but a draft, looked for among all releases, and take a file that is there under the same name
+    #: for the one sent. Debug bundles do without: each gets a name of its own, and a clash another one.
+    checked: bool = True
+
+
 #: Pages of 100 issues a GitHub listing may fill: a runaway listing must not pin the poller.
 _GITHUB_MAX_PAGES = 100
 
@@ -132,7 +145,11 @@ class GitForgeClient(Protocol):
 
     async def repo_is_private(self) -> bool: ...
 
-    async def upload_bundle(self, number: int, *, name: str, data: bytes) -> str: ...
+    async def prepare_upload(self, release: DraftRelease, *, allowed: Callable[[], Awaitable[None]]) -> None: ...
+
+    async def upload_bundle(
+        self, number: int, *, name: str, data: bytes, release: DraftRelease | None = None
+    ) -> str: ...
 
 
 # ── URL validation ─────────────────────────────────────────────────
@@ -453,8 +470,13 @@ class _BaseClient:
         r = await self._request("GET", self._repo_url())
         return bool(r.json().get("private"))
 
-    async def upload_bundle(self, number: int, *, name: str, data: bytes) -> str:
-        """Upload a debug bundle for issue ``number`` and return its download URL."""
+    async def prepare_upload(self, release: DraftRelease, *, allowed: Callable[[], Awaitable[None]]) -> None:
+        """Make ready what an upload to ``release`` needs. ``allowed`` is awaited before anything is written, and
+        raises when it may not be."""
+
+    async def upload_bundle(self, number: int, *, name: str, data: bytes, release: DraftRelease | None = None) -> str:
+        """Upload a zip for issue ``number`` and return its download URL. ``release``: where it goes on a forge that
+        attaches no files to issues; the debug bundles' when not given."""
         raise NotImplementedError
 
 
@@ -464,7 +486,16 @@ _UPLOAD_TIMEOUT = httpx.Timeout(300.0, connect=15.0)
 #: GitHub: the tag of the draft release that holds the debug bundles. A draft has no git tag, so
 #: nothing appears in the repository's tags, and only people with write access see it.
 BUNDLE_RELEASE_TAG = "audit-debug-bundles"
-_BUNDLE_RELEASE_NAME = "Audit debug bundles"
+_BUNDLE_RELEASE = DraftRelease(
+    tag=BUNDLE_RELEASE_TAG,
+    name="Audit debug bundles",
+    body=(
+        "Debug bundles the audit issue bot attaches to its issues: the failing input "
+        "file, the stack traces and the job logs of one failure fingerprint. Kept as a "
+        "draft so it never becomes a tag or a public release. Delete old assets freely."
+    ),
+    checked=False,
+)
 
 
 #: How far the forge's clock may be behind this server's.
@@ -512,6 +543,8 @@ class GitHubClient(_BaseClient):
         transport: httpx.AsyncBaseTransport | None = None,
     ):
         super().__init__(base_url=base_url, repo=repo, token=token, transport=transport)
+        #: The draft releases found or made, by tag.
+        self._drafts: dict[str, dict] = {}
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -520,54 +553,84 @@ class GitHubClient(_BaseClient):
             "X-GitHub-Api-Version": "2022-11-28",
         }
 
-    async def _bundle_release(self) -> dict:
-        """The draft release that holds the debug bundles, created on first use. Drafts are listed
-        only to tokens with write access, which the upload needs anyway."""
-        cached = getattr(self, "_bundle_release_cache", None)
-        if cached is not None:
-            return cached
-        r = await self._request("GET", self._repo_url("releases"), params={"per_page": 100})
-        release = next(
-            (d for d in r.json() if d.get("tag_name") == BUNDLE_RELEASE_TAG and d.get("draft")),
-            None,
-        )
-        if release is None:
+    async def _find_draft(self, release: DraftRelease) -> dict | None:
+        """The draft of ``release``. Drafts are listed only to tokens with write access, which the upload needs
+        anyway. A published release with its tag is another one."""
+        for page in range(1, _GITHUB_MAX_PAGES + 1):
+            params = {"per_page": 100} if page == 1 else {"per_page": 100, "page": page}
+            batch = (await self._request("GET", self._repo_url("releases"), params=params)).json()
+            for d in batch:
+                if d.get("tag_name") == release.tag and d.get("draft"):
+                    return d
+            if len(batch) < 100 or not release.checked:
+                return None
+        raise IssueClientError(f"the releases fill more than {_GITHUB_MAX_PAGES} pages")
+
+    async def _draft(self, release: DraftRelease, allowed: Callable[[], Awaitable[None]] | None = None) -> dict:
+        """The draft of ``release``, created on first use."""
+        found = await self._find_draft(release)
+        if found is None:
+            if allowed is not None:
+                await allowed()
             r = await self._request(
                 "POST",
                 self._repo_url("releases"),
-                json={
-                    "tag_name": BUNDLE_RELEASE_TAG,
-                    "name": _BUNDLE_RELEASE_NAME,
-                    "draft": True,
-                    "body": (
-                        "Debug bundles the audit issue bot attaches to its issues: the failing input "
-                        "file, the stack traces and the job logs of one failure fingerprint. Kept as a "
-                        "draft so it never becomes a tag or a public release. Delete old assets freely."
-                    ),
-                },
+                json={"tag_name": release.tag, "name": release.name, "draft": True, "body": release.body},
             )
-            release = r.json()
-        self._bundle_release_cache = release
-        return release
+            found = r.json()
+            if release.checked and found.get("draft") is not True:
+                raise IssueClientError("the release that was made is no draft")
+        self._drafts[release.tag] = found
+        return found
 
-    async def upload_bundle(self, number: int, *, name: str, data: bytes) -> str:
-        """GitHub has no API for issue attachments: upload the zip as an asset of the bundle draft
-        release and return its download URL, for the issue comment to link."""
-        release = await self._bundle_release()
-        upload_url = (release.get("upload_url") or "").split("{", 1)[0]
+    async def prepare_upload(self, release: DraftRelease, *, allowed: Callable[[], Awaitable[None]]) -> None:
+        """Find the draft ``release``, as it is now, or create it."""
+        await self._draft(release, allowed)
+
+    async def upload_bundle(self, number: int, *, name: str, data: bytes, release: DraftRelease | None = None) -> str:
+        """GitHub has no API for issue attachments: upload the zip as an asset of the draft ``release`` and
+        return its download URL, for the issue to link."""
+        release = release or _BUNDLE_RELEASE
+        draft = self._drafts.get(release.tag) or await self._draft(release)
+        upload_url = (draft.get("upload_url") or "").split("{", 1)[0]
         if not upload_url:
             raise IssueClientError("bundle release has no upload_url")
         upload_url = self._same_origin(upload_url)
-        r = await self._request(
-            "POST",
-            upload_url,
-            params={"name": name},
-            content=data,
-            headers={"Content-Type": "application/zip"},
-            timeout=_UPLOAD_TIMEOUT,
-        )
-        asset = r.json()
+
+        async def upload() -> dict:
+            r = await self._request(
+                "POST",
+                upload_url,
+                params={"name": name},
+                content=data,
+                headers={"Content-Type": "application/zip"},
+                timeout=_UPLOAD_TIMEOUT,
+            )
+            return r.json()
+
+        try:
+            asset = await upload()
+        except IssueClientError as exc:
+            if not release.checked or exc.status != 422 or "already_exists" not in exc.body:
+                raise
+            asset = await self._asset(draft, name)
+            if asset is None:
+                raise
+            if asset.get("state", "uploaded") != "uploaded":
+                # What an upload that broke off leaves: an empty file, which GitHub says to delete.
+                await self._request("DELETE", self._repo_url("releases", "assets", int(asset["id"])))
+                asset = await upload()
         return asset.get("browser_download_url") or asset.get("url") or ""
+
+    async def _asset(self, draft: dict, name: str) -> dict | None:
+        """The file ``name`` of a release."""
+        url = self._repo_url("releases", int(draft["id"]), "assets")
+        for page in range(1, _GITHUB_MAX_PAGES + 1):
+            batch = (await self._request("GET", url, params={"per_page": 100, "page": page})).json()
+            found = next((d for d in batch if d.get("name") == name), None)
+            if found is not None or len(batch) < 100:
+                return found
+        return None
 
 
 # ── Forgejo ────────────────────────────────────────────────────────
@@ -740,7 +803,7 @@ class ForgejoClient(_BaseClient):
             json={"labels": await self._label_ids_for(labels)},
         )
 
-    async def upload_bundle(self, number: int, *, name: str, data: bytes) -> str:
+    async def upload_bundle(self, number: int, *, name: str, data: bytes, release: DraftRelease | None = None) -> str:
         """Attach the zip to the issue itself (``POST .../issues/{n}/assets``, multipart field
         ``attachment``) and return its download URL. Needs the same ``write:issue`` scope as the
         rest of the bot; the instance's ``[attachment]`` settings must allow ``.zip`` files of this
@@ -793,6 +856,7 @@ def build_client(
 # Re-exported so callers don't have to fish into this module to type-
 # hint their interfaces.
 __all__ = [
+    "DraftRelease",
     "GitForgeClient",
     "GitHubClient",
     "ForgejoClient",

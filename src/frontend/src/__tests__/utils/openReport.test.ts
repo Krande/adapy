@@ -17,7 +17,7 @@ const {useReportedView} = await import("@/state/reportedView");
 const {useSectionStore} = await import("@/state/sectionStore");
 const {openReport} = await import("@/utils/feedback/openReport");
 const {backToOwnLook, isLookBorrowed} = await import("@/utils/feedback/reportView");
-const {forgetLocalSource, markLocalSource} = await import("@/utils/groups/localSources");
+const {markLocalSource, noteStoredSource} = await import("@/utils/groups/localSources");
 const {useScopeStore} = await import("@/state/scopeStore");
 const {setActiveViewport} = await import("@/viewport/api/viewportApi");
 const {useNativeViewport} = await import("@/viewport/native/nativeModel");
@@ -92,7 +92,7 @@ beforeEach(() => {
 afterEach(() => {
     backToOwnLook();
     for (const off of offs) off();
-    forgetLocalSource("desk.glb");
+    noteStoredSource("desk.glb");
     Object.assign(api, {get, models, share});
     Object.assign(files, {listFiles});
     useLoadQueueStore.setState({enqueue, errors: []});

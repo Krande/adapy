@@ -3,10 +3,12 @@
 * ``GET  /api/feedback/config`` -- whether the panel is offered: the admin's switch is on AND an
   issue target is configured with its token present. Otherwise ``{"enabled": false}`` and the
   viewer hides the button. Says whether the user's notes go to the tracker (a private repository),
-  never which repository. ``share`` says whether copies of models can be shared with the admins, why
-  not (``no_database``, ``feedback_off``, ``off``, ``full``), how large they may be together, how many,
-  whether one from disk goes ``direct`` to storage or as a ``stream`` through the server, and how
-  many days a copy is kept (``kept_days``).
+  never which repository, and with ``logs_to_tracker`` whether the console lines and the trace do
+  (:mod:`ada.comms.rest.feedback_logs`): the panel then says so before sending. ``share`` says
+  whether copies of models can be shared with the admins, why not (``no_database``,
+  ``feedback_off``, ``off``, ``full``), how large they may be together, how many, whether one from
+  disk goes ``direct`` to storage or as a ``stream`` through the server, and how many days a copy is
+  kept (``kept_days``).
 * ``POST /api/feedback`` -- file a feedback item: 404 while the panel is off, 422 naming what is
   missing, 413 / 429 for size / rate. Stored in the admin-only issue-report log (attachments in its
   corpus) with the version of each stored model it refers to, posted to the forge in the background.
@@ -14,13 +16,15 @@
   share with the admins, ``[{"model": <index in models>, "size": <bytes, of a local file>}]``; the answer
   then has what became of each (:func:`ada.comms.rest.report_share_files.start`). Without it nothing
   is shared, and nothing in it refuses the report. The issue of such a report waits for the files,
-  two minutes at most (:mod:`ada.comms.rest.report_share_post`).
+  two minutes at most (:mod:`ada.comms.rest.report_share_post`). ``logs_to_tracker``: true when the page
+  told the reporter that the console lines and the trace are attached to the issue; without it they are not.
 * ``GET  /api/feedback/mine`` -- the caller's own feedback and the automatic failure reports their
   conversions raised, each with its issue's status read from the forge (cached) and ``share``: null, or
   whether something is shared, how it ended, and how often others opened it and when last. ``?all=1``:
   an admin sees everyone's.
 * ``GET  /api/feedback/{id}/assets/{name}`` -- an attachment, for its reporter or an admin.
-* ``GET/PUT /api/admin/feedback/settings`` -- the switch, and where items are posted.
+* ``GET/PUT /api/admin/feedback/settings`` -- the switch, where items are posted, and whether the console
+  lines and the trace are attached to the issue. A PUT takes ``enabled``, ``attach_logs`` or both.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ import asyncio
 import json
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
@@ -39,7 +44,7 @@ from ada.config import logger
 from .. import auth as auth_module
 from .. import db as db_module
 from .. import feedback as fb
-from .. import issue_client
+from .. import feedback_logs, issue_client
 from .. import issue_report as ir
 from .. import report_model as rm
 from .. import report_share, report_share_files, report_share_post
@@ -182,6 +187,8 @@ async def feedback_config(
             # The panel's warning: the title always goes to the tracker; the notes only to a
             # private repository.
             "notes_to_tracker": private is True,
+            # So do the console lines and the trace, while an admin has switched that on.
+            "logs_to_tracker": await feedback_logs.admin_state(pool, cfg, private) == "attached",
             # Whether copies of models can be shared with the admins (report_share.py), and how.
             "share": await report_share.public_config(pool, ctx.storage),
             "limits": {
@@ -199,12 +206,35 @@ async def feedback_config(
 # ── Filing ──────────────────────────────────────────────────────────────────────────────────────
 
 
+@dataclass(frozen=True)
+class Posted:
+    """How posting a report went (``answer``, as an admin gets it) and, when its issue is there, where."""
+
+    answer: dict
+    cfg: dict | None = None
+    client: object = None
+
+
+async def attach_logs(pool, storage, row: dict, posted: Posted) -> None:
+    """What follows once the issue of ``row`` is posted and saved as such
+    (:func:`ada.comms.rest.feedback_logs.attach`). Never raises."""
+    if posted.answer["status"] == "posted":
+        number = posted.answer["number"]
+        await feedback_logs.attach(pool, storage, row, cfg=posted.cfg, client=posted.client, number=number)
+
+
+async def post_with_logs(pool, storage, row: dict) -> None:
+    """Post the issue of a report just sent, and attach its logs."""
+    await attach_logs(pool, storage, row, await post_feedback_issue(pool, row))
+
+
 async def post_feedback_issue(
     pool, row: dict, client=None, cfg: dict | None = None, *, look_first: bool = False
-) -> dict:
+) -> Posted:
     """Open the forge issue for the stored feedback ``row``; the outcome is stored on the row and
-    returned. A forge that fails never raises. ``look_first``: an earlier attempt may have made the issue
-    without saving its number, so one with this title (it has the report's id) is taken instead."""
+    returned. Its logs are attached by :func:`attach_logs`, afterwards. A forge that fails never raises.
+    ``look_first``: an earlier attempt may have made the issue without saving its number, so one with this
+    title (it has the report's id) is taken instead."""
     from .admin_audit_perf import load_issue_target_config
 
     report_id = row["id"]
@@ -213,7 +243,7 @@ async def post_feedback_issue(
             cfg = await load_issue_target_config(pool)
         if cfg is None:
             await db_module.set_issue_report_post(pool, report_id, status="skipped", error="no issue target configured")
-            return {"status": "skipped"}
+            return Posted({"status": "skipped"})
         if client is None:
             client = _client(cfg)
         private = await repo_private(cfg, client)
@@ -260,11 +290,12 @@ async def post_feedback_issue(
         await db_module.set_issue_report_post(
             pool, report_id, status="failed", error=f"{why[:480]} (error id {error_id})"
         )
-        return {"status": "failed", "error": f"posting the issue failed (error id {error_id})", "error_id": error_id}
+        answer = {"status": "failed", "error": f"posting the issue failed (error id {error_id})", "error_id": error_id}
+        return Posted(answer)
     await db_module.set_issue_report_post(
         pool, report_id, status="posted", issue_number=created.number, issue_url=created.html_url
     )
-    return {"status": "posted", "number": created.number, "url": created.html_url}
+    return Posted({"status": "posted", "number": created.number, "url": created.html_url}, cfg, client)
 
 
 def is_feedback_row(row: dict) -> bool:
@@ -347,6 +378,9 @@ async def file_feedback(
     if item.view:
         model["view"] = item.view
 
+    # Only when the page says that it told the reporter, and while it is so: later changes of the setting make no
+    # report go further than its reporter was told.
+    told = body.get("logs_to_tracker") is True and await feedback_logs.switched_on(pool)
     share, now = report_share_files.wishes(body.get("share")), datetime.now(timezone.utc)
     row = await db_module.insert_issue_report(
         pool,
@@ -366,6 +400,7 @@ async def file_feedback(
         assets=assets,
         category=item.category,
         **({"share": (now + report_share.MAX_AGE, now + report_share_post.WAIT)} if share else {}),
+        **({"tracker_logs": {"told": True}} if told else {}),
     )
     answer = {"id": report_id, "created_at": row.get("created_at")}
     if share:
@@ -373,9 +408,9 @@ async def file_feedback(
         started = await report_share_files.start(ctx, pool, user, report_id, item.models, share, now=now)
         answer["share"] = started.answers
         background_tasks.add_task(report_share_files.copy_stored, ctx, pool, report_id, started.copies)
-        background_tasks.add_task(report_share_post.post_when_settled, pool, report_id)
+        background_tasks.add_task(report_share_post.post_when_settled, pool, ctx.storage, report_id)
     else:
-        background_tasks.add_task(post_feedback_issue, pool, row)
+        background_tasks.add_task(post_with_logs, pool, ctx.storage, row)
     return JSONResponse(answer, status_code=201)
 
 
@@ -519,12 +554,16 @@ async def _settings_view(pool) -> dict:
     kind = await db_module.get_setting(pool, "audit.issue_target.kind") or "disabled"
     repo = await db_module.get_setting(pool, "audit.issue_target.repo") or ""
     enabled = await feedback_switch(pool)
+    private = await repo_private(cfg) if cfg is not None else None
     return {
         "enabled": enabled,
         "target": {"kind": kind, "repo": repo, "ready": cfg is not None},
         # What users see: the switch AND a ready target.
         "offered": enabled and cfg is not None,
-        "notes_to_tracker": (await repo_private(cfg)) is True if cfg is not None else False,
+        "notes_to_tracker": private is True,
+        "attach_logs": await feedback_logs.switched_on(pool),
+        # What that does now: "off", "attached", or why nothing is attached.
+        "logs_state": await feedback_logs.admin_state(pool, cfg, private),
         "categories": list(fb.CATEGORIES),
     }
 
@@ -538,7 +577,11 @@ async def admin_feedback_settings(request: Request) -> JSONResponse:
 async def admin_feedback_settings_set(request: Request, user: User = Depends(auth_module.current_user)) -> JSONResponse:
     pool = require_pool(request)
     body = await request.json() if await request.body() else {}
-    if not isinstance(body, dict) or not isinstance(body.get("enabled"), bool):
-        raise HTTPException(status_code=400, detail='body must be {"enabled": true|false}')
-    await db_module.set_setting(pool, fb.ENABLED_SETTING, "true" if body["enabled"] else "false", updated_by=user.sub)
+    keys = {"enabled": fb.ENABLED_SETTING, "attach_logs": feedback_logs.ENABLED_SETTING}
+    if not isinstance(body, dict) or not body or not all(k in keys and isinstance(v, bool) for k, v in body.items()):
+        raise HTTPException(
+            status_code=400, detail='body must be {"enabled": true|false, "attach_logs": true|false}, or one of them'
+        )
+    for name, value in body.items():
+        await db_module.set_setting(pool, keys[name], "true" if value else "false", updated_by=user.sub)
     return JSONResponse(await _settings_view(pool))

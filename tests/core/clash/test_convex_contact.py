@@ -119,3 +119,19 @@ def test_the_security_margin_is_the_checks_option(tmp_path):
 
 def test_members_apart_are_no_contact(tmp_path):
     assert _measure(_deck_and_column(0.5), tmp_path) == []
+
+
+@pytest.mark.parametrize(("bottom", "depth", "gap"), [(0.005, 0.005, 0.0), (0.01, 0.0, 0.0), (0.015, 0.0, 0.005)])
+def test_an_overlap_is_a_depth_and_a_gap_inside_the_margin_is_a_gap(tmp_path, bottom, depth, gap):
+    """A column 5 mm into a deck, on it, and 5 mm above it: over the members and over their GLB."""
+    over_members = run_clash_check(
+        _deck_and_column(bottom), source_key="test", options=ClashOptions(checker=CONVEX_CONTACT_CHECKER)
+    )
+    (joint,) = over_members.joints
+    (found,) = _measure(_deck_and_column(bottom), tmp_path)
+    for contact in (joint.contact, found.contact):
+        assert contact.penetration_depth == pytest.approx(depth, abs=1e-5)
+        assert contact.gap == pytest.approx(gap, abs=1e-5)
+        # The sign a document without ``gap`` still gives: along the normal, apart is positive.
+        apart = np.subtract(contact.near_points[1], contact.near_points[0]) @ contact.normal
+        assert apart == pytest.approx(gap - depth, abs=1e-5)

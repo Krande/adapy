@@ -161,6 +161,7 @@ def collect_ngeom_records(
     part: Part,
     *,
     mesh_kinds: bool = False,
+    drawn: bool = False,
     include_welds: bool = False,
     include_mass_points: bool = False,
     on_unsupported=None,
@@ -180,7 +181,8 @@ def collect_ngeom_records(
     per-type reasons), so the caller can fall back wholesale to the Python writer.
 
     ``mesh_kinds``: also emit TRI_MESH for geometry that is already a mesh (the mesh writers
-    draw it, the STEP / IFC writers do not). ``on_unsupported(obj, reason)``: asked for a record
+    draw it, the STEP / IFC writers do not). ``drawn``: the records are only meshed, so the
+    faces of several solids apart from each other may stay in one. ``on_unsupported(obj, reason)``: asked for a record
     of its own for an object with no parametric record (the GLB writer tessellates it through
     the scene writer's own legs into a TRI_MESH record) -- returns ``(blob, transforms)`` or None,
     and only a None counts the object as unsupported. ``stats_out`` receives
@@ -263,7 +265,8 @@ def collect_ngeom_records(
         if isinstance(obj, ShapeProxy):
             # A lazily-loaded shape already holds its body as an NGEOM buffer: hand it over as is
             # (no hydration, no re-encode), unless it is a bare curve -- the GLB has no lines.
-            blob = obj.ngeom_blob() if not obj.is_bare_curve() else None
+            stored = obj.drawn_blob if drawn else obj.ngeom_blob
+            blob = stored() if not obj.is_bare_curve() else None
             if blob is not None:
                 kinds["stored NGEOM buffer"] = kinds.get("stored NGEOM buffer", 0) + 1
                 records.append(
@@ -417,7 +420,7 @@ def native_to_glb(
     import adacpp
 
     out_path = pathlib.Path(out_path)
-    records, walk = collect_ngeom_records(part, include_welds=True)
+    records, walk = collect_ngeom_records(part, drawn=True, include_welds=True)
     with whole_or_nothing(out_path) as tmp:
         stats = adacpp.cad.stream_ngeom_to_glb(
             records,
@@ -648,7 +651,7 @@ def native_to_mesh(part: Part, out_path: str | pathlib.Path, fmt: str, *, pipeli
     import adacpp
 
     out_path = pathlib.Path(out_path)
-    records, walk = collect_ngeom_records(part, include_welds=True)
+    records, walk = collect_ngeom_records(part, drawn=True, include_welds=True)
     with whole_or_nothing(out_path) as tmp:
         stats = adacpp.cad.stream_ngeom_to_mesh(
             records, str(tmp), fmt, pipeline=pipeline, unit_scale=_unit_scale(part), **_stream_tess_params()

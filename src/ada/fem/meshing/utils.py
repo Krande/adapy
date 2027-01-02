@@ -240,19 +240,18 @@ def add_beam_ecc_to_elements(beam: Beam, elements: list[Elem]) -> None:
     it was built with.
 
     Centroid: ``e1``/``e2`` move the section's *profile origin*, while a file's offset
-    runs to the *centroid* -- and for an angle (origin at the web top) or a T (origin
-    mid-height) the two differ. ``curve_offset_local`` is ``-e`` plus that difference
-    (``Cgz - h`` for an angle, ``Cgz - h/2`` for a T), so it is the vector a file holds.
+    runs to the *centroid* -- and for an angle (origin at the web top), a T (origin
+    mid-height) or a channel (origin at the back of the web) the two differ. ``curve_offset_local`` is ``-e`` plus that difference
+    (``Cgz - h`` for an angle, ``Cgz - h/2`` for a T, sideways for a channel), so it is the vector a file holds.
     A beam that states no offset at all has, by default (``Config().geom_beam_no_offset_reference``
     ``"centroid"``), its centroid on the node line, as in GeniE, and gets no eccentricity, so a Sesam
     deck of such beams round-trips without growing a GECCEN. Under ``"origin"`` its profile origin is
-    on the node line, and an angle or a T gets its centroid shift as the eccentricity.
+    on the node line, and an angle, a T or a channel gets its centroid shift as the eccentricity.
     Top of steel is flush top.
     """
-    from ada.api.beams.justification import beam_no_offset_reference
     from ada.fem.elements import Eccentricity, EccPoint
 
-    if not beam.offset_helper.has_offset_intent() and beam_no_offset_reference() == "centroid":
+    if beam.offset_helper.has_centroid_on_line():
         return
 
     # global vectors, in the system the element nodes are in

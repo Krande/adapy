@@ -408,6 +408,16 @@ def _read_opening(opening, m: np.ndarray, units):
     raise _NotRead(f"body {item.is_a()} not read", item.is_a())
 
 
+def openings_are_read(product) -> bool:
+    """Whether each opening of ``product`` has a primitive that stands for it, so that none is left out"""
+    try:
+        for rel in product.HasOpenings:
+            _read_opening(rel.RelatedOpeningElement, np.eye(4), "m")
+    except Exception:  # noqa: BLE001 - whatever it is, attach_openings leaves that opening out and reports it
+        return False
+    return True
+
+
 def _to_body_of(obj) -> np.ndarray:
     """The 4x4 matrix from the world to the coordinates the body of ``obj`` is stated in, both in the model's unit.
 

@@ -32,6 +32,8 @@ I = dict(OverallDepth=0.2, OverallWidth=0.1, WebThickness=0.0056, FlangeThicknes
 AREA = {"T": 0.2 * 0.015 + 0.185 * 0.01, "U": 2 * 0.075 * 0.0115 + 0.177 * 0.0085, "I": 0.0017 + 0.183 * 0.0056}
 CORNERS = {"T": 2, "U": 2, "I": 4}
 DIMENSIONS = {"T": T, "U": U, "I": I}
+#: The centroid of the U from the back of its web: two flanges of 75 x 11.5 mm and 177 x 8.5 mm of web
+U_CENTROID = (2 * 0.075 * 0.0115 * 0.0375 + 0.177 * 0.0085 * 0.00425) / AREA["U"]
 SIZE = {"T": (0.2, 0.2), "U": (0.075, 0.2), "I": (0.1, 0.2)}
 
 
@@ -212,12 +214,16 @@ def test_a_channel_keeps_the_line_of_the_file_and_states_the_rest(tmp_path, read
 
 
 def test_a_section_on_the_line_of_the_file_states_no_eccentricity(tmp_path, read):
-    """A channel whose web is on the line, and a T with its centroid there."""
+    """A channel and a T with their centroid there. A channel with the back of its web there, which an eccentricity runs
+    from, states a zero one."""
     from ada.api.beams.justification import section_centroid_offset_local
 
     made = _File()
-    beam = read(made.write(tmp_path / "u.ifc", made.extruded(made.profile("U", at=(0.0375, 0)))))
+    beam = read(made.write(tmp_path / "u.ifc", made.extruded(made.profile("U", at=(0.0375 - U_CENTROID, 0)))))
     assert beam.e1 is None and np.asarray(beam.n1.p) == pytest.approx([0, 0, 0])
+    made = _File()
+    beam = read(made.write(tmp_path / "web.ifc", made.extruded(made.profile("U", at=(0.0375, 0)))))
+    assert np.asarray(beam.e1) == pytest.approx([0, 0, 0]) and np.asarray(beam.n1.p) == pytest.approx([0, 0, 0])
 
     shift = section_centroid_offset_local(beam_section := read(_t_file(tmp_path, (0, 0))).section)[2]
     assert beam_section.type == ada.Section.TYPES.TPROFILE
@@ -242,7 +248,8 @@ def test_the_offset_is_the_same_in_the_solid_and_the_fe_mesh_of_a_turned_product
     elements = list(part.to_fem_obj(1.0, "line").elements.lines)
     assert elements
     for element in elements:
-        assert np.asarray(element.eccentricity.end1.ecc_vector) == pytest.approx([0, 0, -0.0375])
+        # to the centroid, which is beside the back of the web
+        assert np.asarray(element.eccentricity.end1.ecc_vector) == pytest.approx([0, 0, U_CENTROID - 0.0375])
 
 
 def test_a_cut_stays_on_a_beam_with_an_eccentricity(tmp_path, read, measure):

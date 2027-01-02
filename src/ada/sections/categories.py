@@ -147,10 +147,12 @@ class SectionCat:
 
     @classmethod
     def is_strong_axis_symmetric(cls, section: Section) -> bool:
-        """Whether the two flanges are the same. One that is not stated is as the top one, and a difference of less
+        """Whether the two flanges are the same. What is not stated of one is as of the other, and a difference of less
         than a millionth is that of numbers calculated from coordinates or kept in single precision."""
+        from .profiles import flanges
 
         def same(top, bottom) -> bool:
-            return bottom is None or top == bottom or math.isclose(top, bottom, rel_tol=1e-6)
+            return top == bottom or math.isclose(top, bottom, rel_tol=1e-6)
 
-        return same(section.w_top, section.w_btn) and same(section.t_ftop, section.t_fbtn)
+        w_top, t_ftop, w_btn, t_fbtn = flanges(section)
+        return same(w_top, w_btn) and same(t_ftop, t_fbtn)

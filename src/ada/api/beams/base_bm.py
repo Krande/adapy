@@ -310,12 +310,13 @@ class Beam(BackendGeom):
 
         return get_singular_node_by_volume(self.parent.fem.nodes, self.n1.p + fraction * self.length * self.xvec)
 
-    def get_outer_points_at_point(self, point: Point) -> list[Point]:
+    def get_outer_points_at_point(self, point: Point, section: Section | None = None) -> list[Point]:
+        """The outline of ``section``, by default the beam's own, with its origin at ``point``"""
         from itertools import chain
 
         from ada.core.vector_transforms import local_2_global_points
 
-        section_profile = self.section.get_section_profile(False)
+        section_profile = (section or self.section).get_section_profile(False)
         if section_profile.disconnected:
             ot = list(chain.from_iterable([x.points2d for x in section_profile.outer_curve_disconnected]))
         else:
@@ -328,22 +329,30 @@ class Beam(BackendGeom):
 
     def get_outer_points(self) -> tuple[list[Point], list[Point]]:
         """Returns outer points of beam, where its solid is"""
+        if self.section.type == self.section.TYPES.CHANNEL:
+            from ada.core.vector_transforms import local_2_global_points
+
+            frame = geo_conv.straight_beam_frame(self)
+            outline = self.section.get_section_profile(True).outer_curve.points2d
+            p1, p2 = (local_2_global_points(outline, p, frame.yvec, frame.xvec) for p in (frame.origin, frame.end))
+            return p1, p2
         # An eccentricity runs from the section's origin to the node (``OffsetHelper.curve_offset_local``)
         p1 = self.n1.p - self.e1 if self.e1 is not None else self.n1.p
         p2 = self.n2.p - self.e2 if self.e2 is not None else self.n2.p
+        end_section = getattr(self, "taper", None) or self.section
         if not self.offset_helper.has_offset_intent():
             # The outline is drawn from the profile ORIGIN; a beam that states no offset has on its node line what
             # ``Config().geom_beam_no_offset_reference`` says, by default its centroid, one centroid shift off the
             # origin for an angle or a T (as the solid, ``straight_beam_frame``, draws it).
             from ada.api.beams.justification import no_offset_node_line_local
 
-            dz = float(no_offset_node_line_local(self.section, strict=False)[2])
-            if dz != 0.0:
+            dz1, dz2 = (float(no_offset_node_line_local(s, strict=False)[2]) for s in (self.section, end_section))
+            if dz1 != 0.0 or dz2 != 0.0:
                 up = np.asarray(self.up, dtype=float)
-                p1 = Point(*(np.asarray(p1, dtype=float) - dz * up))
-                p2 = Point(*(np.asarray(p2, dtype=float) - dz * up))
+                p1 = Point(*(np.asarray(p1, dtype=float) - dz1 * up))
+                p2 = Point(*(np.asarray(p2, dtype=float) - dz2 * up))
         nodes_p1 = self.get_outer_points_at_point(p1)
-        nodes_p2 = self.get_outer_points_at_point(p2)
+        nodes_p2 = self.get_outer_points_at_point(p2, end_section)
 
         return nodes_p1, nodes_p2
 
