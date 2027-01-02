@@ -41,12 +41,12 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from ada.geom.booleans import BooleanOperation, BoolOpEnum
 from ada.geom.core import Geometry
 
 if TYPE_CHECKING:
     import numpy as np
 
-    from ada.geom.booleans import BooleanOperation
     from ada.visit.colors import Color
 
 _NGEOM_MAGIC = b"ADANGEOM"
@@ -69,6 +69,9 @@ class ShapeRecord:
     # Uniform scale applied at hydration (NGEOM kind only): the stored buffer is in
     # the source unit, the hydrated geometry and ``transforms`` are in the target one.
     scale: float = 1.0
+    # NGEOM kind only: the number of faces of each faceted solid, where the face set in the buffer is that of several.
+    # The shape hydrates to the first of them, united with the others.
+    solids: tuple[int, ...] | None = None
 
 
 def _scaled_transforms(transforms: list[np.ndarray] | None, factor: float) -> list[np.ndarray] | None:
@@ -79,6 +82,14 @@ def _scaled_transforms(transforms: list[np.ndarray] | None, factor: float) -> li
 
     s, s_inv = np.diag([factor, factor, factor, 1.0]), np.diag([1 / factor, 1 / factor, 1 / factor, 1.0])
     return [s @ np.asarray(m, dtype=float) @ s_inv for m in transforms]
+
+
+def _scaled(geometry, factor: float):
+    if factor == 1.0:
+        return geometry
+    from ada.geom.scaling import scale_item
+
+    return scale_item(geometry, factor)
 
 
 class ShapeStore:
@@ -122,6 +133,7 @@ class ShapeStore:
         transforms: list[np.ndarray] | None = None,
         instance_paths: list[tuple] | None = None,
         scale: float = 1.0,
+        solids: tuple[int, ...] | None = None,
     ) -> int:
         """Retain an NGEOM buffer (bytes/memoryview/uint8 ndarray) as-arrived.
 
@@ -130,6 +142,8 @@ class ShapeStore:
 
         ``scale`` takes the buffer's length unit to the model's. ``transforms`` are in the
         buffer's unit too, and scaled with it, as :meth:`add_scaled` does for a stored shape.
+
+        ``solids``: the number of faces of each faceted solid whose faces the one face set in the buffer has.
         """
         head = bytes(memoryview(blob)[:8])
         if head != _NGEOM_MAGIC:
@@ -148,6 +162,7 @@ class ShapeStore:
                 instance_paths=instance_paths,
                 compressed=compressed,
                 scale=float(scale),
+                solids=solids,
             )
         )
         return len(self._records) - 1
@@ -201,6 +216,7 @@ class ShapeStore:
                 compressed=rec.compressed,
                 curve=rec.curve,
                 scale=getattr(rec, "scale", 1.0) * factor,
+                solids=getattr(rec, "solids", None),
             )
         )
         return len(self._records) - 1
@@ -214,11 +230,27 @@ class ShapeStore:
         """The raw NGEOM buffer for adacpp fast-path consumers (tessellation, stream
         export) — no hydration. ``None`` for pickle-kind records (those consumers
         hydrate via :meth:`geometry` and serialize with booleans on the fly), and for
-        a record with a pending ``scale`` (the buffer is in the source unit)."""
+        a record with a pending ``scale`` (the buffer is in the source unit) or whose
+        one face set is hydrated as several solids."""
         rec = self._records[index]
         if rec.kind != "ngeom" or getattr(rec, "scale", 1.0) != 1.0:
             return None
+        if getattr(rec, "solids", None) and self.geometry(index).bool_operations:
+            return None
         return self._raw_ngeom(index)
+
+    def drawn_blob(self, index: int):
+        """The NGEOM buffer a mesh of the shape is made from: :meth:`ngeom_blob`, or, where the one face set in the
+        buffer is that of several solids that share no space, that face set, in the unit of the model. Its mesh is that
+        of the solids, which a CAD backend need not build for it. Not for a writer of solids: it states none apart."""
+        rec = self._records[index]
+        if solids := getattr(rec, "solids", None):
+            from ada.cadit.ngeom.faceted import drawn_buffer
+
+            blob = drawn_buffer(self._raw_ngeom(index), solids, rec.scale)
+            if blob is not None:
+                return blob
+        return self.ngeom_blob(index)
 
     def _raw_ngeom(self, index: int):
         """The stored NGEOM buffer as read (decompressed), ignoring any pending scale."""
@@ -237,7 +269,11 @@ class ShapeStore:
             return geom
         rec = self._records[index]
         bool_ops: list[BooleanOperation] = []
-        if rec.kind == "ngeom":
+        scale = getattr(rec, "scale", 1.0)
+        if solids := self._several_solids(index):
+            inner, *others = (_scaled(solid, scale) for solid in solids)
+            bool_ops = [BooleanOperation(Geometry(rec.gid, solid), BoolOpEnum.UNION) for solid in others]
+        elif rec.kind == "ngeom":
             from ada.cadit.ngeom.deserialize import (
                 deserialize_geometries,
                 promote_closed_shell,
@@ -248,12 +284,7 @@ class ShapeStore:
                 raise ValueError(f"NGEOM blob for {rec.gid!r} decoded to zero roots")
             # NGEOM doesn't record shell closedness; restore ClosedShell for manifold
             # B-rep roots so hydration matches the Python stream reader's form.
-            inner = promote_closed_shell(roots[0][1])
-            scale = getattr(rec, "scale", 1.0)
-            if scale != 1.0:
-                from ada.geom.scaling import scale_item
-
-                inner = scale_item(inner, scale)
+            inner = _scaled(promote_closed_shell(roots[0][1]), scale)
         else:
             payload = self._blobs[index]
             if rec.compressed:
@@ -270,6 +301,15 @@ class ShapeStore:
         self._geom_cache[index] = hydrated
         self._lru_touch(index, hydrated)
         return hydrated
+
+    def _several_solids(self, index: int) -> list | None:
+        """The solids a buffer of one face set is of, or None where it is of one body, or theirs do not close"""
+        faces_of_each = getattr(self._records[index], "solids", None)
+        if not faces_of_each:
+            return None
+        from ada.cadit.ngeom.faceted import faceted_solids
+
+        return faceted_solids(self._raw_ngeom(index), faces_of_each)
 
     def _lru_touch(self, index: int, geom: Geometry) -> None:
         cap = self.hydration_cache_size

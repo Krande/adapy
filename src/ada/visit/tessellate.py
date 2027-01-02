@@ -1000,9 +1000,9 @@ class BatchTessellator:
                 # straight from the stored blob when the stream kernel is selected — no
                 # ada.geom hydration and no re-serialization for the whole model.
                 if geom_repr == GeomRepr.SOLID and isinstance(obj, ShapeProxy):
-                    blob = obj.ngeom_blob()
+                    blob = obj.drawn_blob()
                     if blob is not None:
-                        ms_blob = self._tessellate_blob_via_stream(blob, node_ref, obj.color)
+                        ms_blob = obj.drawn_by(self)._tessellate_blob_via_stream(blob, node_ref, obj.color)
                         if ms_blob is not None:
                             yield ms_blob
                             continue

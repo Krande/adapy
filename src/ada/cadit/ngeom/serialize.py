@@ -7,6 +7,7 @@ the neutral-geometry schema spec for the wire format and tag catalog.
 from __future__ import annotations
 
 import functools
+import math
 import re
 import struct
 from collections import Counter
@@ -267,7 +268,9 @@ class _Encoder:
         self.mesh_kinds = bool(mesh_kinds)
         self._records: list[tuple[int, bytes]] = []
         self._memo: dict[int, int] = {}  # id(obj) -> record index
-        self._pinned_inferred: list = []  # keep transient inferred planes alive (id()-memo safety)
+        # What is in the memo stays alive: the curves of a parametric profile and the plane of a plain face are made
+        # here, and the id() of one that is gone is that of the next, which would get its record.
+        self._pinned: list = []
 
     def _add(self, tag: int, payload: bytes) -> int:
         idx = len(self._records)
@@ -385,6 +388,7 @@ class _Encoder:
         else:
             raise _Unsupported(f"curve {type(c).__name__}")
         self._memo[key] = idx
+        self._pinned.append(c)
         return idx
 
     def _bspline_curve(self, c: cu.BSplineCurveWithKnots) -> int:
@@ -452,6 +456,7 @@ class _Encoder:
         else:
             raise _Unsupported(f"surface {type(s).__name__}")
         self._memo[key] = idx
+        self._pinned.append(s)
         return idx
 
     def _bspline_surface(self, s: su.BSplineSurfaceWithKnots) -> int:
@@ -515,32 +520,36 @@ class _Encoder:
         return self._add(_FACE_BOUND, self.i32(lp) + self.i32(1 if fb.orientation else 0))
 
     def _infer_plane(self, loop) -> su.Plane:
+        """The plane of a polygon, its normal summed over the edges (Newell). In plain floats: for three numbers each
+        numpy call costs many times what it computes, and there were several for each edge. The products of the whole
+        polygon stay with ``np.dot``, which may round a product and a sum at once: so the last digit stays as it was."""
         from ada.geom.placement import Axis2Placement3D
 
-        pts = np.asarray([list(p)[:3] for p in loop.polygon], float)
-        nrm = np.zeros(3)
-        for i in range(len(pts)):
-            nrm += np.cross(pts[i], pts[(i + 1) % len(pts)])
-        ln = float(np.linalg.norm(nrm))
+        pts = [tuple(map(float, p.tolist() if isinstance(p, np.ndarray) else p))[:3] for p in loop.polygon]
+        if any(len(p) != 3 for p in pts):
+            raise ValueError("the plane of a polygon needs points of three coordinates")
+        nx = ny = nz = 0.0
+        for (ax, ay, az), (bx, by, bz) in zip(pts, pts[1:] + pts[:1]):
+            nx += ay * bz - az * by
+            ny += az * bx - ax * bz
+            nz += ax * by - ay * bx
+        normal = np.array((nx, ny, nz))
+        ln = math.sqrt(np.dot(normal, normal))
         if ln < 1e-12:
             raise _Unsupported("degenerate planar face")
-        axis = nrm / ln
-        ref = pts[1] - pts[0]
-        ref = ref - float(np.dot(ref, axis)) * axis
-        rn = float(np.linalg.norm(ref))
-        if rn < 1e-9:
-            alt = np.array([1.0, 0.0, 0.0]) if abs(axis[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
-            ref = np.cross(axis, alt)
-            rn = float(np.linalg.norm(ref))
-        ref = ref / rn
-        plane = su.Plane(
-            position=Axis2Placement3D(location=pts[0].tolist(), axis=axis.tolist(), ref_direction=ref.tolist())
+        ux, uy, uz = nx / ln, ny / ln, nz / ln
+        rx, ry, rz = (b - a for a, b in zip(pts[0], pts[1]))
+        along = float(np.dot((rx, ry, rz), (ux, uy, uz)))
+        rx, ry, rz = rx - along * ux, ry - along * uy, rz - along * uz
+        ref = np.array((rx, ry, rz))
+        rn = math.sqrt(np.dot(ref, ref))
+        if rn < 1e-9:  # the first edge has no length: across the normal and x, or y for a normal near x
+            rx, ry, rz = (0.0, uz, -uy) if abs(ux) < 0.9 else (-uz, 0.0, ux)
+            ref = np.array((rx, ry, rz))
+            rn = math.sqrt(np.dot(ref, ref))
+        return su.Plane(
+            position=Axis2Placement3D(location=pts[0], axis=(ux, uy, uz), ref_direction=(rx / rn, ry / rn, rz / rn))
         )
-        # Pin it: surface() memoizes by id(), and a transient inferred plane would be GC'd right
-        # after — the next face's plane reusing the freed id() then collides in the memo and gets
-        # the previous plane's record, mis-placing the face. Keep every inferred plane alive.
-        self._pinned_inferred.append(plane)
-        return plane
 
     def face_surface(self, f: su.Face) -> int:
         fs = getattr(f, "face_surface", None)
