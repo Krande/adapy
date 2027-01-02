@@ -747,14 +747,12 @@ def _native_step_parity(path: str | Path, formats: tuple[str, ...]) -> "ParityRe
     matches — the finer-grained 'no geometry left behind' guard the counts alone can't see.
     """
     try:
+        from ada.cad.adacpp_caps import adacpp_caps
         from ada.cadit.step.read.native_reader import native_adacpp_step_available
 
-        if not native_adacpp_step_available():
+        if not native_adacpp_step_available() or not adacpp_caps().step_parity:
             return None
         import adacpp
-
-        if not hasattr(adacpp.cad, "step_parity"):
-            return None
     except Exception:  # noqa: BLE001
         return None
 

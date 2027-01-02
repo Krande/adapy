@@ -61,12 +61,9 @@ Vec3 = tuple[float, float, float]
 
 def available() -> bool:
     """Whether the installed adacpp can measure meshes in process."""
-    try:
-        import adacpp.clash  # noqa: PLC0415 - probing an optional backend
+    from ada.cad.adacpp_caps import adacpp_caps
 
-        return hasattr(adacpp.clash, "find_convex_contacts")
-    except Exception:  # noqa: BLE001 - an adacpp that cannot import is one that cannot answer
-        return False
+    return adacpp_caps().find_convex_contacts
 
 
 @dataclass(frozen=True)

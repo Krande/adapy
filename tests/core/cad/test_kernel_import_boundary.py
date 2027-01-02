@@ -26,8 +26,8 @@ pytestmark = pytest.mark.source_check
 KERNELS = ("OCC", "OCP", "adacpp")
 TO_OCC_SHAPE = "ada.cad.to_occ_shape"
 
-#: The adapters: the files that may import a kernel.
-ADAPTERS = ("cad/adacpp_backend.py", "occ/")
+#: The adapters: the files that may import a kernel (and the one module that snapshots adacpp capabilities).
+ADAPTERS = ("cad/adacpp_backend.py", "cad/adacpp_caps.py", "occ/")
 
 #: Loads the adapters, so it may import ``ada.occ``.
 ADAPTER_LOADERS = ("cad/", "occ/")
@@ -37,11 +37,11 @@ ADAPTER_LOADERS = ("cad/", "occ/")
 CALCULATION_IMPORTS = {
     # Contacts between members: the bytes of a GLB, or vertices and triangles, in; measurements, patch
     # polygons, member names and vertices out.
-    "clash/contacts.py": 3,
-    "clash/mesh_contacts.py": 2,
+    "clash/contacts.py": 2,
+    "clash/mesh_contacts.py": 1,
     # Joints between beams: names, axis lines and section sizes in; member indices, centres and angles
     # out.
-    "clash/native_joints.py": 2,
+    "clash/native_joints.py": 1,
 }
 
 #: Other imports of a kernel, by file. Most belong in an adapter behind ``ada.cad``, those that turn beam
@@ -49,26 +49,21 @@ CALCULATION_IMPORTS = {
 #: SIN files, the mesh compression, the offscreen renderer and the comparison of GLB files do no CAD work
 #: and need not move there.
 KERNEL_IMPORTS = {
-    "cad/doc.py": 1,
-    "cad/registry.py": 2,
     "cad/shape_cache.py": 1,
-    "cadit/ifc/backend.py": 1,
-    "cadit/ifc/native_caps.py": 1,
-    "cadit/ifc/native_ifc_to_glb.py": 3,
-    "cadit/ifc/read/native_members.py": 2,
-    "cadit/ifc/read/native_reader.py": 2,
+    "cadit/ifc/native_ifc_to_glb.py": 2,
+    "cadit/ifc/read/native_members.py": 1,
+    "cadit/ifc/read/native_reader.py": 1,
     "cadit/ifc/read/read_shapes.py": 1,
-    "cadit/ifc/write/native_ifc_writer.py": 2,
+    "cadit/ifc/write/native_ifc_writer.py": 1,
     "cadit/ifc/write/stream_ifc.py": 1,
-    "cadit/ngeom/export.py": 6,
-    "cadit/ngeom/serialize.py": 1,
+    "cadit/ngeom/export.py": 4,
     "cadit/step/_native_audit.py": 4,
-    "cadit/step/native_ifc_to_step.py": 2,
-    "cadit/step/native_step_to_glb.py": 3,
-    "cadit/step/native_step_to_ifc.py": 2,
-    "cadit/step/native_step_to_mesh.py": 2,
-    "cadit/step/native_step_to_step.py": 2,
-    "cadit/step/read/native_reader.py": 2,
+    "cadit/step/native_ifc_to_step.py": 1,
+    "cadit/step/native_step_to_glb.py": 2,
+    "cadit/step/native_step_to_ifc.py": 1,
+    "cadit/step/native_step_to_mesh.py": 1,
+    "cadit/step/native_step_to_step.py": 1,
+    "cadit/step/read/native_reader.py": 1,
     "cadit/step/write/stream_step_to_ifc.py": 1,
     "cadit/step/write/stream_step_to_xml.py": 1,
     "cadit/visual_parity.py": 3,
@@ -76,11 +71,11 @@ KERNEL_IMPORTS = {
     "comms/rest/partition_export.py": 2,
     "comms/rest/utilities/diff.py": 1,
     "fem/results/artefacts/beam_compact.py": 1,
-    "fem/results/artefacts/beam_extrude.py": 2,
+    "fem/results/artefacts/beam_extrude.py": 1,
     "fem/results/sin_native.py": 1,
     "visit/glb_export.py": 2,
     "visit/gltf/meshopt.py": 2,
-    "visit/rendering/adacpp_offscreen.py": 2,
+    "visit/rendering/adacpp_offscreen.py": 1,
     "visit/scene_handling/scene_from_step_stream.py": 1,
 }
 
@@ -188,8 +183,113 @@ def test_the_adapters_do_not_import_the_visualisation():
     assert len(found) > 2 and not any(found.values()), found
 
 
+def _is_adacpp_expr(node: ast.AST, aliases: set[str], non_kernel: set[str]) -> bool:
+    """True when ``node`` addresses ``adacpp`` (directly, via an import alias, or via ``getattr``)."""
+    while True:
+        if isinstance(node, ast.Attribute):
+            node = node.value
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr" and node.args:
+            node = node.args[0]
+        else:
+            break
+    if not isinstance(node, ast.Name):
+        return False
+    if node.id in aliases:
+        return True
+    return node.id not in non_kernel and (node.id == "adacpp" or node.id.startswith("adacpp_"))
+
+
+def _adacpp_probes(source: str) -> list[tuple[int, str]]:
+    """``(line, kind)`` for each direct ``adacpp`` capability probe in ``source``.
+
+    Catches ``hasattr``/``getattr`` on ``adacpp*`` (or aliases imported/assigned from ``adacpp``)
+    and ``.__doc__`` inspection on ``adacpp*``. Callers outside ``ADAPTERS`` must query
+    ``ada.cad.adacpp_caps`` instead.
+    """
+    tree = ast.parse(source)
+    hits: list[tuple[int, str]] = []
+
+    def walk(node: ast.AST, aliases: set[str], non_kernel: set[str]) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            aliases = set(aliases)
+            non_kernel = set(non_kernel)
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                if alias.name == "adacpp" or alias.name.startswith("adacpp."):
+                    aliases.add(bound)
+                elif alias.name == "ada" or alias.name.startswith("ada."):
+                    non_kernel.add(bound)
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if mod == "adacpp" or mod.startswith("adacpp."):
+                for alias in node.names:
+                    aliases.add(alias.asname or alias.name)
+            elif node.level or mod == "ada" or mod.startswith("ada."):
+                for alias in node.names:
+                    non_kernel.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Assign):
+            if _is_adacpp_expr(node.value, aliases, non_kernel):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        aliases.add(target.id)
+        elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id in ("hasattr", "getattr"):
+                if node.args and _is_adacpp_expr(node.args[0], aliases, non_kernel):
+                    hits.append((node.lineno, f"{node.func.id}(adacpp...)"))
+        elif isinstance(node, ast.Attribute) and node.attr == "__doc__":
+            if _is_adacpp_expr(node.value, aliases, non_kernel):
+                hits.append((node.lineno, "adacpp....__doc__"))
+        for child in ast.iter_child_nodes(node):
+            walk(child, aliases, non_kernel)
+
+    walk(tree, set(), set())
+    return hits
+
+
 def test_nothing_takes_the_kernels_own_shape():
     _check(_found(ADAPTER_LOADERS, TO_OCC_SHAPE), {})
+
+
+def test_nothing_outside_adapters_probes_adacpp():
+    """Capability probing (hasattr/getattr/__doc__ on adacpp) lives solely in ada.cad.adacpp_caps."""
+    root = pathlib.Path(ada.__file__).parent
+    found: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root).as_posix()
+        if rel.startswith(ADAPTERS):
+            continue
+        probes = _adacpp_probes(path.read_text(encoding="utf-8"))
+        if probes:
+            details = ", ".join(f"line {ln}: {kind}" for ln, kind in probes)
+            found.append(f"{rel}: {details} — query ada.cad.adacpp_caps instead")
+    assert not found, "\n".join(found)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import adacpp\nhasattr(adacpp.cad, 'stream_step_to_glb')",
+        "import adacpp.cad as _c\ngetattr(_c, 'glb_diff', None)",
+        "from adacpp import cad\ncad.stream_step_to_glb.__doc__",
+        "from adacpp import fea\ngetattr(fea, 'sin', None)",
+        "import adacpp\nc = adacpp.cad\nhasattr(c, 'IfcNgeomStream')",
+        "def f(adacpp_cad):\n    return hasattr(adacpp_cad, 'foo')",
+    ],
+)
+def test_every_adacpp_probe_form_is_caught(source):
+    assert _adacpp_probes(source), f"expected probe to be caught in:\n{source}"
+
+
+def test_non_kernel_adacpp_helpers_are_not_flagged_as_probes():
+    source = (
+        "from ada.cad.adacpp_caps import adacpp_caps\n"
+        "from ada.visit.rendering import adacpp_offscreen\n"
+        "hasattr(adacpp_offscreen, 'is_available')\n"
+        "getattr(other_obj, 'x', None)\n"
+        "fn.__doc__\n"
+    )
+    assert _adacpp_probes(source) == []
 
 
 @pytest.mark.parametrize(
@@ -228,7 +328,7 @@ def test_every_way_to_import_the_occ_adapter_counts_once(source):
 
 
 def test_text_that_only_names_a_kernel_does_not_count():
-    source = '"""import OCC"""\n# import adacpp\nfrom ada.base.adacpp_interface import x\nfrom .occ import y\nname = "adacpp"'
+    source = '"""import OCC"""\n# import adacpp\nfrom ada.cad.adacpp_caps import x\nfrom .occ import y\nname = "adacpp"'
     assert _lines(_references(source, "ada.visit"), *KERNELS, "ada.occ") == []
 
 

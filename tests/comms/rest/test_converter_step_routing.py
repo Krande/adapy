@@ -500,13 +500,14 @@ def test_cpp_track_reaches_the_native_ifc_path_too():
 
 
 def test_face_regions_probe_asks_the_binding_that_would_run():
-    """Per-family capability: the STEP binding has taken face_regions for a while, the IFC one only
-    since adacpp 0.16, so a build with one and not the other must not be offered both."""
+    """Per-family capability: STEP and IFC face_regions capabilities are queried independently."""
     from ada.cad import registry
+    from ada.cad.adacpp_caps import adacpp_caps, override_adacpp_caps
 
-    assert registry.native_face_regions_available("step") == registry._native_binding_takes(
-        "stream_step_to_glb", "face_regions"
-    )
-    assert registry.native_face_regions_available("generic") == registry._native_binding_takes(
-        "stream_ifc_to_glb", "face_regions"
-    )
+    caps = adacpp_caps()
+    assert registry.native_face_regions_available("step") == caps.stream_step_to_glb_face_regions
+    assert registry.native_face_regions_available("generic") == caps.stream_ifc_to_glb_face_regions
+
+    with override_adacpp_caps(stream_step_to_glb_face_regions=True, stream_ifc_to_glb_face_regions=False):
+        assert registry.native_face_regions_available("step") is True
+        assert registry.native_face_regions_available("generic") is False

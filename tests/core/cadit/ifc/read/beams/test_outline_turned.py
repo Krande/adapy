@@ -20,7 +20,7 @@ from tests.core.cadit.ifc.read.beams.test_profile_place import (
 
 import ada
 from ada.cad import shape_cache
-from ada.cadit.ifc.native_caps import native_writes_typed
+from ada.cad.adacpp_caps import native_writes_typed
 from ada.cadit.ifc.read.native_members import members_to_part
 from ada.fem.formats import conversion_report
 from ada.sections.from_geometry import section_from_polyline

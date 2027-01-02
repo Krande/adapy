@@ -318,24 +318,14 @@ class SectionOutlineCache:
 
 
 def adacpp_available() -> bool:
-    """Whether the section mesher is installed. Cached: asked once per beam.
+    """Whether the section mesher is installed (reads the cached :mod:`ada.cad.adacpp_caps` snapshot).
 
     ada-py does not depend on ada-cpp, so this is a normal state rather than a
     broken install — it costs the fast path, not the output.
     """
+    from ada.cad.adacpp_caps import adacpp_caps
 
-    global _ADACPP_AVAILABLE
-    if _ADACPP_AVAILABLE is None:
-        try:
-            import adacpp.cad  # noqa: F401
-        except ImportError:
-            _ADACPP_AVAILABLE = False
-        else:
-            _ADACPP_AVAILABLE = True
-    return _ADACPP_AVAILABLE
-
-
-_ADACPP_AVAILABLE: bool | None = None
+    return adacpp_caps().build_extruded_section
 
 
 def unsupported_reason(beam) -> str | None:

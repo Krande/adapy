@@ -66,17 +66,19 @@ class AdacppDocBackend:
     capabilities = frozenset({XCAF_DOC})
 
     def __init__(self) -> None:
-        # Probe that adacpp + its STEP read/write are importable so selection
-        # fails cleanly where the native adacpp build isn't present.
+        # Import adacpp.cad via adacpp_caps.require_adacpp so NoCadKernelError preserves the
+        # real missing-package vs shared-library-load-failure distinction, then gate on xcaf_step_io.
+        from ada.cad.adacpp_caps import adacpp_caps, require_adacpp
         from ada.cad.no_kernel import NoCadKernelError
 
         try:
-            from adacpp import cad as _cad  # noqa: F401
-
-            if not hasattr(_cad, "write_step") or not hasattr(_cad, "read_step_shapes"):
-                raise ImportError("adacpp build lacks cad.write_step / read_step_shapes (upgrade ada-cpp)")
+            require_adacpp()
         except ImportError as e:
             raise NoCadKernelError.from_adacpp(e) from e
+        if not adacpp_caps().xcaf_step_io:
+            raise NoCadKernelError.from_adacpp(
+                ImportError("adacpp build lacks cad.write_step / read_step_shapes (upgrade ada-cpp)")
+            )
 
     def step_writer(self, schema: str | None = None) -> "StepWriter":
         from ada.cadit.step.write.adacpp_writer import AdacppStepWriter

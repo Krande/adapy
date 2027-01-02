@@ -123,6 +123,7 @@ def fresh_selection(monkeypatch):
     monkeypatch.setattr("ada.cad._SCOPED_BACKENDS", {})
     monkeypatch.setattr("ada.cad._BODY_BACKENDS", {})
     monkeypatch.setattr("ada.cad.doc._ACTIVE_DOC_BACKEND", None)
+    monkeypatch.setattr("ada.cad.adacpp_caps._CACHED_CAPS", None)
     # "Is it installed?" is remembered for the process: ask again here, and leave the answer behind.
     monkeypatch.setattr("ada.cad.registry._module_available", registry._module_available.__wrapped__)
     return monkeypatch

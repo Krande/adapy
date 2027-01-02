@@ -187,7 +187,7 @@ def test_a_deck_of_it_is_written(stated, fem_format, tmp_path):
 def test_ifc_has_both_flanges_of_it(stated, writer, tmp_path):
     ifcopenshell = pytest.importorskip("ifcopenshell")
     if writer == "native":
-        from ada.cadit.ifc.native_caps import native_writes_typed
+        from ada.cad.adacpp_caps import native_writes_typed
 
         if not native_writes_typed():
             pytest.skip("the installed adacpp has no complete IFC writer")

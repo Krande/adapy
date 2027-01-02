@@ -47,12 +47,10 @@ def _shared_renderer(width: int, height: int):
 
 
 def is_available() -> bool:
-    """True when the installed adacpp ships the renderer extension (``adacpp._render``, adacpp >= 0.36)."""
-    try:
-        from adacpp import _render  # noqa: F401
-    except ImportError:
-        return False
-    return True
+    """True when the installed adacpp ships the renderer extension (``adacpp._render``)."""
+    from ada.cad.adacpp_caps import adacpp_caps
+
+    return adacpp_caps().offscreen_render
 
 
 def preset_camera(

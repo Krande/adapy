@@ -238,12 +238,9 @@ _TRI_MESH = 68
 
 def mesh_record_tags() -> frozenset[int]:
     """The NGEOM root kinds this adacpp's mesh writers draw (empty when it cannot say)."""
-    try:
-        import adacpp.cad as _cad
+    from ada.cad.adacpp_caps import adacpp_caps
 
-        return frozenset(int(t) for t in _cad.ngeom_mesh_record_tags())
-    except Exception:  # noqa: BLE001 - an adacpp without the query predates TRI_MESH
-        return frozenset()
+    return adacpp_caps().mesh_record_tags
 
 
 def tri_mesh_supported() -> bool:

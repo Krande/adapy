@@ -28,12 +28,9 @@ __all__ = ["available", "find_beam_joints"]
 
 def available() -> bool:
     """Whether the installed adacpp carries the compiled joint pass."""
-    try:
-        import adacpp.cad  # noqa: PLC0415 - probing an optional backend
+    from ada.cad.adacpp_caps import adacpp_caps
 
-        return hasattr(adacpp.cad, "find_beam_joints")
-    except Exception:  # noqa: BLE001 - an adacpp that cannot import is one that cannot answer
-        return False
+    return adacpp_caps().find_beam_joints
 
 
 def _reach(beam) -> float:

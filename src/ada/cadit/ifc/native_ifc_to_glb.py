@@ -30,12 +30,9 @@ from ada.config import logger
 
 def native_ifc_glb_available() -> bool:
     """True if the adacpp native IFC->GLB entry point is importable."""
-    try:
-        import adacpp  # noqa: F401
+    from ada.cad.adacpp_caps import adacpp_caps
 
-        return hasattr(adacpp.cad, "stream_ifc_to_glb")
-    except Exception:
-        return False
+    return adacpp_caps().stream_ifc_to_glb
 
 
 # Re-exported from ada.cad.registry, which owns the adacpp capability questions and is the only part
@@ -97,9 +94,8 @@ def native_ifc_to_glb(
         meshopt=meshopt,
         num_threads=num_threads,
     )
-    # Track + per-face clickable regions, forwarded only to a build whose binding takes them
-    # (nanobind embeds the signature in __doc__; an older extension raises on an unknown kwarg).
-    # REFUSING a track it can't honour rather than running the default and reporting success is the
+    # Track + per-face clickable regions, forwarded only when capabilities allow it.
+    # Refusing a track it can't honour rather than running the default and reporting success is the
     # same contract as the STEP path — the caller has no other way to tell.
     if native_ifc_track_selection_available():
         from ada.cad.registry import stream_tess_face_regions
@@ -170,12 +166,13 @@ def _accounting(n: int, glb_path) -> dict:
     warning and returned in ``dropped`` ([{id, guid, name, type}]), ``skipped`` counts them. Curve-only
     bodies (alignment axes) are left out by design and not counted as skipped. An older build cannot
     tell, and reports what it wrote."""
+    from ada.cad.adacpp_caps import adacpp_caps
+
+    if not adacpp_caps().ifc_to_glb_report:
+        return {"solids": n, "total": n, "skipped": 0, "dropped": []}
     import adacpp
 
-    report_fn = getattr(adacpp.cad, "last_stream_ifc_to_glb_report", None)
-    if report_fn is None:
-        return {"solids": n, "total": n, "skipped": 0, "dropped": []}
-    rep = report_fn()
+    rep = adacpp.cad.last_stream_ifc_to_glb_report()
     dropped = [dict(d) for d in rep.get("dropped", [])]
     if dropped:
         shown = ", ".join(f"{d.get('type', '')} {d.get('name') or d.get('guid')!r}" for d in dropped[:20])

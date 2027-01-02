@@ -179,7 +179,7 @@ def _ring(area) -> tuple[tuple[float, float], float, float] | None:
 def exact_body(solid) -> dict | None:
     """The body keys of a product record that state the round ``solid`` exactly, or None where there are none (or the
     installed adacpp reads none)."""
-    from ada.cadit.ifc.native_caps import writer_records_version
+    from ada.cad.adacpp_caps import writer_records_version
 
     if writer_records_version() < EXACT_BODY_RECORDS:
         return None

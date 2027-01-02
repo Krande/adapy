@@ -25,12 +25,9 @@ from ada.config import logger
 
 def native_ifc_available() -> bool:
     """True if the adacpp native STEP -> IFC entry point is importable."""
-    try:
-        import adacpp  # noqa: F401
+    from ada.cad.adacpp_caps import adacpp_caps
 
-        return hasattr(adacpp.cad, "stream_step_to_ifc")
-    except Exception:  # noqa: BLE001
-        return False
+    return adacpp_caps().stream_step_to_ifc
 
 
 def native_step_to_ifc(

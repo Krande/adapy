@@ -22,9 +22,9 @@ def _load():
     global _module
     if _module is _UNSET:
         try:
-            from adacpp import fea
+            from adacpp.fea import sin
 
-            _module = getattr(fea, "sin", None)
+            _module = sin
         except ImportError:
             _module = None
     return _module
@@ -33,6 +33,10 @@ def _load():
 def kernels():
     """``adacpp.fea.sin``, or None when it is unavailable or ``ADA_SIN_NATIVE=0``."""
     if os.environ.get("ADA_SIN_NATIVE", "1") == "0":
+        return None
+    from ada.cad.adacpp_caps import adacpp_caps
+
+    if not adacpp_caps().fea_sin:
         return None
     return _load()
 

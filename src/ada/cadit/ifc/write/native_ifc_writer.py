@@ -14,7 +14,7 @@ write with :class:`~ada.cadit.ngeom.export.NativeExportUnsupported` naming what 
 and nothing is left at the destination: a partial IFC is never written. (An object the export plan
 itself cannot describe is left out by both IFC writers alike, and logged.)
 
-What the record carries depends on the installed adacpp (``ada.cadit.ifc.native_caps``):
+What the record carries depends on the installed adacpp (``ada.cad.adacpp_caps``):
 
 - ``ifc_member_records_version() >= 1``: a straight beam and a flat plate are written as the
   MEMBER the ifcopenshell writer writes (IfcBeam / IfcPlate with axis, profile, half-space cuts,
@@ -24,8 +24,7 @@ What the record carries depends on the installed adacpp (``ada.cadit.ifc.native_
   spatial structure, groups and systems (``model=``). Until then the emitter derives products'
   GlobalIds from their order and writes the Part tree as nested spatial zones.
 
-Emits through ``stream_ngeom_to_ifc`` (records pulled lazily, bounded memory) when the adacpp build
-has it, else the older parallel-list ``blobs_to_ifc``.
+Emits through ``stream_ngeom_to_ifc`` (records pulled lazily, bounded memory).
 """
 
 from __future__ import annotations
@@ -37,17 +36,14 @@ from ada.config import logger
 
 def native_ifc_writer_available() -> bool:
     """True if adacpp's native NGEOM-blobs->IFC emitter is importable."""
-    try:
-        import adacpp  # noqa: F401
+    from ada.cad.adacpp_caps import adacpp_caps
 
-        return hasattr(adacpp.cad, "blobs_to_ifc") or hasattr(adacpp.cad, "stream_ngeom_to_ifc")
-    except Exception:
-        return False
+    return adacpp_caps().stream_ngeom_to_ifc
 
 
 def native_ifc_member_records() -> int:
-    """The member-description version the installed adacpp writer reads (``native_caps``)."""
-    from ada.cadit.ifc.native_caps import member_records_version
+    """The member-description version the installed adacpp writer reads (``adacpp_caps``)."""
+    from ada.cad.adacpp_caps import member_records_version
 
     return member_records_version()
 
@@ -125,7 +121,7 @@ def beam_material_profile(obj) -> dict:
     reads it (writer records >= 2: IfcMaterialProfileSetUsage, as the ifcopenshell writer
     associates a beam's material); else ``{}``."""
     from ada import Beam
-    from ada.cadit.ifc.native_caps import writer_records_version
+    from ada.cad.adacpp_caps import writer_records_version
     from ada.cadit.ifc.plan.model import material_profile_record
 
     if not isinstance(obj, Beam) or writer_records_version() < 2:
@@ -272,7 +268,7 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
     from ada import Beam, PipeSegElbow, PipeSegStraight, Plate, PlateCurved, Shape
     from ada.api.fasteners import Weld
     from ada.api.shapes import ShapeProxy
-    from ada.cadit.ifc.native_caps import member_records_version, writer_records_version
+    from ada.cad.adacpp_caps import member_records_version, writer_records_version
     from ada.cadit.ifc.plan.mirrored import body_geometry, is_mirrored
     from ada.cadit.ifc.plan.model import (
         build_export_plan,
@@ -524,7 +520,7 @@ def native_write_ifc(
     (``[{"name", "reason"}]``)."""
     import adacpp
 
-    from ada.cadit.ifc.native_caps import writer_records_version
+    from ada.cad.adacpp_caps import writer_records_version
     from ada.cadit.ifc.plan.units import ifc_unit_scale
     from ada.cadit.ngeom.export import NativeExportUnsupported, whole_or_nothing
 
@@ -554,34 +550,26 @@ def native_write_ifc(
 
     unit_scale = ifc_unit_scale(assembly.units)
     with whole_or_nothing(pathlib.Path(out_path)) as tmp:
-        if hasattr(adacpp.cad, "stream_ngeom_to_ifc"):
-            kwargs = {}
-            if writer_records_version() >= 1:
-                from ada.cadit.ifc.plan.model import (
-                    file_header_record,
-                    owner_history_record,
-                )
+        kwargs = {}
+        if writer_records_version() >= 1:
+            from ada.cadit.ifc.plan.model import (
+                file_header_record,
+                owner_history_record,
+            )
 
-                model = plan_model_record(plan)
-                model["relations"] += _void_relations(records)
-                model["file"] = file_header_record(assembly, out_path)
-                owner = owner_history_record(getattr(assembly, "user", None))
-                if owner is not None:
-                    model["owner_history"] = owner
-                kwargs["model"] = model
-            try:
-                stats = adacpp.cad.stream_ngeom_to_ifc(
-                    _with_round_openings(records), str(tmp), schema=schema, unit_scale=unit_scale, **kwargs
-                )
-            except ValueError as ex:  # a mapped item whose source has a body the emitter does not know
-                raise NativeExportUnsupported(f"native IFC writer: {ex}") from ex
-        else:
-            # Older adacpp: the parallel-list form (colour sentinel alpha=-1 for "no colour").
-            blobs = [r[1] for r in records]
-            colors = [r[2] if r[2] is not None else [0.0, 0.0, 0.0, -1.0] for r in records]
-            transforms = [r[3] or [] for r in records]
-            paths = [r[4] or [] for r in records]
-            stats = adacpp.cad.blobs_to_ifc(blobs, colors, transforms, paths, str(tmp), schema, unit_scale)
+            model = plan_model_record(plan)
+            model["relations"] += _void_relations(records)
+            model["file"] = file_header_record(assembly, out_path)
+            owner = owner_history_record(getattr(assembly, "user", None))
+            if owner is not None:
+                model["owner_history"] = owner
+            kwargs["model"] = model
+        try:
+            stats = adacpp.cad.stream_ngeom_to_ifc(
+                _with_round_openings(records), str(tmp), schema=schema, unit_scale=unit_scale, **kwargs
+            )
+        except ValueError as ex:  # a mapped item whose source has a body the emitter does not know
+            raise NativeExportUnsupported(f"native IFC writer: {ex}") from ex
         stats = dict(stats or {})
         for key, what in (("solids_skipped", "solid(s)"), ("faces_dropped", "face(s)")):
             if stats.get(key):

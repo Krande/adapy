@@ -52,21 +52,15 @@ __all__ = [
 
 def available() -> bool:
     """Whether the installed adacpp can measure a viewer GLB."""
-    try:
-        import adacpp.clash  # noqa: PLC0415 - probing an optional backend
+    from ada.cad.adacpp_caps import adacpp_caps
 
-        return hasattr(adacpp.clash, "find_glb_contacts")
-    except Exception:  # noqa: BLE001 - an adacpp that cannot import is one that cannot answer
-        return False
+    return adacpp_caps().find_glb_contacts
 
 
 def _adacpp_version() -> str:
-    try:
-        from importlib.metadata import version  # noqa: PLC0415
+    from ada.cad.adacpp_caps import adacpp_caps
 
-        return str(version("ada-cpp"))
-    except Exception:  # noqa: BLE001 - not installed, or installed without metadata
-        return "unknown"
+    return adacpp_caps().version
 
 
 def check_glb(
@@ -336,11 +330,13 @@ def member_vertices(
     longer matches the run is skipped -- its element ids may name other members now -- and so is
     everything when adacpp cannot read a GLB here: those roles are then left unresolved."""
     if read_members is None:
+        from ada.cad.adacpp_caps import adacpp_caps
+
+        if not adacpp_caps().glb_members:
+            return {}
         try:
             import adacpp.clash  # noqa: PLC0415 - optional backend
         except Exception:  # noqa: BLE001
-            return {}
-        if not hasattr(adacpp.clash, "glb_members"):
             return {}
         read_members = adacpp.clash.glb_members
     up_axis = str(run.geometry.get("up_axis") or "z")

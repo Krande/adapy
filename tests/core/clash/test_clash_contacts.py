@@ -202,13 +202,19 @@ def test_a_clash_with_a_primitive_gets_no_specs_and_the_others_still_do(tmp_path
 def test_adacpp_version_comes_from_the_package_metadata(monkeypatch):
     import importlib.metadata
 
+    from ada.cad.adacpp_caps import reset_adacpp_caps
     from ada.clash import contacts
 
-    monkeypatch.setattr(importlib.metadata, "version", lambda name: "9.8.7" if name == "ada-cpp" else "other")
-    assert contacts._adacpp_version() == "9.8.7"
+    try:
+        monkeypatch.setattr(importlib.metadata, "version", lambda name: "9.8.7" if name == "ada-cpp" else "other")
+        reset_adacpp_caps()
+        assert contacts._adacpp_version() == "9.8.7"
 
-    def absent(name):
-        raise importlib.metadata.PackageNotFoundError(name)
+        def absent(name):
+            raise importlib.metadata.PackageNotFoundError(name)
 
-    monkeypatch.setattr(importlib.metadata, "version", absent)
-    assert contacts._adacpp_version() == "unknown"
+        monkeypatch.setattr(importlib.metadata, "version", absent)
+        reset_adacpp_caps()
+        assert contacts._adacpp_version() == "unknown"
+    finally:
+        reset_adacpp_caps()

@@ -218,25 +218,11 @@ _OCC_TRACK = TessTrack(
 
 
 def _adacpp_tracks() -> list[TessTrack]:
-    """Tracks declared BY adacpp, for this build. Empty when adacpp isn't importable.
+    """Tracks declared by adacpp for this build. Empty when adacpp isn't importable."""
+    from ada.cad.adacpp_caps import tess_tracks
 
-    Tolerates an older adacpp with no ``tess_tracks`` binding by falling back to the pipeline names
-    that predate the self-declaration, so a mixed install degrades instead of losing every track.
-    """
-    if not _module_available("adacpp"):
-        return []
-    try:
-        import adacpp
-    except Exception:  # noqa: BLE001 - a broken adacpp must not take the registry down
-        return []
-    decl = getattr(adacpp.cad, "tess_tracks", None)
-    if decl is None:
-        return [
-            TessTrack(f"adacpp:{n}", f"adacpp {n}", "", False, CadBackendName.ADACPP, n)
-            for n in ("libtess2", "occ", "cgal", "hybrid")
-        ]
     out: list[TessTrack] = []
-    for t in decl():
+    for t in tess_tracks():
         name = t["name"]
         out.append(
             TessTrack(
@@ -247,9 +233,6 @@ def _adacpp_tracks() -> list[TessTrack]:
                 backend=CadBackendName.ADACPP,
                 pipeline=name,
                 is_default=bool(t.get("default")),
-                # Absent before adacpp 0.16. Default True rather than False so an older build keeps
-                # advertising exactly what it always did; the native path gates separately on its own
-                # binding's capability, so an undeclared track can't reach it regardless.
                 neutral=bool(t.get("neutral", True)),
             )
         )
@@ -266,72 +249,37 @@ def available_tess_tracks() -> list[TessTrack]:
 
 
 def native_track_selection_available() -> bool:
-    """True if THIS adacpp build's native STEP->GLB binding accepts a tessellation track.
+    """True if this adacpp build's native STEP->GLB binding accepts a tessellation track.
 
-    The threaded C++ core always could; the binding only started forwarding ``pipeline`` in adacpp
-    0.16, and an older one ignores the absent kwarg and runs its default track. So callers must gate
-    on this before OFFERING a track choice for the native path, or they advertise a track the
-    conversion will not run.
-
-    Lives HERE, not next to ``native_step_to_glb``, because it is a question about adacpp — the same
-    kind this module already answers — and because ``ada.comms.rest.converter`` asks it at MODULE
-    level to build the published vocabulary. The slim viewer image ships ``ada/cad`` precisely
-    because that import must not drag anything heavier in; reaching into ``ada.cadit`` from here
-    crashlooped the API on startup (no such package in that image). This function imports adacpp
-    lazily and answers False when it is absent, which is the right answer for the API: it runs no
-    conversions, and the pools that do advertise their own tracks.
+    Lives here (and delegates to :mod:`ada.cad.adacpp_caps`) because ``ada.comms.rest.converter``
+    asks it at module level to build the published vocabulary, and the slim viewer image ships
+    ``ada/cad`` without ``ada/cadit``.
     """
-    return _native_binding_takes("stream_step_to_glb", "pipeline")
+    from ada.cad.adacpp_caps import adacpp_caps
 
-
-def _native_binding_takes(fn: str, param: str) -> bool:
-    """Does adacpp's ``cad.<fn>`` binding accept ``param``?
-
-    nanobind embeds the signature in __doc__, which is the only way to ask an already-built
-    extension. Lives HERE, with the other adacpp capability questions, because
-    ``ada.comms.rest.converter`` asks these at MODULE level to build the published vocabulary and
-    the slim viewer image ships ``ada/cad`` but no ``ada/cadit`` — reaching into the converter
-    modules from there crashlooped the API on startup. False with no adacpp, which is the right
-    answer for the API: it runs no conversions, and the pools that do advertise their own.
-    """
-    try:
-        import adacpp
-
-        return param in (getattr(adacpp.cad, fn).__doc__ or "")
-    except Exception:  # noqa: BLE001 - absent adacpp / no such binding => can't take it
-        return False
+    return adacpp_caps().stream_step_to_glb_pipeline
 
 
 def native_ifc_track_selection_available() -> bool:
-    """True if THIS adacpp's native IFC binding accepts a tessellation track.
+    """True if this adacpp's native IFC binding accepts a tessellation track."""
+    from ada.cad.adacpp_caps import adacpp_caps
 
-    Landed with face-region support in adacpp 0.16: the neutral tessellator and the GLB writer
-    always did both, but stream_ifc_to_glb forwarded neither.
-    """
-    return _native_binding_takes("stream_ifc_to_glb", "pipeline")
+    return adacpp_caps().stream_ifc_to_glb_pipeline
 
 
 def native_ifc_subset_available() -> bool:
-    """True if THIS adacpp's native IFC binding can stream a SUBSET of a file by GlobalId.
+    """True if this adacpp's native IFC binding can stream a subset of a file by GlobalId."""
+    from ada.cad.adacpp_caps import adacpp_caps
 
-    ``stream_ifc_to_glb(include_guids=[...])`` streams only the products whose IFC GlobalId is in
-    the set, so a branch of a published spatial tree can be built without first slicing a subset
-    IFC (slicing duplicates the bytes per build and is slower). Added after adacpp 0.22; the probe,
-    not a version number, is the authority, because a mixed install is the case that matters.
-    """
-    return _native_binding_takes("stream_ifc_to_glb", "include_guids")
+    return adacpp_caps().stream_ifc_to_glb_include_guids
 
 
 def native_face_regions_available(family: str) -> bool:
-    """True if THIS adacpp's native converter for ``family`` ('step' | 'generic') takes
-    ``face_regions``.
+    """True if this adacpp's native converter for ``family`` ('step' | 'generic') takes ``face_regions``."""
+    from ada.cad.adacpp_caps import adacpp_caps
 
-    Probed per family against the binding that would actually run: the STEP one has taken it for
-    some time, the IFC one only since 0.16, so a mixed/older install must not be offered a toggle
-    its converter would ignore.
-    """
-    fn = "stream_step_to_glb" if family == "step" else "stream_ifc_to_glb"
-    return _native_binding_takes(fn, "face_regions")
+    caps = adacpp_caps()
+    return caps.stream_step_to_glb_face_regions if family == "step" else caps.stream_ifc_to_glb_face_regions
 
 
 def tess_track_by_name(name: str) -> TessTrack | None:
@@ -372,7 +320,9 @@ def _module_available(name: str) -> bool:
 
 def backend_available(backend: CadBackendName) -> bool:
     if backend is CadBackendName.ADACPP:
-        return _module_available("adacpp")
+        from ada.cad.adacpp_caps import adacpp_spec_available
+
+        return adacpp_spec_available()
     return _module_available("OCC")  # pythonocc-core package
 
 
