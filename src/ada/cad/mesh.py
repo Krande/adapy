@@ -22,12 +22,15 @@ __getattr__, __dir__ = lazy_reexport(__name__, "ada.occ.meshing", OCC_MESHING_NA
 
 @dataclass
 class TriangleMesh:
-    """An ``ada.cad.Mesh`` with normals. ``edges``, when asked for, has an (n, 3) array per edge."""
+    """An ``ada.cad.Mesh`` with normals. ``edges``, when asked for, has an (n, 3) array per edge.
+
+    ``repaired`` says what had to be added to the shape before it could be meshed, or is None."""
 
     positions: np.ndarray
     faces: np.ndarray
     edges: list[np.ndarray] | None = None
     normals: np.ndarray = None
+    repaired: str | None = None
 
     @property
     def indices(self) -> np.ndarray:
