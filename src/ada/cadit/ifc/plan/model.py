@@ -179,13 +179,15 @@ def material_record(material) -> dict | None:
     }
 
 
-def cardinal_point(beam) -> int:
+def cardinal_point(beam) -> int | None:
     """The beam's IfcCardinalPointReference (5 mid-depth centre, 8 top centre, ...):
 
     1 bottom left, 2 bottom centre, 3 bottom right, 4 mid-depth left, 5 mid-depth centre,
     6 mid-depth right, 7 top left, 8 top centre, 9 top right, 10 geometric centroid, 11-14 bottom /
     left / right / top in line with the centroid, 15 shear centre, 16-19 bottom / left / right / top
-    in line with the shear centre.
+    in line with the shear centre. Left is the side of the profile's +x.
+
+    None for a channel with none of them on its node line: the attribute is optional.
 
     https://standards.buildingsmart.org/IFC/RELEASE/IFC4_1/FINAL/HTML/schema/ifcmaterialresource/lexical/ifccardinalpointreference.htm
     """
@@ -193,6 +195,8 @@ def cardinal_point(beam) -> int:
     from ada.api.beams.justification import beam_no_offset_reference, get_justification
     from ada.sections.categories import BaseTypes
 
+    if beam.section.type == BaseTypes.CHANNEL:
+        return _channel_cardinal_point(beam)
     just = get_justification(beam)  # todo instead use bm.justification
     if just == jt.NA and beam.section.type in (BaseTypes.ANGULAR, BaseTypes.TPROFILE):
         # No offset stated: what is on the node line is ``Config().geom_beam_no_offset_reference``'s -- the
@@ -207,6 +211,33 @@ def cardinal_point(beam) -> int:
             logger.info(f'Unknown JUSL value "{just}". Using NA')
         return 5
     return value
+
+
+def _channel_cardinal_point(beam) -> int | None:
+    """The point of a channel that its node line goes through at both ends, by the place of its solid. Its outline has the
+    back of the web at x = 0 and the flanges towards +x, so the web is on the right."""
+    from ada.api.beams import BeamTapered
+    from ada.api.beams.justification import section_centroid_offset_local
+    from ada.sections.profiles import flanges
+
+    if beam.offset_helper.has_centroid_on_line():
+        return 10
+    sec, offset = beam.section, beam.offset_helper.curve_offset_local()
+    if offset.is_varying or isinstance(beam, BeamTapered) and beam.taper_type != beam.taper_type.CENTERED:
+        return None
+    _, x, y = map(float, section_centroid_offset_local(sec))
+    at_x, at_y = x - offset.end1[1], y - offset.end1[2]
+    w_top, _, w_btn, _ = flanges(sec)
+    left = max(w_top, w_btn)
+    half, near = sec.h / 2, 1e-6 * sec.h
+    columns = [name for name, v in (("c", x), ("l", left), ("m", left / 2), ("r", 0.0)) if abs(v - at_x) <= near]
+    rows = [name for name, v in (("b", -half), ("m", 0.0), ("t", half), ("c", y)) if abs(v - at_y) <= near]
+    return next((_CHANNEL_POINTS[c + r] for c in columns for r in rows if c + r in _CHANNEL_POINTS), None)
+
+
+#: Cardinal points by column (in line with the centroid, left, middle, right) and row (centroid, bottom, middle, top)
+_CHANNEL_POINTS = {"cc": 10, "ct": 14, "cb": 11, "lb": 1, "mb": 2, "rb": 3, "lm": 4, "mm": 5, "rm": 6}
+_CHANNEL_POINTS |= {"lt": 7, "mt": 8, "rt": 9, "lc": 12, "rc": 13}
 
 
 def material_profile_record(beam) -> dict:

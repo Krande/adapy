@@ -19,6 +19,7 @@ const { useViewerHistoryStore } = await import("@/state/viewerHistoryStore");
 const { getViewerRuntime } = await import("@/state/viewerRuntime");
 const { setActiveViewport } = await import("@/viewport/api/viewportApi");
 const { useFeedbackConfig, useFeedbackDraft } = await import("@/utils/feedback/draftStore");
+const { CATEGORIES, DEFAULT_LIMITS } = await import("@/utils/feedback/feedbackModel");
 const { useFeedbackSend } = await import("@/utils/feedback/sendFeedback");
 type ViewportApi = import("@/viewport/api/viewportApi").ViewportApi;
 type El = InstanceType<typeof dom.MiniElement>;
@@ -167,26 +168,77 @@ test("a sent bug carries everything; then the draft is cleared and the thank-you
   assert.equal(focused(), field("summary"));
 });
 
-test("images go with any category; a recording does not, and is still there afterwards", async () => {
-  await openPanel();
-  await fill({ category: "question", images: [{ dataUrl: "data:image/png;base64,AAAA", name: "a.png", bytes: 3 }], trace: TRACE, video: new Blob(["v"]) });
-  assert.ok(one("[data-feedback-recording]").textContent.includes("The recording is only sent with a bug."));
-  await press("Send");
-  assert.equal((posts[0].images as string[]).length, 1);
-  assert.ok(!("trace" in posts[0]) && !("video" in posts[0]));
-  assert.deepEqual([draft().summary, draft().images.length], ["", 0]);
-  assert.ok(draft().trace && draft().video);
-});
+const IMAGE = { dataUrl: "data:image/png;base64,AAAA", name: "a.png", bytes: 3 };
+const VIDEO = new Blob(["v"], { type: "video/webm" });
+
+for (const { id: category } of CATEGORIES) {
+  const bug = category === "bug";
+
+  test(`${category}: images and the recording are sent, a bug's own fields with a bug only, and the draft is empty after it`, async () => {
+    const before = useViewerHistoryStore.getState().past;
+    useViewerHistoryStore.setState({ past: [{ label: "show all" }] as never });
+    try {
+      await openPanel();
+      await fill({ category, images: [IMAGE], trace: TRACE, video: VIDEO, recordingNote: "A note" });
+      await press("Send");
+    } finally {
+      useViewerHistoryStore.setState({ past: before });
+    }
+    const p = posts[0];
+    assert.deepEqual([p.category, (p.images as string[]).length], [category, 1]);
+    assert.equal(JSON.parse(String(p.trace)).format, TRACE.format);
+    assert.equal(p.video, "data:video/webm;base64,dg==");
+    assert.deepEqual([p.expected, p.steps, (p.trail as unknown[]).length], bug ? [BUG.expected, BUG.steps, 1] : ["", "", 0]);
+    const { summary, images, trace, video, recordingNote, changed } = draft();
+    assert.deepEqual([summary, images.length, trace, video, recordingNote, changed], ["", 0, null, null, null, {}]);
+  });
+
+  test(`${category}: a recording without a screen video is sent as it is`, async () => {
+    await openPanel();
+    await fill({ category, trace: TRACE });
+    await press("Send");
+    assert.ok("trace" in posts[0] && !("video" in posts[0]));
+  });
+
+  test(`${category}: a recording over a limit is not sent, and the form says why`, async () => {
+    const limits = { ...DEFAULT_LIMITS, trace_bytes: 1000, video_bytes: 100, attachments_bytes: 1000 };
+    useFeedbackConfig.setState({ config: { enabled: true, notes_to_tracker: false, limits } });
+    const long = { ...TRACE, started_at: "x".repeat(1000) };
+    const film = (bytes: number) => new Blob([new Uint8Array(bytes)], { type: "video/webm" });
+    await openPanel();
+    for (const [trace, video, why] of [
+      [long, null, /^The recording's trace is over/],
+      [TRACE, film(101), /^The screen recording is over/],
+      [{ ...TRACE, started_at: "x".repeat(800) }, film(100), /^The attachments are over .* together/],
+    ] as const) {
+      await fill({ category, trace, video });
+      await press("Send");
+      assert.match(one("[data-feedback-problem]").textContent, why);
+    }
+    assert.equal(posts.length, 0);
+    assert.ok(draft().trace && draft().video);
+  });
+
+  test(`${category}: with a model taken out, a screen video brings the warning that it may show it`, async () => {
+    await openPanel();
+    await fill({ category, trace: TRACE, about: { models: [], out: [], leaveOut: true } });
+    assert.equal(all("[data-feedback-pictures]").length, 0);
+    await fill({ category, video: VIDEO });
+    assert.equal(all("[data-feedback-pictures]").length, 1);
+  });
+}
 
 test("changing the category drops nothing", async () => {
   await openPanel();
-  await fill({ images: [{ dataUrl: "data:image/png;base64,AAAA", name: "a.png", bytes: 3 }], trace: TRACE });
-  const pick = (value: string) => fire(one(`input[value="${value}"]`), "onChange");
-  await pick("docs");
-  assert.equal(draft().category, "docs");
-  assert.equal(one("[data-feedback-images]").getAttribute("data-feedback-images"), "1");
-  await pick("bug");
-  assert.ok(draft().trace && draft().images.length === 1 && draft().expected === BUG.expected);
+  await fill({ images: [IMAGE], trace: TRACE, video: VIDEO });
+  for (const { id } of [...CATEGORIES.slice(1), CATEGORIES[0]]) {
+    await fire(one(`input[value="${id}"]`), "onChange");
+    assert.equal(draft().category, id);
+    assert.equal(one("[data-feedback-images]").getAttribute("data-feedback-images"), "1");
+    const line = one("[data-feedback-recording]").textContent;
+    assert.ok(line.startsWith("Recorded") && line.includes("+ screen video") && !line.includes("only sent with"), id);
+  }
+  assert.ok(draft().trace && draft().video && draft().expected === BUG.expected);
 });
 
 test("while it sends everything is locked; the panel may close, and shows how it went when it opens", async () => {

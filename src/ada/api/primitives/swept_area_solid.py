@@ -71,7 +71,13 @@ class PrimSweep(Shape):
         if isinstance(value, str):
             value = Units.from_str(value)
         if value != self._units:
-            raise NotImplementedError()
+            scale_factor = Units.get_scale_factor(self._units, value)
+            self._scale_position(scale_factor)
+            self._sweep_curve = self._sweep_curve.scaled(scale_factor)
+            # its points are converted, and the tolerance they are told apart by is the one it was made with
+            self._profile_curve_outer = self._profile_curve_outer.scaled(scale_factor, self._profile_curve_outer._tol)
+            self._units = value
+            self._convert_booleans(value)
 
     @property
     def sweep_curve(self) -> CurveOpen3d:

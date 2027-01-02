@@ -106,7 +106,7 @@ const formProps = {
 const form = (over: object = {}, draftOver: object = {}) =>
   renderToStaticMarkup(<FeedbackForm {...formProps} {...over} draft={{ ...formProps.draft, ...draftOver }} />);
 
-test("the form: images for every category, Record for a bug only, hints once the user tried to send", () => {
+test("the form: a bug's own fields for a bug only, hints once the user tried to send", () => {
   const bug = form();
   assert.ok(bug.includes("data-feedback-attachments") && bug.includes("data-feedback-record"));
   assert.ok(!bug.includes("data-missing") && !bug.includes("aria-invalid"));
@@ -118,12 +118,19 @@ test("the form: images for every category, Record for a bug only, hints once the
   assert.ok(loud.includes(`<p id="${/aria-describedby="([^"]*)"/.exec(title)![1]}"`));
   const feature = form({}, { category: "feature" });
   assert.ok(feature.includes("data-feedback-capture") && feature.includes("data-feedback-add-image"));
-  assert.ok(!feature.includes("data-feedback-record=") && !feature.includes('data-field="expected"') && !feature.includes("Record my screen"));
-  const recorded = form({ traceLine: "4.2 s: 1 action", hasVideo: true });
-  assert.ok(recorded.includes("Recorded: 4.2 s: 1 action") && recorded.includes("+ screen video") && recorded.includes("Record again"));
-  assert.ok(!recorded.includes("only sent with a bug"));
-  assert.ok(form({ traceLine: "4.2 s: 1 action" }, { category: "docs" }).includes("The recording is only sent with a bug. It is kept here if you change back."));
+  assert.ok(!feature.includes('data-field="expected"') && !feature.includes("data-feedback-trail") && !feature.includes("data-feedback-steps"));
 });
+
+for (const { id: category } of model.CATEGORIES) {
+  test(`the form offers Record and the screen video: ${category}`, () => {
+    const html = form({}, { category });
+    assert.ok(html.includes("data-feedback-record=") && html.includes("Record my screen too"));
+    assert.ok(html.includes(category === "bug" ? "while you do the steps again." : "while you show what you mean."));
+    const recorded = form({ traceLine: "4.2 s: 1 action", hasVideo: true }, { category });
+    assert.ok(recorded.includes("Recorded: 4.2 s: 1 action") && recorded.includes("+ screen video") && recorded.includes("Record again"));
+    assert.ok(!recorded.includes("only sent with"));
+  });
+}
 
 test("the category is a group of native radio buttons with the hints as descriptions", () => {
   const html = form({}, { category: "question" });

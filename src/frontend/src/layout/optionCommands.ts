@@ -23,7 +23,7 @@ import {runtime} from "@/runtime/config";
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
 import {useModelState} from "@/state/modelState";
 import {useOptionsStore} from "@/state/optionsStore";
-import {usePerfStore, viewBackend, requestRender, nativeMsaaChoice, EDGE_LOD_PLAIN, EDGE_LOD_PX_DEFAULT, NATIVE_MSAA_CHOICES} from "@/state/perfStore";
+import {RENDER_BACKEND_NAMES, usePerfStore, viewBackend, requestRender, nativeMsaaChoice, EDGE_LOD_PLAIN, EDGE_LOD_PX_DEFAULT, NATIVE_MSAA_CHOICES} from "@/state/perfStore";
 import {useSceneRestoreStore} from "@/state/sceneRestoreStore";
 import {useSpaceMouseStore, type SpaceMouseButtonAction} from "@/state/spaceMouseStore";
 import {useThemeStore} from "@/state/themeStore";
@@ -193,7 +193,7 @@ export function optionDescriptors(): OptionDescriptor[] {
       setters: ["setCustomText"], focus: "text-colour"},
     // --- Performance ---
     {kind: "choice", id: "renderer", title: "Renderer", group: "Performance", keywords: ["webgl", "webgpu", "backend", "three", "adacpp", ...GEN],
-      setters: ["setRenderBackend"], choices: [{value: "three", label: "three.js (WebGL)"}, {value: "adacpp-native", label: "adacpp WebGPU"}],
+      setters: ["setRenderBackend"], choices: Object.entries(RENDER_BACKEND_NAMES).map(([value, label]) => ({value, label})),
       get: () => viewBackend(), set: (v) => {
         perf().setRenderBackend(v as ReturnType<typeof perf>["renderBackend"]);
         requestRender();

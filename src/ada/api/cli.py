@@ -225,11 +225,8 @@ def _deck_name(out: pathlib.Path, fmt: str) -> str:
     number. That file is renamed onto ``OUT`` immediately, so the only visible trace would be
     ``INAM`` in a ``sestra.inp``, which is written only for a deck carrying a step.
 
-    A dot inside the stem is replaced. The sesam, calculix and code_aster writers build their
-    filenames with ``Path.with_suffix``, which *replaces* whatever it takes to be a suffix, so
-    the name ``model.v2`` makes the sesam writer emit ``model.FEM`` instead of
-    ``model.v2T1.FEM`` and the deck is not where this function promised it would be.
-    ``model.v2.FEM`` and ``beam_0.5m.FEM`` are ordinary names, so the *internal* name is
+    A dot inside the stem is replaced. ``model.v2.FEM`` and ``beam_0.5m.FEM`` are ordinary names,
+    but not every solver is known to take a job name with a dot, so the *internal* name is
     sanitised rather than the user's. ``OUT`` is delivered by ``os.replace`` and keeps every
     dot that was typed; the only other trace is Sesam's ``INAM`` prefix in ``sestra.inp``,
     which could not have carried the dotted name either.
@@ -750,6 +747,21 @@ def _cmd_results_compare(args: argparse.Namespace) -> int:
     rtol = DEFAULT_RTOL if args.rtol is None else args.rtol
     print(repr(comparison))
     print(comparison.stats(rtol=rtol, max_rows=args.max_rows or None), flush=True)
+    nothing = comparison.why_nothing_compared()
+    if nothing:
+        # Not "no difference", which is what exit code 0 and a viewer in one colour would say.
+        if args.fields and set(args.fields) == set(comparison.fields_not_found):
+            raise CliUsageError(f"--fields: neither result has {', '.join(comparison.fields_not_found)}")
+        print(f"ada results compare: nothing was compared: {nothing}", file=sys.stderr)
+        return 1
     if args.show:
         comparison.show(renderer=args.renderer, runtime=getattr(args, "runtime", None))
+    in_base, in_other = comparison.num_one_sided_values()
+    if in_base or in_other:
+        print(
+            f"ada results compare: {in_base + in_other} value(s) could not be compared: "
+            f"{in_base} only in base, {in_other} only in other",
+            file=sys.stderr,
+        )
+        return 1
     return 0

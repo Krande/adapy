@@ -46,7 +46,7 @@ export const NativeOrientationGizmo: React.FC<{scene: NativeScene}> = ({scene}) 
     return (
         <svg
             width={SIZE} height={SIZE} viewBox={`0 0 ${SIZE} ${SIZE}`} role="group" aria-label="View orientation"
-            className="absolute right-3 bottom-3 z-10 select-none" data-native-orientation-gizmo="true"
+            className="absolute right-3 bottom-3 z-10 select-none" data-native-orientation-gizmo="true" data-view-bottom-overlay=""
         >
             {ends.filter((e) => e.positive).map((e) => (
                 <line key={`l${e.label}`} x1={centre} y1={centre} x2={centre + e.x * REACH} y2={centre + e.y * REACH} stroke={COLOURS[e.axis]} strokeWidth={2}/>

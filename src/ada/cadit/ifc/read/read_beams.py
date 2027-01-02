@@ -19,8 +19,21 @@ from .geom.placement import axis3d, placement_from_ifc_4x4
 from .geom.solids import revolved_solid_frame
 from .read_beam_section import import_section_from_ifc, place_in_profile
 from .read_materials import read_material
-from .reader_utils import get_associated_material, get_beam_body, get_ifc_body
-from .section_place import CENTRED, HALF_TURN, beam_line, node_line_shift
+from .reader_utils import (
+    get_associated_material,
+    get_beam_body,
+    get_ifc_body,
+    written_by_adapy,
+)
+from .section_place import (
+    CENTRED,
+    HALF_TURN,
+    ProfilePlace,
+    SectionOnLine,
+    beam_line,
+    node_line_shift,
+    stated_axis,
+)
 
 if TYPE_CHECKING:
     from ada.cadit.ifc.store import IfcStore
@@ -76,7 +89,7 @@ def import_ifc_beam(ifc_elem, name, ifc_store: IfcStore) -> Beam:
     # is unreliable: a swept beam's axis is an IfcIndexedPolyCurve, not an IfcPolyline.)
     body_type = body_solid.is_a()
     if body_type == "IfcFixedReferenceSweptAreaSolid":
-        place = _place_in(ifc_store, body_solid.SweptArea, sec)[0]
+        place = _place_on_path(sec, _place_in(ifc_store, body_solid.SweptArea, sec).place)
         if place not in (CENTRED, HALF_TURN):
             raise ValueError("a swept beam cannot state where its profile is")
         beam = import_polyline_beam(ifc_elem, axis, name, sec, mat, ifc_store, upside_down=place == HALF_TURN)
@@ -112,13 +125,29 @@ def half_space_from_ifc(half_space, name: str, world: np.ndarray | None = None):
     )
 
 
-def _place_in(ifc_store: IfcStore, profile_def, sec):
-    """``place_in_profile`` and the ``node_line_shift`` of ``sec``, worked out once for a profile that many beams share."""
+def _place_on_path(sec, place: ProfilePlace) -> ProfilePlace:
+    """Where a curved or a tapered beam has its path in the profile that ``sec`` has the ``place`` in, turned as ``sec``
+    is: a channel has its centroid there (``geom_beams.profile_on_path``), any other section its origin. ``CENTRED`` or
+    ``HALF_TURN`` where the file sweeps the profile along that path."""
+    if sec.type != BaseTypes.CHANNEL:
+        return place
+    from ada.api.beams.justification import section_centroid_offset_local
+
+    _, x, y = map(float, section_centroid_offset_local(sec))
+    place = place.moved(x, y)  # in the axes of the section, which a half turn has the other way
+    return place._replace(x=0.0, y=0.0) if float(np.hypot(place.x, place.y)) <= 1e-5 * sec.h else place
+
+
+def _place_in(ifc_store: IfcStore, profile_def, sec) -> SectionOnLine:
+    """Where ``sec`` is in ``profile_def``, worked out once for a profile that many beams share."""
+    from ada.cadit.ifc.sections_props import read_profile_section_params
+
     places = ifc_store.profile_places
     key = profile_def.id()
     if key not in places:
         try:
-            places[key] = place_in_profile(profile_def, sec), node_line_shift(sec)
+            by_adapy = read_profile_section_params(profile_def) is not None
+            places[key] = SectionOnLine(place_in_profile(profile_def, sec), node_line_shift(sec), by_adapy)
         except ValueError as exc:
             places[key] = exc
     if isinstance(places[key], ValueError):
@@ -150,15 +179,32 @@ def import_straight_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore, bo
     ref_dir = unit_vector(position.ref_direction)
     local_y = calc_yvec(ref_dir, extrude_dir)
     # The solid is drawn where the file has it; the node line is that of ``section_place.beam_line``
-    place, shift = _place_in(ifc_store, body_solid.SweptArea, sec)
-    line = beam_line(sec, place, shift, position.location, ref_dir, local_y)
-    p1, p2 = line.start, line.start + np.asarray(extrude_dir, dtype=float) * depth
-    up = local_y if place == CENTRED else line.up
-    if line.eccentricity is not None:
+    known = _place_in(ifc_store, body_solid.SweptArea, sec)
+    tapered = body_solid.is_a("IfcExtrudedAreaSolidTapered")
+    ends = None
+    if sec.type == BaseTypes.CHANNEL:
+        if not known.by_adapy:
+            # a profile has no link to adapy's parameters in IFC2X3
+            known = known._replace(by_adapy=written_by_adapy(ifc_elem))
+        if known.by_adapy and axis is not None and axis.is_a("IfcPolyline"):
+            ends = [p.Coordinates for p in axis.Points]
+    along = np.asarray(extrude_dir, dtype=float) * depth
+    at_end = None
+    if tapered:
+        end_sec = import_section_from_ifc(body_solid.EndSweptArea, units=ifc_store.assembly.units)
+        at_end = end_sec, _place_in(ifc_store, body_solid.EndSweptArea, end_sec)
+        on_path = _place_on_path(sec, known.place)
+        other_kind = BaseTypes.CHANNEL in (sec.type, end_sec.type) and sec.type != end_sec.type
+        if other_kind or on_path not in (CENTRED, HALF_TURN) or _place_on_path(end_sec, at_end[1].place) != on_path:
+            raise ValueError("a tapered beam cannot state where its profiles are")
+    line = beam_line(sec, known, position.location, ref_dir, local_y, along, stated_axis(ends, along), at_end)
+    p1, p2 = line.start, line.end
+    up = local_y if known.place == CENTRED and line.e1 is None else line.up
+    if line.e1 is not None:
         # In world coordinates, as a revolved beam: the solid takes an eccentricity in the axes of the world and the
         # FE mesh in those of the placement, which are the same without one
         rot = world[:3, :3]
-        extra_opts = {"e1": rot @ line.eccentricity, "e2": rot @ line.eccentricity}
+        extra_opts = {"e1": rot @ line.e1, "e2": rot @ line.e2}
         p1, p2 = (rot @ p + world[:3, 3] for p in (p1, p2))
         up = rot @ up
 
@@ -174,13 +220,11 @@ def import_straight_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore, bo
 
     # A tapered extrusion (IfcExtrudedAreaSolidTapered) carries an EndSweptArea — reconstruct
     # the BeamTapered subtype with its end section rather than collapsing to a prismatic Beam.
-    if body_solid.is_a("IfcExtrudedAreaSolidTapered"):
+    if tapered:
         from ada import BeamTapered
 
-        end_sec = import_section_from_ifc(body_solid.EndSweptArea, units=ifc_store.assembly.units)
-        end_place = _place_in(ifc_store, body_solid.EndSweptArea, end_sec)[0]
-        if place not in (CENTRED, HALF_TURN) or end_place != place:
-            raise ValueError("a tapered beam cannot state where its profiles are")
+        if sec.type == BaseTypes.CHANNEL:
+            return BeamTapered(name, p1, p2, tap=end_sec, **common)
         if sec.type == BaseTypes.ANGULAR:
             raise ValueError("a tapered beam has no solid with an angle")
         # Its solid has the origins of its sections on the node line, not their centroids
@@ -211,7 +255,7 @@ def import_revolved_beam(ifc_elem, axis, name, sec, mat, ifc_store: IfcStore, bo
         _warn_where_axis_differs(name, axis, _Arc.of(origin, foot, rot_axis, angle))
 
     # The beam runs where the origin of its section does, which is not always the origin of the file's profile
-    place, _ = _place_in(ifc_store, body_solid.SweptArea, sec)
+    place = _place_on_path(sec, _place_in(ifc_store, body_solid.SweptArea, sec).place)
     origin = origin + place.x * profile_x + place.y * profile_y
     profile_x = place.cos * profile_x + place.sin * profile_y
     arc = _Arc.of(origin, foot, rot_axis, angle)
@@ -270,7 +314,7 @@ def _warn_where_rotation_is_lost(ifc_elem, name) -> None:
     """Log a warning when ``ifc_elem``, a revolved beam, has the placement adapy once wrote for one in a rotated part:
     the place of the part in the world without its rotation, relative to nothing. The rotation the body should have
     cannot be told from the file, so the place is left as it is."""
-    from .reader_utils import get_parent, written_by_adapy
+    from .reader_utils import get_parent
 
     placement = ifc_elem.ObjectPlacement
     if not written_by_adapy(ifc_elem):

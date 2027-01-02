@@ -3,11 +3,13 @@ from __future__ import annotations
 from enum import Enum
 from typing import TYPE_CHECKING, Iterable
 
+import numpy as np
+
 from ada.api.beams import geom_beams as geo_conv
 from ada.base.units import Units
 from ada.config import logger
 from ada.geom import Geometry
-from ada.geom.curves import IndexedPolyCurve
+from ada.geom.curves import ArcLine, IndexedPolyCurve
 from ada.geom.direction import Direction
 from ada.geom.points import Point
 from ada.geom.surfaces import ArbitraryProfileDef
@@ -93,8 +95,8 @@ class BeamTapered(Beam):
 
     def solid_geom(self) -> Geometry:
         geo = geo_conv.straight_tapered_beam_to_geom(self)
-        if self.taper_type == TaperTypes.CENTERED:
-            return geo
+        if self.taper_type == TaperTypes.CENTERED or self.section.type == self.section.TYPES.CHANNEL:
+            return geo  # a channel has its alignment in its offsets
 
         if self.up.is_equal(Direction(0, 0, 1)):
             off_dir = -1
@@ -130,6 +132,26 @@ class BeamTapered(Beam):
                     curve.end = Point(curve.end + offset_dir_2)
 
         return geo
+
+    def get_outer_points(self) -> tuple[list[Point], list[Point]]:
+        """The outline of the section of each end, where the solid has it"""
+        try:
+            solid = self.solid_geom().geometry
+        except NotImplementedError:
+            return super().get_outer_points()  # an angle or a flat bar
+        x = np.asarray(solid.position.ref_direction, dtype=float)
+        axis = np.asarray(solid.position.axis, dtype=float)
+        y, origin = np.cross(axis, x), np.asarray(solid.position.location, dtype=float)
+
+        def outline(profile) -> list[tuple[float, float]]:
+            points = []
+            for s in profile.outer_curve.segments:
+                points += [s.start, s.midpoint] if isinstance(s, ArcLine) else [s.start]
+            return [(float(p[0]), float(p[1])) for p in points]
+
+        start = [Point(*(origin + u * x + v * y)) for u, v in outline(solid.swept_area)]
+        origin = origin + float(solid.depth) * axis
+        return start, [Point(*(origin + u * x + v * y)) for u, v in outline(solid.end_swept_area)]
 
     def shell_geom(self) -> Geometry:
         geom = geo_conv.straight_tapered_beam_to_geom(self, is_solid=False)

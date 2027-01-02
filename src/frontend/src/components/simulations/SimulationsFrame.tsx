@@ -10,6 +10,7 @@
 import React from "react";
 
 import { SheetHandle } from "@/components/ui/SheetHandle";
+import { CORE_PANEL_IDS } from "@/layout/corePanelIds";
 import { useBottomSheet } from "@/utils/useBottomSheet";
 
 export const SIMULATIONS_FRAME_CLASS =
@@ -40,7 +41,7 @@ export interface SimulationsFrameProps {
 }
 
 export const SimulationsFrame: React.FC<SimulationsFrameProps> = ({ header, onDismiss, children }) => {
-  const { panelRef, sheetStyle, grab } = useBottomSheet(onDismiss);
+  const { panelRef, sheetStyle, grab } = useBottomSheet(CORE_PANEL_IDS.simulations, onDismiss);
   return (
     <div ref={panelRef} style={sheetStyle} className={SIMULATIONS_FRAME_CLASS} data-simulations-panel>
       {/* phone grab handle: drag to resize the sheet, flick down to close it */}

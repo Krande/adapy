@@ -272,10 +272,15 @@ def _stated_position(member: dict, ptype: str, params: dict):
     return stated_position(middle[0] * xdir + middle[1] * ydir, xdir, size)
 
 
+def _by_adapy(member: dict) -> bool:
+    from ada.cadit.ifc.sections_props import ADA_SECTION_PSET
+
+    return bool((member.get("profile_properties") or {}).get(ADA_SECTION_PSET))
+
+
 def _place_for(member: dict, sec):
     """Where the origin of ``sec`` is in the plane the member's profile is swept from, as the ifcopenshell reader has it
     (``read_beam_section.place_in_profile``)."""
-    from ada.cadit.ifc.sections_props import ADA_SECTION_PSET
     from ada.sections.categories import BaseTypes
 
     from .section_place import (
@@ -285,12 +290,12 @@ def _place_for(member: dict, sec):
         report_left_out,
     )
 
-    by_adapy = bool((member.get("profile_properties") or {}).get(ADA_SECTION_PSET))
+    by_adapy = _by_adapy(member)
     if sec.type == BaseTypes.POLY:
         return CENTRED  # of the points of the file, which are where the profile is
     curve = _geo_curve(member.get("outer_curve"))
     if curve is not None:
-        if by_adapy:
+        if by_adapy and sec.type != BaseTypes.CHANNEL:
             return CENTRED
         voids = [c for c in map(_geo_curve, member.get("inner_curves") or ()) if c is not None]
         return place_of_outline(sec, curve, voids)
@@ -305,16 +310,19 @@ def _place_for(member: dict, sec):
 
 
 def _place_in(member: dict, sec, places: dict | None):
-    """:func:`_place_for` and the ``node_line_shift`` of ``sec``, worked out once in ``places`` for a profile that many
+    """The :class:`~.section_place.SectionOnLine` of ``sec``, worked out once in ``places`` for a profile that many
     members share."""
-    from .section_place import node_line_shift
+    from .section_place import SectionOnLine, node_line_shift
+
+    def known():
+        return SectionOnLine(_place_for(member, sec), node_line_shift(sec), _by_adapy(member))
 
     if places is None:
-        return _place_for(member, sec), node_line_shift(sec)
+        return known()
     key = _profile_key(member)
     if key not in places:
         try:
-            places[key] = _place_for(member, sec), node_line_shift(sec)
+            places[key] = known()
         except ValueError as exc:
             places[key] = exc
     if isinstance(places[key], ValueError):
@@ -413,25 +421,31 @@ def _beam_from(member: dict, mat=None, places: dict | None = None):
         return Beam(name, p1, p2, sec, mat=mat, up=up, guid=guid)
 
     from ada.api.transforms import Placement
-    from ada.cadit.ifc.read.section_place import CENTRED, beam_line
+    from ada.cadit.ifc.read.section_place import CENTRED, beam_line, stated_axis
     from ada.core.vector_utils import calc_yvec, unit_vector
+    from ada.sections.categories import BaseTypes
 
     extrude_dir = unit_vector(np.asarray(member["normal"], dtype=float))
     ref_dir = unit_vector(np.asarray(member["xdir"], dtype=float))
     local_y = calc_yvec(ref_dir, extrude_dir)
     # the node line of a beam that states no offset (``geom_beam_no_offset_reference``), or the file's own
-    place, shift = _place_in(member, sec, places)
-    line = beam_line(sec, place, shift, member["origin"], ref_dir, local_y)
-    p1, p2 = line.start, line.start + np.asarray(extrude_dir, dtype=float) * float(member["depth"])
-    up = local_y if place == CENTRED else line.up
+    known = _place_in(member, sec, places)
+    along = np.asarray(extrude_dir, dtype=float) * float(member["depth"])
+    placed, world = _placement_matrix(member), None
+    ends = (member.get("p1"), member.get("p2")) if sec.type == BaseTypes.CHANNEL and known.by_adapy else None
+    if placed is not None and ends is not None and None not in ends:
+        to_local = np.linalg.inv(placed)  # the scan has the two ends in world coordinates
+        ends = tuple((to_local @ [*p, 1.0])[:3] for p in ends)
+    line = beam_line(sec, known, member["origin"], ref_dir, local_y, along, stated_axis(ends, along))
+    p1, p2 = line.start, line.end
+    up = local_y if known.place == CENTRED and line.e1 is None else line.up
 
     extra = {}
-    placed, world = _placement_matrix(member), None
-    if line.eccentricity is not None:
+    if line.e1 is not None:
         # in world coordinates, as the ifcopenshell reader has such a beam
         world = np.eye(4) if placed is None else placed
         rot = world[:3, :3]
-        extra = {"e1": rot @ line.eccentricity, "e2": rot @ line.eccentricity}
+        extra = {"e1": rot @ line.e1, "e2": rot @ line.e2}
         p1, p2 = (rot @ p + world[:3, 3] for p in (p1, p2))
         up = rot @ up
     elif placed is not None:

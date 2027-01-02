@@ -12,6 +12,7 @@
 // Dependency-free, like the registry.
 
 import type { PanelId } from "./panel";
+import { bringPhoneSheetForward, isPanelBehindPhoneSheet, openBehindPhoneSheet } from "./phoneSheets";
 import { getPanel } from "./registry";
 
 /** What opening and closing a panel means under the active layout. */
@@ -80,7 +81,8 @@ let _putAway: PutAwayPanels | null = null;
 /**
  * Installed by a layout whose panels can be open and out of sight (minimised, with no tray to
  * show them): there a toggle brings such a panel back rather than closing it unseen, and its
- * toggle is not drawn as on. Without one (`null`, the classic layout) open is all that counts.
+ * toggle is not drawn as on. Without one (`null`, the classic layout) open is all that counts --
+ * but for a phone's sheets, which every layout puts away behind one another (`./phoneSheets`).
  */
 export function setPutAwayPanels(panels: PutAwayPanels | null): void {
   _putAway = panels;
@@ -88,19 +90,36 @@ export function setPutAwayPanels(panels: PutAwayPanels | null): void {
 
 /** Whether a panel's toggle is on: open, and not put away. */
 export function isPanelToggledOn(id: PanelId): boolean {
-  return isPanelOpen(id) && !_putAway?.has(id);
+  return isPanelOpen(id) && !_putAway?.has(id) && !isPanelBehindPhoneSheet(id);
 }
 
 /** Bring a put-away panel back; false (and nothing done) when it is not one. */
 export function bringBackPanel(id: PanelId): boolean {
+  if (bringPhoneSheetForward(id)) return true;
   if (!_putAway?.has(id)) return false;
   _putAway.bringBack(id);
   return true;
 }
 
-/** Show a panel. Unknown ids and unbound panels are a warned no-op returning false. */
+/** Show a panel, in front of a phone's other sheets. Unknown ids and unbound panels are a warned no-op returning false. */
 export function reveal(id: PanelId): boolean {
   if (_elsewhere?.(id)) return true;
+  bringPhoneSheetForward(id);
+  return show(id);
+}
+
+/**
+ * Show a panel nobody asked for (a result arrived, and its controls with it). As `reveal`, but on a
+ * phone it does not take the place of the sheet the user is in: it waits behind that one, for its
+ * button or for the sheet in front to close.
+ */
+export function revealUnasked(id: PanelId): boolean {
+  if (_elsewhere?.(id)) return true;
+  if (!isPanelOpen(id)) openBehindPhoneSheet(id);
+  return show(id);
+}
+
+function show(id: PanelId): boolean {
   const ok = _controller.reveal(id);
   if (!ok) console.warn(`[layout] reveal("${id}"): no such panel, or nothing to reveal`);
   return ok;

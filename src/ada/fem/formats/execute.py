@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pathlib
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, Popen
 
 from ada.fem.formats.general import get_fem_executable
 from ada.fem.formats.utils import default_fem_inp_path
@@ -56,8 +56,8 @@ def execute_fem(
         **kwargs,
     )
 
-    if out is None:
-        return None
+    if out is None or isinstance(out, Popen):  # not run, or not waited for: there is no output to save
+        return out
 
     out_str = ""
     for out_stream in [out.stdout, out.stderr]:
@@ -73,8 +73,8 @@ def execute_fem(
 def check_previous_run(name, fem_format, scratch_dir) -> None:
     """Raise :class:`~ada.fem.exceptions.fea_execution.FEASolveFailed` unless the run that left the result of
     ``name`` in ``scratch_dir`` says it finished: Code_Aster's verdict in the .mess file (``OK`` or ``<A>_ALARM``),
-    CalculiX's saved output (``Job finished``, no ``*ERROR``), Sestra's SESTRA.MLG / SESTRA.LIS. Other formats are not
-    checked.
+    CalculiX's saved output (``Job finished``, no ``*ERROR``), Sestra's SESTRA.MLG / SESTRA.LIS, Abaqus' .sta and log,
+    OpenCourant's starter and engine logs. Other formats are not checked.
 
     A failed run can leave a result file: Code_Aster's MED file holds what was printed before the command that
     stopped, CalculiX's .frd its header. ``Assembly.to_fem`` with ``overwrite=False`` read such a file back as the
@@ -100,3 +100,11 @@ def check_previous_run(name, fem_format, scratch_dir) -> None:
         # A SIN with no Sestra log beside it was run elsewhere (copied in, or from GeniE): nothing to judge it by.
         if (run_dir / "SESTRA.MLG").exists() or (run_dir / "SESTRA.LIS").exists():
             check_sestra_run(run_dir)
+    elif fem_format == FEATypes.ABAQUS:
+        from ada.fem.formats.abaqus.execute import check_previous_abaqus_run
+
+        check_previous_abaqus_run(inp_path)
+    elif fem_format == FEATypes.OPENCOURANT:
+        from ada.fem.formats.opencourant.execute import check_previous_opencourant_run
+
+        check_previous_opencourant_run(pathlib.Path(inp_path).parent)

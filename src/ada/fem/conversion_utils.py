@@ -4,6 +4,7 @@ import numpy as np
 
 from ada.config import Config, logger
 from ada.fem import Bc, Connector, ConnectorSection, Constraint, Elem, FemSet
+from ada.sections.categories import BaseTypes
 
 if TYPE_CHECKING:
     from ada import FEM, Assembly
@@ -14,8 +15,8 @@ def centroid_shift_global(elem: Elem, axis: np.ndarray | None = None) -> np.ndar
 
     An eccentricity (Sesam GECCEN, ``EccPoint.ecc_vector``) runs from the node to the section
     **centroid**, while a beam element's node is the section's *profile origin* in Abaqus. For a
-    section drawn on its centroid (an I, a box, a tube) the two are the same point; for an angle or
-    a T they are not, and the node of the offset member is ``node + ecc - this``.
+    section drawn on its centroid (an I, a box, a tube) the two are the same point; for an angle, a T
+    or a channel they are not, and the node of the offset member is ``node + ecc - this``.
 
     Zero for anything that is not a sectioned line element, and for sections with no correction.
     ``axis`` is the member's axis where it is not the line between the element's nodes (a member whose
@@ -27,8 +28,8 @@ def centroid_shift_global(elem: Elem, axis: np.ndarray | None = None) -> np.ndar
     section = getattr(fem_sec, "section", None)
     if section is None or len(elem.nodes) < 2:
         return np.zeros(3)
-    dz = float(section_centroid_offset_local(section, strict=False)[2])
-    if dz == 0.0:
+    _, dy, dz = map(float, section_centroid_offset_local(section, strict=False))
+    if dy == 0.0 and dz == 0.0:
         return np.zeros(3)
     if axis is not None:
         xvec = np.asarray(axis, dtype=float)
@@ -41,7 +42,10 @@ def centroid_shift_global(elem: Elem, axis: np.ndarray | None = None) -> np.ndar
     up = np.asarray(fem_sec.local_z, dtype=float)
     up = up - float(np.dot(up, xvec)) * xvec
     norm = float(np.linalg.norm(up))
-    return dz * up / norm if norm > 0.0 else np.zeros(3)
+    if norm <= 0.0:
+        return np.zeros(3)
+    shift = dz * up / norm
+    return shift if dy == 0.0 else shift + dy * np.cross(up / norm, xvec)
 
 
 def convert_ecc_to_mpc(fem: "FEM"):
@@ -108,7 +112,10 @@ def convert_ecc_to_mpc(fem: "FEM"):
     def build_mpc(elem: Elem):
         # Taken once per element: building the first end moves nodes, which ``centroid_shift_global``
         # reads the element's axis from.
-        shift = centroid_shift_global(elem)
+        # A channel is written about its centroid (``write_sections.channel_arbitrary_lines``): there is no shift.
+        section = getattr(elem.fem_sec, "section", None)
+        on_centroid = section is not None and section.type == BaseTypes.CHANNEL
+        shift = np.zeros(3) if on_centroid else centroid_shift_global(elem)
         for end in (elem.eccentricity.end1, elem.eccentricity.end2):
             if end is None:
                 continue

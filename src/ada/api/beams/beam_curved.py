@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ada.base.units import Units
 from ada.geom import Geometry
 
 from .base_bm import Beam
@@ -30,6 +31,20 @@ class BeamCurved(Beam):
     def curve3d(self) -> CURVE_GEOM_TYPES:
         return self._curve3d
 
+    @property
+    def units(self):
+        return self._units
+
+    @units.setter
+    def units(self, value):
+        if isinstance(value, str):
+            value = Units.from_str(value)
+        if self._units != value:
+            from ada.geom.scaling import scale_item
+
+            self._curve3d = scale_item(self._curve3d, Units.get_scale_factor(self._units, value))
+        Beam.units.fset(self, value)
+
     def solid_geom(self) -> Geometry:
         """Sweep the section profile along the axis curve (a fixed-reference sweep).
 
@@ -44,7 +59,7 @@ class BeamCurved(Beam):
         from ada.geom.placement import Axis2Placement3D
         from ada.geom.solids import FixedReferenceSweptAreaSolid
 
-        profile = geo_conv.section_to_arbitrary_profile_def_with_voids(self.section)
+        profile = geo_conv.profile_on_path(self.section)
 
         p1 = np.asarray(self.n1.p, dtype=float)
         p2 = np.asarray(self.n2.p, dtype=float)
