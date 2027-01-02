@@ -136,10 +136,12 @@ class _RestCommands:
         storage: Storage,
         scope: Scope,
         exts_provider: Callable[[], Awaitable[Iterable[str]]] | None,
+        may_view: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self.storage = storage
         self.scope = scope
         self.exts_provider = exts_provider
+        self.may_view = may_view
 
     def reply_target(self, message: MessageDC) -> dict:
         return {"target_id": message.instance_id}
@@ -181,6 +183,8 @@ class _RestCommands:
     async def view_file_object(self, key: str) -> FileObjectDC:
         # A direct GLB key is served as-is; any other supported source is served by its derived GLB
         # once it has been converted. The frontend starts /api/convert when that is missing.
+        if self.may_view is not None:
+            await self.may_view(key)
         glb_key: str | None = None
         if PurePosixPath(key).suffix.lower() == ".glb":
             glb_key = key
@@ -210,6 +214,7 @@ async def dispatch(
     scope: Scope,
     *,
     exts_provider: Callable[[], Awaitable[Iterable[str]]] | None = None,
+    may_view: Callable[[str], Awaitable[None]] | None = None,
 ) -> bytes | None:
     """Deserialize, answer through the shared command handlers
     (:mod:`ada.comms.msg_handling.command_registry`) and return the serialized reply (or None for
@@ -218,6 +223,9 @@ async def dispatch(
     ``exts_provider`` lazily yields the source extensions online capability workers advertise. Only
     LIST_FILE_OBJECTS reads it (to list plug-in formats like .odb), so no other command pays for the
     worker-registry read.
+
+    ``may_view`` is awaited with the key of a file before it is read, and raises when the caller may
+    not see it; what it raises is the caller's to answer.
     """
     try:
         message = deserialize_root_message(payload)
@@ -225,5 +233,5 @@ async def dispatch(
         raise MalformedEnvelope(f"unreadable message ({type(exc).__name__})") from exc
     if message.command_type not in SHARED_COMMANDS:
         logger.info("REST: unsupported command_type %s", message.command_type)
-    reply = await answer(message, _RestCommands(storage, scope, exts_provider), transport="REST")
+    reply = await answer(message, _RestCommands(storage, scope, exts_provider, may_view), transport="REST")
     return serialize_root_message(reply) if reply is not None else None

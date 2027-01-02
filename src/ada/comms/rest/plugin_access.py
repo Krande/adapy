@@ -26,7 +26,8 @@ Where the gate is enforced on the server: starting a simulation run (``routes/si
 the connections' batch start), and a plugin's job (``routes/plugin_jobs.py``). The refusal is a 403
 whose detail is ``{"code": "plugin_access_off", "plugin": <gate>, "scope": <prefix>, "message"}``.
 Seeing a gated provider's runs is under the same gate (:class:`RunAccess`): the scope's run list
-leaves them out, reading one is the 403, and so is fetching one of its artefacts. That is decided
+leaves them out, reading one is the 403, and so is every request that names one of its files or what
+was made from one (``routes/run_access.py``). That is decided
 from the stored run record and the gates declared in code, so it holds while no worker of the
 provider is online -- and so does starting a run being refused (409) for want of one.
 

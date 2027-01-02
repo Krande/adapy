@@ -8,6 +8,7 @@ import asyncio
 import gzip
 import os
 import uuid
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -120,6 +121,33 @@ async def _exercise(store) -> None:
     flags = {d["element_key"]: (d["stale"], d["orphan"]) for d in page["groups"][0]["rows"]}
     assert flags == {"node:/c/m0": (True, False), "node:/c/m1": (False, False), "node:/c/m2": (False, True)}
     assert (await store.query(LinkQuery(cks=["b" * 16], include_stale=False)))["summary"]["rows"] == 1
+
+    # The simulation runs the rows name: by their elements, their document or their data.
+    sims = [("r1", "s1", "running"), ("r2", "s2", "done")]
+    for run, ck, status in sims:
+        doc = f"_simulations/{run}/run.json"
+        rows = _rows(doc, kind="sim_run", ck=ck * 8, n=2, run_id=run)
+        await store.put_sheet(doc, ("sim_run",), [replace(r, data={**r.data, "status": status}) for r in rows])
+    touches = {"other_key": "file:_simulations//r3/a.ifc#b"}
+    await store.put_sheet("c1", ("contact",), _rows("c1", kind="contact", ck=None, n=1, **touches))
+    of_run = {"subject_key": "_derived/_simulations/r4/a.json"}
+    await store.put_sheet("s1", ("subject",), _rows("s1", kind="subject", ck="b" * 16, n=1, **of_run))
+    q = LinkQuery(under=[TOP], limit=1)
+    assert await store.runs_named(q, 9) == {"r1": False, "r2": False, "r3": True, "r4": False}
+    assert len(await store.runs_named(q, 2)) == 2
+    assert await store.runs_named(LinkQuery(cks=["a" * 16]), 9) == {}
+    summary = (await store.query(q))["summary"]
+    assert summary["sim_runs"] == {"running": 2, "done": 2}
+    # Without some of them: in the rows, the counts and the pages alike. "r" is no run, "r11" another.
+    without = replace(q, without_runs=["r1", "r3", "r4", "r", "r22"])
+    page = await store.query(without)
+    assert page["summary"]["rows"] == summary["rows"] - 4 and page["summary"]["sim_runs"] == {"done": 2}
+    seen = [g["group"] for g in page["groups"]]
+    while page["next"]:
+        page = await store.query(replace(without, cursor=page["next"]))
+        seen += [g["group"] for g in page["groups"]]
+    assert seen == ["a" * 16, "b" * 16, "s2" * 8] and len(seen) == page["summary"]["groups"]
+    assert {r.doc_key for r in await store.rows(replace(q, without_runs=["r1"]))} >= {"c1", "s1"}
 
     # Intents: taken once.
     intent = Intent("b" * 16, "prov", "p0")
