@@ -8,6 +8,7 @@ import numpy as np
 
 from ada.cad.exceptions import UnableToCreateTesselationFromSolidOCCGeom
 from ada.cad.mesh import TriangleMesh, empty_triangle_mesh, vertex_normals
+from ada.config import logger
 
 if TYPE_CHECKING:
     from OCC.Core.TopoDS import TopoDS_Shape
@@ -198,6 +199,28 @@ def _has_meshable_extent(shape: TopoDS_Shape) -> bool:
     xmin, ymin, zmin, xmax, ymax, zmax = box.Get()
     diag2 = (xmax - xmin) ** 2 + (ymax - ymin) ** 2 + (zmax - zmin) ** 2
     return diag2 > 1e-18  # ~1 nm extent floor
+
+
+def with_missing_2d_curves(shape: TopoDS_Shape) -> TopoDS_Shape | None:
+    """A copy of ``shape`` whose faces have the 2D boundary curves they lacked, or None for a shape
+    without faces or one the kernel cannot fix.
+
+    BRepMesh triangulates a face in the parameters of its surface. An imported B-rep face that is trimmed
+    by 3D curves only is valid, but gives no triangle."""
+    from OCC.Core.ShapeFix import ShapeFix_Shape
+    from OCC.Core.TopAbs import TopAbs_FACE
+    from OCC.Core.TopExp import TopExp_Explorer
+
+    if shape.IsNull() or not TopExp_Explorer(shape, TopAbs_FACE).More():
+        return None
+    try:
+        fix = ShapeFix_Shape(shape)
+        fix.Perform()
+        fixed = fix.Shape()
+    except Exception as e:  # noqa: BLE001 - raised on a pathological body: it stays without a mesh
+        logger.debug("ShapeFix_Shape failed on a shape without triangles: %s", e)
+        return None
+    return None if fixed is None or fixed.IsNull() else fixed
 
 
 def tessellate_default(shape: TopoDS_Shape, quality=1.0, edges=False, parallel=True) -> TriangleMesh:

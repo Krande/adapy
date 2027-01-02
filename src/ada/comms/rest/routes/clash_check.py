@@ -39,6 +39,7 @@ from ada.clash.group import (
 from ada.clash.joint_ids import unclear_ids_message
 from ada.clash.options import CHECK_RULES, ClashOptions
 from ada.clash.result import ClashResultError, parse_clash_result
+from ada.clash.sidecar import files_of_group
 
 from .. import auth as auth_module
 from .. import clash_details
@@ -49,7 +50,10 @@ from ..job_transport import JobRequest
 from ..provider_reads import ProviderDataNotGranted, ProviderReads
 from ..queue import capability_token
 from ..scope import Scope
+from .clash_access import require_source
 from .deps import RestContext, optional_pool, rest_context, scope_from_path
+from .key_access import require_key_access
+from .run_access import require_keys
 
 router = APIRouter()
 
@@ -370,6 +374,12 @@ async def api_clash_check(
             detail="'source_key', 'collection' and 'subject' together, or 'group' is required",
         )
     group = _group_from_body(group_raw) if group_raw is not None else None
+    if source_key:
+        await require_key_access(ctx, request, user, scope_obj, source_key)
+    if group is not None:
+        for member in group["members"]:
+            if member["target"]["kind"] == "file":
+                await require_key_access(ctx, request, user, scope_obj, member["target"]["source_key"])
     options = _options_from_body(body.get("options"))
 
     ctx.jobs.require("clash_check")
@@ -672,6 +682,10 @@ async def _submit_group_check(
     No source to pre-download (the members are read by ``ada.clash.group_model``), so the kind is
     synthetic, like the node form's; ``source_key`` is the ``group:<token>`` the result will carry.
     """
+    for member in group["members"]:
+        target = member["target"]
+        if target["kind"] == "file":
+            await require_key_access(ctx, request, user, scope_obj, target["source_key"])
     reads = _reads(ctx, scope_obj, request)
     resolved, content = await _resolve_group(reads, group)
     gp = options.geometry_provider
@@ -802,6 +816,7 @@ async def api_clash_detail(
     if not isinstance(gen_options, dict):
         raise HTTPException(status_code=400, detail="'options' must be an object")
 
+    await require_key_access(ctx, request, user, scope_obj, result_key)
     ctx.jobs.require("clash_detail")
 
     try:
@@ -814,6 +829,15 @@ async def api_clash_detail(
         raise HTTPException(status_code=502, detail=f"{result_key}: {exc}") from exc
     if not result.source_key:
         raise HTTPException(status_code=502, detail=f"{result_key}: clash result carries no source_key")
+    if not result.source_key.startswith("group:"):
+        await require_key_access(ctx, request, user, scope_obj, result.source_key)
+    prov_group = result.provenance.get("group")
+    if isinstance(prov_group, dict):
+        for member in prov_group.get("members") or ():
+            target = member.get("target") if isinstance(member, dict) else None
+            if isinstance(target, dict) and target.get("kind") == "file" and isinstance(target.get("source_key"), str):
+                await require_key_access(ctx, request, user, scope_obj, target["source_key"])
+    await require_keys(ctx, request, user, scope_obj, result.source_key, prov_group)
 
     listed = Counter(j.id for j in result.joints)
     absent = [jid for jid in joint_ids if jid not in listed]
@@ -903,6 +927,8 @@ def _result_source(result_key: str, result) -> dict:
     if isinstance(group, dict) and group.get("name"):
         out["target"] = {"kind": "group", "name": str(group["name"])}
         out["label"] = str(group["name"])
+        # What its record is asked about by: the result that lists the members is a temporary file.
+        out["files"] = files_of_group(group)
     elif prov.get("collection") and prov.get("subject"):
         out["target"] = {"kind": "node", "collection": str(prov["collection"]), "subject": str(prov["subject"])}
         out["label"] = str(prov["subject"])
@@ -924,12 +950,24 @@ async def api_clash_detail_models(
     limit: int = clash_details.KEEP,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """The scope's detail models, newest first: one per detail run, from a clash result or a
     convex-contact run, each with what it was made from, its spec, how it ended (``status``: queued,
     running, done, error or cancelled), its counts once done, and the ``glb_key`` to load it by."""
     limit = max(1, min(int(limit), clash_details.KEEP))
-    models = await clash_details.list_models(ctx.storage, scope_obj, ctx.jobs, limit=limit, pool=optional_pool(request))
+
+    async def shown(record: dict) -> bool:
+        try:
+            await require_source(ctx, request, user, scope_obj, record.get("source"))
+        except HTTPException as exc:
+            if exc.status_code not in (403, 404):
+                raise
+            return False
+        return True
+
+    pool = optional_pool(request)
+    models = await clash_details.list_models(ctx.storage, scope_obj, ctx.jobs, limit=limit, pool=pool, shown=shown)
     return JSONResponse({"models": models})
 
 
@@ -940,6 +978,7 @@ async def api_clash_detail_model(
     joint_ids: str | None = None,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """One detail model, per joint (``clash_inspect.detail_view``): its record, its take-off, and
     for each joint (``joint_ids``, comma-separated; default every joint it was asked to build) its
@@ -952,13 +991,17 @@ async def api_clash_detail_model(
     from .. import clash_inspect
 
     _require_detail_id(detail_id)
-    found = await clash_details.read_model(ctx.storage, scope_obj, ctx.jobs, detail_id, pool=optional_pool(request))
-    if found is None:
+    stored = await clash_details.read_record(ctx.storage, scope_obj, detail_id)
+    if stored is None:
         raise HTTPException(status_code=404, detail=f"no detail model {detail_id!r}")
-    record, stats = found
-    run = None
-    source = record.get("source") or {}
-    if source.get("kind") == "run" and source.get("run_key"):
+    source = stored.get("source") or {}
+    # Asked before how it ended is stored in its record.
+    run = await require_source(ctx, request, user, scope_obj, source)
+    pool = optional_pool(request)
+    record, stats = await clash_details.read_model(
+        ctx.storage, scope_obj, ctx.jobs, detail_id, pool=pool, record=stored
+    )
+    if run is None and source.get("kind") == "run" and source.get("run_key"):
         try:
             run = parse_run(await ctx.storage.get_bytes(scope_obj, str(source["run_key"])))
         except (FileNotFoundError, KeyError, SidecarError, ValueError):
@@ -967,6 +1010,24 @@ async def api_clash_detail_model(
     view = clash_inspect.detail_view(record, stats, run, wanted)
     view["run_found"] = run is not None
     return JSONResponse(view)
+
+
+async def source_of_detail(ctx: RestContext, user: User, scope_obj: Scope, detail_id: str) -> dict | None:
+    """What a stored detail model was made from; None when it has no record. 403 for a record that does
+    not say it, but for an administrator; 503 when the storage does not hand it over."""
+    try:
+        raw = await ctx.storage.get_bytes(scope_obj, clash_details.detail_paths(detail_id).record)
+    except (FileNotFoundError, KeyError):
+        return None
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"detail model {detail_id!r} could not be read") from exc
+    try:
+        return clash_details.parse_record(raw).get("source")
+    except ValueError as exc:
+        if user.is_admin:
+            return None
+        detail = f"the record of detail model {detail_id!r} is damaged: an administrator can delete it"
+        raise HTTPException(status_code=403, detail=detail) from exc
 
 
 @router.delete("/scopes/{scope}/clash-detail/models/{detail_id}")
@@ -982,6 +1043,8 @@ async def api_clash_detail_model_delete(
     _require_detail_id(detail_id)
     if scope_obj.kind not in ("user", "project") and not user.is_admin:
         raise HTTPException(status_code=403, detail="only admins delete detail models in this scope")
+    if optional_pool(request) is not None:
+        await require_source(ctx, request, user, scope_obj, await source_of_detail(ctx, user, scope_obj, detail_id))
     deleted = await clash_details.delete_model(ctx.storage, scope_obj, detail_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"no detail model {detail_id!r}")
@@ -1160,6 +1223,7 @@ async def api_clash_geometry_plan(
     body: dict,
     request: Request,
     scope_obj: Scope = Depends(scope_from_path),
+    user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     """Which of a check's members the chosen GEOMETRY PROVIDER has a node for -- asked BEFORE the
@@ -1188,7 +1252,11 @@ async def api_clash_geometry_plan(
         raise HTTPException(status_code=400, detail="name the members ONE way: 'group', or 'collection' + 'subject'")
     reads = _reads(ctx, scope_obj, request)
     if group_raw is not None:
-        group, _ = await _resolve_group(reads, _group_from_body(group_raw))
+        parsed_group = _group_from_body(group_raw)
+        for member in parsed_group["members"]:
+            if member["target"]["kind"] == "file":
+                await require_key_access(ctx, request, user, scope_obj, member["target"]["source_key"])
+        group, _ = await _resolve_group(reads, parsed_group)
     elif collection and subject:
         manifest = await _asset_manifest(reads, collection, subject, body.get("revision") or None)
         group = node_group(

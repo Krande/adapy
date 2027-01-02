@@ -376,6 +376,17 @@ def _via_step_stream_to_mesh(
     return out_path
 
 
+def _readable_by_ada(src_path: pathlib.Path, dropped: list[dict]) -> list[str]:
+    """The names of those products the native pipeline left out that have several body items ``from_ifc`` reads"""
+    names = {d["guid"]: d.get("name") or d["guid"] for d in dropped if d.get("guid")}
+    if not names:
+        return []
+    from ada.cadit.ifc.read.left_out_products import products_of_several_items
+
+    several = products_of_several_items(src_path, set(names))
+    return [names[guid] for guid in names if guid in several]
+
+
 def _via_ifc_stream_to_glb(
     src_path: pathlib.Path,
     on_progress: ProgressFn,
@@ -388,8 +399,9 @@ def _via_ifc_stream_to_glb(
     merge-by-colour GLB, no ifcopenshell/OCC), with a graceful fallback to the ifcopenshell
     ``from_ifc`` → GLB path. The native GLB carries geometry + per-mesh colour + the spatial tree +
     names — viewer-equivalent (IFC property sets never live in the GLB; they are fetched on selection).
-    Falls back when adacpp's native entry is absent, the run raises, or it produces 0 products (e.g. an
-    IFC of only tessellated face-sets the analytic resolver skips).
+    Falls back when adacpp's native entry is absent, the run raises, it produces 0 products (e.g. an
+    IFC of only tessellated face-sets the analytic resolver skips), or it leaves out a product for the
+    several items of its body, which ``from_ifc`` reads.
 
     ``force_python`` (serializer='python') bypasses the pure-native path entirely so the chosen
     ``glb_tess_engine`` kernel actually drives the ifcopenshell import + BatchTessellator."""
@@ -413,6 +425,10 @@ def _via_ifc_stream_to_glb(
                 on_progress=on_progress,
                 pipeline=_native_track_for_engine(glb_tess_engine),
             )
+            if lacking := _readable_by_ada(src_path, stats.get("dropped") or []):
+                raise RuntimeError(
+                    f"{len(lacking)} product(s) of several body items are not in it: {', '.join(lacking[:5])}"
+                )
             if stats.get("solids", 0) > 0:
                 logger.info("native IFC->GLB: %s", stats)
                 # The native route never builds an ada model -- that is what makes it fast -- so

@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from itertools import groupby
+from dataclasses import dataclass, field
 from operator import attrgetter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from ada.api.containers import Nodes
 from ada.config import logger
@@ -16,12 +15,16 @@ from ada.fem.formats.abaqus.write.write_sections import (
     shell_section_str,
     solid_section_str,
 )
-from ada.fem.formats.utils import get_fem_model_from_assembly, report_unwritten_beam_ecc
-from ada.fem.steps import StepExplicit
+from ada.fem.formats.utils import (
+    append_suffix,
+    get_fem_model_from_assembly,
+    report_unwritten_beam_ecc,
+)
 
 from ..compatibility import check_compatibility
 from .templates import main_header_str
 from .write_constraints import constraints_str
+from .write_contact import contact_str
 from .write_elements import elements_str
 from .write_loads import STAGE
 from .write_steps import steps_str
@@ -47,7 +50,7 @@ def to_fem(assembly: Assembly, name, analysis_dir, metadata=None, model_data_onl
     report_unwritten_pretension(assembly)
     report_unwritten_beam_ecc(get_fem_model_from_assembly(assembly).fem, "calculix writer", CCX_ECC_WHY)
 
-    inp_file = (analysis_dir / name).with_suffix(".inp")
+    inp_file = append_suffix(analysis_dir / name, ".inp")
 
     p = get_fem_model_from_assembly(assembly)
     steps = all_steps(assembly)
@@ -55,7 +58,8 @@ def to_fem(assembly: Assembly, name, analysis_dir, metadata=None, model_data_onl
 
     bcs = in_global_axes_or_refuse(list(p.fem.bcs) + list(assembly.fem.bcs), "calculix")
     check_conflicting_bcs(bcs, steps)
-    deck = DeckContext.of(p, steps, bcs)
+    point_masses = PointMasses.of(p.fem)
+    deck = DeckContext.of(p, steps, bcs, point_masses)
 
     with open(inp_file, "w") as f:
         # Header
@@ -64,10 +68,9 @@ def to_fem(assembly: Assembly, name, analysis_dir, metadata=None, model_data_onl
         # Part level information
         f.write(nodes_str(p.fem.nodes) + "\n")
         f.write(elements_str(p.fem.elements, report_locking=len(steps) > 0).strip() + "\n")
-        point_masses, next_id = masses_str(p.fem)
-        if point_masses:
-            f.write(point_masses + "\n")
-        point_springs = springs_str(p.fem, next_id)
+        if point_masses.text:
+            f.write(point_masses.text + "\n")
+        point_springs = springs_str(p.fem, point_masses.next_id)
         if point_springs:
             f.write(point_springs + "\n")
         if deck.u1_elements:
@@ -86,6 +89,9 @@ def to_fem(assembly: Assembly, name, analysis_dir, metadata=None, model_data_onl
         u1_materials = {el.fem_sec.material.name for el in p.fem.elements.lines if el.id in deck.u1_elements}
         f.write("\n".join([material_str(mat, mat.name in u1_materials) for mat in deck_materials(p)]) + "\n")
         f.write(constraints_str(p, assembly) + "\n")
+        contact = contact_str(p, assembly, steps)
+        if contact:
+            f.write(contact + "\n")
         ampl = amplitudes_str([p.fem, assembly.fem])
         if ampl:
             f.write(ampl + "\n")
@@ -115,59 +121,88 @@ def to_fem(assembly: Assembly, name, analysis_dir, metadata=None, model_data_onl
     logger.info(f'Created a Calculix input deck at "{analysis_dir}"')
 
 
+class MassElement(NamedTuple):
+    """One ccx mass element: its id, its node's, and its mass."""
+
+    id: int
+    node_id: int
+    mass: float
+
+
+@dataclass(frozen=True)
+class PointMasses:
+    """The point masses as the deck holds them."""
+
+    #: Their keyword blocks, or nothing.
+    text: str
+    #: The first element id the deck has not used.
+    next_id: int
+    #: Each mass's ccx elements, one a node, by the mass's own id, which its first node's element has.
+    elements: dict[int | None, list[MassElement]]
+
+    @staticmethod
+    def of(fem) -> PointMasses:
+        """The point masses as ccx's mass elements: ``*ELEMENT, TYPE=MASS`` on each node, ``*MASS`` on their element set
+        (CalculiX 2.23 manual 6.2.40, 7.75). The first node's element takes the mass's own id, so the mass's element set
+        (``<name>_set``) names an element of the deck; the others take ids past the model's. ccx's mass element is
+        isotropic and translational only: an anisotropic mass, a rotary inertia or a non-structural mass is refused by
+        name, never left out without a word (as the writer used to, with a log line)."""
+        from ada.fem.elements import Mass
+        from ada.fem.formats import conversion_report
+        from ada.fem.utils import report_free_point_masses
+
+        from .write_loads import ccx_number
+
+        taken = {int(el.id) for el in fem.elements if el.id is not None}
+        next_id = max(taken, default=0) + 1
+        masses = [el for el in fem.elements if isinstance(el, Mass)]
+        if not masses:
+            return PointMasses("", next_id, {})
+        report_free_point_masses(fem, STAGE)
+        rows, blocks, elements = [], [], {}
+        for m in masses:
+            members = [n for n in (m.members or []) if hasattr(n, "id")]
+            iso = m.type == Mass.TYPES.MASS and m.point_mass_type in (None, Mass.PTYPES.ISOTROPIC)
+            if not iso or not members:
+                conversion_report.current().omitted(
+                    STAGE,
+                    "Mass",
+                    m.name,
+                    (
+                        "ccx's mass element is isotropic and translational only; an anisotropic mass, a rotary inertia or "
+                        "a non-structural mass has no CalculiX form"
+                        if members
+                        else "a mass on no node"
+                    ),
+                    type=str(m.type),
+                    ptype=str(m.point_mass_type),
+                )
+                continue
+            ids = []
+            for k, node in enumerate(members):
+                if k == 0 and m.id is not None:
+                    eid = int(m.id)
+                else:
+                    eid = next_id
+                    next_id += 1
+                ids.append(eid)
+                rows.append(f" {eid}, {int(node.id)}")
+            kg = float(m.mass)
+            elements.setdefault(m.id, []).extend(MassElement(i, int(n.id), kg) for i, n in zip(ids, members))
+            elset = f"ADA_MASS_{m.name}"[:80]
+            newline = NewLine(15)
+            listed = " ".join(f"{i}," + next(newline) for i in ids).rstrip()[:-1]
+            blocks.append(f"*Elset, elset={elset}\n {listed}\n*Mass, elset={elset}\n {ccx_number(kg)}")
+        if not rows:
+            return PointMasses("", next_id, {})
+        text = "*Element, type=MASS\n" + "\n".join(rows) + "\n" + "\n".join(blocks)
+        return PointMasses(text, next_id, elements)
+
+
 def masses_str(fem) -> tuple[str, int]:
-    """The point masses as ccx's mass elements: ``*ELEMENT, TYPE=MASS`` on each node, ``*MASS`` on their element set
-    (CalculiX 2.23 manual 6.2.40, 7.75). The first node's element takes the mass's own id, so the mass's element set
-    (``<name>_set``) names an element of the deck; the others take ids past the model's. ccx's mass element is
-    isotropic and translational only: an anisotropic mass, a rotary inertia or a non-structural mass is refused by
-    name, never left out without a word (as the writer used to, with a log line)."""
-    from ada.fem.elements import Mass
-    from ada.fem.formats import conversion_report
-    from ada.fem.utils import report_free_point_masses
-
-    from .write_loads import ccx_number
-
-    taken = {int(el.id) for el in fem.elements if el.id is not None}
-    next_id = max(taken, default=0) + 1
-    masses = [el for el in fem.elements if isinstance(el, Mass)]
-    if not masses:
-        return "", next_id
-    report_free_point_masses(fem, STAGE)
-    rows, blocks = [], []
-    for m in masses:
-        members = [n for n in (m.members or []) if hasattr(n, "id")]
-        iso = m.type == Mass.TYPES.MASS and m.point_mass_type in (None, Mass.PTYPES.ISOTROPIC)
-        if not iso or not members:
-            conversion_report.current().omitted(
-                STAGE,
-                "Mass",
-                m.name,
-                (
-                    "ccx's mass element is isotropic and translational only; an anisotropic mass, a rotary inertia or a "
-                    "non-structural mass has no CalculiX form"
-                    if members
-                    else "a mass on no node"
-                ),
-                type=str(m.type),
-                ptype=str(m.point_mass_type),
-            )
-            continue
-        ids = []
-        for k, node in enumerate(members):
-            if k == 0 and m.id is not None:
-                eid = int(m.id)
-            else:
-                eid = next_id
-                next_id += 1
-            ids.append(eid)
-            rows.append(f" {eid}, {int(node.id)}")
-        elset = f"ADA_MASS_{m.name}"[:80]
-        newline = NewLine(15)
-        listed = " ".join(f"{i}," + next(newline) for i in ids).rstrip()[:-1]
-        blocks.append(f"*Elset, elset={elset}\n {listed}\n*Mass, elset={elset}\n {ccx_number(float(m.mass))}")
-    if not rows:
-        return "", next_id
-    return "*Element, type=MASS\n" + "\n".join(rows) + "\n" + "\n".join(blocks), next_id
+    """The point masses' blocks and the first element id past them (:meth:`PointMasses.of`)."""
+    masses = PointMasses.of(fem)
+    return masses.text, masses.next_id
 
 
 def springs_str(fem, next_id: int) -> str:
@@ -305,8 +340,17 @@ def check_conflicting_bcs(bcs, steps) -> None:
     check_overlaps(every, prescribed_dofs(every), writer="calculix")
 
 
-#: The element set the deck's ``*DLOAD GRAV`` names: every structural element CalculiX takes a body force on.
+#: The element set the deck's whole-model ``*DLOAD`` ``GRAV`` and ``CENTRIF`` name: every structural element CalculiX
+#: takes a body force on, and every mass element, which takes both too -- but not in a deck with U1 beams, where the
+#: masses' weight is written as nodal loads (:func:`.write_loads.gravity_load_str`).
 GRAV_ELSET = "ADA_GRAV"
+
+
+def _is_on_grav_elset(load: Load) -> bool:
+    """Whether the deck needs :data:`GRAV_ELSET` for ``load``: a gravity field, or a rotation of the whole model."""
+    return load.type in (Load.TYPES.GRAVITY, Load.TYPES.ACC) or (
+        load.type == Load.TYPES.ACC_ROT and load.fem_set is None
+    )
 
 
 #: The node set of every node the initial temperature is given on, in a deck with temperature loads: ccx 2.23 has no
@@ -329,39 +373,41 @@ class DeckContext:
     #: The initial temperature of every node when the deck has temperature loads, else None
     #: (:func:`.write_loads.temperature_reference`).
     temperature_reference: float | None = None
+    #: Each point mass's elements, by the mass's id (:attr:`PointMasses.elements`).
+    mass_elements: dict = field(default_factory=dict)
 
     @staticmethod
-    def of(part: Part, steps, bcs=()) -> DeckContext:
+    def of(part: Part, steps, bcs=(), point_masses: PointMasses = None) -> DeckContext:
         from ada.fem.shapes import definitions as shape_def
 
         from .write_elements import is_u1
 
         u1 = frozenset(el.id for el in part.fem.elements.lines if is_u1(el))
-        has_gravity = any(ld.type in (Load.TYPES.GRAVITY, Load.TYPES.ACC) for st in steps for ld in st.loads)
+        mass_elements = (PointMasses.of(part.fem) if point_masses is None else point_masses).elements
+        has_body_force = any(_is_on_grav_elset(ld) for st in steps for ld in st.loads)
         grav, grav_str = None, ""
-        if has_gravity:
+        if has_body_force:
             # ccx stops at a body force on a U1 element ("*ERROR in e_c3d_u1: no body forces"), so the weight of
             # U1 beams is written as nodal loads (write_loads.gravity_load_str) and the GRAV set holds the rest.
-            members = sorted(
-                (
-                    el
-                    for el in part.fem.elements
-                    if shape_def.is_structural(el.type) and el.fem_sec is not None and el.id not in u1
-                ),
-                key=attrgetter("id"),
-            )
-            if members:
+            ids = [
+                el.id
+                for el in part.fem.elements
+                if shape_def.is_structural(el.type) and el.fem_sec is not None and el.id not in u1
+            ]
+            if not u1:
+                ids += [mass.id for masses in mass_elements.values() for mass in masses]
+            ids.sort()
+            if ids:
                 if GRAV_ELSET in part.fem.elsets:
                     raise ValueError(f"calculix writer: the model already has an element set named {GRAV_ELSET!r}")
                 grav = GRAV_ELSET
                 newline = NewLine(15)
-                ids = " ".join(f"{el.id}," + next(newline) for el in members).rstrip()[:-1]
-                grav_str = f"*Elset, elset={GRAV_ELSET}\n {ids}"
+                listed = " ".join(f"{i}," + next(newline) for i in ids).rstrip()[:-1]
+                grav_str = f"*Elset, elset={GRAV_ELSET}\n {listed}"
         from .write_loads import temperature_reference
 
-        return DeckContext(
-            part, u1, grav, grav_str, tuple(bcs), refuse_on_u1(part, u1, bcs), temperature_reference(steps)
-        )
+        refused = refuse_on_u1(part, u1, bcs)
+        return DeckContext(part, u1, grav, grav_str, tuple(bcs), refused, temperature_reference(steps), mass_elements)
 
 
 def refuse_on_u1(part: Part, u1_elements: frozenset, bcs) -> frozenset:
@@ -572,40 +618,42 @@ def nodes_str(fem_nodes: Nodes) -> str:
 
 
 def gen_set_str(fem_set: FemSet):
-    if len(fem_set.members) == 0:
-        if "generate" in fem_set.metadata.keys():
-            if fem_set.metadata["generate"] is False:
-                raise ValueError(f'set "{fem_set.name}" is empty. Please check your input')
-        else:
-            raise ValueError("No Members are found")
-
+    """A ``*NSET`` / ``*ELSET`` (CalculiX 2.23 manual, *NSET and *ELSET): every member once, whatever the order of the parts
+    they belong to. An empty set is its keyword line alone: ccx passes over it and defines no set of that name."""
     generate = fem_set.metadata.get("generate", False)
     internal = fem_set.metadata.get("internal", False)
     newline = NewLine(15)
 
-    el_str = "*Elset, elset" if fem_set.type == FemSet.TYPES.ELSET else "*Nset, nset"
+    set_str = "*Elset, elset" if fem_set.type == FemSet.TYPES.ELSET else "*Nset, nset"
+    set_str += f"={fem_set.name}"
+    if internal is True:
+        set_str += ", internal"
 
-    el_instances = dict()
+    if generate:
+        assert len(fem_set.metadata["gen_mem"]) == 3
+        return set_str + ", generate\n {},  {},   {}".format(*fem_set.metadata["gen_mem"])
 
-    for p, mem in groupby(fem_set.members, key=attrgetter("parent")):
-        el_instances[p.name] = list(mem)
+    members = fem_set.members
+    if len(members) == 0:
+        return set_str
+    refuse_shared_ids(fem_set, members)
+    return set_str + "\n " + " ".join([f"{no.id}," + next(newline) for no in members]).rstrip()[:-1]
 
-    set_str = ""
-    for elinst, members in el_instances.items():
-        el_root = f"{el_str}={fem_set.name}"
-        if internal is True:
-            el_root += "" if "," in el_str[-2] else ", "
-            el_root += "internal"
 
-        if generate:
-            assert len(fem_set.metadata["gen_mem"]) == 3
-            el_root += "" if "," in el_root[-2] else ", "
-            set_str += (
-                el_root + "generate\n {},  {},   {}" "".format(*[no for no in fem_set.metadata["gen_mem"]]) + "\n"
+def refuse_shared_ids(fem_set: FemSet, members) -> None:
+    """A ccx deck has one numbering and no part instances. ``Assembly.to_fem`` merges the parts and gives each node
+    and element an id of its own; a set over parts that were not merged, two of them using the same id, would name one
+    member where the model has two."""
+    parents = {id(m.parent) for m in members}
+    if len(parents) < 2:
+        return
+    owner: dict[int, int] = {}
+    for m in members:
+        if owner.setdefault(m.id, id(m.parent)) != id(m.parent):
+            raise ValueError(
+                f"calculix writer: set {fem_set.name!r} holds id {m.id} of two parts; a CalculiX deck has one "
+                "numbering. Write the model through Assembly.to_fem, which renumbers the parts into one"
             )
-        else:
-            set_str += el_root + "\n " + " ".join([f"{no.id}," + next(newline) for no in members]).rstrip()[:-1] + "\n"
-    return set_str.rstrip()
 
 
 def elsets_str(fem_elsets):
@@ -730,56 +778,26 @@ def bc_str(bc: Bc) -> str:
 
 
 def surface_str(surface: Surface) -> str:
-    top_line = f"*Surface, type={surface.type}, name={surface.name}"
-    id_refs_str = "\n".join([f"{m[0]}, {m[1]}" for m in surface.id_refs]).strip()
-    if surface.id_refs is None:
-        if surface.type == "NODE":
-            add_str = surface.weight_factor
-        else:
-            add_str = surface.el_face_index
-        if surface.fem_set.name in surface.parent.elsets.keys():
-            return f"{top_line}\n{surface.fem_set.name}, {add_str}"
-        else:
-            return f"""{top_line}
-{surface.fem_set.name}, {add_str}"""
+    """A ``*SURFACE`` of element faces (:func:`.write_contact.surface_rows`) or of nodes, one entry a line."""
+    from .write_contact import surface_rows
+
+    if surface.type == surface.TYPES.NODE:
+        rows = [str(ref[0]) for ref in surface.id_refs] if surface.id_refs else [surface.fem_set.name]
     else:
-        return f"""{top_line}
-{id_refs_str}"""
+        rows = surface_rows(surface)
+    return "\n".join([f"*Surface, name={surface.name}, type={surface.type}", *(f" {row}" for row in rows)])
 
 
-def interactions_str(interaction: Interaction) -> str:
-    from ada.fem.steps import Step
+def interactions_str(interaction: Interaction, nsets=None) -> str:
+    """A ``*CONTACT PAIR``: the slave surface, then the master. TYPE is required (CalculiX 2.23 manual)."""
+    from ada.fem.interactions import ContactTypes
 
-    if interaction.type == "SURFACE":
-        adjust_par = interaction.metadata.get("adjust", None)
-        geometric_correction = interaction.metadata.get("geometric_correction", None)
-        small_sliding = interaction.metadata.get("small_sliding", None)
+    from .write_contact import pair_options
 
-        stpstr = f"*Contact Pair, interaction={interaction.interaction_property.name}"
-
-        if small_sliding is not None:
-            stpstr += f", {small_sliding}"
-
-        if issubclass(type(interaction.parent), Step):
-            step = interaction.parent
-            assert isinstance(step, Step)
-            stpstr += "" if type(step) is StepExplicit else f", type={interaction.surface_type}"
-        else:
-            stpstr += f", type={interaction.surface_type}"
-
-        if interaction.constraint is not None:
-            stpstr += f", mechanical constraint={interaction.constraint}"
-
-        if adjust_par is not None:
-            stpstr += f", adjust={adjust_par}" if adjust_par is not None else ""
-
-        if geometric_correction is not None:
-            stpstr += f", geometric correction={geometric_correction}"
-
-        stpstr += f"\n{interaction.surf1.name}, {interaction.surf2.name}"
-    else:
+    if interaction.type != ContactTypes.SURFACE:
         raise NotImplementedError(f'type "{interaction.type}"')
-
+    head = f"*Contact Pair, interaction={interaction.interaction_property.name}, type={interaction.surface_type}"
     return f"""**
 ** Interaction: {interaction.name}
-{stpstr}"""
+{head}{pair_options(interaction, nsets)}
+ {interaction.surf1.name}, {interaction.surf2.name}"""

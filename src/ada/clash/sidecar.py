@@ -55,6 +55,7 @@ __all__ = [
     "ContactRun",
     "SidecarError",
     "contact_id",
+    "files_of_group",
     "group_geometry_sha256",
     "index_key",
     "index_with",
@@ -107,6 +108,13 @@ def group_geometry_sha256(parts: Sequence[Mapping[str, Any]]) -> str:
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
+def files_of_group(group: Any) -> list[str]:
+    """The storage keys of the files a saved group's members are of."""
+    members = group.get("members") if isinstance(group, Mapping) else None
+    targets = [m.get("target") for m in members or () if isinstance(m, Mapping)]
+    return sorted({str(t["source_key"]) for t in targets if isinstance(t, Mapping) and t.get("source_key")})
+
+
 def _vec3(v: Any, what: str) -> Vec3:
     try:
         x, y, z = (float(c) for c in v)
@@ -137,6 +145,14 @@ class ContactPatch:
             "points2": [list(p) for p in self.points2],
         }
 
+    def scaled(self, factor: float) -> "ContactPatch":
+        """The same patch with its coordinates times ``factor``, for another unit of length."""
+        return ContactPatch(
+            normal=self.normal,
+            points1=tuple(tuple(c * factor for c in p) for p in self.points1),
+            points2=tuple(tuple(c * factor for c in p) for p in self.points2),
+        )
+
 
 @dataclass(frozen=True)
 class ContactRecord:
@@ -164,8 +180,13 @@ class ContactRecord:
 
     @property
     def penetration_depth(self) -> float:
-        """The overlap, positive -- core's ``ClashContact`` convention."""
-        return abs(self.distance)
+        """The overlap, positive, and 0 for a gap -- core's ``ClashContact`` convention."""
+        return max(0.0, -self.distance)
+
+    @property
+    def gap(self) -> float:
+        """How far apart the two solids are, 0 where they touch or overlap."""
+        return max(0.0, self.distance)
 
     def to_dict(self) -> dict:
         out = {
@@ -233,6 +254,15 @@ class ContactRun:
         """A group run's GLBs (``geometry["parts"]``); empty for a run over one GLB."""
         return tuple(self.geometry.get("parts") or ())
 
+    def files(self) -> list[str]:
+        """The storage keys of what was measured: the file checked, the GLBs its solids are from and, for
+        a group, the file of every member."""
+        parts = self.parts
+        glbs = [p.get("key") for p in parts] if parts else [self.geometry.get("key")]
+        targets = [self.target, *(p.get("source") for p in parts)]
+        named = [*glbs, *(t.get("source_key") for t in targets if isinstance(t, Mapping))]
+        return sorted({str(key) for key in named if key} | set(files_of_group(self.group)))
+
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), separators=(",", ":"))
 
@@ -251,6 +281,7 @@ class ContactRun:
             "run_id": self.run_id,
             "key": key,
             "target": dict(self.target),
+            "files": self.files(),
             "label": self.label(),
             "created_at": self.created_at,
             "engine": self.engine,

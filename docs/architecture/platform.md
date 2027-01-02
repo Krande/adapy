@@ -96,7 +96,7 @@ that stores a user's file.
 
 | Scope | Add | Replace | Delete, rename, move |
 |---|---|---|---|
-| Shared | every signed-in user | the uploader, administrators | administrators |
+| Shared | every signed-in user | the uploader, administrators | administrators; publishers may unpublish their own assets and sources |
 | Project | members, administrators | the uploader, administrators | administrators; members delete under `assets/` and clear the temporary files |
 | Personal | its user | its user | its user |
 | Corpora, providers | administrators | administrators | administrators |
@@ -445,6 +445,9 @@ run (`state/clashCheck/engine.ts`). The same check also runs in process over a m
 runs when `convex-contact` is picked and what a connection generator calls instead of keeping a
 checker of its own. Every path judges its contacts by one set of rules (`contact_criteria.py`:
 `min_contact_area`, `min_contact_width_ratio`, `keep_penetration_depth`).
+Limits and measured sizes are in metres whatever unit the model is in; centres, points and patch outlines
+are in the model's unit, which the result and each contact name (`units`), and an overlap (`penetration_depth`) and a gap inside the margin
+(`gap`) are stated apart.
 
 ### Plugins (`ada.plugins`)
 
@@ -490,6 +493,21 @@ is off, and reading one, or one of its artefacts, is the same 403. That is decid
 record (which keeps the provider's `access_gate`), the bindings and the gates declared in code -- not
 from the workers -- so with no worker of the provider online its runs stay viewable where the gate is
 on (only starting one needs the worker), and the gate stays listed in Admin > Plugins.
+
+The same question is asked for a run's files, and for what was made from them (`_derived/<key>...`,
+`_reconvert/<key>...`), by every route that is handed such a key, before it reads, starts, stores or
+deletes anything (`routes/run_access.py`). `deps.scope_from_path`, which resolves a route's scope, asks
+for each run named in the request's path, query or JSON body, so a new route asks without doing
+anything for it. Two cases need a line of their own:
+
+* the body is a file's bytes: take the scope from `deps.scope_of_upload`, which asks over the path and
+  the query and leaves the body unread;
+* the key is not in the request (it is in a stored document, a job or a binary message): call
+  `run_access.require_keys` with it before using it.
+
+A request that names no run costs no query and no read from storage. Administrators' routes for storage
+take `deps.open_scope`, which does not ask. `tests/comms/rest/test_run_file_access.py` goes through the
+app's routes, and fails for one that does not ask and is not listed there with the reason.
 
 An API that does not install the plugin (a slim API image) declares nothing in code, so it would know
 a gate only while a worker advertising it is online. It therefore REMEMBERS what workers advertise

@@ -41,6 +41,21 @@ test("console lines are scrubbed before they leave the browser", () => {
   assert.equal(model.scrubText("x".repeat(5000)).length, 2000);
 });
 
+// As on the server: test_redact_takes_a_value_whole.
+for (const [text, out] of [
+  ["token=Bearer s3cr3tVALUE0123 failed", "token=<redacted> failed"],
+  ["api_key=Basic Qz7Xw9Kv3J== failed", "api_key=<redacted> failed"],
+  ['token=Digest username="Qz7X", response="w9Kv"\nnext', "token=<redacted>\nnext"],
+  ["password=my long pass\nnext", "password=<redacted>\nnext"],
+  ["password=<redacted> long pass", "password=<redacted>"],
+  ["password=x&page=2 failed", "password=<redacted>&page=2 failed"],
+  ["token=x&page=2 failed", "token=<redacted>&page=2 failed"],
+  ["token=Bearer\nnext", "token=<redacted>\nnext"],
+  ["password field is empty", "password field is empty"],
+]) {
+  test(`a secret's value is scrubbed whole: ${JSON.stringify(text)}`, () => assert.equal(model.scrubText(text), out));
+}
+
 test("attachment limits", () => {
   assert.equal(model.imageProblem({ type: "image/svg+xml", size: 10 }, 0), "Attach a PNG, JPEG or WebP image.");
   assert.match(model.imageProblem({ type: "image/png", size: 9 * 1024 * 1024 }, 0) ?? "", /at most 8 MB/);
@@ -106,7 +121,7 @@ const formProps = {
 const form = (over: object = {}, draftOver: object = {}) =>
   renderToStaticMarkup(<FeedbackForm {...formProps} {...over} draft={{ ...formProps.draft, ...draftOver }} />);
 
-test("the form: images for every category, Record for a bug only, hints once the user tried to send", () => {
+test("the form: a bug's own fields for a bug only, hints once the user tried to send", () => {
   const bug = form();
   assert.ok(bug.includes("data-feedback-attachments") && bug.includes("data-feedback-record"));
   assert.ok(!bug.includes("data-missing") && !bug.includes("aria-invalid"));
@@ -118,12 +133,19 @@ test("the form: images for every category, Record for a bug only, hints once the
   assert.ok(loud.includes(`<p id="${/aria-describedby="([^"]*)"/.exec(title)![1]}"`));
   const feature = form({}, { category: "feature" });
   assert.ok(feature.includes("data-feedback-capture") && feature.includes("data-feedback-add-image"));
-  assert.ok(!feature.includes("data-feedback-record=") && !feature.includes('data-field="expected"') && !feature.includes("Record my screen"));
-  const recorded = form({ traceLine: "4.2 s: 1 action", hasVideo: true });
-  assert.ok(recorded.includes("Recorded: 4.2 s: 1 action") && recorded.includes("+ screen video") && recorded.includes("Record again"));
-  assert.ok(!recorded.includes("only sent with a bug"));
-  assert.ok(form({ traceLine: "4.2 s: 1 action" }, { category: "docs" }).includes("The recording is only sent with a bug. It is kept here if you change back."));
+  assert.ok(!feature.includes('data-field="expected"') && !feature.includes("data-feedback-trail") && !feature.includes("data-feedback-steps"));
 });
+
+for (const { id: category } of model.CATEGORIES) {
+  test(`the form offers Record and the screen video: ${category}`, () => {
+    const html = form({}, { category });
+    assert.ok(html.includes("data-feedback-record=") && html.includes("Record my screen too"));
+    assert.ok(html.includes(category === "bug" ? "while you do the steps again." : "while you show what you mean."));
+    const recorded = form({ traceLine: "4.2 s: 1 action", hasVideo: true }, { category });
+    assert.ok(recorded.includes("Recorded: 4.2 s: 1 action") && recorded.includes("+ screen video") && recorded.includes("Record again"));
+    assert.ok(!recorded.includes("only sent with"));
+  });
+}
 
 test("the category is a group of native radio buttons with the hints as descriptions", () => {
   const html = form({}, { category: "question" });
@@ -175,6 +197,15 @@ test("the privacy note follows the server's setting, word for word", () => {
   assert.equal(
     text(renderToStaticMarkup(<FeedbackPrivacyNote notesToTracker={false} />)),
     `Your title goes to the issue tracker, where the maintainers see it; your notes stay on this server. Keep secrets and customer or project names out of the title. ${kept}`,
+  );
+});
+
+test("the privacy note says that the console lines and the trace are attached to the issue when they are", () => {
+  assert.equal(
+    text(renderToStaticMarkup(<FeedbackPrivacyNote notesToTracker logsToTracker />)),
+    "Your title and notes go to the issue tracker, where the maintainers see them. Don't write secrets, customer or project names you would not put there. " +
+      "The console lines and the recording's trace are attached to the issue too, without the names of the models your feedback refers to. " +
+      "Images, screen recordings and the model's name and path stay on this server, visible to you and its administrators.",
   );
 });
 

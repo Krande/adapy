@@ -333,7 +333,7 @@ class Shape(BackendGeom):
                 raise NotImplementedError()
 
             scale_factor = Units.get_scale_factor(self._units, value)
-            self.placement = self.placement.with_scaled_origin(scale_factor)
+            self._scale_position(scale_factor)
             if self._geom is not None:
                 from ada.geom.scaling import scale_geometry
 
@@ -352,6 +352,12 @@ class Shape(BackendGeom):
             self._bbox = None
             self._units = value
 
+    def _scale_position(self, scale_factor: float) -> None:
+        """What every change of units begins with: where the shape is, and its centre of gravity."""
+        self.placement = self.placement.with_scaled_origin(scale_factor)
+        if self._cog is not None:
+            self._cog = Point(*(c * scale_factor for c in self._cog))
+
     def _convert_booleans(self, units) -> None:
         """What every change of units ends with: the operands are lengths too, and a body built in the old units,
         or with the cuts in them, must not be served any more."""
@@ -365,7 +371,7 @@ class Shape(BackendGeom):
         from ada.cad.shape_cache import invalidate
 
         self._occ_cache = None
-        invalidate(self.guid)
+        invalidate(self)
 
     def loses_geometry_on_pickle(self) -> bool:
         """True if this shape is only a raw backend body: no ``ada.geom`` tree and no parametric form

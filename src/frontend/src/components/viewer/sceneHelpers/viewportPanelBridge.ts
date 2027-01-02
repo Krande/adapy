@@ -12,21 +12,26 @@ import {setScenePickDescriber} from "@/plugins/scenePicks";
 import {clearSourceExtensions, setSourceExtension} from "@/state/sourceExtensions";
 import {useTreeViewStore} from "@/state/treeViewStore";
 import {registerLineageFromExtension} from "@/utils/lineage/registerLineageFromExtension";
+import {tellObjectsNotListed} from "@/utils/scene/objectsNotListed";
 import {describeObject, sourceOfModel} from "@/utils/tree_view/modelSource";
 import {revealPickInTrees} from "@/utils/tree_view/revealPick";
 import {announcedExtension} from "@/viewport/api/modelExtension";
 import {onModelLoaded, onViewportPick, pickCoordinate, type LoadedModelInfo, type ViewportPick} from "@/viewport/api/viewportApi";
 
 function listModel(info: LoadedModelInfo): void {
+    // A model that replaced what the viewport showed starts the lists over; one that joined adds a root.
+    // First of all: whatever fails below, no panel goes on describing the model that is gone.
+    if (!info.added) {
+        useTreeViewStore.getState().clearTreeData();
+        useObjectInfoStore.getState().forgetPick();
+    }
     let extras: Record<string, unknown> = info.extras ?? {};
     try {
         if (info.sceneExtras) extras = JSON.parse(info.sceneExtras) as Record<string, unknown>;
     } catch (err) {
-        console.warn("[viewport] the model's scene extras are not JSON; its tree is empty", err);
+        tellObjectsNotListed(err);
     }
-    // A model that replaced what the viewport showed starts the tree over; one that joined adds a root.
-    if (!info.added) useTreeViewStore.getState().clearTreeData();
-    void cacheAndBuildTree(info.model, extras, info.sourceName, info.displayName);
+    cacheAndBuildTree(info.model, extras, info.sourceName, info.displayName).catch(tellObjectsNotListed);
     keepExtension(info);
 }
 

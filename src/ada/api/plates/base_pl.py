@@ -17,6 +17,7 @@ from ada.geom.points import Point
 from ada.geom.solids import ExtrudedAreaSolid
 from ada.materials import Material
 from ada.materials.metals import CarbonSteel
+from ada.materials.unit_values import density
 
 if TYPE_CHECKING:
     from ada import Placement
@@ -278,8 +279,8 @@ class Plate(BackendGeom):
         return self.t * self.poly.get_area()
 
     def mass_from_volume(self, volume: float) -> float:
-        """The mass of ``volume`` of this plate's material (raises without a material density)."""
-        return volume * self.material.model.rho
+        """The mass (kg) of ``volume`` (in ``self.units^3``) of this plate's material."""
+        return volume * density(self.material, self.units)
 
     def get_mass(self) -> float:
         return self.mass_from_volume(self.get_volume())
@@ -356,7 +357,8 @@ class Plate(BackendGeom):
             scale_factor = Units.get_scale_factor(self._units, value)
             tol = Units.get_general_point_tol(value)
             self._t *= scale_factor
-            self.poly.scale(scale_factor, tol)
+            self._poly = self.poly.scaled(scale_factor, tol)
+            self._placement = self._placement.with_scaled_origin(scale_factor)
             for pen in self.booleans:
                 pen.units = value
             self.material.units = value

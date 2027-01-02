@@ -646,12 +646,13 @@ def _plate_world_boxes(plates: list[Plate], pad: float) -> tuple[np.ndarray, np.
 
 
 def find_edge_connected_perpendicular_plates(
-    plates: list[Plate], frames: MemberFrames | None = None
+    plates: list[Plate], frames: MemberFrames | None = None, *, tolerances_in_metres: bool = False
 ) -> PlateConnections:
     """Find all plates that are connected at an edge and are perpendicular to that edge.
 
     Plates of different frames are compared in the world, with tolerances that are the same length in every unit.
-    Plates that share a frame are compared in it, with the tolerances in the model's unit.
+    Plates that share a frame are compared in it, with the tolerances in the model's unit -- in millimetres they are
+    a thousandth of what they are in metres -- or, with ``tolerances_in_metres``, with the same lengths in every unit.
     """
     # OCC-backend solid build/distance — imported lazily so this module stays
     # importable under a non-OCC CAD backend (e.g. adacpp). See the internal design notes.
@@ -676,7 +677,10 @@ def find_edge_connected_perpendicular_plates(
     from ada.core.spatial_grid import AabbGrid
 
     entries = list(pdata.items())
-    touch_tol = _PLATE_TOUCH_TOL
+    near_touch_tol, near_tol = _PLATE_TOUCH_TOL, 1e-6
+    if tolerances_in_metres and entries:
+        near_touch_tol, near_tol = (_in_units_of(entries[0][1], tol) for tol in (near_touch_tol, near_tol))
+    touch_tol = near_touch_tol
     if not outlines.one_frame:
         touch_tol = max(touch_tol, _in_units_of(entries[0][1], _PLATE_TOUCH_TOL))
     lo, hi = _plate_world_boxes([pl for _, pl in entries], pad=touch_tol)
@@ -693,7 +697,7 @@ def find_edge_connected_perpendicular_plates(
 
             (eq1, n1, pts1), (_, n2, pts2) = outlines.pair(pl1, pl2)
             in_one_frame = outlines.share_frame(pl1, pl2)
-            tol = 1e-6 if in_one_frame else _in_units_of(pl1, _FRAME_TOL_M)
+            tol = near_tol if in_one_frame else _in_units_of(pl1, _FRAME_TOL_M)
 
             # a) must be perpendicular
             parallel = n1.is_equal(n2)
@@ -704,7 +708,7 @@ def find_edge_connected_perpendicular_plates(
                 continue
 
             # c) must actually touch
-            if plates_min_distance(pl1, pl2, _PLATE_TOUCH_TOL if in_one_frame else touch_tol) is None:
+            if plates_min_distance(pl1, pl2, near_touch_tol if in_one_frame else touch_tol) is None:
                 continue
 
             # d) of those hits, which lie *strictly inside* pl1?

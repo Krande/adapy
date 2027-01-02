@@ -135,7 +135,11 @@ export function mb(bytes: number): string {
 
 // ── Scrubbing ───────────────────────────────────────────────────────────────────────────────────
 
-const SECRET_PAIRS = /\b(x-amz-[a-z-]+|signature|token|access[_-]?token|api[_-]?key|password|secret|credential)=([^\s&'"<>]+)/gi;
+// In step with `_SECRET_PAIRS` and `_PASSWORDS` (ada.comms.rest.issue_report). A scheme and what follows it are one
+// value; a password may have spaces, so it is the rest of the line, but for a query string.
+const SECRET_PAIRS =
+    /\b(x-amz-[a-z-]{1,60}|signature|token|access[_-]?token|api[_-]?key|secret|credential)=(?:digest[ \t][^\r\n]*|(?:(?:bearer|basic|negotiate|ntlm|token|apikey)[ \t]+)?[^\s&'"<>]+)/gi;
+const PASSWORDS = /\b(password)=(?:(?:<redacted>|[^\s&'"<>]+)(?=&[\w.%[\]-]+=)|(?:<redacted>|[^\s&'"<>])[^\r\n]*)/gi;
 const BEARER = /\bbearer\s+[a-z0-9._~+/=-]{8,}/gi;
 const URL_QUERY = /\b(https?:\/\/[^\s'"<>?#]+)\?[^\s'"<>)]*/gi;
 const URL_USERINFO = /\b(https?:\/\/)[^\s/@'"<>]+@/gi;
@@ -147,7 +151,8 @@ export function scrubText(text: string, max = 2000): string {
         .slice(0, 20_000)
         .replace(URL_QUERY, "$1?<redacted>")
         .replace(URL_USERINFO, "$1<redacted>@")
-        .replace(SECRET_PAIRS, (_m, k: string) => `${k}=<redacted>`)
+        .replace(SECRET_PAIRS, "$1=<redacted>")
+        .replace(PASSWORDS, "$1=<redacted>")
         .replace(BEARER, "Bearer <redacted>")
         .slice(0, max);
 }

@@ -1,7 +1,7 @@
 // The Feedback button in the classic top bar: absent (no DOM at all) unless the server offers the
 // panel, then pinned at the bar's end, labelled, opening the panel and pressed while it is open,
 // with the recording dot while a recording runs; the palette's Feedback command offered once the
-// config is read, and the panel mounted in a layout without menus.
+// config is read.
 //
 // The real classic top bar, mounted with react-dom/client over fixtures/miniDom.
 
@@ -20,7 +20,6 @@ const { ClassicToolbar } = await import("@/layout/presets/classicToolbar");
 const { CLASSIC_PRESET_ID, CLASSIC_ZONES } = await import("@/layout/layout");
 const { emptyLayoutDoc } = await import("@/layout/reducers");
 const { corePanelEnv, registerCorePanels } = await import("@/layout/corePanels");
-const { PALETTE_DIALOGS } = await import("@/layout/ComposedLayout");
 const { closeCoreDialog, currentCoreDialog } = await import("@/layout/coreDialogs");
 const C = await import("@/layout/commands");
 const { registerCoreCommands } = await import("@/layout/coreCommands");
@@ -144,8 +143,6 @@ test("offered: a labelled button pinned at the bar's end, beside the status menu
   await act(async () => click(b!));
   assert.equal(currentCoreDialog()?.kind, "feedback", "opens the Feedback panel");
   assert.equal(attr(button()!, "aria-pressed"), "true", "pressed while the panel is open");
-  assert.ok(PALETTE_DIALOGS.includes("feedback" as never), "the layout without menus mounts the panel");
-  assert.ok(PALETTE_DIALOGS.includes("report-issue" as never), "and the report its command falls back to");
 });
 
 test("the recording dot pulses on the button while a recording runs", async () => {

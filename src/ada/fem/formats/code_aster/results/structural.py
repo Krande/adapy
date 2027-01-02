@@ -130,12 +130,9 @@ def _read_input_mesh(med: pathlib.Path, names: dict[str, str]):
 def _section(d: dict):
     from ada import Section
     from ada.sections.categories import BaseTypes
+    from ada.sections.concept import SECTION_DIMENSIONS
 
-    kwargs = {
-        k: d[k]
-        for k in ("h", "w_top", "w_btn", "t_w", "t_ftop", "t_fbtn", "r", "r_inner", "wt")
-        if d.get(k) is not None
-    }
+    kwargs = {k: d[k] for k in SECTION_DIMENSIONS if d.get(k) is not None}
     return Section(name=d.get("name") or "section", sec_type=BaseTypes.from_str(d.get("type")), **kwargs)
 
 

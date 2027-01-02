@@ -90,6 +90,8 @@ class Wall(BackendGeom):
     def add_insert(self, insert: "WallInsert", wall_segment: int, off_x, off_z):
         from ada.cad import active_backend
 
+        if insert.units != self.units:
+            insert.units = self.units
         xvec, yvec, zvec = self.get_segment_props(wall_segment)
         p1, p2 = self._segments[wall_segment]
 
@@ -114,12 +116,12 @@ class Wall(BackendGeom):
         self._inserts.append(insert)
         self._openings.append([wall_segment, insert, (x0, y0, z0), (x1, y1, z1)])
 
-        tol = 0.4
+        tol = 0.4 * Units.get_scale_factor(Units.M, self.units)
         wi = insert
 
         p1 = wi.placement.origin - yvec * (wi.depth / 2 + tol)
         p2 = wi.placement.origin + yvec * (wi.depth / 2 + tol) + xvec * wi.width + zvec * wi.height
-        self.add_boolean(PrimBox("my_pen", p1, p2))
+        self.add_boolean(PrimBox("my_pen", p1, p2, units=self.units))
 
     def get_segment_props(self, wall_segment):
         if wall_segment > len(self._segments):
@@ -281,7 +283,7 @@ class Wall(BackendGeom):
             self._height *= scale_factor
             self._thickness *= scale_factor
             self._offset *= scale_factor
-            self.placement.origin = np.array([x * scale_factor for x in self.placement.origin])
+            self.placement = self.placement.with_scaled_origin(scale_factor)
             self._points = [tuple([x * scale_factor for x in p]) for p in self.points]
             self._segments = list(zip(self._points[:-1], self.points[1:]))
             for pen in self._booleans:
@@ -296,7 +298,7 @@ class Wall(BackendGeom):
             self._units = value
             from ada.cad.shape_cache import invalidate
 
-            invalidate(self.guid)  # a body built in the old units
+            invalidate(self)  # a body built in the old units
 
     def __repr__(self):
         return f"Wall({self.name})"
@@ -312,6 +314,26 @@ class WallInsert(Part):
 
     def build_geom(self):
         raise NotImplementedError()
+
+    @property
+    def units(self):
+        return self._units
+
+    @units.setter
+    def units(self, value):
+        if isinstance(value, str):
+            value = Units.from_str(value)
+        if value == self._units:
+            return
+
+        scale_factor = Units.get_scale_factor(self._units, value)
+        self._width *= scale_factor
+        self._height *= scale_factor
+        self._depth *= scale_factor
+        self._shapes = []  # made from the width, height, depth and placement: made again, not converted
+        Part.units.fset(self, value)
+        if self._is_built:
+            self.build_geom()
 
     @property
     def width(self):

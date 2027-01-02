@@ -115,3 +115,23 @@ test("groups[].count sums to joints.length", () => {
   const summed = result.groups.reduce((s, g) => s + g.count, 0);
   assert.equal(summed, result.joints.length);
 });
+
+test("a result in millimetres is read in metres, as the scene is", () => {
+  const joint = (k: number, units?: string) => ({
+    id: "j", centre: [1 * k, 2 * k, 3 * k], members: [], type_key: "k", type_label: "k",
+    contact: { penetration_depth: 0, gap: 0.0035, near_points: [[1 * k, 2 * k, 3 * k]], contact_area: 0.03, security_margin: 0.01, units },
+  });
+  const read = (k: number, units?: string, contactUnits?: string) =>
+    parseClashResult({ schema: "ada.clash/result@2", units, joints: [joint(k, contactUnits)] }).joints[0];
+  const close = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+  for (const j of [read(1), read(1, "m", "m"), read(1000, "mm"), read(1000, "mm", "mm")]) {
+    j.centre.forEach((c, i) => close(c, i + 1));
+    j.contact!.nearPoints[0].forEach((c, i) => close(c, i + 1));
+    close(j.contact!.gap!, 0.0035);
+    close(j.contact!.contactArea!, 0.03);
+    close(j.contact!.securityMargin!, 0.01);
+    assert.equal(j.contact!.penetrationDepth, 0);
+    assert.deepEqual(j.contact!.extras, {});
+  }
+  assert.throws(() => read(1, "ft"), /unknown unit/);
+});

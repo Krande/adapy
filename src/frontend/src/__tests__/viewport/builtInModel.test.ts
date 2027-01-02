@@ -23,7 +23,8 @@ await import("../fixtures/panelRealm");
 
 const { Scene } = await import("three");
 const { BUILT_IN_MODEL } = await import("@/utils/scene/builtInModel");
-const { load_base64_model } = await import("@/utils/scene/handlers/update_scene_from_message");
+const { load_base64_model, update_scene_from_message } = await import("@/utils/scene/handlers/update_scene_from_message");
+const { SceneOperations } = await import("@/flatbuffers/scene/scene-operations");
 const { clearModelJournal, loadedModelJournal } = await import("@/components/viewer/sceneHelpers/loadedModelJournal");
 const { answerForModel, attachNativeViewport, modelGivenUp, useNativeViewport } = await import("@/viewport/native/nativeModel");
 const { loadModel } = await import("@/components/viewer/sceneHelpers/loadModel");
@@ -31,7 +32,7 @@ const { setDialogHost } = await import("@/plugins/dialogs");
 const { setActiveViewport } = await import("@/viewport/api/viewportApi");
 const { getViewerRuntime } = await import("@/state/viewerRuntime");
 const { useModelState } = await import("@/state/modelState");
-const { isLocalSource } = await import("@/utils/groups/localSources");
+const { isLocalSource, localSourceSize, markLocalSource, noteStoredSource } = await import("@/utils/groups/localSources");
 
 /** One triangle as a GLB. */
 function triangle(): Uint8Array {
@@ -148,6 +149,32 @@ for (const [name, up] of [["three.js", threeUp], ["three.js-free", () => nativeU
       }
     });
   }
+}
+
+for (const placed of ["REPLACE", "ADD"] as const) {
+  const send = () => {
+    const currentFile = () => ({ filedataArray: () => GLB, compressed: () => false, name: () => "sent.glb" });
+    return update_scene_from_message({ package_: () => null, scene: () => ({ operation: () => SceneOperations[placed], currentFile }) } as never);
+  };
+  test(`a model the server sends (${placed}) is its file once it is in, also where one of its name was opened from disk before`, async () => {
+    let marked: boolean | null = null;
+    nativeUp((model) => {
+      marked = isLocalSource("sent.glb");
+      queueMicrotask(() => answerForModel(model));
+    });
+    markLocalSource("sent.glb", 7);
+    await send();
+    assert.deepEqual([...useModelState.getState().loadedSourceNames], ["sent.glb"]);
+    assert.deepEqual([marked, isLocalSource("sent.glb")], [true, false]);
+  });
+
+  test(`a model the server sends (${placed}) that cannot be shown leaves the mark of a file from disk`, async () => {
+    nativeUp((model) => queueMicrotask(() => answerForModel(model, new Error("unreadable"))));
+    markLocalSource("sent.glb", 7);
+    await assert.rejects(send(), /unreadable/);
+    assert.equal(localSourceSize("sent.glb"), 7);
+    noteStoredSource("sent.glb");
+  });
 }
 
 /** What the user is told while the page's model, `base64`, is loaded. */

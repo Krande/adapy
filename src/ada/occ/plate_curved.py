@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from OCC.Core.BRep import BRep_Tool
+from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_MakeFace
 from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakePrism
 from OCC.Core.BRepTools import breptools
 from OCC.Core.GeomLProp import GeomLProp_SLProps
@@ -91,6 +92,29 @@ def extrude_face_along_normal(face_shape: TopoDS_Shape, thickness: float) -> Top
     return prism.Shape()
 
 
+def face_over_parameter_box(face_shape: TopoDS_Shape, thickness: float = 0.0) -> TopoDS_Shape:
+    """``CadBackend.face_over_parameter_box``: the surface of the face over its ``UVBounds``, without the
+    boundary of the face, as a prism of ``thickness`` along the normal in the middle."""
+    exp = TopExp_Explorer(face_shape, TopAbs_FACE)
+    if not exp.More():
+        raise RuntimeError("face_over_parameter_box: the shape has no face")
+    face = topods.Face(exp.Current())
+    surf = BRep_Tool.Surface(face)
+    u_min, u_max, v_min, v_max = breptools.UVBounds(face)
+    made = BRepBuilderAPI_MakeFace(surf, u_min, u_max, v_min, v_max, 1e-6)
+    if not made.IsDone():
+        raise RuntimeError(
+            "face_over_parameter_box: no face over the parameters "
+            f"u {u_min:.6g} to {u_max:.6g}, v {v_min:.6g} to {v_max:.6g}"
+        )
+    if not thickness:
+        return made.Face()
+    props = GeomLProp_SLProps(surf, (u_min + u_max) / 2.0, (v_min + v_max) / 2.0, 1, 1e-6)
+    if not props.IsNormalDefined():
+        raise RuntimeError("face_over_parameter_box: the surface has no normal in the middle of the face")
+    return BRepPrimAPI_MakePrism(made.Face(), gp_Vec(props.Normal()).Multiplied(float(thickness))).Shape()
+
+
 def extrude_face_geom_along_normal(face_geom: "Geometry", thickness: float) -> TopoDS_Shape:
     """Same as :func:`extrude_face_along_normal`, but takes an adapy
     :class:`~ada.geom.Geometry` and converts to OCC first.
@@ -107,4 +131,5 @@ __all__ = [
     "boundary_nodes_of_face",
     "extrude_face_along_normal",
     "extrude_face_geom_along_normal",
+    "face_over_parameter_box",
 ]

@@ -16,8 +16,14 @@ import { assetSourcesApi, assetsApi, type WireAssetSource } from "@/services/api
 import { providerIdTitle } from "@/assets/providerNames";
 import type { ScopeUrl } from "@/services/api/client";
 import { providerName, useProviderName } from "@/state/providerNamesStore";
+import { useIsAdmin } from "@/state/role";
 
 import { formatRevision } from "./format";
+
+/** Whether the UI should offer the delete-source button for a listed source. */
+export function canDeleteSource(source: Pick<WireAssetSource, "can_delete">, isAdmin: boolean): boolean {
+    return source.can_delete ?? isAdmin;
+}
 
 export function formatSize(n: number | null | undefined): string {
     if (n == null) return "";
@@ -44,6 +50,7 @@ const AssetFiles: React.FC<{
     /** Called after anything was deleted, so the tree re-reads what is published. */
     onChanged: () => void;
 }> = ({ scope, onChanged }) => {
+    const isAdmin = useIsAdmin();
     const [data, setData] = useState<{ sources: WireAssetSource[]; orphans: { key: string; size: number }[] } | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState<string | null>(null);
@@ -141,6 +148,7 @@ const AssetFiles: React.FC<{
                                     key={sourceKey(s)}
                                     scope={scope}
                                     source={s}
+                                    canDelete={canDeleteSource(s, isAdmin)}
                                     busy={busy === sourceKey(s)}
                                     disabled={!!busy}
                                     onDelete={() => removeSource(s)}
@@ -161,9 +169,9 @@ const AssetFiles: React.FC<{
                                             <span className="ml-auto shrink-0 font-mono text-[11px] text-gray-500">{formatSize(o.size)}</span>
                                             {busy === o.key ? (
                                                 <span className="text-gray-400">…</span>
-                                            ) : (
+                                            ) : isAdmin ? (
                                                 <DeleteButton title="Delete this orphaned file" disabled={!!busy} onClick={() => removeOrphan(o.key)} />
-                                            )}
+                                            ) : null}
                                         </li>
                                     ))}
                                 </ul>
@@ -177,13 +185,14 @@ const AssetFiles: React.FC<{
 };
 
 /** One source; its derived files are fetched when it is opened, for reference. */
-const SourceRow: React.FC<{
+export const SourceRow: React.FC<{
     scope: string;
     source: WireAssetSource;
+    canDelete: boolean;
     busy: boolean;
     disabled: boolean;
     onDelete: () => void;
-}> = ({ scope, source, busy, disabled, onDelete }) => {
+}> = ({ scope, source, canDelete, busy, disabled, onDelete }) => {
     const pn = useProviderName();
     const [files, setFiles] = useState<{ key: string; size: number }[] | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -214,7 +223,11 @@ const SourceRow: React.FC<{
                     >
                         {formatSize(source.derived_size)}
                     </span>
-                    {busy ? <span className="text-gray-400">…</span> : <DeleteButton title="Delete this source and everything derived from it" disabled={disabled} onClick={onDelete} />}
+                    {busy ? (
+                        <span className="text-gray-400">…</span>
+                    ) : canDelete ? (
+                        <DeleteButton title="Delete this source and everything derived from it" disabled={disabled} onClick={onDelete} />
+                    ) : null}
                 </summary>
                 <div className="pl-3">
                     {error && <div className="text-red-300 break-words">{error}</div>}

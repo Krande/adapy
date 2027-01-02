@@ -188,18 +188,13 @@ def load_case_step_str(step: StepImplicitStatic, lc, deck: DeckContext) -> str:
 
 def step_str(step: StepEigen | StepImplicitStatic, deck: DeckContext, loads=None):
     """One ``*STEP``; ``loads``, for a static step, the loads it is solved for, written after ``OP=NEW``."""
-    from .writer import interactions_str
-
     if loads is None:
         lstr = _loads_str(step.loads, deck)
     else:
         lstr = "*Cload, OP=NEW\n*Dload, OP=NEW\n" + _temperature_reset(deck) + _loads_str(loads, deck)
 
-    int_str = (
-        "\n".join([interactions_str(interact) for interact in step.interactions.values()])
-        if len(step.interactions.values()) > 0
-        else "** No Interactions"
-    )
+    # a contact pair is model data in CalculiX (write_contact), the step's own too
+    int_str = f"** In the model data: {', '.join(step.interactions)}" if step.interactions else "** No Interactions"
 
     nodal_str, elem_str = _outputs_str(step, deck)
 

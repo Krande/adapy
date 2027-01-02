@@ -8,7 +8,8 @@
 //
 //   bytes  content
 //   0..3   magic = "AFST"
-//   4..7   uint32 little-endian, version (=2; 1 is the same without the springs' forces)
+//   4..7   uint32 little-endian, version (=3; 2 is the same without the accelerations that differ over the model,
+//          1 without the springs' forces too)
 //   8..11  uint32 little-endian, length of the JSON header
 //   12..15 4-byte zero pad
 //   16..   the JSON header, padded to 4 bytes, then the arrays it names
@@ -23,7 +24,7 @@ import type {FeaFetcher} from "./fea/feaFetcher";
 
 const MAGIC = 0x54534641; // "AFST" little-endian
 const HEADER_BYTES = 16;
-const VERSIONS = [1, 2];
+const VERSIONS = [1, 2, 3];
 
 export type Vec3 = [number, number, number];
 /** Force and moment: `[fx, fy, fz, mx, my, mz]`. */
@@ -63,7 +64,14 @@ export interface FeaStaticsCase {
     /** Where the case's results are. null: at the manifest steps of value `n`. Else at the `k`-th step (from 0) of
      *  value `value`, in the fields whose names start with `fields`. */
     step: {fields: string; value: number; k: number} | null;
+    /** The whole model's. `rigidAcceleration` and `nodalAccelerations` add to it: `accelerationField` has all three, and
+     *  `isAccelerated` says whether there is any. */
     acceleration: Vec3 | null;
+    /** A rigid body's: at `r` it is `linear + angular x (r - point)`. */
+    rigidAcceleration: {point: Vec3; linear: Vec3; angular: Vec3} | null;
+    /** Rows of the mesh's points, and 3 values each; a node that is not named has none. `nodes` null: all points, in
+     *  order. Linear between an element's corners: `elementInertia`. */
+    nodalAccelerations: {nodes: Uint32Array | null; values: Float32Array} | null;
     /** Rows of the mesh's points, and 6 values each. A node may be there more than once. */
     nodalLoads: {nodes: Uint32Array; values: Float32Array};
     /** Rows of `lines`, and 6 values each: force per length at the first and the second end, linear between. */
@@ -172,6 +180,13 @@ export function parseFeaStatics(buf: ArrayBuffer): FeaStatics {
             name: c.name,
             step: c.step ?? null,
             acceleration: c.acceleration,
+            rigidAcceleration: c.rigid_acceleration ?? null,
+            nodalAccelerations: c.nodal_accelerations
+                ? {
+                      nodes: c.nodal_accelerations.nodes ? u32(c.nodal_accelerations.nodes) : null,
+                      values: f32(c.nodal_accelerations.values),
+                  }
+                : null,
             nodalLoads: onNodes(c.nodal_loads),
             lineLoads: {lines: u32(c.line_loads?.lines), values: f32(c.line_loads?.values)},
             pressures: {uniform: onFaces(c.pressures?.uniform), varying: onFaces(c.pressures?.varying)},
@@ -185,6 +200,107 @@ export function parseFeaStatics(buf: ArrayBuffer): FeaStatics {
         combinations: header.combinations.map((c: FeaStaticsCombination) => ({...c, check: checked(c.check)})),
         refused: header.refused,
     };
+}
+
+type Acceleration = Pick<FeaStaticsCase, "acceleration" | "rigidAcceleration" | "nodalAccelerations">;
+
+/** Whether the case has an acceleration of any kind: only then does a mass, or a `mass_only` entry of `left_out`,
+ *  matter to it. */
+export function isAccelerated(c: Acceleration): boolean {
+    return c.acceleration !== null || c.rigidAcceleration !== null || c.nodalAccelerations !== null;
+}
+
+const cross = (a: ArrayLike<number>, b: ArrayLike<number>): Vec3 => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+];
+
+/** The case's acceleration, all its parts added up, as a function of a place and of the mesh point (row) it belongs
+ *  to. `nPoints`: the mesh's. For an end of a line element give the end itself from `lines.ends` and the node it hangs
+ *  on; for a point mass its node. A combination adds up the forces of its cases, each times its factor. */
+export function accelerationField(c: Acceleration, nPoints: number): (at: ArrayLike<number>, node: number) => Vec3 {
+    const {acceleration: uniform, rigidAcceleration: rigid, nodalAccelerations: given} = c;
+    let nodal = given?.values;
+    if (given?.nodes) {
+        nodal = new Float32Array(3 * nPoints);
+        for (let i = 0; i < given.nodes.length; i++) {
+            nodal.set(given.values.subarray(3 * i, 3 * i + 3), 3 * given.nodes[i]);
+        }
+    }
+    return (at, node) => {
+        const a: Vec3 = uniform ? [...uniform] : [0, 0, 0];
+        const {point, linear, angular} = rigid ?? {};
+        const turn = point && angular && cross(angular, [at[0] - point[0], at[1] - point[1], at[2] - point[2]]);
+        for (let d = 0; d < 3; d++) a[d] += (linear?.[d] ?? 0) + (turn?.[d] ?? 0) + (nodal?.[3 * node + d] ?? 0);
+        return a;
+    };
+}
+
+export type ElementShape = "line" | "triangle" | "quad" | "tetra" | "pyramid" | "wedge" | "hexahedron";
+
+/** Each shape's corners as those of a line, a quad or a hexahedron, some of them more than once. */
+const AS_REGULAR: Record<ElementShape, readonly number[]> = {
+    line: [0, 1],
+    triangle: [0, 1, 2, 2],
+    quad: [0, 1, 2, 3],
+    tetra: [0, 1, 2, 2, 3, 3, 3, 3],
+    pyramid: [0, 1, 2, 3, 4, 4, 4, 4],
+    wedge: [0, 1, 2, 2, 3, 4, 5, 5],
+    hexahedron: [0, 1, 2, 3, 4, 5, 6, 7],
+};
+const SIGNS = [[-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1], [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]];
+/** Gauss points and weights along one direction: exact for a line, for a flat quad and for a hexahedron. */
+const TWO = [[-Math.sqrt(1 / 3), 1], [Math.sqrt(1 / 3), 1]];
+const THREE = [[-Math.sqrt(3 / 5), 5 / 9], [0, 8 / 9], [Math.sqrt(3 / 5), 5 / 9]];
+
+/** Force and moment (about `about`) on the structure of an element whose `mass` is spread evenly over it and whose
+ *  acceleration is linear between its corners. `corners` and `accelerations` (`accelerationField`) have 3 values a
+ *  corner, corners in the mesh's order (of a second-order element the corners only).
+ *
+ *  Exact for lines, triangles, flat quads and solids. A warped quad's force is off by at most 1e-4 of mass times
+ *  acceleration, and its moment by 3e-4 of that times its diagonal, up to a lean of 0.1 of the normals at its corners;
+ *  the case's `left_out` counts those beyond, and folded shapes. The same sums as
+ *  `ada.fem.results.artefacts.inertia`, tested with one fixture. */
+export function elementInertia(
+    shape: ElementShape,
+    corners: ArrayLike<number>,
+    accelerations: ArrayLike<number>,
+    mass: number,
+    about: Vec3,
+): Vec6 {
+    const slots = AS_REGULAR[shape];
+    const dims = Math.log2(slots.length);
+    const rule = dims === 3 ? THREE : TWO;
+    const sum = [0, 0, 0, 0, 0, 0];
+    let size = 0;
+    for (let g = 0; g < rule.length ** dims; g++) {
+        const along = [0, 1, 2].slice(0, dims).map((d) => rule[Math.floor(g / rule.length ** d) % rule.length]);
+        const at = [0, 0, 0];
+        const a = [0, 0, 0];
+        const slopes = along.map(() => [0, 0, 0]);
+        slots.forEach((slot, c) => {
+            const factors = along.map(([x], d) => (1 + x * SIGNS[c][d]) / 2);
+            const share = factors.reduce((p, f) => p * f, 1);
+            for (let k = 0; k < 3; k++) {
+                const x = corners[3 * slot + k];
+                at[k] += share * (x - about[k]);
+                a[k] += share * accelerations[3 * slot + k];
+                for (let d = 0; d < dims; d++) {
+                    slopes[d][k] += x * factors.reduce((p, f, e) => p * (e === d ? SIGNS[c][d] / 2 : f), 1);
+                }
+            }
+        });
+        const normal = dims > 1 ? cross(slopes[0], slopes[1]) : slopes[0];
+        const measure =
+            dims === 3
+                ? normal[0] * slopes[2][0] + normal[1] * slopes[2][1] + normal[2] * slopes[2][2]
+                : Math.hypot(...normal);
+        const weight = along.reduce((p, [, w]) => p * w, measure);
+        size += weight;
+        [...a, ...cross(at, a)].forEach((v, k) => (sum[k] += weight * v));
+    }
+    return sum.map((v) => (size !== 0 ? (mass * v) / size : 0)) as Vec6;
 }
 
 /** The statics of the result `manifest` describes, fetched now: call it when something asks for them, not when the

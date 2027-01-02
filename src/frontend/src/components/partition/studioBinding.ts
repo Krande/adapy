@@ -197,12 +197,12 @@ function dropTreeRoots(sourceName: string): void {
   const ts = useTreeViewStore.getState();
   const td = ts.treeData;
   if (!td) return;
-  if (td.source_name === sourceName) return ts.clearTreeData();
+  if (td.source_name === sourceName) return ts.clearTreeData({ keepPending: true });
   if (!Array.isArray(td.children)) return;
   const remaining = td.children.filter((c) => c.source_name !== sourceName);
   if (remaining.length === td.children.length) return;
   if (remaining.length) ts.setTreeData({ ...td, children: remaining });
-  else ts.clearTreeData();
+  else ts.clearTreeData({ keepPending: true });
 }
 
 function unloadPane(p: StudioPane, sourceName: string): void {

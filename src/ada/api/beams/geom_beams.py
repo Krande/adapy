@@ -114,6 +114,25 @@ def straight_beam_frame(beam: Beam | PipeSegStraight) -> BeamFrame:
     up_local = up_local / n_up if n_up > 1e-12 else up
     p1_off = p1 + ox1 * xvec + oy1 * yvec + oz1 * up_local
     p2_off = p2 + ox2 * xvec + oy2 * yvec + oz2 * up_local
+    frame = _frame_between(beam, p1_off, p2_off)
+    if beam.section.type != beam.section.TYPES.CHANNEL:
+        return frame
+    # Its offsets run to its centroid. From there back to the origin of its outline, in the plane that is swept: with
+    # two different offsets that is not square to the line between the nodes.
+    from ada.api.beams.justification import end_centroid_offsets_local
+
+    add1, add2 = end_centroid_offsets_local(beam)
+    back1 = back2 = add1[1] * frame.yvec + add1[2] * frame.up
+    if add2 is not add1:
+        back2 = add2[1] * frame.yvec + add2[2] * frame.up
+    return frame._replace(origin=frame.origin - back1, end=frame.end - back2)
+
+
+def _frame_between(beam: Beam | PipeSegStraight, p1_off: np.ndarray, p2_off: np.ndarray) -> BeamFrame:
+    """The frame of ``beam`` swept from ``p1_off`` to ``p2_off``, with the axes of its section as near its own as that
+    direction allows."""
+    yvec = np.asarray(beam.yvec, dtype=float)
+    up = np.asarray(beam.up, dtype=float)
 
     # New axis & length derived from offset endpoints (this is what fixes Bm3/Bm4/Bm6 visuals)
     v = p2_off - p1_off
@@ -197,6 +216,8 @@ def straight_tapered_beam_to_geom(beam: BeamTapered, is_solid=True) -> Geometry:
             return tbeam_taper_to_geom(beam)
         else:
             return ibeam_taper_to_face_geom(beam)
+    elif beam.section.type == beam.section.TYPES.CHANNEL:
+        return channel_taper_to_geom(beam, is_solid)
     elif beam.section.type in (
         beam.section.TYPES.BOX,
         beam.section.TYPES.POLY,
@@ -230,7 +251,7 @@ def swept_beam_to_solid_geom(beam: BeamSweep) -> Geometry:
 
     origins, dir_x, dir_y = beam.sweep_frames()
     # Right-handed stations + counter-clockwise loops -> outward-facing swept surfaces.
-    profile = orient_profile_ccw(section_to_arbitrary_profile_def_with_voids(beam.section))
+    profile = orient_profile_ccw(profile_on_path(beam.section))
     tangent = _cross3(dir_x[0], dir_y[0])
     position = Axis2Placement3D(
         location=Point(*origins[0]), axis=Direction(*tangent), ref_direction=Direction(*dir_x[0])
@@ -455,6 +476,59 @@ def ibeam_taper_to_geom(beam: BeamTapered) -> Geometry:
     return Geometry(beam.guid, geom, beam.color)
 
 
+def profile_on_path(section: Section, solid=True) -> geo_su.ArbitraryProfileDef:
+    """The outline of ``section`` as it is swept along the line of a curved, swept or revolved beam.
+
+    A channel has its centroid on that line. Every other section is swept with its own origin there. Neither depends on
+    ``geom_beam_no_offset_reference``: such a beam states no offset, so a file could not say which of the two it is."""
+    from ada.api.beams.justification import section_centroid_offset_local
+
+    profile = section_to_arbitrary_profile_def_with_voids(section, solid=solid)
+    if section.type != section.TYPES.CHANNEL:
+        return profile
+    _, dy, dz = map(float, section_centroid_offset_local(section))
+    return _moved_profile(profile, -dy, -dz)
+
+
+def _moved_profile(profile: geo_su.ArbitraryProfileDef, dx: float, dy: float) -> geo_su.ArbitraryProfileDef:
+    """``profile``, an outline of straight edges and arcs with no voids, moved in its plane"""
+    from ada.geom.curves import ArcLine, IndexedPolyCurve
+
+    if dx == 0.0 and dy == 0.0:
+        return profile
+
+    def at(p) -> Point:
+        return Point(float(p[0]) + dx, float(p[1]) + dy)
+
+    segments = [
+        ArcLine(at(s.start), at(s.midpoint), at(s.end)) if isinstance(s, ArcLine) else Edge(at(s.start), at(s.end))
+        for s in profile.outer_curve.segments
+    ]
+    return geo_su.ArbitraryProfileDef(
+        profile.profile_type, IndexedPolyCurve(segments), [], profile_name=profile.profile_name
+    )
+
+
+def channel_taper_to_geom(beam: BeamTapered, is_solid=True) -> Geometry:
+    """A tapered channel, swept between the centroids of its two end sections, its offsets included."""
+    from ada.api.beams.justification import end_centroid_offsets_local
+
+    if not is_solid:
+        raise NotImplementedError("A tapered channel has no shell representation; use its solid_geom()")
+    if beam.taper.type != beam.section.type:
+        raise ValueError(f'"{beam.name}": a channel cannot taper to a section of type {beam.taper.type}')
+    frame = straight_beam_frame(beam)
+    shifts = end_centroid_offsets_local(beam)
+    profiles = [
+        _moved_profile(section_to_arbitrary_profile_def_with_voids(sec), -float(y), -float(z))
+        for sec, (_, y, z) in zip((beam.section, beam.taper), shifts)
+    ]
+    centroid = frame.origin + shifts[0][1] * frame.yvec + shifts[0][2] * frame.up
+    place = Axis2Placement3D(location=centroid, axis=frame.xvec, ref_direction=frame.yvec)
+    geom = geo_so.ExtrudedAreaSolidTapered(profiles[0], place, frame.length, Direction(0, 0, 1), profiles[1])
+    return Geometry(beam.guid, geom, beam.color)
+
+
 def tbeam_taper_to_geom(beam: BeamTapered) -> Geometry:
     profile1 = section_to_arbitrary_profile_def_with_voids(beam.section)
     profile2 = section_to_arbitrary_profile_def_with_voids(beam.taper)
@@ -480,9 +554,13 @@ def profile_disconnected_to_face_geom(beam: Beam) -> Geometry:
     extrude_dir = Direction(0, 0, 1)
     x_dir = Direction(1, 0, 0)
 
-    rotation_matrix = transform_csys_to_csys(extrude_dir, x_dir, beam.xvec, beam.yvec)
+    xvec, yvec, start, length = beam.xvec, beam.yvec, beam.n1.p, beam.length
+    if beam.section.type == beam.section.TYPES.CHANNEL:
+        frame = straight_beam_frame(beam)  # where its solid is
+        xvec, yvec, start, length = frame.xvec, frame.yvec, frame.origin, frame.length
+    rotation_matrix = transform_csys_to_csys(extrude_dir, x_dir, xvec, yvec)
 
-    xv_l = extrude_dir * beam.length
+    xv_l = extrude_dir * length
     for c in sec_profile.outer_curve_disconnected:
         edge = c.curve_geom()
         if not isinstance(edge, Edge):
@@ -493,7 +571,7 @@ def profile_disconnected_to_face_geom(beam: Beam) -> Geometry:
         p3 = p2 + xv_l
         p4 = p1 + xv_l
         points = np.concatenate([p1, p2, p3, p4]).reshape(-1, 3)
-        new_points = np.matmul(rotation_matrix, points.T).T + beam.n1.p
+        new_points = np.matmul(rotation_matrix, points.T).T + start
         poly_loop = ada.geom.curves.PolyLoop(polygon=[Point(*p) for p in new_points])
         # cfs_faces holds Faces (per IfcConnectedFaceSet), each carrying its FaceBound(s) — not a
         # bare FaceBound. Wrapping keeps this consistent with the IFC face-set reader so the shared

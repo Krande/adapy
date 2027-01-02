@@ -169,3 +169,43 @@ def test_a_member_that_is_no_beam_or_plate_binds_no_spec():
     assert MemberKind.of(cyl) is None and MemberKind.of(beam) is MemberKind.BEAM
     with pytest.raises(TypeError, match="Unsupported member type"):
         MemberKind.from_ada_type(cyl)
+
+
+# ── the order of the roles ───────────────────────────────────────────
+
+
+def _names(bindings) -> set[tuple[str, str]]:
+    found = [(b[MemberRole.LANDING].name, b[MemberRole.INCOMING].name) for b in bindings]
+    assert len(found) == len(set(found)), "no binding is given twice"
+    return set(found)
+
+
+@pytest.mark.parametrize("incoming_first", [False, True])
+def test_an_angle_to_a_role_listed_later_is_judged_once_both_are_bound(incoming_first):
+    roles = _ANGLE_SPEC.roles[::-1] if incoming_first else _ANGLE_SPEC.roles
+    spec = ConnectionSpec(name="test.ordered", roles=roles)
+    b1, square, slanted = _beam("b1", (1, 0, 0)), _beam("square", (0, 1, 0)), _beam("slanted", (1, 1, 0))
+
+    assert _names(bindings_for_spec(spec, [b1, square])) == {("b1", "square"), ("square", "b1")}
+    assert _names(bindings_for_spec(spec, [b1, square], landing=b1)) == {("b1", "square")}
+    assert _names(bindings_for_spec(spec, [b1, square, slanted])) == {("b1", "square"), ("square", "b1")}
+    assert bindings_for_spec(spec, [b1, slanted]) == []
+
+
+@pytest.mark.parametrize("on_first", [False, True])
+def test_a_predicate_is_asked_only_when_every_role_is_bound(on_first):
+    def longer_landing(binding):
+        return binding[MemberRole.LANDING].length > binding[MemberRole.INCOMING].length
+
+    roles = [
+        MemberCriteria(role=role, kind=MemberKind.BEAM, predicate=longer_landing if k == (not on_first) else None)
+        for k, role in enumerate((MemberRole.INCOMING, MemberRole.LANDING))
+    ]
+    long, short = _beam("long", (3, 0, 0)), _beam("short", (0, 1, 0))
+    assert _names(bindings_for_spec(ConnectionSpec(name="t", roles=tuple(roles)), [short, long])) == {("long", "short")}
+
+
+def test_an_angle_to_a_role_the_spec_does_not_have_never_fits():
+    incoming = _ANGLE_SPEC.roles[1]
+    spec = ConnectionSpec(name="test.no_landing", roles=(incoming,))
+    assert bindings_for_spec(spec, [_beam("b1", (1, 0, 0)), _beam("b2", (0, 1, 0))]) == []

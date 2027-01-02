@@ -42,12 +42,14 @@ from .deps import (
     scope_from_path,
     worker_advertised_utilities,
 )
+from .key_access import require_key_access
 from .report_scope import (
     keep_job,
     plain_conversion,
     refuse_when_full,
     scope_with_reports,
 )
+from .run_access import require_keys, require_local_job
 
 router = APIRouter()
 
@@ -116,6 +118,7 @@ async def api_scope_convert(
             conversion_options = cleaned
     if not source_key:
         raise HTTPException(status_code=400, detail="source_key required")
+    await require_key_access(ctx, request, user, scope_obj, source_key)
     pending = pending_uploads.get(scope_obj, source_key)
     if pending is not None:
         raise HTTPException(status_code=409, detail=pending_upload_detail(source_key, pending))
@@ -268,6 +271,7 @@ async def api_scope_utility(
         raise HTTPException(status_code=400, detail="utility_name required")
     if not isinstance(raw_kwargs, dict):
         raise HTTPException(status_code=400, detail="kwargs must be an object")
+    await require_key_access(ctx, request, user, scope_obj, source_key)
     pending = pending_uploads.get(scope_obj, source_key)
     if pending is not None:
         raise HTTPException(status_code=409, detail=pending_upload_detail(source_key, pending))
@@ -376,6 +380,7 @@ async def api_convert_status(
             local_scope = _job_scope_of(local.scope_kind, local.scope_id)
             if not await scope_can_access(user, local_scope, getattr(request.app.state, "db_pool", None)):
                 raise HTTPException(status_code=403, detail="forbidden")
+            await require_local_job(ctx, request, user, local_scope, local)
         return JSONResponse(local.as_json())
     # An in-process id this registry does not hold is one an earlier server
     # started: the registry dies with its process. A page that remembered it
@@ -393,4 +398,6 @@ async def api_convert_status(
         job_scope = _job_scope_of(job.scope_kind, job.scope_id)
         if not await scope_can_access(user, job_scope, getattr(request.app.state, "db_pool", None)):
             raise HTTPException(status_code=403, detail="forbidden")
+        # A job on a file of a simulation run is seen where the run is.
+        await require_keys(ctx, request, user, job_scope, job.source_key, job.derived_key, job.conversion_options)
     return JSONResponse(asdict(job))

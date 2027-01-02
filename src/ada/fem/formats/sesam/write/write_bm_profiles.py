@@ -1,6 +1,7 @@
 from ada import Section
 from ada.base.units import Units
 from ada.sections import SectionCat
+from ada.sections.profiles import flanges
 
 from .write_utils import write_ff
 
@@ -47,10 +48,22 @@ def angular(sec: Section, sec_id) -> str:
 
 def channel(sec: Section, sec_id) -> str:
     """GCHAN: HZ, TY, BY, TZ -- one width and one thickness for both flanges -- then SFY,
-    SFZ, a field not used, and K = 0 (web on the negative local y side; manual 7.3.4)."""
+    SFZ, a field not used, and K = 0 (web on the negative local y side; manual 7.3.4).
+
+    Of two different flanges it has the top one. GBEAMG beside it has the properties of both."""
     p = sec.properties
-    width = sec.w_top if sec.w_top is not None else sec.w_btn
-    thickness = sec.t_ftop if sec.t_ftop is not None else sec.t_fbtn
+    width, thickness, w_btn, t_fbtn = flanges(sec)
+    if not SectionCat.is_strong_axis_symmetric(sec):
+        from .not_held import STAGE, report
+
+        report().approximated(
+            STAGE,
+            "Section",
+            sec.name,
+            f"GCHAN has one width and one thickness for both flanges: the bottom flange of {w_btn:g} x {t_fbtn:g} is "
+            f"written as the top one, {width:g} x {thickness:g}. GBEAMG has the properties of both",
+            type=sec.type,
+        )
     return write_ff(
         "GCHAN",
         [

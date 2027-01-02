@@ -116,8 +116,9 @@ from ..load_budget import (
     while_connected,
 )
 from ..overview_requests import ask_for_overviews
+from ..replacing import deletable_groups, forget_uploads, may_delete_shared
 from ..scope import Scope
-from .deps import RestContext, rest_context, scope_from_path
+from .deps import RestContext, rest_context, scope_from_path, scope_of_upload
 from .plugins import online_plugin_specs
 from .provider_store import (
     PROVIDER_STORE,
@@ -1639,7 +1640,7 @@ _BROWSER_BUILD_MAX_BYTES = int(os.environ.get("ADA_ASSET_BROWSER_BUILD_MAX_BYTES
 async def api_asset_build_result(
     scope: str,
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(scope_of_upload),
     ctx: RestContext = Depends(rest_context),
     user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
@@ -2025,6 +2026,7 @@ async def submit_asset_publish(
                 # authenticated caller and never from the request body.
                 "published_by_id": getattr(user, "sub", None) or getattr(user, "id", None) or "unknown",
                 "published_by_display": getattr(user, "display_name", None) or getattr(user, "email", None),
+                "published_by_is_admin": bool(getattr(user, "is_admin", False)),
                 "published_via": _published_via(user),
             },
         ),
@@ -2405,7 +2407,7 @@ def _source_label(collection: str, provider: str, group: dict) -> str:
     return f"{provider}-publish"
 
 
-def _source_row(collection: str, revision: str, provider: str, group: dict) -> dict:
+def _source_row(collection: str, revision: str, provider: str, group: dict, *, can_delete: bool) -> dict:
     published = group["published"]
     derived = group["derived"]
     return {
@@ -2418,19 +2420,25 @@ def _source_row(collection: str, revision: str, provider: str, group: dict) -> d
         "derived_files": len(published) + len(derived),
         "derived_size": sum(getattr(e, "size", 0) or 0 for e in published + derived),
         "last_modified": max((getattr(e, "last_modified", None) or "" for e in published), default="") or None,
+        "can_delete": can_delete,
     }
 
 
 @router.get("/scopes/{scope}/assets/sources")
 async def api_asset_sources(
+    request: Request,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """Every source in this scope (one per publish), with how much is derived from it, plus the
     derived files whose source is gone (``orphans``) -- which should not exist, and are listed so
     they can be removed."""
     groups, orphans = await _publish_sources(ctx, scope_obj)
-    sources = [_source_row(c, r, p, g) for (c, r, p), g in groups.items()]
+    deletable = await deletable_groups(
+        ctx.storage, _db_pool(request), user, scope_obj, {k: g["published"] for k, g in groups.items()}
+    )
+    sources = [_source_row(c, r, p, g, can_delete=deletable[(c, r, p)]) for (c, r, p), g in groups.items()]
     sources.sort(key=lambda s: (s["collection"], s["revision"]), reverse=True)
     return JSONResponse(
         {
@@ -2445,8 +2453,10 @@ async def api_asset_source_files(
     collection: str,
     revision: str,
     provider: str,
+    request: Request,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """One source's files: what it published and what was derived from it."""
     groups, _ = await _publish_sources(ctx, scope_obj)
@@ -2454,12 +2464,16 @@ async def api_asset_source_files(
     if group is None:
         raise HTTPException(status_code=404, detail=f"no source {provider} {collection}@{revision} in this scope")
 
+    can_delete = await may_delete_shared(
+        ctx.storage, _db_pool(request), user, scope_obj, group["published"], strict=False
+    )
+
     def rows(entries: list) -> list[dict]:
         return [{"key": e.key, "size": getattr(e, "size", 0) or 0} for e in sorted(entries, key=lambda e: e.key)]
 
     return JSONResponse(
         {
-            **_source_row(collection, revision, provider, group),
+            **_source_row(collection, revision, provider, group, can_delete=can_delete),
             "published": rows(group["published"]),
             "derived": rows(group["derived"]),
         }
@@ -2480,6 +2494,9 @@ async def api_asset_source_delete(
     (manifests first, so a part-done delete reads as unpublished rather than broken), then its
     cached builds and job summaries.
 
+    In the shared scope, only an administrator or a user who published every asset in this source
+    may delete it (403 otherwise, deleting nothing).
+
     Refused (409, naming them) while a manifest of ANOTHER source still references one of its files:
     deleting it would leave that one listing and badging like a working asset that fails at load.
     """
@@ -2487,6 +2504,11 @@ async def api_asset_source_delete(
     group = groups.get((collection, revision, provider))
     if group is None:
         raise HTTPException(status_code=404, detail=f"no source {provider} {collection}@{revision} in this scope")
+    if not await may_delete_shared(ctx.storage, _db_pool(request), user, scope_obj, group["published"]):
+        raise HTTPException(
+            status_code=403,
+            detail="only an administrator or a user who published every asset in this source may delete it",
+        )
     targets = {e.key for e in group["published"]}
 
     holders: set[str] = set()
@@ -2517,6 +2539,7 @@ async def api_asset_source_delete(
             deleted.append(key)
         except Exception as exc:  # noqa: BLE001 - one key's failure is not the others'
             errors[key] = str(exc)
+    await forget_uploads(_db_pool(request), scope_obj, deleted)
     ask_for_overviews(ctx, scope_obj, [collection])
     await ctx.audit(
         request,
@@ -2554,9 +2577,17 @@ async def api_asset_unpublish(
     if not is_valid_segment(collection) or not is_valid_segment(subject):
         raise HTTPException(status_code=400, detail=f"invalid collection or subject {collection!r}/{subject!r}")
     try:
-        keys = await _list_asset_keys(ctx, scope_obj, f"{ASSET_PREFIX}/{collection}/")
+        entries = await ctx.storage.list_prefix(scope_obj, f"{ASSET_PREFIX}/{collection}/")
     except (FileNotFoundError, KeyError):
-        keys = []
+        entries = []
+    target_prefix = f"{ASSET_PREFIX}/{collection}/{subject}/{revision}/"
+    target_entries = [e for e in entries if e.key.startswith(target_prefix)]
+    if target_entries and not await may_delete_shared(ctx.storage, _db_pool(request), user, scope_obj, target_entries):
+        raise HTTPException(
+            status_code=403,
+            detail="only an administrator or the person who published this asset may delete it",
+        )
+    keys = [e.key for e in entries]
     manifests: dict[str, bytes] = {}
     for key in keys:
         if key.rsplit("/", 1)[-1] != MANIFEST_FILENAME:
@@ -2585,6 +2616,7 @@ async def api_asset_unpublish(
             deleted.append(key)
         except Exception as exc:  # noqa: BLE001 - one key's failure is not the others'
             errors[key] = str(exc)
+    await forget_uploads(_db_pool(request), scope_obj, deleted)
     ask_for_overviews(ctx, scope_obj, [collection])
     await ctx.audit(
         request,

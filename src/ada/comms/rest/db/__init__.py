@@ -243,12 +243,14 @@ from .issue_bot import (
     settle_issue_bot_claims,
 )
 from .issue_reports import (
+    claim_report_logs,
     count_issue_reports_since,
     get_issue_report,
     insert_issue_report,
     list_issue_reports,
     list_user_failures,
     set_issue_report_post,
+    set_report_logs,
 )
 from .metrics import (
     aggregate_conversion_metrics,
@@ -326,6 +328,7 @@ from .projects import (
     project_id_from_slug,
     remove_project_member,
     upsert_user,
+    user_is_admin,
 )
 from .provider_grants import (
     grant_access,
@@ -390,11 +393,13 @@ from .source_nodes import (
     record_source_nodes,
 )
 from .stored_file_uploads import (
+    delete_stored_file_uploads,
     record_stored_file_upload,
     stored_file_renamed,
     stored_file_rewritten,
     stored_file_uploader,
     stored_files_recorded,
+    stored_files_uploaders,
 )
 from .user_preferences import (
     delete_user_preference,
@@ -413,6 +418,7 @@ __all__ = [
     "close_pool",
     "Project",
     "upsert_user",
+    "user_is_admin",
     "list_users",
     "list_user_projects",
     "is_project_member",
@@ -452,6 +458,8 @@ __all__ = [
     "stored_file_rewritten",
     "stored_file_renamed",
     "stored_files_recorded",
+    "stored_files_uploaders",
+    "delete_stored_file_uploads",
     "get_user_preference",
     "set_user_preference",
     "delete_user_preference",
@@ -624,12 +632,14 @@ __all__ = [
     "other_server_runs",
     "server_runs_stopped_by_sigterm",
     "tidy_server_runs",
+    "claim_report_logs",
     "insert_issue_report",
     "get_issue_report",
     "list_issue_reports",
     "list_user_failures",
     "count_issue_reports_since",
     "set_issue_report_post",
+    "set_report_logs",
     "add_report_share_job",
     "claim_report_share_issue_checks",
     "claim_report_share_purges",

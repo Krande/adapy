@@ -419,8 +419,15 @@ def _overwrite_dir(analysis_dir):
     os.makedirs(analysis_dir, exist_ok=True)
 
 
+def append_suffix(path: str | os.PathLike, suffix: str) -> pathlib.Path:
+    """``path`` with ``suffix`` put after its whole name, for the files of an analysis: ``Path.with_suffix`` takes
+    the end of a name with a dot for a suffix and makes ``m_0.inp`` of the analysis ``m_0.5``."""
+    path = pathlib.Path(path)
+    return path.with_name(path.name + suffix)
+
+
 def _lock_check(analysis_dir):
-    lck_file = (analysis_dir / analysis_dir.stem).with_suffix(".lck")
+    lck_file = append_suffix(analysis_dir / analysis_dir.name, ".lck")
     if lck_file.is_file():
         raise IOError(
             f'Found lock-file:\n\n"{lck_file}"\n\nThis indicates that an analysis is running.'
@@ -515,6 +522,14 @@ def run_tool(exe: LocalExecute, run_cmd, platform):
     )
     if exe.auto_execute is False:
         return None
+
+    # The saved output of an earlier run must not vouch for this one: empty until this one ends, and absent for a run
+    # that is not waited for (``execute_fem``).
+    run_log = exe.analysis_dir / "run_log.txt"
+    if exe.run_ext is True:
+        run_log.unlink(missing_ok=True)
+    else:
+        run_log.write_text("", encoding="utf-8")
 
     print(80 * "-")
     print(f'Starting {fem_tool_name} simulation "{exe.analysis_name}" (on {platform}) using {exe.cpus} cpus')
@@ -880,8 +895,9 @@ def line_elem_to_beam(elem: Elem, parent: Part, prefix="bm") -> Beam:
         axis = p2 - p1
         if float(np.linalg.norm(axis)) <= ZERO_LENGTH_TOL:
             raise ZeroLengthBeamElement(elem.id)
-        n1, n2 = (tuple(float(v) for v in p) for p in (p1, p2))
         offsets = (None, None)
+    # Nodes of its own: the beam's are converted when its unit changes, and the mesh's are not
+    n1, n2 = (tuple(float(v) for v in p) for p in (p1, p2))
     log_genbeam(elem)
     bm = Beam(
         f"{prefix}{elem.id}",
@@ -945,13 +961,13 @@ def default_fem_res_path(
 
     base_path = scratch_dir / name / name if analysis_dir is None else analysis_dir / name
     fem_format_map = {
-        FEATypes.CODE_ASTER: base_path.with_suffix(".rmed"),
-        FEATypes.ABAQUS: base_path.with_suffix(".odb"),
-        FEATypes.CALCULIX: base_path.with_suffix(".frd"),
-        FEATypes.SESAM: (base_path.parent / f"{name}R1").with_suffix(".SIN"),
+        FEATypes.CODE_ASTER: append_suffix(base_path, ".rmed"),
+        FEATypes.ABAQUS: append_suffix(base_path, ".odb"),
+        FEATypes.CALCULIX: append_suffix(base_path, ".frd"),
+        FEATypes.SESAM: base_path.parent / f"{name}R1.SIN",
         # Usfos is write-only: its ".fem" is the input deck, and there is no executor or result reader.
-        FEATypes.XDMF: base_path.with_suffix(".xdmf"),
-        FEATypes.OPENCOURANT: base_path.with_suffix(".radanim"),
+        FEATypes.XDMF: append_suffix(base_path, ".xdmf"),
+        FEATypes.OPENCOURANT: append_suffix(base_path, ".radanim"),
     }
 
     if fem_format is None:
@@ -965,11 +981,11 @@ def default_fem_inp_path(name, scratch_dir=None, analysis_dir=None):
 
     base_path = scratch_dir / name / name if analysis_dir is None else analysis_dir / name
     return {
-        FEATypes.CODE_ASTER: base_path.with_suffix(".export"),
-        FEATypes.ABAQUS: base_path.with_suffix(".inp"),
-        FEATypes.CALCULIX: base_path.with_suffix(".inp"),
-        FEATypes.SESAM: (base_path.parent / f"{name}T1").with_suffix(".FEM"),
-        FEATypes.USFOS: base_path.with_suffix(".raf"),
+        FEATypes.CODE_ASTER: append_suffix(base_path, ".export"),
+        FEATypes.ABAQUS: append_suffix(base_path, ".inp"),
+        FEATypes.CALCULIX: append_suffix(base_path, ".inp"),
+        FEATypes.SESAM: base_path.parent / f"{name}T1.FEM",
+        FEATypes.USFOS: append_suffix(base_path, ".raf"),
         FEATypes.OPENCOURANT: base_path.parent / f"{name}_0000.rad",
     }
 

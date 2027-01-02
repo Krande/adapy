@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from enum import Enum
 from typing import TYPE_CHECKING, NamedTuple, Optional
 
@@ -81,8 +82,10 @@ def resolve_justification(beam: "Beam", just: Justification) -> Optional["Direct
             return Direction(0, 0, 0)
         return (-zv) * float(sec.h)
 
-    if sec.type == BaseTypes.TPROFILE:
-        return sign * zv * float(sec.h) / 2.0
+    if sec.type == BaseTypes.CHANNEL:
+        # flush at the top or the bottom, and centred sideways on its centroid, as GeniE has it
+        sideways = float(section_centroid_offset_local(sec, strict=False)[1])
+        return sign * zv * float(sec.h) / 2.0 + beam.yvec * sideways
 
     return sign * zv * float(sec.h) / 2.0
 
@@ -122,19 +125,29 @@ def get_justification(beam: Beam) -> Justification:
 def section_centroid_offset_local(section, strict: bool = True) -> np.ndarray:
     """Where the section's centroid sits relative to its profile origin, as local ``(x, y, z)``.
 
-    Only ANGULAR and TPROFILE sections carry a correction: every other type is drawn with its origin
-    on its centroid (an I, a box, a tube) or has no usable centroid (GENERAL, whose Cgy/Cgz are
+    Only ANGULAR, TPROFILE and CHANNEL sections carry a correction: every other type is drawn with its
+    origin on its centroid (an I, a box, a tube) or has no usable centroid (GENERAL, whose Cgy/Cgz are
     frequently undefined in Sesam GBEAMG records), so those return zero and demand nothing.
 
     - ANGULAR: the profile hangs below its origin (z in ``[-h, 0]``), so the centroid is ``Cgz - h``.
     - TPROFILE: the origin is mid-height, so the centroid is ``Cgz - h/2``.
+    - CHANNEL: the origin is at mid-height on the back of the web, so the centroid is beside it, towards the
+      flanges, and above or below it too where the flanges differ. It is that of the outline the solid is drawn
+      with, its fillets included (``ada.sections.properties.channel_centroid``).
 
-    One of those two lacking ``Cgz`` (or ``h``) raises ValueError when ``strict``. Otherwise -- the
+    The sideways place of the centroid of an ANGULAR is not in it: its solid has the back of its web on the line.
+
+    One of the first two lacking ``Cgz`` (or ``h``) raises ValueError when ``strict``. Otherwise -- the
     FEM paths, which must still write a deck for a section read from a file that never said where its
     centroid is -- the section is taken as centred, and that is recorded in the conversion report as
     an approximation rather than left as a silent zero.
     """
     sec_type = section.type
+    if sec_type == BaseTypes.CHANNEL:
+        from ada.sections.properties import channel_centroid
+
+        y, z = channel_centroid(section)
+        return np.array([0.0, y, z], dtype=float)
     if sec_type not in (BaseTypes.ANGULAR, BaseTypes.TPROFILE):
         return np.zeros(3)
 
@@ -168,12 +181,36 @@ def section_centroid_offset_local(section, strict: bool = True) -> np.ndarray:
 def beam_no_offset_reference() -> str:
     """What a beam that states no offset (no ``e1``/``e2``, justification NA/UNSET) has on its node line:
     ``"centroid"`` (the default, as GeniE) or ``"origin"`` (the profile origin: an angle's web top, a T's
-    mid-height). ``Config().geom_beam_no_offset_reference``; every consumer of the no-offset rule reads it
-    here, so the solid, the COG, the FEM eccentricity and the exporters agree."""
+    mid-height, mid-height on the back of a channel's web). ``Config().geom_beam_no_offset_reference``; every
+    consumer of the no-offset rule reads it here, so the solid, the COG, the FEM eccentricity and the exporters agree.
+    """
     from ada.config import BEAM_NO_OFFSET_REFERENCES, Config, _beam_no_offset_reference
 
     value = getattr(Config(), "geom_beam_no_offset_reference", BEAM_NO_OFFSET_REFERENCES[0])
     return _beam_no_offset_reference(value)
+
+
+def _flush_taper(beam: "Beam") -> Justification | None:
+    """The flush alignment the ``taper_type`` of a tapered channel states. The other tapered sections have theirs in
+    their solid alone."""
+    if getattr(beam, "taper", None) is None or beam.section.type != BaseTypes.CHANNEL:
+        return None
+    from ada.api.beams.beam_tapered import TaperTypes
+
+    return {
+        TaperTypes.FLUSH_TOP: Justification.FLUSH_TOP,
+        TaperTypes.FLUSH_BOTTOM: Justification.FLUSH_BOTTOM,
+    }.get(beam.taper_type)
+
+
+def end_centroid_offsets_local(beam: "Beam", strict: bool = True) -> tuple[np.ndarray, np.ndarray]:
+    """:func:`section_centroid_offset_local` at each end of ``beam``: they differ on a tapered channel. Any other
+    tapered beam is taken with its first section."""
+    add = section_centroid_offset_local(beam.section, strict=strict)
+    taper = getattr(beam, "taper", None)
+    if taper is None or beam.section.type != BaseTypes.CHANNEL or taper.type != BaseTypes.CHANNEL:
+        return add, add
+    return add, section_centroid_offset_local(taper, strict=strict)
 
 
 def no_offset_node_line_local(section, strict: bool = False) -> np.ndarray:
@@ -193,6 +230,20 @@ def _pure_translation(place_abs: "Placement") -> np.ndarray | None:
         if not is_exact_identity_rot_matrix(place_abs.rot_matrix):
             return None
     return np.asarray(place_abs.origin, dtype=float)
+
+
+def _offset_axes(beam: "Beam", axes) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The axes the offsets of ``beam`` are along, from its own. ``Beam.up`` need not be square to an inclined beam. That
+    of a channel is made so, as its solid has it (``geom_beams.straight_beam_frame``); the other sections take it as it
+    is."""
+    x, y, up = (np.asarray(v, dtype=float) for v in axes)
+    if beam.section.type == BaseTypes.CHANNEL:
+        slope = float(up @ x)
+        if slope != 0.0:
+            square = up - slope * x
+            size = math.sqrt(float(square @ square))
+            up = square / size if size > 1e-12 else up
+    return x, y, up
 
 
 class CurveOffsetResult(NamedTuple):
@@ -285,13 +336,21 @@ class OffsetHelper:
           raises ValueError: nothing says where the beam is.
         """
 
+        # where the centroid sits relative to the profile origin, at each end
+        add1, add2 = end_centroid_offsets_local(self.beam, strict=strict_centroid)
+        if self.beam.justification != Justification.CUSTOM and self.has_centroid_on_line():
+            # No offset stated: the section CENTROID is on the node line -- what "neutral axis" says, what
+            # GeniE does (no GECCEN, and a beam with no curve offset drawn on its centroid) and what the Sesam
+            # writer carries. Before this, the profile ORIGIN was on the node line, so an angle or a T with no
+            # offset was drawn, tied (Abaqus) and written back to GeniE (-0.1354 for an HP220x10) one
+            # centroid shift off it.
+            zero = (0.0, 0.0, 0.0)
+            return CurveOffsetResult(end1=zero, end2=zero, avg=zero, is_varying=False)
+
         # Absolute axes for the beam's local basis (x, y, up) expressed in global coords
         if axes is None:
             axes = self._local_axes_in_absolute()
-        x_abs, y_abs, up_abs = axes
-        x_abs = np.asarray(x_abs, dtype=float)
-        y_abs = np.asarray(y_abs, dtype=float)
-        up_abs = np.asarray(up_abs, dtype=float)
+        x_abs, y_abs, up_abs = _offset_axes(self.beam, axes)
 
         def abs_vec_to_local_components(v_abs: np.ndarray) -> np.ndarray:
             """Project an absolute/global vector onto (x,y,up) -> local components."""
@@ -312,6 +371,8 @@ class OffsetHelper:
             just = self.beam.justification
             sec0 = self.beam.section
             zv_abs = np.asarray(self.beam.up, dtype=float)  # beam.up is "top" in absolute coords
+            if sec0.type == sec0.TYPES.CHANNEL:
+                zv_abs = up_abs  # also in a part that is turned
 
             # If imported from Genie, prefer explicit aligned metadata
             alignment_str = None
@@ -328,14 +389,9 @@ class OffsetHelper:
                 just = Justification.FLUSH_TOP
 
             if just in (Justification.NA, Justification.UNSET):
-                if beam_no_offset_reference() == "centroid":
-                    # No offset stated: the section CENTROID is on the node line -- what "neutral axis" says, what
-                    # GeniE does (no GECCEN, and a beam with no curve offset drawn on its centroid) and what the Sesam
-                    # writer carries. Before this, the profile ORIGIN was on the node line, so an angle or a T with no
-                    # offset was drawn, tied (Abaqus) and written back to GeniE (-0.1354 for an HP220x10) one
-                    # centroid shift off it.
-                    zero = (0.0, 0.0, 0.0)
-                    return CurveOffsetResult(end1=zero, end2=zero, avg=zero, is_varying=False)
+                just = _flush_taper(self.beam) or just
+
+            if just in (Justification.NA, Justification.UNSET):
                 # ``geom_beam_no_offset_reference = "origin"``: the profile ORIGIN is on the node line, i.e. a zero
                 # ``e``, and the centroid sits one centroid shift (``section_centroid_offset_local``) off it.
                 e1_abs = np.zeros(3)
@@ -364,6 +420,11 @@ class OffsetHelper:
 
                 e1_abs = np.array(e_abs, dtype=float)
                 e2_abs = np.array(e_abs, dtype=float)
+                if sec0.type == sec0.TYPES.CHANNEL:
+                    # GeniE's flush beam has its centroid straight above or below the line
+                    h2 = float(getattr(self.beam, "taper", sec0).h)
+                    e1_abs = e1_abs + y_abs * add1[1]
+                    e2_abs = flush_factor * zv_abs * (h2 / 2.0) + y_abs * add2[1]
             elif just == Justification.CUSTOM:
                 raise ValueError(f"Beam '{self.beam.name}': custom justification needs e1 or e2, and it has neither")
             else:
@@ -377,11 +438,9 @@ class OffsetHelper:
         off1 = abs_vec_to_local_components(off1_abs)
         off2 = abs_vec_to_local_components(off2_abs)
 
-        # --- geometric centroid adjustment: where the centroid sits relative to the profile origin ---
-        add_local = section_centroid_offset_local(self.beam.section, strict=strict_centroid)
-
-        off1 = off1 + add_local
-        off2 = off2 + add_local
+        # --- geometric centroid adjustment ---
+        off1 = off1 + add1
+        off2 = off2 + add2
 
         is_varying = not vectors_are_close(off1, off2)
         avg = 0.5 * (off1 + off2)
@@ -407,8 +466,23 @@ class OffsetHelper:
             return True
         if self.beam.justification in (Justification.FLUSH_TOP, Justification.FLUSH_BOTTOM, Justification.TOS):
             return True
+        if _flush_taper(self.beam) is not None:
+            return True
         md = getattr(self.beam, "metadata", None) or {}
         return md.get("aligned_curve_offset_alignment") in ("flush_top", "flush_bottom")
+
+    def has_centroid_on_line(self) -> bool:
+        """Whether the beam states no offset and has its centroid on its line for that. Under ``"origin"`` only a
+        channel on a curved path does (``geom_beams.profile_on_path``)."""
+        if self.has_offset_intent():
+            return False
+        if beam_no_offset_reference() == "centroid":
+            return True
+        if self.beam.section.type != BaseTypes.CHANNEL:
+            return False
+        from ada.api.beams import BeamCurved, BeamRevolve, BeamSweep
+
+        return isinstance(self.beam, (BeamCurved, BeamRevolve, BeamSweep))
 
     def centroid_offset_local(self, axes=None) -> CurveOffsetResult | None:
         """The offset from each end node to the section **centroid**, in the beam's local frame --
@@ -416,16 +490,19 @@ class OffsetHelper:
         (:meth:`has_offset_intent`) and such a beam has its centroid on the node line (the default
         ``geom_beam_no_offset_reference``). Under ``"origin"`` a beam that states no offset gets the
         centroid's place against its profile origin: zero for an I or a box, the centroid shift for an
-        angle or a T.
+        angle, a T or a channel.
 
         It is :meth:`curve_offset_local` -- ``-e`` plus the centroid's place against the profile
         origin -- taken in the beam's own, unrotated frame (``axes`` defaults to ``(xvec, yvec, up)``)
-        so the caller can carry it to global coordinates with the beam's placement.
+        so the caller can carry it to global coordinates with the beam's placement. The components are along the
+        beam's axes either way.
         """
-        if not self.has_offset_intent() and beam_no_offset_reference() == "centroid":
+        if self.has_centroid_on_line():
             return None
-        if axes is None:
+        if axes is None and self.beam.section.type != BaseTypes.CHANNEL:
             axes = (self.beam.xvec, self.beam.yvec, self.beam.up)
+        # A channel takes its ``e1``/``e2`` in the axes of the world, as its solid and its COG do. In a turned part the
+        # other sections take them in the axes of the part here.
         return self.curve_offset_local(axes=axes, strict_centroid=False)
 
     def curve_offset_global(self) -> tuple[np.ndarray, np.ndarray]:
@@ -439,7 +516,7 @@ class OffsetHelper:
         data = self.centroid_offset_local()
         if data is None:
             return np.zeros(3), np.zeros(3)
-        xv, yv, up = (np.asarray(v, dtype=float) for v in (self.beam.xvec, self.beam.yvec, self.beam.up))
+        xv, yv, up = _offset_axes(self.beam, (self.beam.xvec, self.beam.yvec, self.beam.up))
 
         def to_vector(comp) -> np.ndarray:
             return np.asarray(to_global_vectors(self.beam, comp[0] * xv + comp[1] * yv + comp[2] * up), dtype=float)
@@ -479,9 +556,7 @@ class OffsetHelper:
 
     def _apply_curve_offsets(self, p1_abs: np.ndarray, p2_abs: np.ndarray, axes) -> tuple[np.ndarray, np.ndarray]:
         """``p1_abs``/``p2_abs`` shifted by the end1/end2 curve offsets, in the absolute ``axes``."""
-        x_abs = np.asarray(axes[0], dtype=float)
-        y_abs = np.asarray(axes[1], dtype=float)
-        up_abs = np.asarray(axes[2], dtype=float)
+        x_abs, y_abs, up_abs = _offset_axes(self.beam, axes)
 
         # Curve offsets at BOTH ends (local components in beam basis)
         data = self.curve_offset_local(axes=axes)

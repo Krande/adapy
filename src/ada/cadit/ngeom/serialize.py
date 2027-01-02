@@ -7,6 +7,7 @@ the neutral-geometry schema spec for the wire format and tag catalog.
 from __future__ import annotations
 
 import functools
+import math
 import re
 import struct
 from collections import Counter
@@ -267,7 +268,9 @@ class _Encoder:
         self.mesh_kinds = bool(mesh_kinds)
         self._records: list[tuple[int, bytes]] = []
         self._memo: dict[int, int] = {}  # id(obj) -> record index
-        self._pinned_inferred: list = []  # keep transient inferred planes alive (id()-memo safety)
+        # What is in the memo stays alive: the curves of a parametric profile and the plane of a plain face are made
+        # here, and the id() of one that is gone is that of the next, which would get its record.
+        self._pinned: list = []
 
     def _add(self, tag: int, payload: bytes) -> int:
         idx = len(self._records)
@@ -385,6 +388,7 @@ class _Encoder:
         else:
             raise _Unsupported(f"curve {type(c).__name__}")
         self._memo[key] = idx
+        self._pinned.append(c)
         return idx
 
     def _bspline_curve(self, c: cu.BSplineCurveWithKnots) -> int:
@@ -452,6 +456,7 @@ class _Encoder:
         else:
             raise _Unsupported(f"surface {type(s).__name__}")
         self._memo[key] = idx
+        self._pinned.append(s)
         return idx
 
     def _bspline_surface(self, s: su.BSplineSurfaceWithKnots) -> int:
@@ -515,32 +520,36 @@ class _Encoder:
         return self._add(_FACE_BOUND, self.i32(lp) + self.i32(1 if fb.orientation else 0))
 
     def _infer_plane(self, loop) -> su.Plane:
+        """The plane of a polygon, its normal summed over the edges (Newell). In plain floats: for three numbers each
+        numpy call costs many times what it computes, and there were several for each edge. The products of the whole
+        polygon stay with ``np.dot``, which may round a product and a sum at once: so the last digit stays as it was."""
         from ada.geom.placement import Axis2Placement3D
 
-        pts = np.asarray([list(p)[:3] for p in loop.polygon], float)
-        nrm = np.zeros(3)
-        for i in range(len(pts)):
-            nrm += np.cross(pts[i], pts[(i + 1) % len(pts)])
-        ln = float(np.linalg.norm(nrm))
+        pts = [tuple(map(float, p.tolist() if isinstance(p, np.ndarray) else p))[:3] for p in loop.polygon]
+        if any(len(p) != 3 for p in pts):
+            raise ValueError("the plane of a polygon needs points of three coordinates")
+        nx = ny = nz = 0.0
+        for (ax, ay, az), (bx, by, bz) in zip(pts, pts[1:] + pts[:1]):
+            nx += ay * bz - az * by
+            ny += az * bx - ax * bz
+            nz += ax * by - ay * bx
+        normal = np.array((nx, ny, nz))
+        ln = math.sqrt(np.dot(normal, normal))
         if ln < 1e-12:
             raise _Unsupported("degenerate planar face")
-        axis = nrm / ln
-        ref = pts[1] - pts[0]
-        ref = ref - float(np.dot(ref, axis)) * axis
-        rn = float(np.linalg.norm(ref))
-        if rn < 1e-9:
-            alt = np.array([1.0, 0.0, 0.0]) if abs(axis[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
-            ref = np.cross(axis, alt)
-            rn = float(np.linalg.norm(ref))
-        ref = ref / rn
-        plane = su.Plane(
-            position=Axis2Placement3D(location=pts[0].tolist(), axis=axis.tolist(), ref_direction=ref.tolist())
+        ux, uy, uz = nx / ln, ny / ln, nz / ln
+        rx, ry, rz = (b - a for a, b in zip(pts[0], pts[1]))
+        along = float(np.dot((rx, ry, rz), (ux, uy, uz)))
+        rx, ry, rz = rx - along * ux, ry - along * uy, rz - along * uz
+        ref = np.array((rx, ry, rz))
+        rn = math.sqrt(np.dot(ref, ref))
+        if rn < 1e-9:  # the first edge has no length: across the normal and x, or y for a normal near x
+            rx, ry, rz = (0.0, uz, -uy) if abs(ux) < 0.9 else (-uz, 0.0, ux)
+            ref = np.array((rx, ry, rz))
+            rn = math.sqrt(np.dot(ref, ref))
+        return su.Plane(
+            position=Axis2Placement3D(location=pts[0], axis=(ux, uy, uz), ref_direction=(rx / rn, ry / rn, rz / rn))
         )
-        # Pin it: surface() memoizes by id(), and a transient inferred plane would be GC'd right
-        # after — the next face's plane reusing the freed id() then collides in the memo and gets
-        # the previous plane's record, mis-placing the face. Keep every inferred plane alive.
-        self._pinned_inferred.append(plane)
-        return plane
 
     def face_surface(self, f: su.Face) -> int:
         fs = getattr(f, "face_surface", None)
@@ -785,21 +794,8 @@ class _Encoder:
           frame, so transform the global axis into position-local here."""
         import math
 
-        import numpy as np
-
         pos = ras.position
-        xdir = np.asarray(pos.ref_direction if pos.ref_direction is not None else (1.0, 0.0, 0.0), dtype=float)
-        zdir = np.asarray(pos.axis if pos.axis is not None else (0.0, 0.0, 1.0), dtype=float)
-        xdir = xdir / (np.linalg.norm(xdir) or 1.0)
-        zdir = zdir / (np.linalg.norm(zdir) or 1.0)
-        ydir = np.cross(zdir, xdir)
-        rot = np.column_stack([xdir, ydir, zdir])  # local->world; rot.T is world->local
-        origin = np.asarray(pos.location, dtype=float)
-
-        ax_loc_world = np.asarray(ras.axis.location, dtype=float)
-        ax_dir_world = np.asarray(ras.axis.axis, dtype=float)
-        local_loc = rot.T @ (ax_loc_world - origin)
-        local_dir = rot.T @ ax_dir_world
+        local_loc, local_dir = local_revolution_axis(pos, ras.axis)
 
         face = self._profile_face(ras.swept_area)
         axis_rec = self._add(_PLACEMENT1, self.v3(tuple(local_loc)) + self.v3(tuple(local_dir)))
@@ -1406,6 +1402,25 @@ def general_directrix_frames(directrix, fixed_reference):
     up /= np.where(np.linalg.norm(up, axis=1, keepdims=True) < 1e-12, 1.0, np.linalg.norm(up, axis=1, keepdims=True))
     # profile u (local x) -> lateral, profile v (local y) -> up
     return pts, lateral, up
+
+
+def local_revolution_axis(position, axis) -> tuple[np.ndarray, np.ndarray]:
+    """Location and direction of a revolution ``axis`` in the system of ``position``, which both are stated beside.
+
+    What rounding leaves of an axis in the plane of the profile (the plane z = 0 of that system) beside that plane is
+    taken off: IFC asks for an axis that is exactly in it."""
+    x = np.asarray(position.ref_direction if position.ref_direction is not None else (1.0, 0.0, 0.0), dtype=float)
+    z = np.asarray(position.axis if position.axis is not None else (0.0, 0.0, 1.0), dtype=float)
+    x = x / (np.linalg.norm(x) or 1.0)
+    z = z / (np.linalg.norm(z) or 1.0)
+    rot = np.column_stack([x, np.cross(z, x), z])  # local->world; rot.T is world->local
+    origin, at = np.asarray(position.location, dtype=float), np.asarray(axis.location, dtype=float)
+    location, direction = rot.T @ (at - origin), rot.T @ np.asarray(axis.axis, dtype=float)
+    if abs(direction[2]) <= 1e-12 * np.linalg.norm(direction):
+        direction[2] = 0.0
+    if abs(location[2]) <= 1e-12 * (np.linalg.norm(origin) + np.linalg.norm(at)):
+        location[2] = 0.0
+    return location, direction
 
 
 def _frame_vectors(pos) -> tuple[tuple, tuple, tuple]:

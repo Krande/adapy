@@ -61,6 +61,20 @@ def _a_fresh_local_job_queue(monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _no_uploads_under_way(monkeypatch):
+    """Each test gets its own empty registry of uploads under way (``pending_uploads``).
+
+    The registry is module-level and an entry lasts an hour, so an upload a test leaves unfinished
+    would otherwise answer 409 to a later test that converts a file of the same name.
+    """
+    try:
+        from ada.comms.rest import pending_uploads
+    except ImportError:  # a test env without the REST stack
+        return
+    monkeypatch.setattr(pending_uploads, "_REGISTRY", {})
+
+
 @pytest.fixture
 def inline_local_jobs(monkeypatch):
     """Worker jobs of a queue-less server run on a thread of this process (``local_jobs.ENV_INLINE``),

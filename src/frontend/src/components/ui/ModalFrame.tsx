@@ -56,7 +56,7 @@ export const ModalFrame: React.FC<ModalFrameProps> = ({title, onClose, header, n
         if (els.length === 0) return;
         const first = els[0];
         const last = els[els.length - 1];
-        if (e.shiftKey && sameStop(document.activeElement, first)) {
+        if (e.shiftKey && (document.activeElement === cardRef.current || sameStop(document.activeElement, first))) {
             e.preventDefault();
             last.focus();
         } else if (!e.shiftKey && sameStop(document.activeElement, last)) {
@@ -80,10 +80,13 @@ export const ModalFrame: React.FC<ModalFrameProps> = ({title, onClose, header, n
                 aria-modal="true"
                 aria-labelledby={titleId}
                 data-testid={testId}
+                // A click on the card's text leaves the focus on the card, not on the page behind it,
+                // where neither Escape nor Tab would reach the dialog.
+                tabIndex={-1}
                 onKeyDown={onKeyDown}
                 // dvh: what a phone's address bar leaves; 2rem: the overlay's padding. The card is dark in
                 // every theme, so the browser's own parts (scrollbars, a select's list) are too.
-                className={`flex max-h-[calc(100dvh-2rem)] w-full flex-col ${width} [color-scheme:dark] rounded-sm border border-gray-700 bg-gray-800 text-gray-100 shadow-xl`}
+                className={`flex max-h-[calc(100dvh-2rem)] w-full outline-none flex-col ${width} [color-scheme:dark] rounded-sm border border-gray-700 bg-gray-800 text-gray-100 shadow-xl`}
             >
                 <div id={titleId} className="shrink-0 px-4 py-3 border-b border-gray-700 text-sm font-semibold">
                     {title}

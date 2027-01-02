@@ -1,8 +1,9 @@
 """Without a CAD kernel: what needs no geometry works, the rest stops with one message.
 
-Building a model and writing and reading IFC need neither adacpp nor pythonocc. A solid, a GLB of
-beams and plates, STEP, Genie XML and a mesh do: they raise the same ImportError, which says what to
-install, instead of leaving every object out one by one.
+Building a model, writing and reading IFC, and writing default STEP need neither adacpp nor
+pythonocc. A solid, a GLB of beams and plates, the B-rep STEP writer, Genie XML and a mesh do:
+they raise the same ImportError, which says what to install, instead of leaving every object out
+one by one.
 
 The first test asks a fresh interpreter that cannot import either package. It costs seconds to start,
 so it answers for all of these at once; the rest run here, with stand-ins for the two backends.
@@ -62,13 +63,14 @@ model = ada.Assembly("a") / part
 model.to_ifc(out / "model.ifc")
 back = ada.from_ifc(out / "model.ifc")
 bm, pl = back.get_by_name("bm"), back.get_by_name("pl")
-result = {"read": [bm.name, bm.section.name, pl.name, pl.t], "raised": {}}
+step_stats = model.to_stp(out / "model.stp")
+result = {"read": [bm.name, bm.section.name, pl.name, pl.t], "step": step_stats, "raised": {}}
 
 for name, call in {
     "beam solid": beam.solid_occ,
     "plate solid": plate.solid_occ,
     "glb": lambda: model.to_gltf(out / "model.glb"),
-    "step": lambda: model.to_stp(out / "model.stp"),
+    "step occ": lambda: model.to_stp(out / "model_occ.stp", writer="occ"),
     "genie xml": lambda: model.to_genie_xml(out / "model.xml"),
     "mesh": lambda: part.to_fem_obj(0.5),
 }.items():
@@ -97,9 +99,10 @@ def test_model_and_ifc_work_without_a_kernel_and_the_rest_says_what_is_missing(t
     result = json.loads(done.stdout.strip().splitlines()[-1])
 
     assert result["read"] == ["bm", "IPE300", "pl", pytest.approx(0.01)]
-    cases = ("beam solid", "plate solid", "glb", "step", "genie xml", "mesh")
+    assert result["step"] == {"emitted": 2, "skipped": 0, "writer": "stream"}
+    cases = ("beam solid", "plate solid", "glb", "step occ", "genie xml", "mesh")
     assert result["raised"] == dict.fromkeys(cases, MESSAGE)
-    assert result["files"] == ["model.ifc"]
+    assert result["files"] == ["model.ifc", "model.stp"]
 
 
 class _NoPythonOcc:

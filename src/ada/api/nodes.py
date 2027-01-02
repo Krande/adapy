@@ -81,12 +81,12 @@ class Node:
         return self._r
 
     def p_roundoff(self, scale_factor: Union[int, float] = 1, precision: int = None) -> None:
-        from ada.core.utils import roundoff
-
         if precision is None:
             precision = self._precision
 
-        self.p = np.array([roundoff(scale_factor * x, precision=precision) for x in self.p])
+        # What ``ada.core.utils.roundoff`` gives (``precision`` + 1 decimals, half to even, no negative zero) in a
+        # fraction of the time: every node of a model comes here when its unit changes
+        self.p = np.array([round(float(scale_factor * x), precision + 1) + 0.0 for x in self.p])
 
     def add_obj_to_refs(self, item) -> None:
         if item not in self.refs:
@@ -111,7 +111,9 @@ class Node:
         if value != self._units:
             scale_factor = Units.get_scale_factor(self._units, value)
 
-            self.p_roundoff(scale_factor)
+            # Rounded to the same length in either unit: 1e-6 mm is 1e-9 m. To 1e-6 m, a position that went to mm and
+            # back would not be the one it was.
+            self.p_roundoff(scale_factor, self._precision + (3 if value == Units.M else 0))
 
             if self._r is not None:
                 self._r *= scale_factor

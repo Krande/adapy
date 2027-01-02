@@ -25,8 +25,10 @@ from ada.geom import Geometry
 from ada.geom.direction import Direction
 from ada.geom.points import Point
 from ada.materials import Material
+from ada.materials.unit_values import density
 from ada.materials.utils import get_material
 from ada.sections import Section
+from ada.sections.concept import SECTION_DIMENSIONS
 from ada.sections.string_to_section import interpret_section_str
 
 if TYPE_CHECKING:
@@ -92,7 +94,7 @@ class BeamHinge:
 
 def _dimensions(sec: Section) -> tuple:
     """What can change in a section in place. The units stand for the outline of a section given by curves."""
-    return sec.units, sec.h, sec.w_top, sec.w_btn, sec.t_w, sec.t_ftop, sec.t_fbtn, sec.r, sec.r_inner, sec.wt
+    return sec.units, *(getattr(sec, name) for name in SECTION_DIMENSIONS)
 
 
 class Beam(BackendGeom):
@@ -140,7 +142,7 @@ class Beam(BackendGeom):
 
         # Section and Material setup
         if isinstance(sec, str):
-            sec, _ = interpret_section_str(sec)
+            sec, _ = interpret_section_str(sec, s=Units.get_scale_factor(Units.MM, self.units), units=self.units)
 
         self._section = sec
         self._section.refs.append(self)
@@ -252,14 +254,22 @@ class Beam(BackendGeom):
     def get_cog(self) -> Point:
         return self.offset_helper.get_cog()
 
-    def get_volume(self) -> float:
+    def _section_area(self) -> float:
         area = self.section.properties.Ax
+        sec_units = self.section.units
+        if sec_units is self._units:
+            return area
+        sec_scale = Units.get_scale_factor(sec_units, self._units)
+        return float(area) * (sec_scale**2)
+
+    def get_volume(self) -> float:
+        area = self._section_area()
         length = self.offset_helper.get_effective_length()  # takes axial offsets into account
         return area * length
 
     def mass_from_volume(self, volume: float) -> float:
-        """The mass of ``volume`` of this beam's material (raises without a material density)."""
-        return volume * self.material.model.rho
+        """The mass (kg) of ``volume`` (in ``self.units^3``) of this beam's material."""
+        return volume * density(self.material, self.units)
 
     def get_mass(self) -> float:
         return self.mass_from_volume(self.get_volume())
@@ -267,7 +277,7 @@ class Beam(BackendGeom):
     def get_cog_and_volume(self) -> tuple[Point, float]:
         """COG and volume from a single curve-offset solve: (get_cog(), get_volume())."""
         cog, length = self.offset_helper.get_cog_and_length()
-        return cog, self.section.properties.Ax * length
+        return cog, self._section_area() * length
 
     def get_cog_and_mass(self) -> tuple[Point, float]:
         """COG and mass from a single curve-offset solve.
@@ -300,12 +310,13 @@ class Beam(BackendGeom):
 
         return get_singular_node_by_volume(self.parent.fem.nodes, self.n1.p + fraction * self.length * self.xvec)
 
-    def get_outer_points_at_point(self, point: Point) -> list[Point]:
+    def get_outer_points_at_point(self, point: Point, section: Section | None = None) -> list[Point]:
+        """The outline of ``section``, by default the beam's own, with its origin at ``point``"""
         from itertools import chain
 
         from ada.core.vector_transforms import local_2_global_points
 
-        section_profile = self.section.get_section_profile(False)
+        section_profile = (section or self.section).get_section_profile(False)
         if section_profile.disconnected:
             ot = list(chain.from_iterable([x.points2d for x in section_profile.outer_curve_disconnected]))
         else:
@@ -318,22 +329,30 @@ class Beam(BackendGeom):
 
     def get_outer_points(self) -> tuple[list[Point], list[Point]]:
         """Returns outer points of beam, where its solid is"""
+        if self.section.type == self.section.TYPES.CHANNEL:
+            from ada.core.vector_transforms import local_2_global_points
+
+            frame = geo_conv.straight_beam_frame(self)
+            outline = self.section.get_section_profile(True).outer_curve.points2d
+            p1, p2 = (local_2_global_points(outline, p, frame.yvec, frame.xvec) for p in (frame.origin, frame.end))
+            return p1, p2
         # An eccentricity runs from the section's origin to the node (``OffsetHelper.curve_offset_local``)
         p1 = self.n1.p - self.e1 if self.e1 is not None else self.n1.p
         p2 = self.n2.p - self.e2 if self.e2 is not None else self.n2.p
+        end_section = getattr(self, "taper", None) or self.section
         if not self.offset_helper.has_offset_intent():
             # The outline is drawn from the profile ORIGIN; a beam that states no offset has on its node line what
             # ``Config().geom_beam_no_offset_reference`` says, by default its centroid, one centroid shift off the
             # origin for an angle or a T (as the solid, ``straight_beam_frame``, draws it).
             from ada.api.beams.justification import no_offset_node_line_local
 
-            dz = float(no_offset_node_line_local(self.section, strict=False)[2])
-            if dz != 0.0:
+            dz1, dz2 = (float(no_offset_node_line_local(s, strict=False)[2]) for s in (self.section, end_section))
+            if dz1 != 0.0 or dz2 != 0.0:
                 up = np.asarray(self.up, dtype=float)
-                p1 = Point(*(np.asarray(p1, dtype=float) - dz * up))
-                p2 = Point(*(np.asarray(p2, dtype=float) - dz * up))
+                p1 = Point(*(np.asarray(p1, dtype=float) - dz1 * up))
+                p2 = Point(*(np.asarray(p2, dtype=float) - dz2 * up))
         nodes_p1 = self.get_outer_points_at_point(p1)
-        nodes_p2 = self.get_outer_points_at_point(p2)
+        nodes_p2 = self.get_outer_points_at_point(p2, end_section)
 
         return nodes_p1, nodes_p2
 
@@ -460,6 +479,8 @@ class Beam(BackendGeom):
             pen.units = value
         scale = Units.get_scale_factor(self._units, value)
         self._e1, self._e2 = (None if e is None else Direction(*(e * scale)) for e in (self._e1, self._e2))
+        self._placement = self._placement.with_scaled_origin(scale)
+        self._orientation = self._orientation.with_scaled_origin(scale)
 
         self._units = value
         self._geometry_changed()
