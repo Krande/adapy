@@ -162,7 +162,7 @@ function init(viewport: ViewportApi, h: OverlayHandle): (() => void) | void {
             useFemConceptsStore.getState().showAll();
             // Other UI shells show the concepts under the Scene panel's `fem` mode.
             useSceneInfoStore.getState().setMode("fem");
-            openSimulationPanel(MODEL_TAB);
+            openSimulationPanel(MODEL_TAB, {unasked: true});
         }
     };
 

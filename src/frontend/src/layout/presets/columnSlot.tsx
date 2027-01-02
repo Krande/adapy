@@ -27,10 +27,17 @@ export const COLUMN_SLOT_ATTR = "data-column-slot";
 /** A panel's slot in the column: shrinks with the others, scrolls what does not fit, gone when empty. */
 export const CLASSIC_COLUMN_SLOT_CLASS = "flex flex-col shrink min-h-0 overflow-y-auto overscroll-contain empty:hidden";
 
-/** Panel `panelId`'s slot in the column, around whatever the panel draws (nothing: no slot shown). */
-export function ColumnSlot({panelId, children}: {panelId: string; children?: React.ReactNode}) {
+/** The column while a panel in it is put away: a press where that panel is goes to what is behind it. */
+export const COLUMN_WITH_AWAY: React.CSSProperties = {pointerEvents: "none"};
+const AWAY: React.CSSProperties = {visibility: "hidden"};
+const BESIDE_AWAY: React.CSSProperties = {pointerEvents: "auto"};
+
+/** Panel `panelId`'s slot in the column, around whatever the panel draws (nothing: no slot shown).
+ *  `away`: the column's panels that are put away -- invisible, and mounted, so they come back as they were. */
+export function ColumnSlot({panelId, away, children}: {panelId: string; away?: readonly string[]; children?: React.ReactNode}) {
+  const style = !away?.length ? undefined : away.includes(panelId) ? AWAY : BESIDE_AWAY;
   return (
-    <div className={CLASSIC_COLUMN_SLOT_CLASS} {...{[COLUMN_SLOT_ATTR]: panelId}}>
+    <div style={style} className={CLASSIC_COLUMN_SLOT_CLASS} {...{[COLUMN_SLOT_ATTR]: panelId}}>
       {children}
     </div>
   );

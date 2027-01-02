@@ -63,7 +63,7 @@ import {useIsNarrow} from "@/utils/useIsMobile";
 import type {WindowDock} from "@/components/ui/PanelFrame";
 import {ClassicZoneKeys, ColumnDropTarget, UndockedLayer, columnActions} from "./classicUndock";
 import {GridView, ViewportDropTarget} from "./classicGrid";
-import {ColumnSlot} from "./columnSlot";
+import {COLUMN_WITH_AWAY, ColumnSlot} from "./columnSlot";
 import {setPlacedElsewhere} from "../placedElsewhere";
 import {installMainWindow, windowBus} from "../windows";
 import {hostMirror} from "../windowMirror";
@@ -224,8 +224,8 @@ export const CLASSIC_COLUMN_CLASS =
 const NO_PANELS: readonly PanelId[] = [];
 
 /** The panel column: the column panels that are open, stacked (also a composed preset's sheet).
- *  `except`: panels a composed preset draws in a frame of its own. */
-export function ClassicColumn({proceduralActive, except = NO_PANELS}: {proceduralActive: boolean; except?: readonly PanelId[]}) {
+ *  `except`: panels a composed preset draws in a frame of its own; `away`: open ones it has put away. */
+export function ClassicColumn({proceduralActive, except = NO_PANELS, away = NO_PANELS}: {proceduralActive: boolean; except?: readonly PanelId[]; away?: readonly PanelId[]}) {
   const {preset, env} = useLayout();
   const customisable = useCustomisablePanels();
   const doc = useClassicDoc();
@@ -236,7 +236,7 @@ export function ClassicColumn({proceduralActive, except = NO_PANELS}: {procedura
   const render = (p: RegisteredPanel) => (
     <React.Fragment key={p.id}>
       {shownPlace(doc, p.id, customisable, narrow) === "home" && (
-        <ColumnSlot panelId={p.id}>
+        <ColumnSlot panelId={p.id} away={away}>
           <ColumnPanel
             panel={p}
             state={states.get(p.id)!}
@@ -256,6 +256,7 @@ export function ClassicColumn({proceduralActive, except = NO_PANELS}: {procedura
   return (
     <div
       className={CLASSIC_COLUMN_CLASS}
+      style={away.length ? COLUMN_WITH_AWAY : undefined}
       {...(customisable ? {[ZONE_ATTR]: "column"} : {})}
     >
       {panels.filter((p) => order(p) < PLUGIN_MENU_COLUMN_ORDER).map(render)}
@@ -266,7 +267,7 @@ export function ClassicColumn({proceduralActive, except = NO_PANELS}: {procedura
             {mounted}
           </PluginColumnFrame>
         )}
-        slot={(slot, node) => <ColumnSlot panelId={slot.id}>{node}</ColumnSlot>}
+        slot={(slot, node) => <ColumnSlot panelId={slot.id} away={away}>{node}</ColumnSlot>}
       />
       {panels.filter((p) => order(p) >= PLUGIN_MENU_COLUMN_ORDER).map(render)}
     </div>

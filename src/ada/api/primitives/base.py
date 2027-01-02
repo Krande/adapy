@@ -100,10 +100,8 @@ def _bake_placement_into_facelike(geom, pt):
             out.append(nf)
         return out
 
-    if isinstance(geom, geo_su.TriangulatedFaceSet):
-        return geo_su.TriangulatedFaceSet([pt(p) for p in geom.coordinates], geom.normals, geom.indices)
-    if isinstance(geom, geo_su.PolygonalFaceSet):
-        return geo_su.PolygonalFaceSet([pt(p) for p in geom.coordinates], geom.faces, geom.closed)
+    if isinstance(geom, (geo_su.TriangulatedFaceSet, geo_su.PolygonalFaceSet)):
+        return replace(geom, coordinates=[pt(p) for p in geom.coordinates])
     if isinstance(geom, geo_su.FaceBasedSurfaceModel):
         cfs = []
         for c in geom.fbsm_faces:

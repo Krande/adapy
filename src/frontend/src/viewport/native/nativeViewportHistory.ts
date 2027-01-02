@@ -207,6 +207,11 @@ function keyOfSource(scene: NativeScene, sourceName: string): string | null {
     return null;
 }
 
+/** The models loaded from a source named `sourceName`, in the order they came. */
+function keysOfSource(scene: NativeScene, sourceName: string): string[] {
+    return [...scene.modelSources()].filter(([, source]) => source === sourceName).map(([key]) => key);
+}
+
 /** How long a model that is being loaded again is waited for before its view is given up. */
 const LOADED_AGAIN_TIMEOUT_MS = 5000;
 
@@ -236,6 +241,8 @@ export function nativeSourceViews(scene: NativeScene): SourceViews & {release: (
     // they looked like is noted as they go, until the removal's entry asks.
     let replaced = new Map<string, RecordedSourceView>();
     const note = () => {
+        // (a load into a scene that was emptied for it: what was noted then is what it replaces)
+        if (!scene.objectCount) return;
         replaced = new Map();
         if (!scene.hiddenKeys.size && !scene.selectedKeys.size) return;
         for (const [key, source] of scene.modelSources()) {
@@ -251,6 +258,19 @@ export function nativeSourceViews(scene: NativeScene): SourceViews & {release: (
             const view = replaced.get(sourceName) ?? null;
             replaced.delete(sourceName);
             return view;
+        },
+        captureReplaced: (sourceName) => {
+            // Beside the other one still, when that joined the models on screen.
+            const beside = keysOfSource(scene, sourceName).at(-2);
+            if (beside !== undefined) return viewOf(scene, beside);
+            const view = replaced.get(sourceName) ?? null;
+            replaced.delete(sourceName);
+            return view;
+        },
+        dropReplaced: (sourceName) => {
+            const keys = keysOfSource(scene, sourceName).slice(0, -1);
+            scene.unloadModels(keys);
+            return keys;
         },
         apply: async (sourceName, view) => {
             const key = await whenOnScreen(scene, sourceName);

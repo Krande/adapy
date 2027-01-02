@@ -4,6 +4,7 @@ import {useOptionsStore} from "@/state/optionsStore";
 import {clearFaceHighlight} from "@/utils/mesh_select/faceHighlight";
 import {useObjectInfoStore} from "@/state/objectInfoStore";
 import {markGroupParts, readGroupParts} from "@/utils/groups/groupModel";
+import {useTreeViewStore} from "../treeViewStore";
 import {addModelTree} from "./addModelTree";
 import {CachedModels} from "./cachedModels";
 
@@ -24,7 +25,12 @@ export async function cacheAndBuildTree(
     sourceName?: string,
     /** What the caller calls this model -- a site's label, a model's name -- for its root row. */
     displayName?: string,
+    /** False: the model goes in the scene only after this, whatever is cleared meanwhile. Else its rows are for
+     *  what is on screen now, and are not added once the tree has been emptied. */
+    {inScene = true}: {inScene?: boolean} = {},
 ): Promise<void> {
+    const {treeClears} = useTreeViewStore.getState();
+    const wanted = () => !inScene || useTreeViewStore.getState().treeClears === treeClears;
     // 1) extract
     const hierarchy = (rawUserData["id_hierarchy"] ?? {}) as Record<
         string,
@@ -85,6 +91,7 @@ export async function cacheAndBuildTree(
             if (root && parts && sourceName) markGroupParts(root, sourceName, parts);
             return root;
         };
-        await addModelTree(key, build, sourceName, displayName);
+        await addModelTree(key, build, sourceName, displayName, wanted);
+        if (!wanted()) cachedModels.forget(key);
     });
 }

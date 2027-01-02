@@ -1357,6 +1357,45 @@ async function onPhone(run: () => Promise<void>) {
   }
 }
 
+test("minimal on a phone: its own sheet waits behind a panel's, with its tool in hand, and its button brings it back", async () => {
+  resetScene();
+  const v = standInViewport();
+  const off = setActiveViewport(v.vp as never);
+  await onPhone(async () => {
+    const page = await mountAt("http://localhost/?preset=minimal");
+    const away = (id: string) => (page.find(id) as unknown as { style: { visibility?: string } }).style.visibility === "hidden";
+    try {
+      await act(async () => useSceneFrameStore.setState({ hasContent: true }));
+      await press(page.find("minimal-tool-more"), "More");
+      await press(page.find("minimal-tool-measure"), "Measure");
+      assert.equal(useMeasureStore.getState().tool, "distance");
+      await act(async () => void reveal(CORE_PANEL_IDS.scene));
+      await settle();
+      assert.equal(away("minimal-sheet-measure"), true);
+      assert.equal(useMeasureStore.getState().tool, "distance", "put away, the tool stays up");
+      await escape();
+      assert.equal(page.find("minimal-sheet-measure") !== null, true, "Escape does not close it unseen");
+      await act(async () => void hide(CORE_PANEL_IDS.scene));
+      await settle();
+      assert.equal(away("minimal-sheet-measure"), false);
+
+      await press(page.find("minimal-tool-section"), "Section");
+      assert.equal(useMeasureStore.getState().tool, null, "another of the layout's own sheets closes it, as ever");
+      await act(async () => void reveal(CORE_PANEL_IDS.scene));
+      await settle();
+      assert.equal(away("minimal-sheet-section"), true);
+      assert.equal(page.find("minimal-tool-section")!.getAttribute("aria-pressed"), "false");
+      await press(page.find("minimal-tool-section"), "Section");
+      assert.equal(away("minimal-sheet-section"), false);
+      assert.equal(page.find("minimal-tool-section")!.getAttribute("aria-pressed"), "true");
+    } finally {
+      hide(CORE_PANEL_IDS.scene);
+      await page.unmount();
+      off();
+    }
+  });
+});
+
 test("the Layout option: Classic by default; a choice is kept in the flag's own key and offers the reload it needs", async () => {
   localStorage.removeItem(F.PRESET_STORAGE_KEY);
   const page = await mountAt("http://localhost/", React.createElement(LayoutPresetOptions));
@@ -1851,4 +1890,35 @@ test("storage in a window: Open is off while it is minimised, and Online storage
       setCustomisablePanels(false);
     });
   }
+});
+
+test("storage on a phone takes turns with a tool's sheet, and Escape and its button act on the one on screen", async () => {
+  resetScene();
+  resetAssets();
+  await onPhone(async () => {
+    await withScopes(true, [PERSONAL, PROJECT], async (page) => {
+      const isAway = (el: El | null) => (el as unknown as { style: { visibility?: string } }).style.visibility === "hidden";
+      const storage = () => isAway(page.el.querySelector(`[data-column-slot="${storagePanel}"]`));
+      const section = () => isAway(page.find("minimal-sheet-section"));
+      const pressed = () => page.find("minimal-tool-open")!.getAttribute("aria-pressed");
+      await press(page.find("minimal-tool-section"), "Section");
+      await act(async () => void reveal(storagePanel));
+      await settle();
+      assert.deepEqual([storage(), section(), pressed()], [false, true, "true"]);
+      await escape();
+      assert.equal(page.find("minimal-sheet-section") !== null, true, "Escape does not close Section unseen");
+      await press(page.find("minimal-tool-open"), "Files");
+      assert.equal(isPanelOpen(storagePanel), false);
+      assert.equal(section(), false, "Section is back");
+
+      await act(async () => void reveal(storagePanel));
+      await act(async () => void reveal(CORE_PANEL_IDS.scene));
+      await settle();
+      assert.deepEqual([storage(), pressed()], [true, "false"]);
+      await act(async () => void hide(CORE_PANEL_IDS.scene));
+      await settle();
+      assert.equal(storage(), false);
+      await act(async () => void hide(storagePanel));
+    });
+  });
 });

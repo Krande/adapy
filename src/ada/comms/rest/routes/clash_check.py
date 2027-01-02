@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from collections import Counter
 from dataclasses import replace
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -35,7 +36,8 @@ from ada.clash.group import (
     group_token,
     normalise_group,
 )
-from ada.clash.options import ClashOptions
+from ada.clash.joint_ids import unclear_ids_message
+from ada.clash.options import CHECK_RULES, ClashOptions
 from ada.clash.result import ClashResultError, parse_clash_result
 from ada.clash.sidecar import files_of_group
 
@@ -98,7 +100,10 @@ async def _source_content_token(reads: ProviderReads, source_key: str) -> str:
 
 
 def _options_token(options: ClashOptions) -> str:
-    return hashlib.sha256(json.dumps(options.to_dict(), sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    """The options and the version of the rules they are read by: a result computed by older rules is under
+    another key, so it is never served for a new check."""
+    asked = json.dumps({"rules": CHECK_RULES, "options": options.to_dict()}, sort_keys=True)
+    return hashlib.sha256(asked.encode("utf-8")).hexdigest()[:16]
 
 
 #: Separates the clash check's use of a collection listing token from the roll-up's.
@@ -121,8 +126,8 @@ async def _geometry_options_token(reads: ProviderReads, options: ClashOptions, c
     The match rules' version (``geometry_source.MATCH_RULES``) is part of it too: a result is as
     much a function of how members were matched as of what was published.
 
-    Without a geometry provider the plain options token is returned unchanged, so the derived key of
-    every default check -- and every result cached before this -- stays where it was.
+    Without a geometry provider it is the plain options token: what is published does not move the
+    derived key of a default check.
     """
     token = _options_token(options)
     if options.geometry_provider is None:
@@ -814,10 +819,13 @@ async def api_clash_detail(
         raise HTTPException(status_code=502, detail=f"{result_key}: clash result carries no source_key")
     await require_keys(ctx, request, user, scope_obj, result.source_key, result.provenance.get("group"))
 
-    known_ids = {j.id for j in result.joints}
-    absent = [jid for jid in joint_ids if jid not in known_ids]
+    listed = Counter(j.id for j in result.joints)
+    absent = [jid for jid in joint_ids if jid not in listed]
     if absent:
         raise HTTPException(status_code=404, detail=f"joint id(s) not in this result: {', '.join(absent)}")
+    unclear = [jid for jid in joint_ids if listed[jid] > 1]
+    if unclear:
+        raise HTTPException(status_code=409, detail=unclear_ids_message(unclear))
 
     geometry_provider = result.provenance.get("geometry_provider")
     capability = await _detail_capability(

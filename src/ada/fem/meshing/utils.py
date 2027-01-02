@@ -373,17 +373,17 @@ def node_reordering(elem_type, nodes):
 
 
 def build_bm_lines(model: gmsh.model, bm: Beam, point_tol):
-    p1, p2 = bm.n1.p, bm.n2.p
     con_props = bm.connection_props
     midpoints = con_props.calc_con_points(point_tol=point_tol)
 
+    # The gmsh model is global and so is a joint's centre, the beam and its connection points are in the beam's
+    # local system
+    p1, p2 = to_global_points(bm, [bm.n1.p, bm.n2.p])
     if con_props.connected_end1 is not None:
-        p1 = con_props.connected_end1.centre
+        p1 = np.asarray(con_props.connected_end1.centre, dtype=float)
     if con_props.connected_end2 is not None:
-        p2 = con_props.connected_end2.centre
+        p2 = np.asarray(con_props.connected_end2.centre, dtype=float)
 
-    # The gmsh model is global, the beam and its connection points are in the beam's local system
-    p1, p2 = to_global_points(bm, [p1, p2])
     midpoints = [to_global_points(bm, p) for p in midpoints]
 
     s = get_point(model, p1, point_tol)
