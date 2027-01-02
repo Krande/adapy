@@ -11,6 +11,10 @@ class FEAnalysisUnsuccessfulError(Exception):
     pass
 
 
+#: The codes of a run nothing is known of: no message file, saved output or log of it.
+_NO_VERDICT = ("NO_MESS", "NO_RUN_LOG", "no_sestra_log", "NO_STA")
+
+
 class FEASolveFailed(FEAnalysisUnsuccessfulError):
     """A solver ran and said the solve failed: raised by the runner instead of reading the results.
 
@@ -18,7 +22,7 @@ class FEASolveFailed(FEAnalysisUnsuccessfulError):
     that stopped, CalculiX's .frd its header -- and reading it gives a partial answer or an opaque reader error. This
     carries what the solver said, by name:
 
-    * ``solver``: ``"code_aster"``, ``"calculix"`` or ``"sestra"``
+    * ``solver``: ``"code_aster"``, ``"calculix"``, ``"sestra"``, ``"abaqus"`` or ``"opencourant"``
     * ``code``: the first message code (Code_Aster's ``<FACTOR_11>`` as ``"FACTOR_11"``; for CalculiX, which has no
       codes, the routine of its first ``*ERROR in <routine>`` line, or a short tag such as ``"spooles_singular"``)
     * ``codes``: every distinct code, in order
@@ -51,3 +55,9 @@ class FEASolveFailed(FEAnalysisUnsuccessfulError):
         if hint:
             text += f"\nCause and fix: {hint}"
         super().__init__(text)
+
+    @property
+    def verdict_unknown(self) -> bool:
+        """The solver left no word on how the run ended, so its result may be a finished one: not to be overwritten
+        unasked."""
+        return self.code in _NO_VERDICT
