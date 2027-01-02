@@ -204,15 +204,17 @@ def test_what_is_not_in_the_source_is_an_error(source, tmp_path):
         lay_out(run._replace(files=["tests", "gone"]), source, ["tests/test_ships.py"], tmp_path / "gone")
 
 
-#: Stands in for git, rsync, python3 and pixi: writes down where it was called and with what, and leaves behind
+#: Stands in for git, python3 and pixi: writes down where it was called and with what, and leaves behind
 #: the files the next step of feedstock_build.sh reads.
 STAND_IN = """\
 #!/bin/bash
 name="${0##*/}"
 printf -v line '%s\\t' "$name" "$PWD" "$@"
-printf '%s\\n' "$line" >> "$CALLS"  # in one write: git and rsync run at the same time
+printf '%s\\n' "$line" >> "$CALLS"
 case "$name $*" in
-    "rsync "*) cat > /dev/null ;;  # or the writer of the pipe is killed, now and then
+    "python3 "*"/release_packages.py "*)
+        mkdir -p "${@: -1}/adapy-1" && tar -czf "${@: -1}/a.tar.gz" -C "${@: -1}" adapy-1
+        echo "0123  a.tar.gz" > "${@: -1}/a.tar.gz.sha256" ;;
     "git -C "*" rev-parse --show-toplevel") echo "$FAKE_REPO" ;;
     "git init "*)
         mkdir -p "${@: -1}/.scripts"
@@ -233,11 +235,9 @@ esac
 @pytest.mark.parametrize("tests", ["tests/test_a.py", ""], ids=["some tests", "whole package"])
 def test_the_work_folder_may_be_relative_to_any_directory(tmp_path, tests):
     fake_repo, tools, start = (tmp_path / name for name in ("repo", "tools", "start"))
-    viewer = fake_repo / "src/ada/visit/rendering/resources/index.zip"
-    for folder in (viewer.parent, tools, start):
+    for folder in (fake_repo, tools, start):
         folder.mkdir(parents=True)
-    viewer.touch()
-    for name in ("git", "rsync", "python3", "pixi"):
+    for name in ("git", "python3", "pixi"):
         (tools / name).write_text(STAND_IN, encoding="utf-8")
         (tools / name).chmod(0o755)
     calls = tmp_path / "calls"
@@ -250,9 +250,12 @@ def test_the_work_folder_may_be_relative_to_any_directory(tmp_path, tests):
 
     feedstock = start.resolve() / "new" / "work" / "ada-py-feedstock"
     called = [line.rstrip("\t").split("\t") for line in calls.read_text(encoding="utf-8").splitlines()]
-    # The source is copied from inside the checkout, and the last step runs inside the work folder.
-    (copy,) = [call for call in called if call[0] == "rsync"]
-    assert copy[1] == str(fake_repo) and copy[-1] == f"{feedstock}/adapy-src/"
+    # The archive lies inside the feedstock, and the recipe takes it from where the build sees it.
+    (archive,) = [call for call in called if call[2].endswith("/release_packages.py")]
+    assert archive[3:] == ["--root", str(fake_repo), "archive", "--worktree", "--out", f"{feedstock}/adapy-source"]
+    (localised,) = [call for call in called if call[2].endswith("/localise_feedstock_recipe.py")]
+    seen_at = f"{feedstock}" if tests else "/home/feedstock"
+    assert localised[4:8] == ["--archive", f"{seen_at}/adapy-source/a.tar.gz", "--sha256", "0123"]
     run = feedstock / "build_artifacts" / "packaged-tests"
     if tests:
         manifest = ["--manifest-path", str(run / "pixi.toml")]

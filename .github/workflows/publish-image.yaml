@@ -152,7 +152,22 @@ jobs:
           cache-from: type=gha,scope=worker
           cache-to: type=gha,mode=max,scope=worker
 
+  # The docs' notebooks embed the viewer. It is built from the tag's sources, not taken from the commit. npm runs
+  # here, so unlike the other jobs this one can't push images.
+  viewer-bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/viewer-from-sources
+
   docs:
+    needs: viewer-bundle
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -160,6 +175,11 @@ jobs:
           # docs/conf.py derives the footer release string from git describe,
           # so the build needs tags (passed in as ADA_DOCS_RELEASE/_DATE).
           fetch-depth: 0
+
+      - name: The viewer built by this run
+        uses: ./.github/actions/viewer-bundle
+        with:
+          artifact: release-viewer
 
       - uses: docker/setup-buildx-action@v4
 

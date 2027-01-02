@@ -5,11 +5,13 @@ runs on the committed bundle, and a job skipped because ``viewer`` failed, which
 passed. The scripts of the composite actions are taken from the YAML and run with bash.
 """
 
+import hashlib
 import os
 import pathlib
 import shutil
 import subprocess
 import sys
+import tarfile
 
 import pytest
 
@@ -21,6 +23,7 @@ yaml = pytest.importorskip("yaml")
 
 BUILD = "./.github/actions/viewer-build"
 USE = "./.github/actions/viewer-bundle"
+FRESH = "./.github/actions/viewer-from-sources"
 BUNDLE = "src/ada/visit/rendering/resources/index.zip"
 STAMP = f"{BUNDLE}.inputs"
 
@@ -100,8 +103,88 @@ def test_the_checks_of_a_pull_request_keep_their_names():
     } <= names
 
 
-def test_the_release_builds_from_no_cache():
-    assert BUILD not in _uses(_jobs("release-on-new-tag.yaml")["pypi"])
+# --- what is published ------------------------------------------------------------------------------
+
+PUBLISH = "release-on-new-tag.yaml"
+IMAGES = "publish-image.yaml"
+ONLY_ON_A_TAG = "startsWith(github.ref, 'refs/tags/')"
+
+
+def _workflow(name: str) -> dict:
+    return yaml.safe_load((REPO / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    "workflow, builder, users", [(PUBLISH, "viewer", {"packages"}), (IMAGES, "viewer-bundle", {"docs"})]
+)
+def test_what_is_published_has_a_viewer_built_from_the_tag(workflow, builder, users):
+    jobs = _jobs(workflow)
+    assert [name for name, job in jobs.items() if FRESH in _uses(job)] == [builder]
+    assert not any(BUILD in _uses(job) for job in jobs.values())
+    assert {name for name, job in jobs.items() if USE in _uses(job)} == users
+    for name in users:
+        # Without `if` a failed build stops the job, and the run is red.
+        assert _needs(jobs[name]) == [builder] and "if" not in jobs[name]
+        # The macOS tests of a release upload `viewer-bundle`, maybe from a cache, in the same run.
+        (use,) = [step for step in jobs[name]["steps"] if step.get("uses") == USE]
+        assert use["with"] == {"artifact": "release-viewer"}
+
+
+@pytest.mark.parametrize("workflow, builder", [(PUBLISH, "viewer"), (IMAGES, "viewer-bundle")])
+def test_the_job_that_runs_npm_can_only_read(workflow, builder):
+    job = _jobs(workflow)[builder]
+    assert job["permissions"] == {"contents": "read"}
+    assert "secrets." not in str(job) and "github.token" not in str(job)
+    checkout, build = job["steps"]
+    assert checkout["with"]["persist-credentials"] is False and "with" not in build
+
+
+def test_one_job_of_a_release_can_write_and_it_runs_one_script():
+    workflow = _workflow(PUBLISH)
+    jobs = workflow["jobs"]
+    assert workflow["permissions"] == {"contents": "read"}
+    assert set(workflow[True]) == {"workflow_dispatch", "push"}  # PyYAML reads `on` as True
+    assert {name: job["permissions"] for name, job in jobs.items() if "permissions" in job} == {
+        "macos": {"contents": "read", "issues": "write"},
+        "viewer": {"contents": "read"},
+        "packages": {"contents": "read"},
+        "archive": {"contents": "write"},
+    }
+    archive = jobs["archive"]
+    assert archive["if"] == ONLY_ON_A_TAG and "env" not in archive and "env" not in workflow
+    assert [use.split("@")[0] for use in _uses(archive)] == ["actions/checkout", "actions/download-artifact", ""]
+    assert archive["steps"][0]["with"] == {"persist-credentials": False}
+    (run,) = [step for step in archive["steps"] if "run" in step]
+    assert run["run"].startswith("python3 scripts/packaging/attach_archive.py ") and "${{" not in run["run"]
+    assert run["env"]["SHA256"] == "${{ needs.packages.outputs.sha256 }}"
+    # The token and the password are in the one step that needs each.
+    assert str(workflow).count("github.token") == str(workflow).count("secrets.") == 1
+    assert "secrets.PYPI_API_TOKEN" in str(jobs["pypi"]["steps"][-1])
+
+
+def test_the_finished_packages_are_opened_before_any_is_handed_on():
+    jobs = _jobs(PUBLISH)
+    steps = jobs["packages"]["steps"]
+    runs = [step.get("run", "") for step in steps]
+    viewer = _uses(jobs["packages"]).index(USE)
+    build = next(i for i, run in enumerate(runs) if "python -m build" in run)
+    archive = next(i for i, run in enumerate(runs) if "release_packages.py archive" in run)
+    check = next(i for i, run in enumerate(runs) if "release_packages.py check" in run)
+    uploads = [i for i, use in enumerate(_uses(jobs["packages"])) if use.startswith("actions/upload-artifact@")]
+    assert viewer < build < archive < check < min(uploads)
+    assert not any("if" in steps[i] or "continue-on-error" in steps[i] for i in (viewer, build, archive, check))
+    handed_on = {steps[i]["with"]["name"] for i in uploads}
+    taken = {
+        name: [s["with"]["name"] for s in jobs[name]["steps"] if "download-artifact" in s.get("uses", "")]
+        for name in ("archive", "pypi")
+    }
+    assert taken == {"archive": ["release-archive"], "pypi": ["release-packages"]}
+    assert handed_on == {"release-archive", "release-packages"}
+    # Nothing is built where it is published.
+    assert [use.split("@")[0] for use in _uses(jobs["pypi"])] == [
+        "actions/download-artifact",
+        "pypa/gh-action-pypi-publish",
+    ]
 
 
 RELEASE = "tag-on-pr-merge.yaml"
@@ -114,7 +197,7 @@ def _release() -> dict:
 def test_the_job_that_runs_npm_before_a_release_can_write_nothing():
     workflow = _release()
     assert workflow["permissions"] == {}
-    builders = [name for name, job in workflow["jobs"].items() if "wbuild" in str(job)]
+    builders = [name for name, job in workflow["jobs"].items() if FRESH in _uses(job) or "wbuild" in str(job)]
     assert builders == ["viewer"]
     for name, rights in (
         ("viewer", {"contents": "read", "pull-requests": "read"}),
@@ -131,7 +214,7 @@ def test_the_job_that_runs_npm_before_a_release_can_write_nothing():
 
 
 def test_the_viewer_of_a_release_comes_from_no_cache_and_is_checked():
-    steps = _release()["jobs"]["viewer"]["steps"]
+    steps = _steps(FRESH)
     assert not any(use.startswith("actions/cache") or use == BUILD for use in _uses({"steps": steps}))
     build = next(s for s in steps if "wbuild" in s.get("run", ""))
     check = next(s for s in steps if "check_bundle_provenance.py" in s.get("run", ""))
@@ -139,7 +222,19 @@ def test_the_viewer_of_a_release_comes_from_no_cache_and_is_checked():
     assert build["run"].index("rm -f") < build["run"].index("wbuild")
     assert "bundle_inputs.py check --built" in check["run"]
     assert steps.index(build) < steps.index(check) < steps.index(upload)
-    assert build["if"] == check["if"] == upload["if"]
+    assert not any("if" in step or "continue-on-error" in step for step in steps)
+
+
+def test_a_release_s_viewer_has_an_artifact_name_of_its_own():
+    """A called workflow shares the run's artifacts, and both uploads overwrite."""
+    action = yaml.safe_load((REPO / FRESH / "action.yml").read_text(encoding="utf-8"))
+    fresh = action["inputs"]["artifact"]["default"]
+    cached = next(s for s in _steps(BUILD) if s.get("uses", "").startswith("actions/upload-artifact@"))
+    assert fresh != cached["with"]["name"] == _use_default()
+
+
+def _use_default() -> str:
+    return yaml.safe_load((REPO / USE / "action.yml").read_text(encoding="utf-8"))["inputs"]["artifact"]["default"]
 
 
 def test_the_viewer_is_committed_before_the_tag_and_a_failure_stops_both():
@@ -203,7 +298,7 @@ def test_a_waiting_release_is_not_thrown_out_by_the_commits_of_a_running_one():
 
 def test_the_builds_are_checked_strictly():
     # Without --built a branch passes with a viewer of other sources.
-    for action in (BUILD, USE):
+    for action in (BUILD, USE, FRESH):
         checks = [s["run"] for s in _steps(action) if "bundle_inputs.py check" in s.get("run", "")]
         assert checks and all("bundle_inputs.py check --built" in run for run in checks)
 
@@ -286,7 +381,10 @@ def test_only_the_viewer_of_the_checkout_is_accepted(checkout, downloaded):
     remove, download, check = _steps(USE)
     assert _run(remove["run"], checkout).returncode == 0
     assert not (checkout / BUNDLE).exists() and not (checkout / STAMP).exists()
-    assert download["with"] == {"name": "viewer-bundle", "path": str(pathlib.PurePosixPath(BUNDLE).parent)}
+    assert download["with"] == {
+        "name": "${{ inputs.artifact }}",
+        "path": str(pathlib.PurePosixPath(BUNDLE).parent),
+    }
     for path, text in artifact.items():
         _put(checkout, path, text)
     result = _run(check["run"], checkout)
@@ -327,17 +425,23 @@ def _feedstock(tmp_path: pathlib.Path) -> str:
 
 
 @_needs_bash
-@pytest.mark.skipif(
-    not sys.platform.startswith("linux") or shutil.which("rsync") is None, reason="needs GNU/Linux and rsync"
-)
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="a script for GNU/Linux")
 @pytest.mark.parametrize("state", ["tracked", "untracked", "ignored", "missing"])
 def test_the_package_build_gets_the_viewer(checkout, tmp_path, state):
-    for script in ("feedstock_build.sh", "localise_feedstock_recipe.py"):
+    for script in (
+        "feedstock_build.sh",
+        "localise_feedstock_recipe.py",
+        "release_packages.py",
+        "attach_archive.py",
+        "check_bundle_provenance.py",
+    ):
         shutil.copy(REPO / "scripts/packaging" / script, checkout / "scripts/packaging")
     _put(checkout, "pyproject.toml", '[project]\nversion = "1.0.1"\n')
     _put(checkout, "pixi.toml", 'ada-cpp = ">=2.1.0,<2.2"  # release-watch: adacpp\n')
     _put(checkout, ".gitignore", "junk\n")
     _put(checkout, "junk", "")
+    git = ["git", "-C", str(checkout), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "-c", "commit.gpgsign=false", "commit", "-qm", "start"], check=True)
     if state in ("untracked", "ignored"):
         subprocess.run(["git", "-C", str(checkout), "rm", "-q", "--cached", BUNDLE], check=True)
     if state == "ignored":
@@ -357,12 +461,16 @@ def test_the_package_build_gets_the_viewer(checkout, tmp_path, state):
         assert result.returncode != 0 and "wbuild" in result.stderr
         return
     assert result.returncode == 0, result.stdout + result.stderr
-    copied = tmp_path / "work/ada-py-feedstock/adapy-src"
-    assert (copied / BUNDLE).read_text() == "committed"
-    assert (copied / STAMP).is_file()
-    assert (copied / "src/frontend/src/App.tsx").read_text() == "export const A = 3;\n"
-    assert not (copied / "junk").exists()
-    # rattler-build leaves out ignored files on its own.
-    recipe = (copied.parent / "recipe/recipe.yaml").read_text()
-    assert "use_gitignore: false" in recipe
+    feedstock = tmp_path / "work/ada-py-feedstock"
+    archive = feedstock / "adapy-source/adapy-1.0.1-with-viewer.tar.gz"
+    with tarfile.open(archive) as tar:
+        copied = {m.name.removeprefix("adapy-1.0.1/"): tar.extractfile(m).read() for m in tar if m.isreg()}
+    assert copied[BUNDLE] == b"committed"
+    assert STAMP in copied
+    assert copied["src/frontend/src/App.tsx"] == b"export const A = 3;\n"
+    assert "junk" not in copied
+    # By address and checksum, as conda-forge takes the archive of a release.
+    recipe = (feedstock / "recipe/recipe.yaml").read_text()
+    assert "url: file:///home/feedstock_root/adapy-source/adapy-1.0.1-with-viewer.tar.gz\n" in recipe
+    assert f"sha256: {hashlib.sha256(archive.read_bytes()).hexdigest()}\n" in recipe
     assert "    - ada-cpp >=2.1.0,<2.2\n" in recipe

@@ -1,0 +1,51 @@
+name: Build the viewer of a release
+description: >-
+  Builds the viewer bundle (index.zip and its stamp) of exactly the checked-out sources, never from a cached or the
+  committed bundle, checks it, and uploads it as an artifact. Every viewer that is released comes from here:
+  tag-on-pr-merge.yaml, release-on-new-tag.yaml, publish-image.yaml. Needs a Linux runner with docker and a
+  checkout without credentials: the build runs third-party npm code, so the job must hold no secret and no right
+  to write.
+inputs:
+  artifact:
+    description: >-
+      The artifact's name. Not `viewer-bundle`: ./.github/actions/viewer-build, which may take its bundle from a
+      cache, uploads under that name, also in the macOS tests that the release runs, and overwrites what is there.
+    default: release-viewer
+runs:
+  using: composite
+  steps:
+    - uses: prefix-dev/setup-pixi@v0.11.3 # https://github.com/prefix-dev/setup-pixi
+      with:
+        pixi-version: v0.84.2
+        environments: frontend
+        cache: true
+        cache-write: false # main saves them: env-caches.yml
+
+    # The old bundle goes first, so nothing below can pass on it. A lock file rewritten by npm would make this
+    # the viewer of other inputs than the checkout's.
+    - name: Build the bundle
+      shell: bash
+      run: |
+        rm -f src/ada/visit/rendering/resources/index.zip src/ada/visit/rendering/resources/index.zip.inputs
+        pixi run -e frontend wbuild
+        git diff --exit-code --stat -- src/frontend deploy
+
+    # The inputs and the bundle's own hash; the WebGPU renderer and the origin of every string.
+    - name: Check the bundle
+      shell: bash
+      run: |
+        python3 scripts/packaging/bundle_inputs.py check --built
+        python3 scripts/packaging/check_bundle_provenance.py -v
+
+    # overwrite: "Re-run all jobs" uploads it again in the same run.
+    - name: Upload the bundle
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.artifact }}
+        path: |
+          src/ada/visit/rendering/resources/index.zip
+          src/ada/visit/rendering/resources/index.zip.inputs
+        if-no-files-found: error
+        retention-days: 7
+        compression-level: 0
+        overwrite: true

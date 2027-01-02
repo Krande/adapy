@@ -613,8 +613,9 @@ jobs:
     # 0.67.0 feedstock build failed on DEXPI tests loading a script the recipe does not ship as a
     # test file. Both were found after the fact, by the feedstock, not by us.
     #
-    # This clones the real feedstock, points its recipe at the checkout (rattler-build has no flag
-    # for that -- see scripts/packaging/localise_feedstock_recipe.py) and builds. Tests run too, so the
+    # This clones the real feedstock, points its recipe at an archive of the checkout and builds. The
+    # archive is made by the script that makes the one a release carries for conda-forge (release_packages.py;
+    # rattler-build has no flag for another source -- see scripts/packaging/localise_feedstock_recipe.py). Tests run too, so the
     # feedstock's own definition of what ships and what it runs is checked before a release rather
     # than after one.
     conda-package:

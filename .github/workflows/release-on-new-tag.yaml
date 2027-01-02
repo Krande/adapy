@@ -10,6 +10,17 @@ name: Make Release on push of new tag
 # was `enabled = false`, and the config declared no docker or gitops section at
 # all. What is left is that one job, inlined, with no config file to consult.
 #
+# The packages hold the viewer, a build product. It is built here from the tag's sources, never taken from the
+# commit or a cache:
+#   viewer    builds and checks it. This runs third-party npm code, so it can only read.
+#   packages  puts it into the wheel, the sdist and an archive of the tag's sources, then opens the finished
+#             files: each must hold the viewer of this commit, with its WebGPU renderer. Else nothing is published.
+#   archive   attaches that archive to the tag's GitHub release, for conda-forge, whose recipe names it by address
+#             and checksum. It doesn't wait for macOS, as conda-forge looks for a new version soon after the tag.
+#             The one job that can write to the repository; it runs scripts/packaging/attach_archive.py only.
+#   pypi      publishes the wheel and the sdist as `packages` checked them.
+# A manual start on a branch is a trial: it builds and checks all of it and publishes nothing.
+#
 # Publishing waits for a passed macOS run of the tagged commit (macos-tests.yml), since pull requests
 # do not all run macOS. If that job got no runner, re-run the workflow ("Re-run all jobs");
 # macos-retry.yml does so once by itself.
@@ -41,22 +52,42 @@ jobs:
       contents: read
       issues: write
 
-  pypi:
-    name: Publish to PyPI
-    needs: macos
+  viewer:
+    name: Viewer of the tag
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/viewer-from-sources
+
+  packages:
+    name: Build and check the packages
+    needs: viewer
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      archive: ${{ steps.archive.outputs.name }}
+      sha256: ${{ steps.archive.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
-      # The wheel ships the committed viewer bundle as package data. If src/frontend changed since it
-      # was built, publishing would put a stale viewer on PyPI permanently (it has happened). The
-      # release bump of the package version is not an input, so a healthy tag passes.
-      - name: Check the viewer bundle is up to date
-        run: python scripts/packaging/bundle_inputs.py check
+      - name: The viewer built by this run
+        uses: ./.github/actions/viewer-bundle
+        with:
+          artifact: release-viewer
 
       # The previous implementation OVERWROTE pyproject.toml's version with the
       # tag before building, which silently papered over any mismatch. deputy
@@ -82,6 +113,75 @@ jobs:
         run: |
           python -m pip install --upgrade pip build
           python -m build
+
+      # Its name and sha256 are in the log, and outputs of this job.
+      - name: Make the source archive
+        id: archive
+        run: python scripts/packaging/release_packages.py archive --out archive
+
+      - name: Open the finished packages
+        env:
+          ARCHIVE: ${{ steps.archive.outputs.name }}
+        run: python scripts/packaging/release_packages.py check --dist dist --archive "archive/$ARCHIVE"
+
+      # overwrite: "Re-run all jobs" uploads them again in the same run.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-packages
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          overwrite: true
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-archive
+          path: archive/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          overwrite: true
+
+  # On its own: a fault here doesn't keep the checked packages from PyPI, nor the other way round.
+  archive:
+    name: Attach the source archive to the release
+    needs: packages
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # attaching a file to a release needs it; no other job here has it
+    steps:
+      # For the script. It and what it imports, the standard library, is all that runs here.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-archive
+          path: ${{ runner.temp }}/archive
+
+      - name: Attach it, if its hash is the one reported by the job that built it
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ARCHIVE: ${{ needs.packages.outputs.archive }}
+          SHA256: ${{ needs.packages.outputs.sha256 }}
+        run: >-
+          python3 scripts/packaging/attach_archive.py "$RUNNER_TEMP/archive/$ARCHIVE"
+          --tag "$GITHUB_REF_NAME" --sha256 "$SHA256"
+
+  pypi:
+    name: Publish to PyPI
+    needs: [macos, packages]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-packages
+          path: dist
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
