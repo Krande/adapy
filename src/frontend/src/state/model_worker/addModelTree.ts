@@ -11,6 +11,7 @@
 // and again after its build.
 import {useTreeViewStore} from "../treeViewStore";
 import {TreeNodeData} from "@/components/tree_view/CustomNode";
+import {tellObjectsNotListed} from "@/utils/scene/objectsNotListed";
 import {labelRoots, topLevelName} from "@/utils/tree_view/rootLabels";
 
 // Synthetic container holding one root per loaded model. Its children are the
@@ -27,14 +28,15 @@ function filenameLabel(sourceName: string | undefined, fallback: string): string
 let queue: Promise<void> = Promise.resolve();
 
 /** Build model `key`'s tree (`build`, handed the first free node id) and add it as a root, after
- *  every build asked for before it. */
+ *  every build asked for before it. Once `wanted` says no, the model is gone: nothing is added or said of it. */
 export function addModelTree(
     key: string,
     build: (startId: number) => Promise<TreeNodeData | null>,
     sourceName?: string,
     displayName?: string,
+    wanted: () => boolean = () => true,
 ): Promise<void> {
-    const run = queue.then(() => buildAndAdd(key, build, sourceName, displayName));
+    const run = queue.then(() => buildAndAdd(key, build, sourceName, displayName, wanted));
     queue = run.catch(() => undefined);
     return run;
 }
@@ -42,18 +44,20 @@ export function addModelTree(
 async function buildAndAdd(
     key: string,
     build: (startId: number) => Promise<TreeNodeData | null>,
-    sourceName?: string,
-    displayName?: string,
+    sourceName: string | undefined,
+    displayName: string | undefined,
+    wanted: () => boolean,
 ): Promise<void> {
+    if (!wanted()) return;
     let treeData: TreeNodeData | null;
     try {
         // Numbered from the ids of every model added before it.
         treeData = await build(useTreeViewStore.getState().max_id + 1);
     } catch (err: unknown) {
-        console.error("Failed to build tree hierarchy", err);
+        if (wanted()) tellObjectsNotListed(err);
         return;
     }
-    if (!treeData) return;
+    if (!treeData || !wanted()) return;
 
     // One root per loaded model, labelled by GLB filename (deduped with -2/-3 on collision), held
     // under a synthetic container whose children TreeViewComponent renders as the top level. The

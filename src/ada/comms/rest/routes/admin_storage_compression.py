@@ -27,9 +27,9 @@ from ..scope import Scope
 from .deps import (
     RestContext,
     content_encoding_for,
+    open_scope,
     optional_pool,
     rest_context,
-    scope_from_path,
 )
 
 router = APIRouter()
@@ -130,7 +130,7 @@ async def admin_compress_uncompressed(
     scope: str,
     request: Request,
     background_tasks: BackgroundTasks,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(open_scope),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     """Sweep the scope for objects whose extension is in the

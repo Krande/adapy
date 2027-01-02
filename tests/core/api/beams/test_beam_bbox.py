@@ -1,5 +1,7 @@
+import numpy as np
 import pytest
 
+import ada
 from ada import Assembly, Beam, Part, PrimBox
 
 
@@ -43,3 +45,39 @@ def test_the_box_of_a_beam_with_an_eccentricity_is_that_of_its_solid(pinned_back
     k = 1.0 if units == "m" else 1000.0
     assert [c / k for p in bm.bbox().minmax for c in p] == pytest.approx([c / k for c in solid], abs=1e-6)
     assert list(bm.e1) == pytest.approx([0, 0.05 * k, 0.1 * k])
+
+
+TAPERS = {
+    "channel": ("UNP100x10", "UNP300x10"),
+    "I": ("IPE200", "IPE300"),
+    "T": ("TG300x200x10x20", "TG500x300x10x20"),
+    "box": ("BG200x200x10x10", "BG400x300x10x10"),
+    "tube": ("TUB100x10", "TUB200x10"),
+    "round bar": ("CIRC100", "CIRC200"),
+}
+TAPERED_AT = {
+    "no offset": {},
+    "offset": dict(e1=(0, 0.03, 0.05), e2=(0, 0.03, 0.05)),
+    "flush top": dict(taper_type="flush"),
+    "flush bottom": dict(taper_type="flush_bottom"),
+}
+
+
+@pytest.mark.parametrize("ends", [(0, 1), (1, 0)], ids=["growing", "shrinking"])
+@pytest.mark.parametrize("at", TAPERED_AT)
+@pytest.mark.parametrize("kind", TAPERS)
+def test_the_box_of_a_tapered_beam_is_that_of_its_solid(kind, at, ends, pinned_backend):
+    """Each end has its own section. Both had the first one: 0.1 m high for a channel from 100 to 300 mm."""
+    if kind in ("tube", "round bar") and at.startswith("flush"):
+        pytest.skip("a round taper has no flush solid")
+    first, last = (TAPERS[kind][i] for i in ends)
+    bm = ada.BeamTapered("bm", (0, 0, 0), (2, 0, 0), first, last, up=(0, 0, 1), **TAPERED_AT[at])
+    solid = np.reshape(pinned_backend.bbox(bm.solid_occ(), optimal=True, use_mesh=False), (2, 3))
+    np.testing.assert_allclose([bm.bbox().p1, bm.bbox().p2], solid, atol=1e-4)
+
+
+def test_a_taper_with_no_solid_has_the_box_of_its_two_sections():
+    bm = ada.BeamTapered("bm", (0, 0, 0), (2, 0, 0), "L100x10", "L200x10", up=(0, 0, 1))
+    straight = [ada.Beam("bm", (0, 0, 0), (2, 0, 0), s, up=(0, 0, 1)).bbox() for s in ("L100x10", "L200x10")]
+    low, high = np.min([b.p1 for b in straight], axis=0), np.max([b.p2 for b in straight], axis=0)
+    np.testing.assert_allclose([bm.bbox().p1, bm.bbox().p2], [low, high], atol=1e-4)

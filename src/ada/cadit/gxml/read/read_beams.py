@@ -147,7 +147,7 @@ def _square_up(bm: Beam) -> None:
 def keep_no_offset_on_centroid(segs: list["Beam"]) -> None:
     """A GeniE beam with no curve offset has its section centroid on its node line. So does an adapy beam
     that states none -- unless ``Config().geom_beam_no_offset_reference`` is ``"origin"``, which puts the
-    profile origin there. Then an angle or a T read with no offset states the zero curve offset to its
+    profile origin there. Then an angle, a T or a channel read with no offset states the zero curve offset to its
     centroid as numbers (``e = centroid shift``: ``curve_offset_local`` is then ``-e + shift = 0``), so it
     stays where GeniE has it."""
     from ada.api.beams.justification import (
@@ -334,6 +334,10 @@ def _curve_offset_add_local(bm: "Beam") -> np.ndarray:
     Returns add vector in BEAM LOCAL coordinates (x,y,z components).
     """
     sec = bm.section
+    if sec.type == BaseTypes.CHANNEL:
+        from ada.api.beams.justification import section_centroid_offset_local
+
+        return section_centroid_offset_local(sec, strict=False)
     p = sec.properties
 
     # default

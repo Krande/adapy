@@ -55,6 +55,7 @@ __all__ = [
     "ContactRun",
     "SidecarError",
     "contact_id",
+    "files_of_group",
     "group_geometry_sha256",
     "index_key",
     "index_with",
@@ -105,6 +106,13 @@ def group_geometry_sha256(parts: Sequence[Mapping[str, Any]]) -> str:
     joined by ``\\n`` -- the browser computes the same."""
     lines = sorted(f"{p.get('key')}\n{p.get('sha256')}" for p in parts)
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+
+
+def files_of_group(group: Any) -> list[str]:
+    """The storage keys of the files a saved group's members are of."""
+    members = group.get("members") if isinstance(group, Mapping) else None
+    targets = [m.get("target") for m in members or () if isinstance(m, Mapping)]
+    return sorted({str(t["source_key"]) for t in targets if isinstance(t, Mapping) and t.get("source_key")})
 
 
 def _vec3(v: Any, what: str) -> Vec3:
@@ -246,6 +254,15 @@ class ContactRun:
         """A group run's GLBs (``geometry["parts"]``); empty for a run over one GLB."""
         return tuple(self.geometry.get("parts") or ())
 
+    def files(self) -> list[str]:
+        """The storage keys of what was measured: the file checked, the GLBs its solids are from and, for
+        a group, the file of every member."""
+        parts = self.parts
+        glbs = [p.get("key") for p in parts] if parts else [self.geometry.get("key")]
+        targets = [self.target, *(p.get("source") for p in parts)]
+        named = [*glbs, *(t.get("source_key") for t in targets if isinstance(t, Mapping))]
+        return sorted({str(key) for key in named if key} | set(files_of_group(self.group)))
+
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), separators=(",", ":"))
 
@@ -264,6 +281,7 @@ class ContactRun:
             "run_id": self.run_id,
             "key": key,
             "target": dict(self.target),
+            "files": self.files(),
             "label": self.label(),
             "created_at": self.created_at,
             "engine": self.engine,

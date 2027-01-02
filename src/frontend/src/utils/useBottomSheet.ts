@@ -1,6 +1,8 @@
 import React from "react";
 
+import type {PanelId} from "@/layout/panel";
 import {useIsMobile} from "@/utils/useIsMobile";
+import {usePhoneSheet} from "@/utils/usePhoneSheet";
 
 /**
  * Mobile bottom-sheet behaviour for a menu-row panel — the draggable grab handle
@@ -20,6 +22,11 @@ import {useIsMobile} from "@/utils/useIsMobile";
  * `panelRef` on the sheet root, and apply `sheetStyle` (only set on mobile) to
  * that root -- or derive a style of your own from `sheetPx`. `onDismiss` fires
  * when the user flicks the sheet down small.
+ *
+ * A phone shows one sheet at a time (`@/layout/phoneSheets`): while another one is
+ * in front, `sheetStyle` makes this one invisible. Invisible, not unmounted or
+ * `display: none`: it keeps its scroll position and whatever runs in it, and takes
+ * no press.
  */
 
 /** Never let the sheet's top rise above this margin from the screen top. */
@@ -62,15 +69,17 @@ export interface BottomSheet {
     isMobile: boolean;
     /** The height the user dragged the sheet to; null until a drag. */
     sheetPx: number | null;
-    /** On mobile: the height cap, and the dragged height once there is one. */
+    /** On mobile: the height cap, the dragged height once there is one, and invisible while put away. */
     sheetStyle: React.CSSProperties | undefined;
     grab: SheetGrab;
 }
 
-export function useBottomSheet(onDismiss: () => void): BottomSheet {
+/** `panelId`: the panel the sheet shows. `open`: false while the caller draws no sheet. */
+export function useBottomSheet(panelId: PanelId, onDismiss: () => void, open = true): BottomSheet {
     const panelRef = React.useRef<HTMLDivElement>(null);
     const [sheetPx, setSheetPx] = React.useState<number | null>(null);
     const isMobile = useIsMobile();
+    const {away} = usePhoneSheet(panelId, isMobile && open);
     const dragRef = React.useRef<{startY: number; startPx: number; livePx: number} | null>(null);
     // Visible viewport height — visualViewport tracks the mobile URL-bar/keyboard
     // retract/expand, unlike `vh` (which is the *large* viewport) and even
@@ -143,9 +152,11 @@ export function useBottomSheet(onDismiss: () => void): BottomSheet {
     // Always cap the sheet by the visible viewport (maxPx), even undragged, so the
     // top can never leave the screen. Height is only pinned once the user drags.
     const sheetStyle: React.CSSProperties | undefined = isMobile
-        ? sheetPx != null
-            ? {height: `${Math.min(sheetPx, maxPx)}px`, maxHeight: `${maxPx}px`}
-            : {maxHeight: `${maxPx}px`}
+        ? {
+              maxHeight: `${maxPx}px`,
+              ...(sheetPx != null ? {height: `${Math.min(sheetPx, maxPx)}px`} : {}),
+              ...(away ? {visibility: "hidden"} : {}),
+          }
         : undefined;
 
     const grab: SheetGrab = {

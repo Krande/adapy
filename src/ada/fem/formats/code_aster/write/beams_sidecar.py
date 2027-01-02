@@ -180,6 +180,15 @@ def _iter_shell_fem_sections(assembly: "Assembly"):
             yield fem_sec
 
 
+def _mesh_units(assembly: "Assembly") -> str:
+    """The unit of the coordinates and sections written: the mesh's, which is not the assembly's when that was changed
+    after the mesh was made."""
+    for part in assembly.get_all_parts_in_assembly(True):
+        if part.fem is not None and len(part.fem.nodes) > 0:
+            return part.fem.units.value
+    return assembly.units.value
+
+
 def build_beams_payload(assembly: "Assembly", shell_pressures: dict | None = None, statics: dict | None = None) -> dict:
     """Walk ``assembly`` and return the JSON-ready beams sidecar dict.
 
@@ -191,8 +200,7 @@ def build_beams_payload(assembly: "Assembly", shell_pressures: dict | None = Non
     ``shell_pressures``: v7, the cases' shell pressures (``..write_steps.case_shell_pressures``).
     ``statics``: v8, :func:`.statics_sidecar.statics_payload`.
     """
-    units_attr = getattr(assembly, "units", "m")
-    units = units_attr.value if hasattr(units_attr, "value") else str(units_attr)
+    units = _mesh_units(assembly)
     beams: list[dict] = []
     for elem in _iter_line_elems(assembly):
         fem_sec = elem.fem_sec

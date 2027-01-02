@@ -23,6 +23,7 @@ import {centredRect, moveRect, resizeRect, type WindowRect} from "@/assets/float
 import {usePointerDrag} from "@/components/ui/FloatingWindow";
 import {PanelCard, PanelHeaderActions, usePanelHeaderActions} from "@/components/ui/PanelFrame";
 import {SheetHandle} from "@/components/ui/SheetHandle";
+import {CORE_PANEL_IDS} from "@/layout/corePanelIds";
 import {useBottomSheet} from "@/utils/useBottomSheet";
 
 export type SimFrameMode = "docked" | "floating" | "window";
@@ -93,7 +94,7 @@ export function dockedFrameStyle(width: number | null): React.CSSProperties {
 }
 
 const SimWindowFrame: React.FC<Props> = ({mode, setMode, onOpenWindow, title = "Simulation", children}) => {
-    const {panelRef, isMobile, sheetStyle, grab} = useBottomSheet(() => setMode("docked"));
+    const {panelRef, isMobile, sheetStyle, grab} = useBottomSheet(CORE_PANEL_IDS.simulation, () => setMode("docked"), mode !== "window");
 
     const [dockedWidth, setDockedWidth] = React.useState<number | null>(() => {
         if (typeof window === "undefined") return null;

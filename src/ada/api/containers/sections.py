@@ -84,8 +84,8 @@ class Sections(NumericMapped):
                 final_sections.append(sec)
             else:
                 index = models.index(sec)
-                replacement_sec = models[index].parent
-                for ref in sec.refs:
+                replacement_sec = models[index]
+                for ref in list(sec.refs):  # a beam takes itself out of them
                     ref.section = replacement_sec
 
         self._sections = final_sections
@@ -124,10 +124,11 @@ class Sections(NumericMapped):
     def units(self, new_units):
         if isinstance(new_units, str):
             new_units = Units.from_str(new_units)
-        if new_units != self._units:
-            for sec in self._sections:
-                sec.units = new_units
-            self._units = new_units
+        # Each section knows its own unit, and one a beam uses is converted by then. The unit of the container doesn't
+        # say: a container that was made without one is in metres whatever it holds.
+        for sec in self._sections:
+            sec.units = new_units
+        self._units = new_units
 
     @property
     def id_map(self) -> dict[int, Section]:

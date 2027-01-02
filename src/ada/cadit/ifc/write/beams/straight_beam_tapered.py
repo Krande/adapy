@@ -3,7 +3,8 @@ from __future__ import annotations
 from ifcopenshell import file as ifile
 
 from ada.api.beams import BeamTapered
-from ada.cadit.ifc.plan.mirrored import axis_ends, body_geometry
+from ada.cadit.ifc.plan.mirrored import axis_ends, body_geometry, is_mirrored
+from ada.cadit.ifc.sections_props import write_profile_section_props
 from ada.cadit.ifc.utils import add_colour, create_object_placement
 from ada.cadit.ifc.write.geom.points import cpt
 from ada.cadit.ifc.write.geom.solids import extruded_area_solid_tapered
@@ -21,6 +22,10 @@ def extrude_straight_tapered_beam(beam: BeamTapered, f: ifile, profile):
 
     geometry = body_geometry(beam).geometry
     solid = extruded_area_solid_tapered(geometry, f)
+    if beam.section.type == beam.section.TYPES.CHANNEL and not is_mirrored(beam):
+        # its outline is not recognised as a channel when it is read
+        write_profile_section_props(f, solid.SweptArea, beam.section)
+        write_profile_section_props(f, solid.EndSweptArea, beam.taper)
 
     # Add colour
     if beam.color is not None:

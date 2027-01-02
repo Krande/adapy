@@ -494,6 +494,21 @@ record (which keeps the provider's `access_gate`), the bindings and the gates de
 from the workers -- so with no worker of the provider online its runs stay viewable where the gate is
 on (only starting one needs the worker), and the gate stays listed in Admin > Plugins.
 
+The same question is asked for a run's files, and for what was made from them (`_derived/<key>...`,
+`_reconvert/<key>...`), by every route that is handed such a key, before it reads, starts, stores or
+deletes anything (`routes/run_access.py`). `deps.scope_from_path`, which resolves a route's scope, asks
+for each run named in the request's path, query or JSON body, so a new route asks without doing
+anything for it. Two cases need a line of their own:
+
+* the body is a file's bytes: take the scope from `deps.scope_of_upload`, which asks over the path and
+  the query and leaves the body unread;
+* the key is not in the request (it is in a stored document, a job or a binary message): call
+  `run_access.require_keys` with it before using it.
+
+A request that names no run costs no query and no read from storage. Administrators' routes for storage
+take `deps.open_scope`, which does not ask. `tests/comms/rest/test_run_file_access.py` goes through the
+app's routes, and fails for one that does not ask and is not listed there with the reason.
+
 An API that does not install the plugin (a slim API image) declares nothing in code, so it would know
 a gate only while a worker advertising it is online. It therefore REMEMBERS what workers advertise
 (table `plugin_gate_advertisements`, migration 063): on each worker-registry refresh the API upserts

@@ -111,6 +111,9 @@ class LocalJob:
     #: The asyncio task of a job run on this server's loop (the procedural build / export / import
     #: handlers); None for a job on a thread or in a process, which a cancel stops another way.
     task: Any = field(default=None, repr=False)
+    #: The files of simulation runs its source key and options name, for the question who may be told of
+    #: it (``routes.run_access.require_local_job``). Set by the transport; never in an answer.
+    run_keys: tuple[str, ...] = field(default=(), repr=False)
 
     def as_json(self) -> dict[str, Any]:
         """The shape ``GET /api/convert/{job_id}`` returns for a queued job."""

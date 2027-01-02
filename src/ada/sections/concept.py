@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field, fields, replace
 from typing import TYPE_CHECKING
 
 from ada.base.root import Root
 from ada.base.units import Units
 from ada.config import Config, get_logger
+from ada.core.guid import create_guid
 from ada.sections.categories import BaseTypes, SectionCat
 
 if TYPE_CHECKING:
@@ -20,6 +22,10 @@ logger = get_logger()
 #: computes from single-precision dimensions, and its GBEAMG is within 1.6e-7 of adapy's calculation
 #: for every parametric section in files/fem_files/sesam/section_props (measured, GeniE V8.13-02).
 MODIFIED_RTOL = 1e-6
+
+#: The lengths that describe a section, as they are named on it. What scales, compares or copies a section, or keys
+#: a cache on it, goes by this list. The outlines of a section given by curves are lengths too, and not in it.
+SECTION_DIMENSIONS = ("h", "w_top", "w_btn", "t_w", "t_ftop", "t_fbtn", "r", "r_inner", "wt")
 
 
 class Section(Root):
@@ -123,20 +129,7 @@ class Section(Root):
         return True
 
     def unique_props(self):
-        props = [
-            "type",
-            "h",
-            "w_top",
-            "w_btn",
-            "t_w",
-            "t_ftop",
-            "t_fbtn",
-            "r",
-            "r_inner",
-            "wt",
-            "poly_outer",
-            "poly_inner",
-        ]
+        props = ["type", *SECTION_DIMENSIONS, "poly_outer", "poly_inner"]
         if self.type == self.TYPES.GENERAL:
             props += ["properties"]
         return tuple([getattr(self, p) for p in props])
@@ -151,6 +144,41 @@ class Section(Root):
             return [sec, tap]
 
         return sec
+
+    def separate_copy(self) -> Section:
+        """The same section in the same unit as an object of its own, with a guid of its own and no refs: what is
+        done to the one is not done to the other."""
+        sec = copy.copy(self)
+        sec._guid = create_guid()
+        sec._metadata = dict(self._metadata)
+        sec._refs = []
+        sec.__dict__.pop("_ref_id_set", None)  # the container's index of the refs
+        if self._genprops is not None:
+            sec._genprops = replace(self._genprops, parent=sec)
+        return sec
+
+    def _leave_meshes_a_copy(self) -> None:
+        """Called before the section is converted. A mesh stays in the unit it was made in (nodes, thicknesses and
+        offsets are not converted), so its FEM sections get a copy as the section is now, one for all of them."""
+        from ada.fem.sections import FemSection
+
+        meshed = [ref for ref in self._refs if isinstance(ref, FemSection)]
+        if not meshed:
+            return
+        kept = self.separate_copy()
+        for fem_sec in meshed:
+            if fem_sec.section is self:
+                fem_sec._section = kept
+                kept._refs.append(fem_sec)
+        self._refs[:] = [ref for ref in self._refs if not isinstance(ref, FemSection)]
+
+    def _dimension_changed(self) -> None:
+        """Called by the setter of every dimension: drops the properties and the outlines made from the old one."""
+        self._genprops = None
+        # The outline builders (`ada.sections.profiles`) keep what they built from the old value.
+        from ada.sections.profiles import clear_profile_caches
+
+        clear_profile_caches()
 
     @property
     def type(self) -> BaseTypes:
@@ -178,6 +206,7 @@ class Section(Root):
     def w_top(self, value):
         """Width of top flange"""
         self._w_top = value
+        self._dimension_changed()
 
     @property
     def w_btn(self):
@@ -187,6 +216,7 @@ class Section(Root):
     @w_btn.setter
     def w_btn(self, value):
         self._w_btn = value
+        self._dimension_changed()
 
     @property
     def t_w(self):
@@ -211,12 +241,7 @@ class Section(Root):
     @r.setter
     def r(self, value: float):
         self._r = value
-        self._genprops = None
-        # The outline builders (`ada.sections.profiles`) are cached per section object, and `r`
-        # rounds corners (a box's, an I-section's root): an outline built before this would stay.
-        from ada.sections.profiles import clear_profile_caches
-
-        clear_profile_caches()
+        self._dimension_changed()
 
     @property
     def r_inner(self) -> float | None:
@@ -228,10 +253,7 @@ class Section(Root):
     @r_inner.setter
     def r_inner(self, value: float | None):
         self._r_inner = value
-        self._genprops = None
-        from ada.sections.profiles import clear_profile_caches
-
-        clear_profile_caches()
+        self._dimension_changed()
 
     @property
     def wt(self) -> float:
@@ -241,7 +263,7 @@ class Section(Root):
     @wt.setter
     def wt(self, value: float):
         self._wt = value
-        self._genprops = None
+        self._dimension_changed()
 
     @property
     def sec_str(self):
@@ -314,20 +336,20 @@ class Section(Root):
         if isinstance(value, str):
             value = Units.from_str(value)
         if self._units != value:
+            self._leave_meshes_a_copy()
             scale_factor = Units.get_scale_factor(self._units, value)
 
-            if self.poly_inner is not None:
-                self.poly_inner.scale(scale_factor, Config().general_point_tol)
+            tol = Config().general_point_tol
+            if self._inner_poly is not None:
+                self._inner_poly = self._inner_poly.scaled(scale_factor, tol)
 
-            if self.poly_outer is not None:
-                self.poly_outer.scale(scale_factor, Config().general_point_tol)
+            if self._outer_poly is not None:
+                self._outer_poly = self._outer_poly.scaled(scale_factor, tol)
 
-            vals = ["h", "w_top", "w_btn", "t_w", "t_ftop", "t_fbtn", "r", "wt"]
-
-            for key in self.__dict__.keys():
-                if self.__dict__[key] is not None:
-                    if key[1:] in vals:
-                        self.__dict__[key] *= scale_factor
+            for name in SECTION_DIMENSIONS:
+                dimension = getattr(self, f"_{name}")
+                if dimension is not None:
+                    setattr(self, f"_{name}", dimension * scale_factor)
             if self._genprops is not None:
                 # given (a GENERAL section has no other) or calculated in the old unit
                 self._genprops = self._genprops.scaled(scale_factor)
@@ -390,14 +412,7 @@ class Section(Root):
         return self.__class__(
             name=name if name is not None else self.name,
             sec_type=self.type,
-            h=self.h,
-            w_top=self.w_top,
-            w_btn=self.w_btn,
-            t_w=self.t_w,
-            t_ftop=self.t_ftop,
-            t_fbtn=self.t_fbtn,
-            r=self.r,
-            wt=self.wt,
+            **{dimension: getattr(self, dimension) for dimension in SECTION_DIMENSIONS},
             sec_str=self.sec_str,
             outer_poly=self.poly_outer.copy_to() if self.poly_outer else None,
             inner_poly=self.poly_inner.copy_to() if self.poly_inner else None,
