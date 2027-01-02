@@ -61,8 +61,8 @@ async function capture(d: Pick<DraftData, "about" | "trace" | "shared">) {
     };
 }
 
-/** What is sent for `d`: images with any category; the recording, the trail and the bug's own
- *  fields with a bug only. */
+/** What is sent for `d`: images and the recording with any category; the trail and the bug's
+ *  own fields with a bug only. */
 async function bodyOf(d: DraftData, {trace, ...captured}: Omit<Awaited<ReturnType<typeof capture>>, "start">): Promise<FeedbackBody> {
     const bug = d.category === "bug";
     return {
@@ -74,13 +74,13 @@ async function bodyOf(d: DraftData, {trace, ...captured}: Omit<Awaited<ReturnTyp
         steps: bug ? d.steps : "",
         trail: bug && d.includeTrail ? captured.trail : [],
         images: d.images.map((i) => i.dataUrl),
-        ...(bug && trace ? {trace: traceText({trace})} : {}),
-        ...(bug && d.video ? {video: await readAsDataUrl(d.video)} : {}),
+        ...(trace ? {trace: traceText({trace})} : {}),
+        ...(d.video ? {video: await readAsDataUrl(d.video)} : {}),
     };
 }
 
-/** Send the draft. It is cleared only when the server has it, but for a recording that was not
- *  sent; a failure keeps all of it. Does nothing while a send runs. */
+/** Send the draft. It is cleared only when the server has it; a failure keeps all of it. Does
+ *  nothing while a send runs. */
 export async function sendFeedback(): Promise<void> {
     if (isSending()) return;
     useFeedbackSend.setState({state: {phase: "sending"}});
@@ -91,8 +91,7 @@ export async function sendFeedback(): Promise<void> {
         const d = useFeedbackDraft.getState();
         const {start, ...report} = captured;
         const {id, share = []} = await feedbackApi.file(await bodyOf(d, report));
-        const {trace, video, recordingNote} = d;
-        d.reset(d.category !== "bug" && (trace || video) ? {trace, video, recordingNote} : {});
+        d.reset();
         useFeedbackSend.setState({state: {phase: "sent", id}});
         if (start.length) startSharing(id, start, share);
     } catch (err) {

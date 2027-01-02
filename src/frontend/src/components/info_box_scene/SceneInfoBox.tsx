@@ -12,7 +12,7 @@ import SceneBody from "./SceneBody";
 // pinned regions manage their own padding so the tab strip can span edge-to-edge
 // and the body scrolls independently.
 const SceneInfoBox = () => {
-    const {panelRef, sheetStyle, grab} = useBottomSheet(() => void hide(CORE_PANEL_IDS.scene));
+    const {panelRef, sheetStyle, grab} = useBottomSheet(CORE_PANEL_IDS.scene, () => void hide(CORE_PANEL_IDS.scene));
 
     return (
         <PanelCard

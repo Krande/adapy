@@ -117,7 +117,7 @@ const CanvasWrapper: React.FC<CanvasWrapperProps> = ({legend = true}) => {
   React.useEffect(() => (native ? bindViewerShortcutsUnscoped() : undefined), [native]);
   if (native) {
     return (
-      <div className="relative w-full h-full">
+      <div className="relative w-full h-full" data-view-with-overlays="">
         {legend && (
           // The colour legend of a shown result, where the three.js viewport has it.
           <div className="absolute right-2 top-2 z-10 sm:right-5 sm:top-80">
@@ -140,7 +140,7 @@ const CanvasWrapper: React.FC<CanvasWrapperProps> = ({legend = true}) => {
     );
   }
   return (
-    <div className="relative w-full h-full">
+    <div className="relative w-full h-full" data-view-with-overlays="">
       {legend && (
         // Phones: top-right corner, clear of the left-hand control column and the
         // bottom-right orientation gizmo. Desktop keeps its old place.

@@ -25,6 +25,21 @@ test("a lone % is shown as it is", () => {
   assert.equal(fileNameFromUrl(`${BLOBS}50%.glb`), "50%.glb");
 });
 
+test("a % that starts no escape stays, and what is around it is still decoded", () => {
+  assert.equal(fileNameFromUrl(`${BLOBS}models%2F50%.glb`), "50%.glb");
+  assert.equal(fileNameFromUrl(`${BLOBS}models%2F50% of%20it%zz.glb`), "50% of it%zz.glb");
+  assert.equal(fileNameFromUrl(`${BLOBS}${encodeURIComponent("models/50%.glb")}`), "50%.glb");
+});
+
+test("an escape that is not UTF-8 does not throw, and the folder is still left out", () => {
+  assert.equal(fileNameFromUrl(`${BLOBS}models%2F%E6.glb`), "%E6.glb");
+});
+
+test("a name is decoded once", () => {
+  assert.equal(fileNameFromUrl(`${BLOBS}${encodeURIComponent("models/a%2Fb.glb")}`), "a%2Fb.glb");
+  assert.equal(fileNameFromUrl(`${BLOBS}${encodeURIComponent("models/blåbær.glb")}`), "blåbær.glb");
+});
+
 test("a URL that ends in a slash names no file", () => {
   assert.equal(fileNameFromUrl("http://host/models/"), "");
 });

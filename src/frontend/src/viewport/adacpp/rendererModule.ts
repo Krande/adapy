@@ -1,6 +1,7 @@
 // Starting the adacpp WebGPU renderer: a GPU device and the wasm module on it. No three.js here: the
 // three.js-free viewport (viewport/native) starts through it.
 import {create} from "zustand";
+import {showNotice} from "@/state/noticeToast";
 import {resolveModuleUrl} from "@/utils/wasm/emscriptenLoader";
 import type {AdacppModule, GpuAdapterInfoLike, GpuAdapterLike, GpuDeviceLike, GpuLike} from "./types";
 
@@ -164,6 +165,26 @@ export interface SharedRenderer {
     readonly module: AdacppModule;
 }
 
+const OUT_OF_MEMORY =
+    "The graphics card is out of memory, so parts of the model may be missing. Close other models or browser tabs, then reload the page.";
+const OTHER_DEVICE_ERROR =
+    "The graphics card reported an error, so the picture may be incomplete. Reload the page if something is missing.";
+
+/** What listens to one device's errors. Each goes to the console; the user is told of the first alone, since a
+ *  faulty frame repeats its errors with every redraw. One more message may follow: that memory ran out, which says
+ *  more than an error before it did. */
+export function tellOfDeviceErrors(): NonNullable<GpuDeviceLike["onuncapturederror"]> {
+    let told: string | null = null;
+    return ({error}) => {
+        console.error("[adacpp-native]", error.message);
+        const OutOfMemory = (globalThis as {GPUOutOfMemoryError?: new (message: string) => object}).GPUOutOfMemoryError;
+        const text = OutOfMemory && error instanceof OutOfMemory ? OUT_OF_MEMORY : OTHER_DEVICE_ERROR;
+        if (told === OUT_OF_MEMORY || told === text) return;
+        told = text;
+        showNotice(text, {stay: true});
+    };
+}
+
 let sharedPromise: Promise<SharedRenderer> | null = null;
 let sharedActive: SharedRenderer | null = null;
 
@@ -183,7 +204,7 @@ export function acquireSharedRenderer(
                 return started;
             }
             sharedActive = started;
-            started.device.onuncapturederror = (ev) => console.error("[adacpp-native]", ev.error.message);
+            started.device.onuncapturederror = tellOfDeviceErrors();
             void started.device.lost.then(() => {
                 if (sharedActive?.device === started.device) {
                     sharedActive = null;

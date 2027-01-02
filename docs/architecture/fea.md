@@ -245,6 +245,17 @@ sequenceDiagram
     R-->>U: to_gltf · to_vtu · show · get_eig_summary
 ```
 
+With `overwrite=False` (the default) and a result file already in the folder, nothing is written or solved. A digest of
+the model (`formats/model_digest.py`), kept beside the deck as `adapy_model.json`, says whether the result is this
+model's. The result of a finished run of this model is read back. The result of another model is refused, and so is a
+call that asks for the model to be written (`return_fea_results=False`, `write_input_files_only=True`). `overwrite=True`
+replaces the folder.
+
+A solver's own verdict decides whether its run finished, after the run and before a result is reused:
+`FEASolveFailed` names the log file that says so (Code_Aster's `.mess`, CalculiX's saved output, Sestra's `SESTRA.MLG`,
+Abaqus' `.sta`, `.msg` and `.dat`, OpenCourant's `starter.log` and `engine.log`). A failed run can leave a result file
+that holds only a part.
+
 `ada.from_fem_res(path)` starts from an existing result file at the `postprocess` step.
 [Interoperability](interop.md#finite-element-formats) lists each solver's functions. Abaqus
 runs can wait for FlexNet licence tokens (`abaqus/licensing.abaqus_license_slot`, opt-in via

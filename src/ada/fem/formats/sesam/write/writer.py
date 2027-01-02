@@ -170,7 +170,7 @@ def to_fem(assembly, name, analysis_dir=None, metadata=None, model_data_only=Fal
     assembly.consolidate_materials()
     materials = assembly.get_all_materials(True)
 
-    inp_file_path = (analysis_dir / f"{name}T{seltyp}").with_suffix(".FEM")
+    inp_file_path = analysis_dir / f"{name}T{seltyp}.FEM"
     logger.info("writing super element %s to %s (IDENT SELTYP %s)", seltyp, inp_file_path.name, seltyp)
 
     # The part's FEM and the assembly's -- once when they are one: a model meshed on the assembly itself

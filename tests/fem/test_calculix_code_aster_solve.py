@@ -23,6 +23,8 @@ of every CalculiX comparison with an exact answer; Code_Aster's MED file carries
 
 from __future__ import annotations
 
+import pathlib
+
 import numpy as np
 import pytest
 
@@ -952,6 +954,7 @@ def test_an_existing_result_is_reused_only_when_its_run_finished(fem_format, req
     is made a failure by hand -- Code_Aster's ``DIAGNOSTIC JOB`` set to ``<S>_ERROR``, CalculiX's saved output
     without ``Job finished`` -- and the model asked for again under 2 kN: not to be run, it is refused by name; to be
     run, it is written and run again (tip ``-2 P L^3 / (3 EI)``), and that result, whose run finished, is reused.
+    The 2 kN result is refused for the 1 kN model.
     A result whose run left no verdict (no .mess, no saved output) is refused as well.
 
     Measured before the change: the second call returned the 1 kN result, tip -1.27e-3 m, without a word.
@@ -985,13 +988,29 @@ def test_an_existing_result_is_reused_only_when_its_run_finished(fem_format, req
     assert (err.solver, err.file) == (fem_format, verdict)
     second = a2.to_fem("reuse", fem_format, scratch_dir=tmp_path, execute=True, exit_on_complete=False)
     assert tip_w(second) == pytest.approx(-2000.0 * L**3 / (3 * ei), rel=tol)
-    third = a1.to_fem("reuse", fem_format, scratch_dir=tmp_path, execute=False)
+    third = a2.to_fem("reuse", fem_format, scratch_dir=tmp_path, execute=False)
     assert tip_w(third) == pytest.approx(-2000.0 * L**3 / (3 * ei), rel=tol), "the finished run's result, reused"
+    err = _raised(lambda: a1.to_fem("reuse", fem_format, scratch_dir=tmp_path, execute=False))
+    assert isinstance(err, FileExistsError) and "another model" in str(err), "the 2 kN result for the 1 kN model"
 
     verdict.unlink()
     err = _raised(lambda: a1.to_fem("reuse", fem_format, scratch_dir=tmp_path, execute=False))
     assert type(err).__name__ == "FEASolveFailed", repr(err)
     assert err.code == {"code_aster": "NO_MESS", "calculix": "NO_RUN_LOG"}[fem_format]
+
+
+@pytest.mark.parametrize("fem_format", SOLVERS)
+def test_an_analysis_whose_name_has_a_dot_is_solved_and_read(fem_format, require_solver, tmp_path):
+    """``tip_0.5``: the executor looked for ``tip_0.inp`` / ``tip_0.export`` and the result for ``tip_0.frd`` /
+    ``tip_0.rmed``."""
+    require_solver(fem_format)
+    a, _ = _clamped_cantilever(-1000.0)
+    res = a.to_fem("tip_0.5", fem_format, scratch_dir=tmp_path, execute=True, exit_on_complete=False)
+    assert res.results
+    assert (
+        pathlib.Path(res.results_file_path).name
+        == {"calculix": "tip_0.5.frd", "code_aster": "tip_0.5.rmed"}[fem_format]
+    )
 
 
 def test_a_calculix_input_error_stops_the_solve_by_name(require_solver, tmp_path):
