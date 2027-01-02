@@ -74,7 +74,7 @@ class BackendGeom(Root):
         from ada.cad.shape_cache import invalidate
 
         self._bbox = None
-        invalidate(self.guid)
+        invalidate(self)
 
     def _shared_inputs(self) -> tuple:
         """What the bodies of this object are built from but can change without a setter of this object being called
