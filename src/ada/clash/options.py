@@ -20,7 +20,7 @@ __all__ = ["CHECK_RULES", "ClashOptions"]
 #: The version of the rules a check is computed by, and a part of what a stored result is kept under. Raise it when
 #: the same source and options give other joints or ids than before: every result stored until then is no longer
 #: found, and its model is checked again when it is next asked for.
-CHECK_RULES = 2
+CHECK_RULES = 3
 
 
 @dataclass(frozen=True)
@@ -32,6 +32,8 @@ class ClashOptions:
     ``Part.beam_clash_check`` is one bbox query per beam over every subpart, so a plant-scale
     source wants to be asked about one area at a time -- the wall time of a whole-file run is
     §Still open in the design note, and this is the lever that answer will be measured with.
+
+    The tolerances are in metres, whatever unit the model is in.
     """
 
     out_of_plane_tol: float = 0.1

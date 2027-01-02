@@ -56,11 +56,17 @@ export interface WireClashJointMember {
  *  `members` order; `normal` points from the first member to the second. */
 export interface WireClashContact {
   readonly normal?: readonly [number, number, number];
+  /** How deep the solids overlap, 0 where they only touch or are apart. Without a `gap` beside it
+   *  (a document written before there was one) it may be the size of a gap instead. */
   readonly penetration_depth?: number;
+  /** How far apart they are, 0 where they touch or overlap. */
+  readonly gap?: number;
   readonly near_points?: readonly (readonly [number, number, number])[];
   readonly contact_area?: number;
   readonly security_margin?: number;
   readonly incoming_angle_deg?: number;
+  /** The unit of its points; the result's where it says none. Its sizes are in metres whatever it is. */
+  readonly units?: string;
   /** The checker's own, outside this vocabulary. Shown, never interpreted. */
   readonly extras?: Readonly<Record<string, unknown>>;
 }
@@ -105,6 +111,9 @@ export interface WireClashResult {
   readonly warnings?: readonly string[];
   /** Every pass the check knew about, run or not. What the producer filter is built from. */
   readonly passes?: readonly WireClashPass[];
+  /** The unit of the joints' centres and the contacts' points: `m` or `mm`. Absent in a document written before it was
+   *  stated. The options and the contacts' sizes are in metres whatever it is. */
+  readonly units?: string | null;
   /** The checker that ran, and its pool (@2). Absent on @1, where core's was the only one. */
   readonly checker?: string | null;
   readonly checker_capability?: string | null;

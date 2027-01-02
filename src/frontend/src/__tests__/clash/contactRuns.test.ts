@@ -148,6 +148,17 @@ test("a run reads as the panel's result, grouped by which specs can detail it", 
   assert.equal(fresh.warnings.length, 1);
 });
 
+test("a gap inside the margin reads as a gap, not as an overlap", async () => {
+  const read = async (distance: number) => {
+    const run = await runDocFromColumns({ ...columns(), penetrationDepth: new Float64Array([distance]) }, meta());
+    const c = contactRunToResult(run, null).joints[0].contact!;
+    return [c.penetrationDepth, c.gap];
+  };
+  assert.deepEqual(await read(-0.002), [0.002, 0]);
+  assert.deepEqual(await read(0), [0, 0]);
+  assert.deepEqual(await read(0.005), [0, 0.005]);
+});
+
 test("targets and GLB keys", () => {
   assert.equal(glbKeyForSource("models/frame.ifc"), "_derived/models/frame.ifc.glb");
   assert.equal(glbKeyForSource("models/frame.GLB"), "models/frame.GLB");

@@ -1,5 +1,5 @@
 {
-  "about": "Synthetic crevice cases shared by the TypeScript check (utils/partition/contactCheck.ts) and its Python mirror (ada.clash.crevices). Units: metres. A body is a box [min, max], optionally turned about the y axis by rotate_y_deg round pivot.",
+  "about": "Synthetic crevice cases shared by the TypeScript check (utils/partition/contactCheck.ts) and its Python mirror (ada.clash.crevices). Units: metres. A body is a box [min, max], optionally turned about the y axis by rotate_y_deg round pivot, or several of those (boxes). The bodies give the same answer in either order.",
   "options": { "max_gap_mm": 3, "max_angle_deg": 30 },
   "cases": [
     {
@@ -74,6 +74,54 @@
       ],
       "expect": [],
       "contacts": 1
+    },
+    {
+      "name": "gap_measured_over_the_overlap",
+      "bodies": [
+        { "name": "Long", "min": [0, 0, 0], "max": [1, 0.1, 0.01] },
+        { "name": "Short", "min": [0.9, 0, 0.011], "max": [1, 0.1, 0.021], "rotate_y_deg": -1, "pivot": [0.9, 0, 0.011] }
+      ],
+      "expect": [{ "kind": "gap", "bodies": ["Long", "Short"], "gap": 0.0018726, "area": 0.01, "location": [0.95, 0.05, 0.010936] }],
+      "contacts": 0
+    },
+    {
+      "name": "gap_at_the_far_end_is_none",
+      "bodies": [
+        { "name": "Long", "min": [0, 0, 0.0105], "max": [1, 0.1, 0.0205], "rotate_y_deg": -1, "pivot": [0, 0, 0.0105] },
+        { "name": "Short", "min": [0.9, 0, 0], "max": [1, 0.1, 0.01] }
+      ],
+      "expect": [],
+      "contacts": 0
+    },
+    {
+      "name": "wedge_between_two_feet_is_none",
+      "bodies": [
+        { "name": "Feet", "boxes": [{ "min": [-1, 0, -0.01], "max": [1, 1, 0] }, { "min": [-1, 2, -0.01], "max": [1, 3, 0] }] },
+        { "name": "Wedge", "min": [0, 1.2, 0], "max": [0.5, 1.8, 0.01], "rotate_y_deg": -15 }
+      ],
+      "expect": [],
+      "contacts": 0
+    },
+    {
+      "name": "wedge_on_one_foot",
+      "bodies": [
+        { "name": "Feet", "boxes": [{ "min": [-1, 0, -0.01], "max": [1, 1, 0] }, { "min": [-1, 2, -0.01], "max": [1, 3, 0] }] },
+        { "name": "Wedge", "min": [0, 0.2, 0], "max": [0.5, 0.8, 0.01], "rotate_y_deg": -15 }
+      ],
+      "expect": [{ "kind": "acute", "bodies": ["Feet", "Wedge"], "angle_deg": 15, "length": 0.6, "location": [0, 0.5, 0] }],
+      "contacts": 0
+    },
+    {
+      "name": "wedge_across_two_feet_is_one_on_each",
+      "bodies": [
+        { "name": "Feet", "boxes": [{ "min": [-1, 0, -0.01], "max": [1, 1, 0] }, { "min": [-1, 2, -0.01], "max": [1, 3, 0] }] },
+        { "name": "Wedge", "min": [0, 0.5, 0], "max": [0.5, 2.3, 0.01], "rotate_y_deg": -15 }
+      ],
+      "expect": [
+        { "kind": "acute", "bodies": ["Feet", "Wedge"], "angle_deg": 15, "length": 0.5, "location": [0, 0.75, 0] },
+        { "kind": "acute", "bodies": ["Feet", "Wedge"], "angle_deg": 15, "length": 0.3, "location": [0, 2.15, 0] }
+      ],
+      "contacts": 0
     }
   ]
 }

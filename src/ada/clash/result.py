@@ -72,9 +72,18 @@ class ClashContact:
     and a pass that resolves roles lists the INCOMING member first, so where roles are present the
     normal points incoming -> landing and ``near_points[0]`` is on the incoming member.
 
-    ``penetration_depth`` is how deep the solids overlap, POSITIVE when they do (0 when they only
-    touch). Collision libraries disagree on the sign -- coal reports overlap as negative -- so a
-    pass converts to this convention rather than passing its library's through.
+    ``penetration_depth`` is how deep the solids overlap, POSITIVE when they do, 0 when they only
+    touch or are apart. ``gap`` is how far apart they are, inside the security margin, 0 when they
+    touch or overlap: at most one of the two is above 0. Collision libraries disagree on the sign --
+    coal reports overlap as negative -- so a pass converts to this convention rather than passing its
+    library's through.
+
+    A contact WITHOUT ``gap`` was written before core stated it. In a ``convex-contact`` one of those
+    ``penetration_depth`` is the size of the distance either way, an overlap or a gap; which of the two
+    is the sign of ``(near_points[1] - near_points[0]) . normal`` (negative is overlap).
+
+    Every size is in METRES, whatever unit the model is in: the depth, the gap, the margin, the area in m².
+    Points are coordinates in the members' own unit, which ``units`` names (``m`` or ``mm``).
 
     ``extras`` is the checker's own, for what this vocabulary does not cover. Core carries it and
     reads none of it; a builder from the same provider may.
@@ -91,6 +100,10 @@ class ClashContact:
     #: resolved which member is incoming (``JointMember.role``).
     incoming_angle_deg: float | None = None
     extras: Mapping[str, Any] = field(default_factory=dict)
+    #: How far apart the solids are, 0 where they touch or overlap (see above). Last, so that the fields keep their
+    #: places for a caller that gives them by position.
+    gap: float | None = None
+    units: str | None = None
 
     def to_dict(self) -> dict:
         out: dict[str, Any] = {}
@@ -98,9 +111,11 @@ class ClashContact:
             out["normal"] = list(self.normal)
         if self.penetration_depth is not None:
             out["penetration_depth"] = self.penetration_depth
+        if self.gap is not None:
+            out["gap"] = self.gap
         if self.near_points:
             out["near_points"] = [list(p) for p in self.near_points]
-        for key in ("contact_area", "security_margin", "incoming_angle_deg"):
+        for key in ("contact_area", "security_margin", "incoming_angle_deg", "units"):
             value = getattr(self, key)
             if value is not None:
                 out[key] = value
@@ -136,10 +151,12 @@ class ClashContact:
         known = {
             "normal",
             "penetration_depth",
+            "gap",
             "near_points",
             "contact_area",
             "security_margin",
             "incoming_angle_deg",
+            "units",
             "extras",
         }
         extras = dict(raw.get("extras") or {})
@@ -147,6 +164,8 @@ class ClashContact:
         return cls(
             normal=_vec3(raw.get("normal")),
             penetration_depth=_opt_float(raw.get("penetration_depth")),
+            gap=_opt_float(raw.get("gap")),
+            units=None if raw.get("units") is None else str(raw["units"]),
             near_points=tuple(_vec3(p) for p in as_items(raw.get("near_points"))),  # type: ignore[misc]
             contact_area=_opt_float(raw.get("contact_area")),
             security_margin=_opt_float(raw.get("security_margin")),
@@ -292,6 +311,10 @@ class ClashResult:
     checker: str | None = None
     checker_capability: str | None = None
     schema: str = CLASH_RESULT_SCHEMA
+    #: The unit of the joints' centres and the contacts' points, the model's: ``m`` or ``mm``. ``options`` and the
+    #: contacts' sizes are in metres.
+    #: None in a document written before it was stated.
+    units: str | None = None
 
     def to_dict(self) -> dict:
         out: dict[str, Any] = {
@@ -307,6 +330,8 @@ class ClashResult:
             out["checker"] = self.checker
         if self.checker_capability is not None:
             out["checker_capability"] = self.checker_capability
+        if self.units is not None:
+            out["units"] = self.units
         if self.source_sha256 is not None:
             out["source_sha256"] = self.source_sha256
         if self.warnings:
@@ -432,4 +457,5 @@ def parse_clash_result(doc: bytes | str | Mapping[str, Any]) -> ClashResult:
         # Absent on @1, where core's checker was the only one there was.
         checker=raw.get("checker") or (raw.get("options") or {}).get("checker"),
         checker_capability=raw.get("checker_capability"),
+        units=raw.get("units"),
     )

@@ -7,15 +7,15 @@ import { describe, it } from "node:test";
 import { acuteBetween, creviceOptions, findCrevices, findFaceContacts, mmPerUnit, planarFaces, soupOf, splitConvexColumns, type BodySoup, type Vec3 } from "@/utils/partition/contactCheck";
 
 interface BoxSpec {
-  name: string;
   min: number[];
   max: number[];
   rotate_y_deg?: number;
   pivot?: number[];
 }
+type BodySpec = { name: string } & (BoxSpec | { boxes: BoxSpec[] });
 interface Case {
   name: string;
-  bodies: BoxSpec[];
+  bodies: BodySpec[];
   joints?: { bodies: string[]; locator: Vec3 }[];
   expect: Record<string, unknown>[];
   contacts: number;
@@ -23,8 +23,12 @@ interface Case {
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/crevice_cases.json", import.meta.url), "utf8")) as { options: { max_gap_mm: number; max_angle_deg: number }; cases: Case[] };
 
-/** A box as a triangle soup, outward-facing, optionally turned about y round a pivot. */
-function boxSoup(b: BoxSpec): BodySoup {
+/** A body as a triangle soup, outward-facing: a box, optionally turned about y round a pivot, or several. */
+function boxSoup(b: BodySpec): BodySoup {
+  return { name: b.name, positions: new Float32Array("boxes" in b ? b.boxes.flatMap(boxPositions) : boxPositions(b)) };
+}
+
+function boxPositions(b: BoxSpec): number[] {
   const [x0, y0, z0] = b.min;
   const [x1, y1, z1] = b.max;
   const v: Vec3[] = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => [i & 1 ? x1 : x0, i & 2 ? y1 : y0, i & 4 ? z1 : z0]);
@@ -38,7 +42,7 @@ function boxSoup(b: BoxSpec): BodySoup {
   };
   const pos: number[] = [];
   for (const [a, bb, c, d] of quads) for (const k of [a, bb, c, a, c, d]) pos.push(...rot(v[k]));
-  return { name: b.name, positions: new Float32Array(pos) };
+  return pos;
 }
 
 const close = (a: number | null, b: number, tol: number, what: string) => assert.ok(a !== null && Math.abs(a - b) <= tol, `${what}: ${a} != ${b}`);
@@ -48,16 +52,20 @@ describe("contactCheck: shared crevice cases", () => {
   for (const c of fixture.cases) {
     it(c.name, () => {
       const bodies = c.bodies.map(boxSoup);
-      const got = findCrevices(bodies, opts, undefined, c.joints ?? []);
-      assert.equal(got.length, c.expect.length, JSON.stringify(got.map((g) => [g.kind, g.gap, g.angleDeg])));
-      c.expect.forEach((e, i) => {
-        assert.equal(got[i].kind, e.kind);
-        assert.deepEqual([...got[i].bodies], e.bodies);
-        if (typeof e.gap === "number") close(got[i].gap, e.gap, 1e-6, "gap");
-        if (typeof e.area === "number") close(got[i].area, e.area, 1e-4, "area");
-        if (typeof e.angle_deg === "number") close(got[i].angleDeg, e.angle_deg, 1e-3, "angle");
-        if (typeof e.length === "number") close(got[i].length, e.length, 1e-4, "length");
-      });
+      // A body pair has no first and second: the same crevices whichever is given first.
+      for (const given of [bodies, [...bodies].reverse()]) {
+        const got = findCrevices(given, opts, undefined, c.joints ?? []).sort((x, y) => x.location[1] - y.location[1]);
+        assert.equal(got.length, c.expect.length, JSON.stringify(got.map((g) => [g.kind, g.gap, g.angleDeg])));
+        c.expect.forEach((e, i) => {
+          assert.equal(got[i].kind, e.kind);
+          assert.deepEqual([...got[i].bodies], given.map((b) => b.name).filter((n) => (e.bodies as string[]).includes(n)));
+          if (typeof e.gap === "number") close(got[i].gap, e.gap, 1e-6, "gap");
+          if (typeof e.area === "number") close(got[i].area, e.area, 1e-4, "area");
+          if (typeof e.angle_deg === "number") close(got[i].angleDeg, e.angle_deg, 1e-3, "angle");
+          if (typeof e.length === "number") close(got[i].length, e.length, 1e-4, "length");
+          if (Array.isArray(e.location)) e.location.forEach((x, k) => close(got[i].location[k], x, 1e-4, "location"));
+        });
+      }
       assert.equal(findFaceContacts(bodies, opts).length, c.contacts);
     });
   }
@@ -77,6 +85,15 @@ describe("contactCheck: details", () => {
     close(cr.location[0], 0, 1e-6, "x");
     close(cr.location[2], 0, 1e-6, "z");
     assert.equal(cr.segment.length, 6);
+  });
+
+  it("draws a tilted gap halfway between the two faces", () => {
+    const tilted = fixture.cases.find((c) => c.name === "gap_measured_over_the_overlap")!;
+    const [cr] = findCrevices(tilted.bodies.map(boxSoup), opts);
+    for (let i = 0; i < cr.triangles.length; i += 3) {
+      const above = 0.001 + (cr.triangles[i] - 0.9) * Math.tan(Math.PI / 180);
+      close(cr.triangles[i + 2], 0.01 + above / 2, 1e-5, "z");
+    }
   });
 
   it("does not take crossing faces for an acute crevice", () => {

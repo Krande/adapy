@@ -154,3 +154,13 @@ test("the list opens at a picked contact, its detail open, and an ordinary pick 
     assert.match(src, /useClashContactPickStore\.getState\(\)\.clear\(\)/, rel);
   }
 });
+
+test("the contact's facts name a gap as a gap, and only where there is one", async () => {
+  const { ContactFacts } = await import("@/components/info_box_scene/joints/JointDetail");
+  const facts = (contact: Record<string, number>) => {
+    const doc = { schema: "ada.clash/result@2", joints: [{ id: "j", centre: [0, 0, 0], members: [], type_key: "k", type_label: "k", contact }] };
+    return renderToStaticMarkup(<ContactFacts contact={parseClashResult(doc).joints[0].contact!} />).replace(/<[^>]+>/g, " ");
+  };
+  assert.match(facts({ penetration_depth: 0, gap: 0.0035 }), /gap\s+3\.5 mm/);
+  assert.doesNotMatch(facts({ penetration_depth: 0.005, gap: 0 }), /gap/);
+});

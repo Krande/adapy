@@ -27,6 +27,7 @@ const mm = (m: number) => `${(m * 1000).toFixed(1)} mm`;
 export const ContactFacts: React.FC<{ contact: ClashContact }> = ({ contact }) => {
   const rows: [string, string][] = [];
   if (contact.penetrationDepth !== null) rows.push(["penetration", mm(contact.penetrationDepth)]);
+  if (contact.gap) rows.push(["gap", mm(contact.gap)]);
   if (contact.contactArea !== null) rows.push(["contact area", `${(contact.contactArea * 1e6).toFixed(0)} mm²`]);
   if (contact.incomingAngleDeg !== null) rows.push(["incoming angle", `${contact.incomingAngleDeg.toFixed(1)}°`]);
   if (contact.securityMargin !== null) rows.push(["margin", mm(contact.securityMargin)]);

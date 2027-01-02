@@ -445,6 +445,9 @@ run (`state/clashCheck/engine.ts`). The same check also runs in process over a m
 runs when `convex-contact` is picked and what a connection generator calls instead of keeping a
 checker of its own. Every path judges its contacts by one set of rules (`contact_criteria.py`:
 `min_contact_area`, `min_contact_width_ratio`, `keep_penetration_depth`).
+Limits and measured sizes are in metres whatever unit the model is in; centres, points and patch outlines
+are in the model's unit, which the result and each contact name (`units`), and an overlap (`penetration_depth`) and a gap inside the margin
+(`gap`) are stated apart.
 
 ### Plugins (`ada.plugins`)
 

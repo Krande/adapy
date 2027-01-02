@@ -32,6 +32,7 @@ from ada.clash import convex_contact, native_joints
 from ada.clash.builtin_names import CORE_PASS_NAMES  # noqa: F401 - re-exported
 from ada.clash.classify import describe_member, type_key_for, type_label_for
 from ada.clash.joint_ids import JointIds, joint_ids
+from ada.clash.lengths import metres_per_unit, units_of
 from ada.clash.match import _angle_between, applicable_specs
 from ada.clash.options import ClashOptions
 from ada.clash.passes import (
@@ -243,7 +244,9 @@ def _beam_beam_pass(part, options: ClashOptions, *, beams, plates) -> list[_Foun
     from ada.api.containers.connections import Connections
 
     connections = Connections(parent=part)
-    connections.find(out_of_plane_tol=options.out_of_plane_tol, point_tol=options.point_tol)
+    # Asked in metres, compared in the beams' own unit.
+    per_metre = 1.0 / metres_per_unit(units_of(beams))
+    connections.find(out_of_plane_tol=options.out_of_plane_tol * per_metre, point_tol=options.point_tol * per_metre)
     out = []
     for joint in connections:
         # `beams`, not `members`: JointBase names its own accessor after what a beam-to-beam
@@ -295,7 +298,7 @@ def _plate_plate_pass(part, options: ClashOptions, *, beams, plates) -> list[_Fo
     # pair (`test_plate_checking.py` pins this). Dedup by the unordered pair, or every touching
     # pair would be reported twice.
     frames = MemberFrames()
-    connections = find_edge_connected_perpendicular_plates(plates, frames)
+    connections = find_edge_connected_perpendicular_plates(plates, frames, tolerances_in_metres=True)
     seen: set[frozenset] = set()
     out = []
     for mapping in (connections.edge_connected, connections.mid_span_connected):
@@ -484,6 +487,7 @@ def run_clash_check(
         passes=tuple(outcome.passes),
         checker=options.checker or BUILTIN_CHECKER,
         checker_capability=checker.capability if checker is not None else None,
+        units=model.units.value,
     )
 
 
