@@ -101,12 +101,15 @@ class _Digester:
     def model(self, assembly: Assembly, options: dict) -> str:
         options = dict(options)
         options["metadata"] = {k: v for k, v in (options.get("metadata") or {}).items() if k not in _WRITER_METADATA}
-        h = hashlib.sha256(self.of((options, assembly.units)))
-        for part in assembly.get_all_parts_in_assembly(include_self=True):
+        parts = list(assembly.get_all_parts_in_assembly(include_self=True))
+        has_mesh = any(len(p.fem.nodes) > 0 for p in parts)
+        h = hashlib.sha256(self.of(options if has_mesh else (options, assembly.units)))
+        for part in parts:
             fem = part.fem
+            part_has_mesh = len(fem.nodes) > 0
             if (
                 part is not assembly
-                and not len(fem.nodes)
+                and not part_has_mesh
                 and not len(fem.ref_points)
                 and not len(fem.steps)
                 and not len(fem.amplitudes)
@@ -115,7 +118,10 @@ class _Digester:
             ):
                 continue
             placement = part.placement.get_absolute_placement(include_rotations=True)
-            h.update(self.of([placement.origin, placement.xdir, placement.ydir, placement.zdir, part.units, fem.units]))
+            part_header: list[Any] = [placement.origin, placement.xdir, placement.ydir, placement.zdir]
+            if part_has_mesh:
+                part_header.append(fem.units)
+            h.update(self.of(part_header))
             self._fem(h, fem)
         return h.hexdigest()
 
@@ -179,7 +185,7 @@ class _Digester:
         return self.of(item)
 
     def _ref_set(self, rset: Any) -> bytes:
-        return self.of((rset.name, rset.type, _sorted_member_ids(rset)))
+        return self.of((rset.name, rset.type, _fem_set_member_ids(rset, sort=True)))
 
     # ---- mesh --------------------------------------------------------------------------------------------------
 
@@ -256,13 +262,13 @@ class _Digester:
     def _special(self, el) -> bytes:
         from ada.fem.elements import Connector, Mass
 
-        nodes = None if el.nodes is None else [n.id for n in el.nodes]
+        nodes = None if el.nodes is None else [_node_ref(n) for n in el.nodes]
         values: list[Any] = [type(el).__name__, str(el.id), _text(el.type), nodes]
         if isinstance(el, Connector):
-            values += [el.con_type, el.con_sec, el.csys, el._preload]
+            values += [_node_ref(el.n1), _node_ref(el.n2), el.con_type, el.con_sec, el.csys, el._preload]
         elif isinstance(el, Mass):
             fem_set = getattr(el, "_fem_set", None)
-            values += [el._mass, el.point_mass_type, fem_set if fem_set is not None else el.members]
+            values += [el._mass, el.point_mass_type, el.units, fem_set if fem_set is not None else el.members]
         else:
             values += [el.stiff]
         return self.of(values)
@@ -319,11 +325,11 @@ class _Digester:
         from ada.fem.steps import StepSolverOptions
 
         if isinstance(obj, Node):
-            return self.of(("node", obj.id))
+            return self.of(_node_ref(obj))
         if isinstance(obj, Elem):
             return self.of(("element", str(obj.id)))
         if isinstance(obj, FemSet):
-            return self.of((obj.type, _sorted_member_ids(obj)))
+            return self.of((obj.type, _fem_set_member_ids(obj, sort=False)))
         if isinstance(obj, Part):
             return self.of("part")
         if isinstance(obj, StepSolverOptions):  # made when they are first asked for
@@ -341,16 +347,30 @@ class _Digester:
         return self.of((type(obj).__name__, values))
 
 
-def _sorted_member_ids(fem_set: Any) -> Any:
-    """Sorted member identifiers for a ``FemSet``, handling ints fast and falling back cleanly for
-    ``None`` (unnumbered nodes, keeping normalized coordinates) and string IDs (e.g. ``Connector``)."""
+def _node_ref(node: Any) -> Any:
+    from ada import Node
+
+    if isinstance(node, Node):
+        if node.id is not None:
+            return ("node", node.id)
+        return ("node", None, np.asarray(node.p, dtype=np.float64))
+    return node
+
+
+def _fem_set_member_ids(fem_set: Any, *, sort: bool) -> Any:
+    """Member identifiers for a ``FemSet``, handling ints fast and falling back cleanly for
+    ``None`` (unnumbered nodes, keeping normalized coordinates) and string IDs (e.g. ``Connector``).
+
+    When ``sort`` is False, member order is preserved for order-sensitive constraints (``*EQUATION``,
+    ``*MPC``, ``*COUPLING``); when ``sort`` is True, members are sorted deterministically."""
     member_ids = fem_set.member_ids
     if not member_ids:
         return np.empty(0, dtype=np.int64)
     types = set(map(type, member_ids))
     if all(issubclass(t, (int, np.integer)) and t is not bool for t in types):
         try:
-            return np.sort(np.array(member_ids, dtype=np.int64))
+            arr = np.array(member_ids, dtype=np.int64)
+            return np.sort(arr) if sort else arr
         except OverflowError:
             pass
 
@@ -379,7 +399,8 @@ def _sorted_member_ids(fem_set: Any) -> Any:
                 entries.append(((1, int(mid), ()), ("int", int(mid))))
             else:
                 entries.append(((2, str(mid), ()), ("str", str(mid))))
-    entries.sort(key=lambda item: item[0])
+    if sort:
+        entries.sort(key=lambda item: item[0])
     return [value for _, value in entries]
 
 

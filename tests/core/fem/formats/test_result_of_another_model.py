@@ -373,14 +373,24 @@ def test_ref_sets_change_digest_and_refuse_stale_reuse(solver, tmp_path):
 
 def test_units_change_digest_and_refuse_stale_reuse(solver, tmp_path):
     in_m = _cantilever()
-    converted_mm = _cantilever()
-    converted_mm.units = "mm"
+    # Changing assembly.units after meshing keeps the frozen mesh unit (Units.M) and writes the same deck.
+    geometry_converted_mm = _cantilever()
+    geometry_converted_mm.units = "mm"
+    assert geometry_converted_mm.get_part("P").fem.units == Units.M
+    assert model_digest(in_m) == model_digest(geometry_converted_mm)
 
     only_fem_mm = _cantilever()
     only_fem_mm.get_part("P").fem.keep_units(Units.MM)
 
-    only_asm_units = _cantilever()
-    only_asm_units._units = Units.MM
+    remeshed_mm = _cantilever()
+    remeshed_mm.units = "mm"
+    part_mm = remeshed_mm.get_part("P")
+    bm_mm = next(iter(part_mm.beams))
+    part_mm.fem = bm_mm.to_fem_obj(500.0, "line")
+    nodes_mm = sorted(part_mm.fem.nodes, key=lambda n: n.p[0])
+    part_mm.fem.add_bc(Bc("fix", part_mm.fem.add_set(FemSet("root", [nodes_mm[0]])), [1, 2, 3, 4, 5, 6]))
+    remeshed_mm.fem.steps[0].loads[0].fem_set = part_mm.fem.add_set(FemSet("tip", [nodes_mm[-1]]))
+    assert part_mm.fem.units == Units.MM
 
     def _same_numbers(units: str):
         bm = ada.Beam("bm", (0, 0, 0), (1.0, 0, 0), "IPE300", units=units)
@@ -396,16 +406,24 @@ def test_units_change_digest_and_refuse_stale_reuse(solver, tmp_path):
     built_m = _same_numbers("m")
     built_mm = _same_numbers("mm")
 
-    assert model_digest(in_m) != model_digest(converted_mm)
+    nodeless_m = ada.Assembly("Empty", units="m")
+    nodeless_mm = ada.Assembly("Empty", units="mm")
+
     assert model_digest(in_m) != model_digest(only_fem_mm)
-    assert model_digest(in_m) != model_digest(only_asm_units)
+    assert model_digest(in_m) != model_digest(remeshed_mm)
     assert model_digest(built_m) != model_digest(built_mm)
+    assert model_digest(nodeless_m) != model_digest(nodeless_mm)
 
     _run(in_m, tmp_path)
-    for variant in (converted_mm, only_fem_mm, only_asm_units):
+    for variant in (only_fem_mm, remeshed_mm):
         with pytest.raises(FileExistsError, match="overwrite=True"):
             _run(variant, tmp_path)
     assert solver.runs == 1
+
+    _run(built_m, tmp_path / "same_numbers")
+    with pytest.raises(FileExistsError, match="overwrite=True"):
+        _run(built_mm, tmp_path / "same_numbers")
+    assert solver.runs == 2
 
 
 @pytest.mark.parametrize("kind", ["amplitude", "interface_node", "ref_set"])
@@ -539,7 +557,9 @@ def test_ref_set_with_none_member_id_is_order_independent():
         fem.ref_sets.add(FemSet("rp_mixed", [nodes_by_key[k] for k in order], "nset", parent=fem))
         return a
 
-    assert model_digest(_build([None, 2, 1])) == model_digest(_build([1, 2, None]))
+    mixed = _build([None, 2, 1])
+    assert model_digest(mixed) != model_digest(_cantilever())
+    assert model_digest(mixed) == model_digest(_build([1, 2, None]))
 
 
 @pytest.mark.parametrize("wrapped", [False, True])
@@ -555,7 +575,138 @@ def test_interface_node_normalizes_point_and_tuple_coordinates(wrapped):
         fem.interface_nodes.append(InterfaceNode(n) if wrapped else n)
         return a
 
-    assert model_digest(_build(assign_tuple=True)) == model_digest(_build(assign_tuple=False))
+    point_model = _build(assign_tuple=False)
+    assert model_digest(point_model) != model_digest(_cantilever())
+    assert model_digest(_build(assign_tuple=True)) == model_digest(point_model)
+
+
+def test_equation_constraint_fem_set_order_changes_digest_and_refuses_stale_reuse(solver, tmp_path):
+    def _build(reverse_slave: bool):
+        bm = ada.Beam("bm", (0, 0, 0), (4.0, 0, 0), "IPE300")
+        p = ada.Part("P") / bm
+        a = ada.Assembly("A") / p
+        p.fem = bm.to_fem_obj(1.0, "line")
+        nodes = sorted(p.fem.nodes, key=lambda n: n.p[0])
+        assert len(nodes) == 5
+        n0, n1, n2, n3, n4 = nodes
+        p.fem.add_bc(Bc("fix", p.fem.add_set(FemSet("root", [n0])), [1, 2, 3, 4, 5, 6]))
+        step = a.fem.add_step(StepImplicitStatic("static"))
+        step.add_load(Load("F", Load.TYPES.FORCE, -1000.0, dof=3, fem_set=p.fem.add_set(FemSet("tip", [n4]))))
+        m_set = p.fem.add_set(FemSet("eq_a", [n1, n2]))
+        s_set = p.fem.add_set(FemSet("eq_b", [n4, n3] if reverse_slave else [n3, n4]))
+        p.fem.add_constraint(
+            Constraint(
+                "eq_con",
+                Constraint.TYPES.EQUATION,
+                m_set,
+                s_set,
+                equation_terms=[(m_set, 3, 1.0), (s_set, 3, -1.0)],
+            )
+        )
+        return a
+
+    forward = _build(reverse_slave=False)
+    reversed_order = _build(reverse_slave=True)
+    assert model_digest(forward) != model_digest(reversed_order)
+
+    _run(forward, tmp_path)
+    with pytest.raises(FileExistsError, match="overwrite=True"):
+        _run(reversed_order, tmp_path)
+    assert solver.runs == 1
+
+
+def test_assembly_ref_point_keeps_digest_when_physical_units_change():
+    a = _cantilever()
+    a.fem.add_rp("rp1", ada.Node((1.0, 0.0, 0.0), nid=99))
+    before = model_digest(a)
+    a.units = "mm"
+    assert model_digest(a) == before
+
+
+@pytest.mark.parametrize("via_interface", [False, True])
+def test_nonstructural_mass_units_change_digest_and_refuse_stale_reuse(solver, tmp_path, via_interface):
+    def _build(mass_units: str):
+        a = _cantilever()
+        fem = a.get_part("P").fem
+        el = next(iter(fem.elements.lines))
+        elset = fem.add_set(FemSet("nsm_elset", [el], "elset"))
+        mass = Mass("nsm", elset, 100.0, Mass.TYPES.NONSTRU, units=mass_units)
+        if via_interface:
+            n0 = sorted(fem.nodes, key=lambda n: n.p[0])[0]
+            fem.add_interface_nodes([InterfaceNode(n0, connector=mass)])
+        else:
+            fem.add_mass(mass)
+        return a
+
+    total = _build("TOTAL")
+    per_len = _build("PER UNIT LENGTH")
+    assert model_digest(total) != model_digest(per_len)
+
+    _run(total, tmp_path)
+    with pytest.raises(FileExistsError, match="overwrite=True"):
+        _run(per_len, tmp_path)
+    assert solver.runs == 1
+
+
+def test_special_elements_preserve_unnumbered_node_coords_and_connector_endpoints(solver, tmp_path):
+    def _with_unnumbered_mass(z: float):
+        a = _cantilever()
+        fem = a.get_part("P").fem
+        n0 = sorted(fem.nodes, key=lambda n: n.p[0])[0]
+        m = Mass("m_unnum", [ada.Node((0.0, 0.0, z))], 10.0)
+        fem.add_interface_nodes([InterfaceNode(n0, connector=m)])
+        return a
+
+    def _with_unnumbered_connector(z: float):
+        a = _cantilever()
+        fem = a.get_part("P").fem
+        n0 = sorted(fem.nodes, key=lambda n: n.p[0])[0]
+        conn = Connector(
+            "c_unnum",
+            901,
+            ada.Node((0.0, 0.0, z)),
+            n0,
+            "bushing",
+            ConnectorSection("cs", elastic_comp=[10.0]),
+        )
+        fem.add_interface_nodes([InterfaceNode(n0, connector=conn)])
+        return a
+
+    def _with_repointed_connector(repoint: bool):
+        a = _cantilever()
+        fem = a.get_part("P").fem
+        nodes = sorted(fem.nodes, key=lambda n: n.p[0])
+        conn = Connector(
+            "c_rep",
+            902,
+            nodes[0],
+            nodes[-1],
+            "bushing",
+            ConnectorSection("cs", elastic_comp=[10.0]),
+        )
+        if repoint:
+            conn.n1 = nodes[1]
+        fem.add_interface_nodes([InterfaceNode(nodes[0], connector=conn)])
+        return a
+
+    mass_a, mass_b = _with_unnumbered_mass(0.5), _with_unnumbered_mass(0.9)
+    assert model_digest(mass_a) != model_digest(mass_b)
+    _run(mass_a, tmp_path / "mass")
+    with pytest.raises(FileExistsError, match="overwrite=True"):
+        _run(mass_b, tmp_path / "mass")
+
+    conn_a, conn_b = _with_unnumbered_connector(0.5), _with_unnumbered_connector(0.9)
+    assert model_digest(conn_a) != model_digest(conn_b)
+    _run(conn_a, tmp_path / "conn_unnum")
+    with pytest.raises(FileExistsError, match="overwrite=True"):
+        _run(conn_b, tmp_path / "conn_unnum")
+
+    rep_a, rep_b = _with_repointed_connector(False), _with_repointed_connector(True)
+    assert model_digest(rep_a) != model_digest(rep_b)
+    _run(rep_a, tmp_path / "conn_rep")
+    with pytest.raises(FileExistsError, match="overwrite=True"):
+        _run(rep_b, tmp_path / "conn_rep")
+    assert solver.runs == 3
 
 
 # ---- names with a dot ------------------------------------------------------------------------------------------
