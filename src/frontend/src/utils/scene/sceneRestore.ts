@@ -35,7 +35,7 @@ import {useVisibilityStore} from "@/state/visibilityStore";
 import {noteBulkLoadStep} from "@/state/bulkLoadStore";
 import {capabilities} from "@/services/capabilities";
 import {applyLoadingView, beginBulkLoad, captureLoadingView, endBulkLoad} from "@/utils/scene/loadingView";
-import {isSharedCopy} from "@/utils/groups/localSources";
+import {shownSource, STORED_SOURCE} from "@/utils/groups/localSources";
 import {applyRecordedView, captureView} from "@/utils/scene/sceneViewRestore";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
 import {beginOperation, type Operation} from "@/services/operationTracking";
@@ -120,8 +120,12 @@ function record(m: RecordedModel): void {
  *  node's ref -- or null when this page does not know (it was not loaded through a path a reload
  *  can repeat). */
 export function describeLoadedModel(name: string): RecordedModel | null {
-    // (what is recorded under its name is another file)
-    if (isSharedCopy(name)) return null;
+    // A shared copy or a file from disk: what is recorded under its name is another file.
+    return shownSource(name) === STORED_SOURCE ? describeStoredModel(name) : null;
+}
+
+/** As `describeLoadedModel`, for the stored model of that name, whatever else is in the scene under it. */
+export function describeStoredModel(name: string): RecordedModel | null {
     const known = reloadable.get(name);
     if (known) return known;
     try {

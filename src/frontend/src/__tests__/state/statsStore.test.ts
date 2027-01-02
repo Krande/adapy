@@ -79,3 +79,23 @@ test("loading a model without a take-off drops back to 'not available'", async (
   assert.equal(s.available, false);
   assert.equal(s.stats, null);
 });
+
+test("an export that fails says so, and can be started again", async (t) => {
+  const { useNoticeToastStore } = await import("@/state/noticeToast");
+  useNoticeToastStore.getState().dismiss();
+  t.mock.method(capabilities.stats, "canExport", () => true);
+  const send = t.mock.method(capabilities.stats, "exportStats", async () => {
+    throw new Error("503");
+  });
+  await useStatsStore.getState().exportStats("xlsx");
+  assert.equal(
+    useNoticeToastStore.getState().message,
+    "The statistics could not be exported. Check your connection and try again.",
+  );
+  assert.equal(useStatsStore.getState().exporting, false);
+
+  useNoticeToastStore.getState().dismiss();
+  send.mock.mockImplementation(async () => {});
+  await useStatsStore.getState().exportStats("csv");
+  assert.equal(useNoticeToastStore.getState().message, null);
+});

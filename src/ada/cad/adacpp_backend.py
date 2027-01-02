@@ -2088,6 +2088,14 @@ class AdacppBackend:
             raise NotImplementedError("adacpp.cad.extrude_face_along_normal is not available in this build")
         return fn(face, float(thickness))
 
+    def face_over_parameter_box(self, face: ShapeHandle, thickness: float = 0.0) -> ShapeHandle:
+        occ = self._occ_fallback_for(face)
+        if occ is not None:
+            return occ.face_over_parameter_box(face, thickness)
+        raise NotImplementedError(
+            "adacpp: face_over_parameter_box needs a binding that builds a face from a surface and its parameter bounds"
+        )
+
     def build_bspline_advanced_face_from_grid(self, grid: "list", tol: float):
         # Native grid→NURBS fit not yet ported to adacpp. Raising here makes the
         # surface-reconstruction caller fall back to flat plates (the safe

@@ -231,7 +231,7 @@ export async function setupModelLoaderAsync(
     >;
 
     // delegate all the caching to our helper (sourceName -> the tree root label)
-    if (!isAbandoned?.()) await cacheAndBuildTree(model_hash, rawUD, sourceName, displayName);
+    if (!isAbandoned?.()) await cacheAndBuildTree(model_hash, rawUD, sourceName, displayName, {inScene: false});
 
     if (isAbandoned?.()) {
         // Only what was told of it so far: the tree row, the extras, the animations. The extras and the

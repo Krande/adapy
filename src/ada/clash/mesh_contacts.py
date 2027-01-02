@@ -17,11 +17,12 @@ time, so every contact it returns is one the checker keeps.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
+from ada.base.units import Units
 from ada.clash._seq import as_items
 from ada.clash.contact_criteria import (
     DEFAULT_KEEP_PENETRATION_DEPTH,
@@ -32,6 +33,7 @@ from ada.clash.contact_criteria import (
     member_shape,
     mesh_shape,
 )
+from ada.clash.lengths import metres_per_unit, units_of
 from ada.clash.result import ClashContact
 from ada.clash.sidecar import ContactPatch, patches_from
 from ada.config import logger
@@ -69,7 +71,8 @@ def available() -> bool:
 
 @dataclass(frozen=True)
 class MeshContact:
-    """One contact between meshes ``i`` and ``j`` (``i < j``), in the engine's order."""
+    """One contact between meshes ``i`` and ``j`` (``i < j``), in the engine's order. Its points are in the
+    meshes' unit, its sizes in metres."""
 
     members: tuple[int, int]
     near_points: tuple[Vec3, Vec3]
@@ -88,8 +91,22 @@ class MeshContact:
 
     @property
     def penetration_depth(self) -> float:
-        """The overlap, positive -- core's ``ClashContact`` convention."""
-        return max(-self.distance, 0.0)
+        """The overlap, positive, and 0 for a gap -- core's ``ClashContact`` convention."""
+        return max(0.0, -self.distance)
+
+    @property
+    def gap(self) -> float:
+        """How far apart the two solids are, 0 where they touch or overlap."""
+        return max(0.0, self.distance)
+
+    def placed(self, factor: float) -> "MeshContact":
+        """The same contact with its points' coordinates times ``factor``, for meshes in another unit than metres."""
+        a, b = (tuple(c * factor for c in p) for p in self.near_points)
+        return replace(
+            self,
+            near_points=(a, b),
+            patches=tuple(p.scaled(factor) for p in self.patches),
+        )
 
     def engine_dict(self) -> dict:
         """The contact as ``ada.clash.convex_contact.found_from_contact`` reads it."""
@@ -123,19 +140,23 @@ class MeshContacts:
     degenerate: tuple[int, ...] = ()
     #: The criteria the contacts were judged by.
     criteria: ContactCriteria = field(default_factory=ContactCriteria)
+    #: The unit of the contacts' points, which is the meshes'. Their sizes and ``criteria`` are in metres.
+    units: Units = Units.M
 
 
 def _shape_lookup(
-    shapes: Sequence[MemberShape | None] | Callable[[int], MemberShape | None] | None, vertices: Sequence[Any]
+    shapes: Sequence[MemberShape | None] | Callable[[int], MemberShape | None] | None,
+    vertices: Sequence[Any],
+    to_metres: float,
 ) -> Callable[[int], MemberShape | None]:
+    """A mesh's shape in metres: of ``shapes``, which are in the caller's unit, or off ``vertices``, in metres."""
     cache: dict[int, MemberShape | None] = {}
 
     def shape_of(k: int) -> MemberShape | None:
         if k not in cache:
-            if callable(shapes):
-                cache[k] = shapes(k)
-            elif shapes is not None:
-                cache[k] = shapes[k]
+            if shapes is not None:
+                given = shapes(k) if callable(shapes) else shapes[k]
+                cache[k] = None if given is None else given.scaled(to_metres)
             else:
                 cache[k] = mesh_shape(vertices[k])
         return cache[k]
@@ -154,12 +175,17 @@ def find_mesh_contacts(
     hull: bool = True,
     line_contact_thickness: float = DEFAULT_LINE_CONTACT_THICKNESS,
     shapes: Sequence[MemberShape | None] | Callable[[int], MemberShape | None] | None = None,
+    units: Units | str = Units.M,
 ) -> MeshContacts:
     """Every contact among the meshes ``(vertices[k], triangles[k])`` that the checker keeps.
 
     ``vertices[k]`` is ``(n, 3)``. With ``hull`` (the default) each mesh's convex hull is taken from
     its vertices and ``triangles`` may be omitted; without it the meshes must be convex hulls
     already and ``triangles[k]`` ``(m, 3)`` indexes them.
+
+    ``units`` is the unit the vertices (and the ``shapes``) are in, and the contacts' points are
+    given in it. Their distances and areas are in metres whatever it is, as the margin, the criteria and
+    the line thickness are, so the same bodies in metres and in millimetres have the same contacts.
 
     The contacts are judged by ``min_contact_area``, ``min_contact_width_ratio`` and
     ``keep_penetration_depth`` (``ada.clash.contact_criteria``). The width criterion needs each
@@ -175,7 +201,11 @@ def find_mesh_contacts(
         keep_penetration_depth=float(keep_penetration_depth),
         security_margin=float(security_margin),
     )
+    units = Units.from_str(units) if isinstance(units, str) else units
+    to_metres = metres_per_unit(units)
     verts = [np.ascontiguousarray(np.asarray(v, dtype=float).reshape(-1, 3)) for v in vertices]
+    if units is not Units.M:
+        verts = [v * to_metres for v in verts]
     tris = None if triangles is None else [np.asarray(t).reshape(-1, 3) for t in triangles]
     found = adacpp.clash.find_convex_contacts(
         verts,
@@ -198,7 +228,9 @@ def find_mesh_contacts(
         )
         for q, (i, j) in enumerate(pairs)
     ]
-    kept, below_area, below_width = criteria.judge(measured, _shape_lookup(shapes, verts))
+    kept, below_area, below_width = criteria.judge(measured, _shape_lookup(shapes, verts, to_metres))
+    if units is not Units.M:
+        kept = [c.placed(1.0 / to_metres) for c in kept]
     failures = tuple((int(i), int(j), str(reason)) for i, j, reason in as_items(found.get("failures")))
     return MeshContacts(
         contacts=tuple(kept),
@@ -208,6 +240,7 @@ def find_mesh_contacts(
         failures=failures,
         degenerate=tuple(int(k) for k in as_items(found.get("degenerate"))),
         criteria=criteria,
+        units=units,
     )
 
 
@@ -254,8 +287,11 @@ def find_member_contacts(
 ) -> MemberContacts:
     """Every contact between ``members`` (beams and plates) that the checker keeps, each as the
     ``_Found`` a clash pass returns: incoming-first, with its roles, end, and a ``ClashContact``
-    (near points, normal, positive penetration depth, contact area, security margin, incoming angle,
+    (near points, normal, penetration depth, gap, contact area, security margin, incoming angle,
     and the patch polygons incoming-first in ``extras["patches"]``).
+
+    Every limit and every size found is in metres; points are in the members' own unit, which each contact names
+    (``ClashContact.units``). Members of different units are refused (``ValueError``).
 
     Each member is tessellated (``mesh_of(member)``, default :func:`member_mesh`) and measured on its
     convex hull. The width criterion judges by the members' own sections and ends
@@ -263,6 +299,7 @@ def find_member_contacts(
     from ada.api.member_frames import MemberFrames
     from ada.clash.convex_contact import found_from_contact
 
+    units = units_of(members)
     frames = MemberFrames()
     measured: list[Any] = []
     meshes: list[np.ndarray] = []
@@ -286,6 +323,7 @@ def find_member_contacts(
         keep_penetration_depth=keep_penetration_depth,
         line_contact_thickness=line_contact_thickness,
         shapes=shape_of,
+        units=units,
     )
     for i, j, reason in result.failures:
         logger.warning(f"clash: no contact measured between {measured[i].name!r} and {measured[j].name!r}: {reason}")

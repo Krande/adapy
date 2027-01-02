@@ -117,7 +117,7 @@ from ..load_budget import (
 )
 from ..overview_requests import ask_for_overviews
 from ..scope import Scope
-from .deps import RestContext, rest_context, scope_from_path
+from .deps import RestContext, rest_context, scope_from_path, scope_of_upload
 from .plugins import online_plugin_specs
 from .provider_store import (
     PROVIDER_STORE,
@@ -1639,7 +1639,7 @@ _BROWSER_BUILD_MAX_BYTES = int(os.environ.get("ADA_ASSET_BROWSER_BUILD_MAX_BYTES
 async def api_asset_build_result(
     scope: str,
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(scope_of_upload),
     ctx: RestContext = Depends(rest_context),
     user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from typing import TYPE_CHECKING, Iterable
 
 from ada.api.beams import geom_beams as geo_conv
@@ -62,6 +63,7 @@ class BeamRevolve(Beam):
         if isinstance(value, str):
             value = Units.from_str(value)
         if self._units != value:
+            self._curve = copy.copy(self._curve)  # another beam can hold the same curve
             self._curve.scale(Units.get_scale_factor(self._units, value))
         Beam.units.fset(self, value)
 
@@ -103,7 +105,7 @@ class BeamRevolve(Beam):
                 raise ValueError(f'"{self.name}": profile_xdir {self._profile_xdir} is along the arc at its start')
             xdir = xdir / np.linalg.norm(xdir)
 
-        profile = geo_conv.section_to_arbitrary_profile_def_with_voids(self.section)
+        profile = geo_conv.profile_on_path(self.section)
         position = Axis2Placement3D(Point(*p1), Direction(*tangent), Direction(*xdir))
         axis = Axis1Placement(location=Point(*rot_origin), axis=Direction(*rot_axis))
 

@@ -6,6 +6,7 @@ from ada.api.transforms import Placement
 from ada.core.vector_utils import is_parallel
 from ada.sections import SectionCat
 from ada.sections.concept import Section, SectionParts
+from ada.sections.profiles import flanges
 
 
 @dataclass
@@ -61,9 +62,9 @@ def get_thick_normal_from_channel_beams(section: Section, cog, normal, placement
         cog_vec = placement.origin - np.array(cog)
         res = np.dot(placement.zdir, cog_vec)
         if res < 0:
-            return ShellProfileComp(SectionParts.TOP_FLANGE, section.t_ftop, normal)
+            return ShellProfileComp(SectionParts.TOP_FLANGE, flanges(section).t_ftop, normal)
         else:
-            return ShellProfileComp(SectionParts.BTN_FLANGE, section.t_fbtn, normal)
+            return ShellProfileComp(SectionParts.BTN_FLANGE, flanges(section).t_fbtn, normal)
 
     raise ValueError(f"Unable to identify {section.type} shell entity to correct section property")
 

@@ -672,7 +672,7 @@ class LocalJobTransport(_BaseTransport):
             # deployment that cannot run plugin jobs at all — 501, not 503, and
             # the message names what to fix.
             raise HTTPException(status_code=501, detail=str(exc)) from exc
-        return _submitted_from_local(job)
+        return _submitted_from_local(job, req)
 
     def _submit_procedural_build(self, req: JobRequest) -> SubmittedJob:
         """A procedural compile in this process. Only the single-stage build: an EXTERNAL
@@ -693,7 +693,7 @@ class LocalJobTransport(_BaseTransport):
             scope=req.scope,
             db_pool=(req.inprocess_inputs or {}).get("db_pool"),
         )
-        return _submitted_from_local(job)
+        return _submitted_from_local(job, req)
 
     def _submit_procedural_model_job(self, req: JobRequest) -> SubmittedJob:
         """A procedural Excel/IFC/Genie export, a relocation proposal, or an Excel import into
@@ -710,7 +710,7 @@ class LocalJobTransport(_BaseTransport):
                 scope=req.scope,
                 db_pool=inputs.get("db_pool"),
             )
-            return _submitted_from_local(job)
+            return _submitted_from_local(job, req)
         if req.target_format not in local_jobs.LOCAL_PROCEDURAL_MODEL_KINDS:
             self.unavailable(req.feature)
         row = inputs.get("model_row")
@@ -732,7 +732,7 @@ class LocalJobTransport(_BaseTransport):
             # The IFC / Genie export runs in a job process (as a conversion does): 501 when
             # this server cannot start one for it.
             raise HTTPException(status_code=501, detail=str(exc)) from exc
-        return _submitted_from_local(job)
+        return _submitted_from_local(job, req)
 
     def _submit_fea(self, req: JobRequest) -> SubmittedJob:
         """A FEA bake, result inventory, or lazy combination / envelope, in a job process."""
@@ -751,7 +751,7 @@ class LocalJobTransport(_BaseTransport):
             )
         except LookupError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
-        return _submitted_from_local(job)
+        return _submitted_from_local(job, req)
 
     def _submit_worker_job(self, req: JobRequest) -> SubmittedJob:
         """A worker's job kind -- a conversion, a utility, a component build -- in a child
@@ -788,7 +788,7 @@ class LocalJobTransport(_BaseTransport):
             )
         except LookupError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
-        return _submitted_from_local(job)
+        return _submitted_from_local(job, req)
 
     def _submit_asset_build(self, req: JobRequest) -> SubmittedJob:
         """An asset build, by the worker's own handler on a thread of this server
@@ -826,7 +826,7 @@ class LocalJobTransport(_BaseTransport):
             )
         except LookupError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
-        return _submitted_from_local(job)
+        return _submitted_from_local(job, req)
 
     def _submit_clash_check(self, req: JobRequest) -> SubmittedJob:
         """``clash_check`` (a file), ``clash_check_asset`` (a published node) or
@@ -872,7 +872,7 @@ class LocalJobTransport(_BaseTransport):
             job = local_jobs.start_asset_download(
                 options=dict(opts), derived_key=req.derived_key or "", storage=self._storage, scope=req.scope
             )
-            return _submitted_from_local(job)
+            return _submitted_from_local(job, req)
         fmt = str(opts.get("format") or "")
         if fmt not in SELECTION_EXPORT_FORMATS:
             raise HTTPException(
@@ -903,7 +903,7 @@ class LocalJobTransport(_BaseTransport):
             ) from exc
         except LookupError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
-        return _submitted_from_local(job)
+        return _submitted_from_local(job, req)
 
     def _submit_asset_publish(self, req: JobRequest) -> SubmittedJob:
         """The publish kind's local engine -- same argument as the build's: a single-node viewer
@@ -928,7 +928,7 @@ class LocalJobTransport(_BaseTransport):
             )
         except LookupError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
-        return _submitted_from_local(job)
+        return _submitted_from_local(job, req)
 
     def _submit_asset_overview(self, req: JobRequest) -> SubmittedJob:
         job = local_jobs.start_asset_overview(
@@ -937,7 +937,7 @@ class LocalJobTransport(_BaseTransport):
             derived_key=req.derived_key or "",
             scope=req.scope,
         )
-        return _submitted_from_local(job)
+        return _submitted_from_local(job, req)
 
     def inprocess(self, job_id: str) -> JobSnapshot | None:
         job = local_jobs.registry.get(job_id)
@@ -1007,7 +1007,12 @@ class LocalJobTransport(_BaseTransport):
         return None
 
 
-def _submitted_from_local(job: local_jobs.LocalJob) -> SubmittedJob:
+def _submitted_from_local(job: local_jobs.LocalJob, req: JobRequest) -> SubmittedJob:
+    from .routes.run_access import run_keys_in
+
+    # A result may be kept under a hash, which says nothing of the file it was made from. Only the keys
+    # are kept: options may be large.
+    job.run_keys = tuple(run_keys_in(req.source_key, req.options, req.conversion_options).values())
     return SubmittedJob(
         job_id=job.job_id,
         derived_key=job.derived_key,

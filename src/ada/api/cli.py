@@ -225,11 +225,8 @@ def _deck_name(out: pathlib.Path, fmt: str) -> str:
     number. That file is renamed onto ``OUT`` immediately, so the only visible trace would be
     ``INAM`` in a ``sestra.inp``, which is written only for a deck carrying a step.
 
-    A dot inside the stem is replaced. The sesam, calculix and code_aster writers build their
-    filenames with ``Path.with_suffix``, which *replaces* whatever it takes to be a suffix, so
-    the name ``model.v2`` makes the sesam writer emit ``model.FEM`` instead of
-    ``model.v2T1.FEM`` and the deck is not where this function promised it would be.
-    ``model.v2.FEM`` and ``beam_0.5m.FEM`` are ordinary names, so the *internal* name is
+    A dot inside the stem is replaced. ``model.v2.FEM`` and ``beam_0.5m.FEM`` are ordinary names,
+    but not every solver is known to take a job name with a dot, so the *internal* name is
     sanitised rather than the user's. ``OUT`` is delivered by ``os.replace`` and keeps every
     dot that was typed; the only other trace is Sesam's ``INAM`` prefix in ``sestra.inp``,
     which could not have carried the dotted name either.

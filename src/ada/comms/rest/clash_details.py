@@ -35,7 +35,7 @@ import json
 import re
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Mapping
+from typing import Any, Awaitable, Callable, Mapping
 
 __all__ = [
     "DETAIL_MODEL_SCHEMA",
@@ -50,6 +50,7 @@ __all__ = [
     "new_detail_id",
     "parse_record",
     "read_model",
+    "read_record",
     "record_new",
     "summary_from_stats",
 ]
@@ -263,13 +264,23 @@ async def _settle(storage, scope, record: dict, jobs, pool=None) -> dict:
     return settled
 
 
-async def read_model(storage, scope, jobs, detail_id: str, *, pool=None) -> tuple[dict, dict | None] | None:
-    """One detail model: its (settled) record and its take-off, None while there is none. None for
-    a model that does not exist or whose record cannot be read."""
-    paths = detail_paths(detail_id)
+async def read_record(storage, scope, detail_id: str) -> dict | None:
+    """One detail model's record as it is stored. None when it is missing or cannot be read."""
     try:
-        record = parse_record(await storage.get_bytes(scope, paths.record))
+        return parse_record(await storage.get_bytes(scope, detail_paths(detail_id).record))
     except Exception:  # noqa: BLE001 - missing or unreadable: no such model
+        return None
+
+
+async def read_model(
+    storage, scope, jobs, detail_id: str, *, pool=None, record: dict | None = None
+) -> tuple[dict, dict | None] | None:
+    """One detail model: its (settled) record and its take-off, None while there is none. None for
+    a model that does not exist or whose record cannot be read. ``record``: the stored one, when the
+    caller has read it."""
+    paths = detail_paths(detail_id)
+    record = record or await read_record(storage, scope, detail_id)
+    if record is None:
         return None
     record = await _settle(storage, scope, record, jobs, pool)
     stats = None
@@ -281,13 +292,24 @@ async def read_model(storage, scope, jobs, detail_id: str, *, pool=None) -> tupl
     return record, stats if isinstance(stats, dict) else None
 
 
-async def list_models(storage, scope, jobs, *, limit: int | None = None, pool=None) -> list[dict]:
-    """The scope's detail models, newest first. A record that cannot be read is left out."""
+async def list_models(
+    storage,
+    scope,
+    jobs,
+    *,
+    limit: int | None = None,
+    pool=None,
+    shown: Callable[[dict], Awaitable[bool]] | None = None,
+) -> list[dict]:
+    """The scope's ``limit`` newest detail models, newest first. A record that cannot be read is left out,
+    and so is one ``shown`` says no to, which is then not settled either. No more records are read than
+    that takes."""
     out: list[dict] = []
-    for detail_id in (await _ids(storage, scope))[: KEEP if limit is None else limit]:
-        try:
-            record = parse_record(await storage.get_bytes(scope, detail_paths(detail_id).record))
-        except Exception:  # noqa: BLE001 - a run whose record is missing or unreadable is not listed
+    for detail_id in await _ids(storage, scope):
+        if len(out) >= (KEEP if limit is None else limit):
+            break
+        record = await read_record(storage, scope, detail_id)
+        if record is None or (shown is not None and not await shown(record)):
             continue
         out.append(await _settle(storage, scope, record, jobs, pool))
     return out

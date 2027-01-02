@@ -295,6 +295,34 @@ class OccBackend:
         # handed to ShapeTesselator as its relative `mesh_quality`, where 0.001 asks for a mesh a
         # thousand times finer than the default -- one call grew a process to ~100 GB.
         check_density_options(linear_deflection, angular_deflection, relative, quality)
+
+        def mesh_of(body):
+            return self._tessellate_as_it_is(
+                body, linear_deflection, angular_deflection, relative, quality, edges, parallel
+            )
+
+        mesh = mesh_of(shape)
+        if len(mesh.faces) == 0:
+            from ada.occ.meshing import with_missing_2d_curves
+
+            completed = with_missing_2d_curves(shape)
+            if completed is not None:
+                again = mesh_of(completed)
+                if len(again.faces):
+                    again.repaired = "computed the missing 2D boundary curves"
+                    return again
+        return mesh
+
+    def _tessellate_as_it_is(
+        self,
+        shape: ShapeHandle,
+        linear_deflection: float,
+        angular_deflection: float | None,
+        relative: bool,
+        quality: float,
+        edges: bool,
+        parallel: bool,
+    ) -> Mesh:
         if linear_deflection <= 0.0:
             return self._tessellate_default(shape, quality, edges, parallel)
         if edges:
@@ -481,6 +509,11 @@ class OccBackend:
         from ada.occ.plate_curved import extrude_face_along_normal
 
         return extrude_face_along_normal(face, thickness)
+
+    def face_over_parameter_box(self, face: ShapeHandle, thickness: float = 0.0) -> ShapeHandle:
+        from ada.occ.plate_curved import face_over_parameter_box
+
+        return face_over_parameter_box(face, thickness)
 
     def face_to_advanced_face(self, shape: ShapeHandle):
         from ada.occ.step.geom.surfaces import occ_face_to_ada_face

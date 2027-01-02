@@ -283,14 +283,19 @@ async def admin_issue_report_asset(
 
 
 @admin_router.post("/issue-reports/{report_id}/post")
-async def admin_repost_issue_report(report_id: str, request: Request) -> JSONResponse:
+async def admin_repost_issue_report(
+    report_id: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    ctx: RestContext = Depends(rest_context),
+) -> JSONResponse:
     pool = require_pool(request)
     row = await _row_or_404(pool, report_id)
     if row.get("post_status") == "posted":
         raise HTTPException(
             status_code=409, detail=f"already posted: {row.get('issue_url') or row.get('issue_number')}"
         )
-    from .feedback import is_feedback_row, post_feedback_issue
+    from .feedback import attach_logs, is_feedback_row, post_feedback_issue
 
     if is_feedback_row(row):
         waits, attempts = await db_module.report_post_state(pool, report_id)
@@ -301,7 +306,8 @@ async def admin_repost_issue_report(report_id: str, request: Request) -> JSONRes
         # An attempt that broke off, or got no answer, may have made the issue. None was made only where there
         # was no tracker.
         look_first = attempts > 0 or row.get("post_status") != "skipped"
-        outcome = await post_feedback_issue(pool, row, look_first=look_first)
+        posted = await post_feedback_issue(pool, row, look_first=look_first)
         await db_module.finish_report_post(pool, report_id)
-        return JSONResponse(outcome)
+        background_tasks.add_task(attach_logs, pool, ctx.storage, row, posted)
+        return JSONResponse(posted.answer)
     return JSONResponse(await post_report_issue(pool, row))

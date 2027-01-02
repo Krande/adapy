@@ -673,13 +673,142 @@ def calc_flatbar(sec: Section) -> GeneralProperties:
     )
 
 
+def _channel_parts(sec: Section) -> list[tuple[float, float, float, float]]:
+    """The bottom flange, the web between the flanges and the top flange of a channel as ``(y1, y2, z1, z2)``, from the
+    back of its web and the bottom."""
+    from .profiles import flanges
+
+    h, tw = sec.h, sec.t_w
+    b_top, t_top, b_btn, t_btn = flanges(sec)
+    if None in (h, tw, b_top, t_top):
+        raise ValueError(f"Section '{sec.name}': a channel needs its height, its web and a flange")
+    return [(0.0, b_btn, 0.0, t_btn), (0.0, tw, t_btn, h - t_top), (0.0, b_top, h - t_top, h)]
+
+
+#: :func:`channel_centroid` by what it depends on: it is asked for several times for every beam of a model
+_CHANNEL_CENTROIDS: dict[tuple, tuple[float, float]] = {}
+
+
+def channel_centroid(sec: Section) -> tuple[float, float]:
+    """The centroid of the outline a channel is drawn with, from the origin of that: the back of its web, at
+    mid-height. Sideways towards the flanges, and up.
+
+    The fillets between web and flanges count where they are drawn. ``GeneralProperties.Cgy``/``Cgz`` are those of the
+    channel with sharp corners, as all its properties are."""
+    key = (sec.h, sec.t_w, sec.w_top, sec.w_btn, sec.t_ftop, sec.t_fbtn, sec.r)
+    found = _CHANNEL_CENTROIDS.get(key)
+    if found is None:
+        found = _centroid_of_channel(sec)
+        if len(_CHANNEL_CENTROIDS) >= 1024:
+            _CHANNEL_CENTROIDS.clear()
+        _CHANNEL_CENTROIDS[key] = found
+    return found
+
+
+def _centroid_of_channel(sec: Section) -> tuple[float, float]:
+    from .profiles import drawn_fillet_radius, flanges
+
+    parts = _channel_parts(sec)
+    patches = [((y2 - y1) * (z2 - z1), (y1 + y2) / 2, (z1 + z2) / 2) for y1, y2, z1, z2 in parts]
+    r = drawn_fillet_radius(sec)
+    if r is not None:
+        # The square of side r less its quarter circle, and how far its centroid is from the corner
+        area, off = (1 - np.pi / 4) * r**2, r * (10 - 3 * np.pi) / (3 * (4 - np.pi))
+        _, tw, z_btn, z_top = parts[1]
+        patches += [(area, tw + off, z_btn + off), (area, tw + off, z_top - off)]
+    total = sum(a for a, _, _ in patches)
+    y = sum(a * y for a, y, _ in patches) / total
+    z = sum(a * z for a, _, z in patches) / total
+    w_top, t_ftop, w_btn, t_fbtn = flanges(sec)
+    if w_top == w_btn and t_ftop == t_fbtn:
+        return float(y), 0.0
+    return float(y), float(z - sec.h / 2)
+
+
+def _calc_channel_unequal(sec: Section) -> GeneralProperties:
+    """A channel whose flanges differ, with sharp corners. The torsion constant, the shear areas and the shear centre are
+    by the formulas of :func:`calc_channel`, stated for two flanges: the shear centre is that of the walls' centrelines.
+    """
+    from .profiles import flanges
+
+    parts = _channel_parts(sec)
+    bt, tt, bb, tb = flanges(sec)
+    h, tw = sec.h, sec.t_w
+    a = h - tt - tb
+
+    areas = [bb * tb, a * tw, bt * tt]
+    ys = [bb / 2, tw / 2, bt / 2]
+    zs = [tb / 2, tb + a / 2, h - tt / 2]
+    Ax = sum(areas)
+    y = sum(s * c for s, c in zip(areas, ys)) / Ax
+    z = sum(s * c for s, c in zip(areas, zs)) / Ax
+    Iy = sum(s * (d**2 / 12 + (c - z) ** 2) for s, d, c in zip(areas, (tb, a, tt), zs))
+    Iz = sum(s * (d**2 / 12 + (c - y) ** 2) for s, d, c in zip(areas, (bb, tw, bt), ys))
+    Iyz = sum(s * (c - y) * (d - z) for s, c, d in zip(areas, ys, zs))
+
+    if tt == tb == tw:
+        Ix = tw**3 * (bb + bt + a - 2.6 * tw) / 3
+    else:
+        Ix = 1.12 * (bb * tb**3 + bt * tt**3 + a * tw**3) / 3
+
+    # The first moment of what is above the centroid, and of what is beyond it towards the tips of the flanges
+    Sy = Sz = 0.0
+    for y1, y2, z1, z2 in parts:
+        above, beyond = max(z1, z), max(y1, y)
+        Sy += (y2 - y1) * (z2 - above) * ((z2 + above) / 2 - z) if z2 > above else 0.0
+        Sz += (z2 - z1) * (y2 - beyond) * ((y2 + beyond) / 2 - y) if y2 > beyond else 0.0
+    cut = (tb if bb > y else 0.0) + (tt if bt > y else 0.0)
+
+    # The shear centre, from the corner of the centrelines of the web and the bottom flange: the pole whose sectorial
+    # coordinate has no moment about either axis. About that corner it is zero but for -d * y on the top flange.
+    b1, b2, d = bb - tw / 2, bt - tw / 2, h - (tb + tt) / 2
+    lines = [(b1 * tb, b1 / 2, 0.0), (d * tw, 0.0, d / 2), (b2 * tt, b2 / 2, d)]
+    total = sum(s for s, _, _ in lines)
+    yc, zc = (sum(s * c[k] for s, *c in lines) / total for k in (0, 1))
+    i_yy = tb * b1**3 / 3 + tt * b2**3 / 3 - total * yc**2
+    i_zz = tw * d**3 / 3 + b2 * tt * d**2 - total * zc**2
+    i_yz = b2 * tt * b2 / 2 * d - total * yc * zc
+    w_y = -d * tt * (b2**3 / 3 - yc * b2**2 / 2)
+    w_z = -d * tt * (d - zc) * b2**2 / 2
+    det = i_yy * i_zz - i_yz**2
+    dy = (i_yy * w_z - i_yz * w_y) / det
+    dz = (i_yz * w_z - i_zz * w_y) / det
+
+    return GeneralProperties(
+        Ax=Ax,
+        Ix=Ix,
+        Iy=Iy,
+        Iz=Iz,
+        Iyz=Iyz,
+        Wxmin=Ix / max(tt, tb, tw),
+        Wymin=Iy / max(z, h - z),
+        Wzmin=Iz / max(y, max(bb, bt) - y),
+        Shary=(Iz / Sz) * cut,
+        Sharz=(Iy / Sy) * tw,
+        Shceny=tw / 2 + dy - y,
+        Shcenz=tb / 2 + dz - z,
+        Sy=Sy,
+        Sz=Sz,
+        Sfy=1.0,
+        Sfz=1.0,
+        Cy=max(bb, bt) - y,
+        Cz=z,
+        Cgy=y,
+        Cgz=z,
+        parent=sec,
+    )
+
+
 def calc_channel(sec: Section) -> GeneralProperties:
     """Calculate section properties of a channel profile"""
+    from .profiles import flanges
+
+    w_top, t_ftop, by, tz = flanges(sec)
+    if w_top != by or t_ftop != tz:
+        return _calc_channel_unequal(sec)
     posweb = False
     hz = sec.h
     ty = sec.t_w
-    tz = sec.t_fbtn
-    by = sec.w_btn
     sfy = 1.0
     sfz = 1.0
 
