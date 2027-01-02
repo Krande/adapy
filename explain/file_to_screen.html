@@ -1,0 +1,796 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The browser itself refuses anything that is not in this file. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'">
+<title>One file, from upload to the picture on the screen</title>
+<link rel="icon" href="data:,">
+<!--
+  Edited by hand, nothing generates it. The texts are in the JSON block "flow", each statement with the code that
+  proves it; the block "recording" is written by scripts/docs/record_file_to_screen.py. When a text there changes,
+  see whether "In words" below still agrees. docs/architecture/docs_pipeline.md describes the format and the checks.
+-->
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #14161b);
+  --fg: light-dark(#1d2026, #e4e6ea);
+  --soft: light-dark(#59606b, #a3a9b4);
+  --edge: light-dark(#c9cdd4, #434955);
+  --code: light-dark(#f0f2f5, #232730);
+  --link: light-dark(#1f5fbf, #82b1ff);
+  --line: #858b95;
+}
+* { box-sizing: border-box; }
+body {
+  max-width: 660px;
+  margin: 0 auto;
+  padding: 8px 12px 40px;
+  background: var(--bg);
+  color: var(--fg);
+  font: 16px/1.5 Roboto, "Segoe UI", "Helvetica Neue", Arial, system-ui, sans-serif;
+  overflow-wrap: break-word;
+}
+a, .link { color: var(--link); }
+code { padding: 1px 4px; border-radius: 3px; background: var(--code); font-size: 0.88em; overflow-wrap: anywhere; }
+h1, h2 { line-height: 1.25; }
+h2 { margin: 1.6em 0 0.4em; font-size: 20px; }
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+header { display: flex; align-items: center; gap: 8px; }
+header h1 { flex: 1; margin: 0; font-size: 17px; }
+.plain { min-width: 44px; min-height: 44px; border: 1px solid var(--edge); border-radius: 5px; background: none; }
+.hint { margin: 2px 0 6px; color: var(--soft); font-size: 13px; }
+
+/* The overview: a grid of six columns. In px, because it has to fit one phone screen. */
+#overview { position: relative; display: grid; grid-template-columns: repeat(6, 1fr); gap: 15px 8px; max-width: 560px; margin: 0 auto; padding: 0 14px; }
+#overview svg { position: absolute; inset: 0; pointer-events: none; }
+.browser { --place: #3f7fdb; }
+.server { --place: #c77700; }
+.worker { --place: #a24bc4; }
+.store { --place: #2a9358; }
+.part {
+  z-index: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 2px 3px;
+  border: 1px solid var(--place);
+  border-top-width: 4px;
+  border-radius: 5px;
+  background: var(--bg);
+  font-size: 13px;
+  line-height: 1.2;
+}
+.part b, .part small { display: block; }
+.part small { color: var(--soft); font-size: 11px; }
+.part.unrecorded { border-style: solid dashed dashed; }
+.part:hover, .part.open { outline: 2px solid var(--place); outline-offset: 1px; }
+.told { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.line path { fill: none; stroke: var(--line); stroke-width: 1.3; }
+.line .tip { fill: var(--line); stroke: none; }
+.line.open path { stroke: var(--link); stroke-width: 2.5; }
+.line.open .tip { fill: var(--link); }
+#overview text { fill: var(--fg); stroke: var(--bg); stroke-width: 6px; paint-order: stroke; font-size: 11px; text-anchor: middle; dominant-baseline: central; }
+#key { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 12px; margin: 6px 0 0; font-size: 11px; }
+#key span::before { content: ""; display: inline-block; width: 12px; margin-right: 4px; border-top: 4px solid var(--place); vertical-align: middle; }
+#key .unrecorded::before { border-top: 1px dashed var(--fg); }
+
+/* The details of a part. */
+dialog { width: min(600px, 100%); max-width: none; max-height: 80vh; padding: 0; border: 1px solid var(--edge); border-radius: 8px; background: var(--bg); color: var(--fg); }
+dialog[open] { display: flex; flex-direction: column; }
+dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 16px; border-bottom: 1px solid var(--edge); }
+.bar h2 { margin: 0; font-size: 18px; outline: none; }
+.bar .plain { padding: 0 14px; }
+#details { padding: 0 16px 12px; overflow-y: auto; overscroll-behavior: contain; }
+#details dt { margin-top: 10px; font-weight: 600; }
+#details dd { margin: 0; }
+#details ol { margin: 2px 0; padding-left: 24px; }
+.link { padding: 4px 0; border: 0; background: none; text-align: left; text-decoration: underline; }
+#words li { margin-bottom: 0.5em; }
+@media (max-width: 599px) {
+  dialog { margin: auto 0 0; border-radius: 12px 12px 0 0; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>One file, from upload to the picture on the screen</h1>
+</header>
+<main>
+<div id="picture" hidden>
+  <p class="hint">Tap a part to see what it does.</p>
+  <div id="overview" role="group"></div>
+  <p id="key" aria-hidden="true"></p>
+  <p class="hint">Where the way splits, one of the branches is taken.</p>
+</div>
+<noscript><p>The picture, the sizes and the links to the code need JavaScript. The way of the file is told below.</p></noscript>
+
+<h2>In words</h2>
+<ol id="words">
+  <li data-parts="the-file upload-through-server upload-by-link">Someone picks a file, here an IFC file. A smaller one goes to the API server, which compresses it and writes it to the store. A large one goes directly to the object store, by a link the server signed.</li>
+  <li data-parts="stored-file">The original stays in the store as it was uploaded, under its own key. Uploading converts nothing, unless <b>Auto-convert uploads</b> is on.</li>
+  <li data-parts="is-it-there">A browser draws triangles, not IFC. So when someone opens the file, the viewer needs a GLB. It first asks whether a stored one is still good: made from the file as it is now. A record beside the GLB says which version of the file it was made from. A GLB from before there were records has none, and must be newer than the file. If the stored GLB is good, nothing is converted. When that can't be told, the file is converted again.</li>
+  <li data-parts="who-converts native pyodide ask-the-server">Otherwise one of three engines converts: a native WebAssembly module in the browser, Python in the browser (Pyodide), or a worker. The execution policy gives the order, and when one fails, the next one tries. A hosted server puts the browser first, a server on the user's own machine puts its worker first.</li>
+  <li data-parts="queue-and-worker local-process">A worker is asked through the server. On a hosted server the job waits in a queue until a worker pod takes it. Without a queue, the server starts a process for it.</li>
+  <li data-parts="stored-glb">The GLB is stored under the file's key with <code>_derived/</code> before it and <code>.glb</code> after it, for the next person. What the browser converted itself is shown at once and stored afterwards.</li>
+  <li data-parts="fetch-by-link fetch-through-server">A stored GLB is read directly from the store by a signed link. When that does not work, it comes through the server.</li>
+  <li data-parts="into-the-page">The page reads the triangles, the object tree, and which triangles belong to which object. That is how a click finds a beam.</li>
+  <li data-parts="three-viewport webgpu-viewport">three.js draws the picture, or adacpp's WebGPU renderer when the user chose it.</li>
+</ol>
+
+<h2>What to remember</h2>
+<ul>
+  <li><b>Two files matter:</b> the one you uploaded and the GLB made from it. Converting never changes the first, and the second can always be made again.</li>
+  <li><b>The GLB is made once.</b> Whoever opens the file next gets the stored one.</li>
+  <li><b>On a hosted server the browser converts first</b>, and a worker is the last to try. On your own machine the installed Python comes first.</li>
+</ul>
+
+<h2>About the recording</h2>
+<p>The formats and sizes are from one recording of one made-up model: three beams and a plate, written to IFC by adapy<span id="version"></span> and sent through the service. The service ran with a local folder as its store, without a queue, a database or a sign-in. Another model or version gives other sizes. There are no times, because they depend on the machine.</p>
+<p>Dashed parts are not in the recording. A local folder has no signed links, a server without a queue has no worker pods, and no browser took part. What the page says about them comes from the code.</p>
+</main>
+
+<dialog aria-labelledby="title">
+  <div class="bar"><h2 id="title" tabindex="-1"></h2><button type="button" class="plain" id="close">Close</button></div>
+  <div id="details"></div>
+</dialog>
+
+<script type="application/json" id="flow">
+{
+  "label": "The way of a file, from upload to the picture on the screen",
+  "places": {"browser": "Browser", "server": "API server", "worker": "Worker", "store": "Object store"},
+  "limits": {"upload": {"value": 209715200, "proof": ["src/ada/comms/rest/routes/deps.py::DIRECT_UPLOAD_THRESHOLD_BYTES"]}},
+  "parts": [
+    {
+      "id": "the-file", "title": "The file", "note": "{rec:model.format}, {rec:model.size|size}", "place": "browser", "at": [1, 1, 6], "recorded": true,
+      "does": [
+        {"say": "Someone picks a file on their computer. Here it is an IFC file with three beams and a plate.", "proof": ["tests/comms/rest/file_to_screen_recording.py::model"]},
+        {"say": "The viewer checks the file's extension, then sends the file in one of two ways, by its size.", "proof": ["src/frontend/src/utils/scene/handlers/upload_source_file.ts::uploadFile"]}
+      ],
+      "in": [
+        {"say": "`{rec:model.key}`, {rec:model.size|size} of text ({rec:model.format}), written by adapy {rec:adapy_version}.", "proof": ["tests/comms/rest/file_to_screen_recording.py::model_file"]}
+      ],
+      "out": [
+        {"say": "The same bytes, on their way to the store.", "proof": ["src/frontend/src/utils/scene/handlers/upload_source_file.ts::uploadFile"]}
+      ],
+      "runs": [
+        {"say": "The browser page (TypeScript).", "proof": ["src/frontend/src/utils/scene/handlers/upload_source_file.ts::uploadFile"]}
+      ]
+    },
+    {
+      "id": "upload-through-server", "title": "Upload via server", "note": "up to {limit:upload|size}", "place": "server", "at": [2, 1, 3], "recorded": true,
+      "does": [
+        {"say": "The usual way. The server checks the file type and the size, compresses the text formats and writes the file to the store.", "proof": ["src/ada/comms/rest/routes/storage.py::PUT /api/scopes/{scope}/blobs/{key}", "src/ada/comms/rest/routes/deps.py::content_encoding_for"]},
+        {"say": "Uploading converts nothing by itself: that waits until someone opens the file, unless **Auto-convert uploads** is on.", "proof": ["src/frontend/src/utils/scene/handlers/upload_source_file.ts::uploadFile", "src/frontend/src/state/optionsStore.ts::useOptionsStore"]}
+      ],
+      "in": [
+        {"say": "`PUT /api/scopes/{scope}/blobs/{key}` with the file as its body, {rec:model.size|size}.", "proof": ["src/ada/comms/rest/routes/storage.py::PUT /api/scopes/{scope}/blobs/{key}", "src/frontend/src/services/api/files.ts::filesApi"]}
+      ],
+      "out": [
+        {"say": "Status {rec:steps.upload.status}, and one object in the store.", "proof": ["src/ada/comms/rest/routes/storage.py::PUT /api/scopes/{scope}/blobs/{key}"]}
+      ],
+      "runs": [
+        {"say": "The API server (Python, FastAPI).", "proof": ["src/ada/comms/rest/app.py::create_app"]}
+      ]
+    },
+    {
+      "id": "upload-by-link", "title": "Upload by link", "note": "larger, direct to the store", "place": "server", "at": [2, 4, 6], "recorded": false,
+      "does": [
+        {"say": "A larger file does not pass through the server. The server signs a link, and the browser writes the file to the object store with it.", "proof": ["src/ada/comms/rest/routes/storage.py::POST /api/scopes/{scope}/upload-url", "src/frontend/src/utils/scene/handlers/upload_source_file.ts::uploadFile"]},
+        {"say": "The browser then says that it is finished. Until then the server refuses to convert the file.", "proof": ["src/ada/comms/rest/routes/storage.py::POST /api/scopes/{scope}/upload-complete", "src/ada/comms/rest/pending_uploads.py::mark_pending", "src/ada/comms/rest/routes/convert.py::POST /api/scopes/{scope}/convert"]},
+        {"say": "This needs an S3-compatible store. With files in a local folder the server answers {rec:steps.upload_link.status}, which is what the recording got.", "proof": ["src/ada/comms/rest/storage.py::Storage.supports_presigned_uploads", "src/ada/comms/rest/routes/storage.py::POST /api/scopes/{scope}/upload-url"]}
+      ],
+      "in": [
+        {"say": "The file's key and size, then the file itself, sent to the store.", "proof": ["src/ada/comms/rest/routes/storage.py::POST /api/scopes/{scope}/upload-url", "src/frontend/src/utils/scene/handlers/upload_source_file.ts::uploadFile"]}
+      ],
+      "out": [
+        {"say": "One object in the store. Text formats arrive compressed when the browser can compress.", "proof": ["src/ada/comms/rest/routes/storage.py::POST /api/scopes/{scope}/upload-url", "src/frontend/src/utils/scene/handlers/upload_source_file.ts::uploadFile"]}
+      ],
+      "runs": [
+        {"say": "The API server signs (Python), the browser sends (TypeScript).", "proof": ["src/ada/comms/rest/storage.py::Storage.presigned_put_url", "src/frontend/src/utils/scene/handlers/upload_source_file.ts::uploadFile"]}
+      ]
+    },
+    {
+      "id": "stored-file", "title": "The stored file", "note": "{rec:steps.upload.stored.encoding}, {rec:steps.upload.stored.size|size}", "place": "store", "at": [3, 1, 6], "recorded": true,
+      "does": [
+        {"say": "The original stays as it was uploaded. Everything after this step can be made again from it.", "proof": ["src/ada/comms/rest/converters/keys.py::derived_key_for", "src/ada/comms/rest/storage.py::Storage.put_bytes"]},
+        {"say": "The store is S3-compatible object storage, or a folder on a user's own machine.", "proof": ["src/ada/comms/rest/storage.py::Storage"]}
+      ],
+      "in": [
+        {"say": "{rec:model.size|size} of IFC.", "proof": ["tests/comms/rest/file_to_screen_recording.py::model_file"]}
+      ],
+      "out": [
+        {"say": "{rec:steps.upload.stored.size|size}, compressed with gzip.", "proof": ["src/ada/comms/rest/storage.py::Storage.put_bytes"]}
+      ],
+      "runs": [
+        {"say": "The object store.", "proof": ["src/ada/comms/rest/storage.py::Storage"]}
+      ],
+      "kept": [
+        {"say": "Under the scope and the file's own key, here `shared/{rec:steps.upload.stored.key}`. A new upload to the same key replaces it, if it comes from an administrator or from whoever uploaded the file.", "proof": ["src/ada/comms/rest/replacing.py::check_may_write", "src/ada/comms/rest/storage.py::Storage.put_bytes", "src/ada/comms/rest/scope.py::Scope"]},
+        {"say": "A GLB made from the old file stays, but it is not used any more. It makes way when the file is converted again.", "proof": ["src/ada/comms/rest/derived_cache.py::result_state", "src/ada/comms/rest/derived_cache.py::make_way", "src/ada/comms/rest/derived_cache.py::store_result"]}
+      ]
+    },
+    {
+      "id": "is-it-there", "title": "Is a GLB stored already?", "note": "asked when the file is opened", "place": "server", "at": [4, 1, 6], "recorded": true,
+      "does": [
+        {"say": "A browser draws triangles, not IFC. The viewer needs a GLB: the model as triangles, with the names of its objects.", "proof": ["src/frontend/src/services/conversion/index.ts::ensureConvertedGlb"]},
+        {"say": "Before it converts anything, the viewer asks whether someone's earlier GLB is still good. If so, nothing is converted.", "proof": ["src/frontend/src/services/conversion/derivedCache.ts::lookupStoredDerived", "src/frontend/src/services/conversion/index.ts::ensureConverted"]},
+        {"say": "A record beside the GLB says which version of the file it was made from, and which GLB it was written for. Both must be the ones stored now. The version is a mark the store gives a file, and another file under the same key gets another one.", "proof": ["src/ada/comms/rest/derived_cache.py::result_state", "src/ada/comms/rest/derived_cache.py::version_of"]},
+        {"say": "A GLB from before there were records has none. It is good only if it is newer than the file.", "proof": ["src/ada/comms/rest/derived_cache.py::result_state"]},
+        {"say": "When it can't be told, the GLB is not used, and the file is converted again.", "proof": ["src/ada/comms/rest/derived_cache.py::result_state", "src/frontend/src/services/conversion/index.ts::ensureConverted"]}
+      ],
+      "in": [
+        {"say": "`GET /api/scopes/{scope}/derived` with the file's key.", "proof": ["src/ada/comms/rest/routes/storage.py::GET /api/scopes/{scope}/derived"]}
+      ],
+      "out": [
+        {"say": "The first time: not valid, \"{rec:steps.lookup_before.reason}\". After the conversion: valid.", "proof": ["src/ada/comms/rest/derived_cache.py::derived_cache_state"]}
+      ],
+      "runs": [
+        {"say": "The API server (Python).", "proof": ["src/ada/comms/rest/routes/storage.py::GET /api/scopes/{scope}/derived"]}
+      ]
+    },
+    {
+      "id": "who-converts", "title": "Who converts?", "note": "an ordered list of engines", "place": "browser", "at": [5, 1, 6], "recorded": true,
+      "engines": [{"label": "Opening an IFC file, hosted server", "of": "shared"}, {"label": "Opening an IFC file, own machine", "of": "own"}],
+      "does": [
+        {"say": "Three engines can turn an IFC or STEP file into a GLB. The execution policy lists them in the order to try, for each kind of work and file type.", "proof": ["src/ada/comms/rest/execution_policy.py::DEFAULT_POLICY", "src/frontend/src/services/conversion/wasmSupport.ts::nativeSupportsConversion", "src/frontend/src/services/conversion/wasmSupport.ts::wasmSupportsConversion"]},
+        {"say": "When an engine fails, the next one tries.", "proof": ["src/frontend/src/services/compute/executionPolicy.ts::runWithFallback"]},
+        {"say": "A hosted server lets the browser work first. A server on the user's own machine (`ada desktop`, `ada serve api`) starts with the Python that is installed there.", "proof": ["src/ada/comms/rest/execution_policy.py::default_policy", "src/ada_cli/desktop.py::WORKER_SCOPE_OWN", "src/ada_cli/main.py::_cmd_serve_api"]},
+        {"say": "An administrator can change the order, and a user can put one of the allowed engines first.", "proof": ["src/ada/comms/rest/routes/admin_execution_policy.py::PUT /api/admin/execution-policy", "src/frontend/src/services/compute/executionPolicy.ts::engineOrder"]}
+      ],
+      "in": [
+        {"say": "The policy, sent with the user's details by `GET /api/me`.", "proof": ["src/ada/comms/rest/routes/projects.py::GET /api/me", "src/frontend/src/services/compute/executionPolicy.ts::effectivePolicy"]}
+      ],
+      "out": [
+        {"say": "The engines to try, less those that cannot read the file.", "proof": ["src/frontend/src/services/compute/executionPolicy.ts::planExecution"]}
+      ],
+      "runs": [
+        {"say": "The browser page (TypeScript). The server refuses a worker the policy does not allow.", "proof": ["src/frontend/src/services/compute/executionPolicy.ts::planExecution", "src/ada/comms/rest/execution_policy.py::require_execution_policy"]}
+      ]
+    },
+    {
+      "id": "native", "title": "Native wasm", "note": "{rank:shared:native} hosted, {rank:own:native} own machine", "place": "browser", "at": [6, 1, 2], "recorded": false,
+      "does": [
+        {"say": "adacpp, a C++ library compiled to WebAssembly. It reads the file and writes the triangles in the browser, without Python.", "proof": ["src/frontend/src/utils/nativeConvert/cadGlbConverter.worker.ts::CadKind", "src/frontend/src/utils/nativeConvert/cadGlbConverter.ts::nativeCadToGlb"]},
+        {"say": "A large file is split over several workers, or read through the browser's private disk space.", "proof": ["src/frontend/src/services/conversion/nativeCadGlbPipeline.ts::convertViaWasmNativeAndUpload", "src/frontend/src/utils/nativeConvert/cadGlbConverter.ts::nativeCadToGlbStreaming"]},
+        {"say": "The model is shown as soon as it is ready. Its GLB is stored afterwards, in the background.", "proof": ["src/frontend/src/services/conversion/derivedCache.ts::scheduleDerivedUpload"]}
+      ],
+      "in": [
+        {"say": "The stored file, by a link or through the server.", "proof": ["src/frontend/src/services/conversion/nativeCadGlbPipeline.ts::convertViaWasmNativeAndUpload"]}
+      ],
+      "out": [
+        {"say": "A GLB in the browser's memory.", "proof": ["src/frontend/src/services/conversion/localDerived.ts::putLocalDerived"]}
+      ],
+      "runs": [
+        {"say": "A web worker in the browser (C++ as WebAssembly).", "proof": ["src/frontend/src/utils/nativeConvert/cadGlbConverter.ts::nativeCadToGlb"]}
+      ],
+      "kept": [
+        {"say": "The browser keeps the WebAssembly file, and asks the server each time whether it is still the current one.", "proof": ["src/ada/comms/rest/app.py::_static_cache_control"]}
+      ]
+    },
+    {
+      "id": "pyodide", "title": "Pyodide", "note": "{rank:shared:pyodide} hosted, {rank:own:pyodide} own machine", "place": "browser", "at": [6, 3, 4], "recorded": false,
+      "does": [
+        {"say": "Python itself, running in the browser. It reads more file types than the native module, so for most other formats a hosted server's list starts here.", "proof": ["src/frontend/src/services/conversion/wasmSupport.ts::wasmSupportsConversion", "src/ada/comms/rest/execution_policy.py::DEFAULT_POLICY"]},
+        {"say": "adapy reads the IFC file and writes the GLB.", "proof": ["src/frontend/src/utils/pyodide/pyodide_worker.js::ensureStacks"]},
+        {"say": "As with the native module, the model is shown first and its GLB is stored afterwards.", "proof": ["src/frontend/src/services/conversion/pyodidePipeline.ts::convertViaPyodideAndUpload", "src/frontend/src/services/conversion/derivedCache.ts::storeDerived"]}
+      ],
+      "in": [
+        {"say": "The stored file.", "proof": ["src/frontend/src/services/conversion/pyodidePipeline.ts::convertViaPyodideAndUpload"]}
+      ],
+      "out": [
+        {"say": "A GLB in the browser's memory.", "proof": ["src/frontend/src/services/conversion/localDerived.ts::putLocalDerived"]}
+      ],
+      "runs": [
+        {"say": "A web worker in the browser (Python as WebAssembly).", "proof": ["src/frontend/src/services/conversion/pyodidePipeline.ts::convertViaPyodideAndUpload"]}
+      ],
+      "kept": [
+        {"say": "The browser keeps the Python packages. A new version has a new file name.", "proof": ["src/ada/comms/rest/app.py::_static_cache_control"]}
+      ]
+    },
+    {
+      "id": "ask-the-server", "title": "Worker", "note": "{rank:shared:worker} hosted, {rank:own:worker} own machine", "place": "server", "at": [6, 5, 6], "recorded": true,
+      "does": [
+        {"say": "The viewer asks the server to convert, and then asks every second how far it is.", "proof": ["src/frontend/src/services/conversion/serverPipeline.ts::convertViaServer"]},
+        {"say": "The server first asks the same question as above. If the stored GLB is still good, it answers at once and starts nothing.", "proof": ["src/ada/comms/rest/routes/convert.py::POST /api/scopes/{scope}/convert", "src/ada/comms/rest/derived_cache.py::result_state"]},
+        {"say": "Otherwise it hands the job on: to a queue when one is set up, else to a process of its own.", "proof": ["src/ada/comms/rest/job_transport.py::build_transport"]}
+      ],
+      "in": [
+        {"say": "`POST /api/scopes/{scope}/convert` with the file's key and `glb`.", "proof": ["src/ada/comms/rest/routes/convert.py::POST /api/scopes/{scope}/convert"]}
+      ],
+      "out": [
+        {"say": "Status {rec:steps.convert.status} and a job id. The second time: status {rec:steps.convert_again.status}, \"cached\", and no job.", "proof": ["src/ada/comms/rest/routes/convert.py::POST /api/scopes/{scope}/convert"]}
+      ],
+      "runs": [
+        {"say": "The API server (Python).", "proof": ["src/ada/comms/rest/routes/convert.py::POST /api/scopes/{scope}/convert", "src/ada/comms/rest/routes/convert.py::GET /api/convert/{job_id}"]}
+      ]
+    },
+    {
+      "id": "queue-and-worker", "title": "Worker pod", "note": "hosted, by queue", "place": "worker", "at": [7, 3, 4], "recorded": false,
+      "does": [
+        {"say": "The job goes into a NATS queue. The message is only the job's id; the job itself and its progress are in a table beside the queue.", "proof": ["src/ada/comms/rest/queue.py::JobQueue.publish", "src/ada/comms/rest/queue.py::JobQueue.enqueue"]},
+        {"say": "Each kind of work has its own queue subject, and a worker takes only what it can do.", "proof": ["src/ada/comms/rest/queue.py::capability_token", "src/ada/comms/rest/queue.py::JobQueue.resolve_capability"]},
+        {"say": "The worker converts in a separate process, so a crash ends the job and not the worker. For IFC it uses adacpp, and adapy's own reader when that fails.", "proof": ["src/ada/comms/rest/subprocess_convert.py::run_isolated_convert", "src/ada/comms/rest/converters/step_stream.py::_via_ifc_stream_to_glb"]},
+        {"say": "It notes the file's version before it reads the file, and looks again when it stores the GLB. If the file was replaced meanwhile, it starts over with the new one. After a few times it gives up.", "proof": ["src/ada/comms/rest/worker/process.py::_process_one", "src/ada/comms/rest/derived_cache.py::read_versions", "src/ada/comms/rest/derived_cache.py::store_result"]}
+      ],
+      "in": [
+        {"say": "The job's id, and the stored file.", "proof": ["src/ada/comms/rest/queue.py::JobQueue.publish", "src/ada/comms/rest/worker/blobs.py::fetch_source"]}
+      ],
+      "out": [
+        {"say": "The GLB and its record, written to the store.", "proof": ["src/ada/comms/rest/formats/convert.py::ConvertHandler", "src/ada/comms/rest/derived_cache.py::store_result"]}
+      ],
+      "runs": [
+        {"say": "A worker pod (Python, and C++ for the conversion).", "proof": ["src/ada/comms/rest/worker/process.py::_process_one", "src/ada/comms/rest/converters/step_stream.py::_via_ifc_stream_to_glb"]}
+      ],
+      "kept": [
+        {"say": "The downloaded file, on the worker's disk, by scope, key and version: the next conversion of the same file does not fetch it again.", "proof": ["src/ada/comms/rest/source_cache.py::SourceBlobCache"]}
+      ]
+    },
+    {
+      "id": "local-process", "title": "Local process", "note": "own machine", "place": "worker", "at": [7, 5, 6], "recorded": true,
+      "does": [
+        {"say": "Without a queue the server starts a Python process for the job. It runs the same steps as a worker, the look at the file's version included, so the result is the same kind of file under the same key.", "proof": ["src/ada/comms/rest/job_transport.py::LocalJobTransport", "src/ada/comms/rest/local_jobs.py::start_worker_job", "src/ada/comms/rest/local_runner.py::PipeQueue", "src/ada/comms/rest/worker/process.py::_process_one"]},
+        {"say": "A crash there ends the job and not the server. The recording took this way.", "proof": ["src/ada/comms/rest/local_jobs.py::start_worker_job", "tests/comms/rest/file_to_screen_recording.py::record"]}
+      ],
+      "in": [
+        {"say": "The job, and the stored file.", "proof": ["src/ada/comms/rest/local_jobs.py::start_worker_job", "src/ada/comms/rest/worker/blobs.py::fetch_source"]}
+      ],
+      "out": [
+        {"say": "The GLB and its record, written to the store, and progress for the server to pass on.", "proof": ["src/ada/comms/rest/formats/convert.py::ConvertHandler", "src/ada/comms/rest/derived_cache.py::store_result", "src/ada/comms/rest/local_runner.py::PipeQueue"]}
+      ],
+      "runs": [
+        {"say": "A process the API server starts (Python, and C++ for the conversion). Its job ids start with `{rec:steps.poll.job_id_prefix}`.", "proof": ["src/ada/comms/rest/local_jobs.py::start_worker_job", "src/ada/comms/rest/converters/step_stream.py::_via_ifc_stream_to_glb"]}
+      ]
+    },
+    {
+      "id": "stored-glb", "title": "The stored GLB", "note": "{rec:steps.poll.stored.0.encoding}, {rec:steps.poll.stored.0.size|size}", "place": "store", "at": [8, 1, 6], "recorded": true,
+      "does": [
+        {"say": "The result that saves the next person the wait. Whoever made it, browser or worker, it lies under the same key.", "proof": ["src/ada/comms/rest/converters/keys.py::derived_key_for", "src/ada/comms/rest/routes/storage.py::PUT /api/scopes/{scope}/derived"]},
+        {"say": "The key is the file's own key with `_derived/` before it and `.glb` after it. It has no version in it, which is why a record beside the GLB names the version of the file it was made from.", "proof": ["src/ada/comms/rest/converters/keys.py::derived_key_for", "src/ada/comms/rest/derived_cache.py::write_record"]}
+      ],
+      "in": [
+        {"say": "A GLB of {rec:steps.fetch.glb.size|size}.", "proof": ["src/ada/comms/rest/formats/convert.py::ConvertHandler"]}
+      ],
+      "out": [
+        {"say": "{rec:steps.poll.stored.0.size|size}, compressed with gzip by the worker. Beside it: the record ({rec:steps.poll.stored.1.size|size}), the quantities ({rec:steps.poll.stored.3.size|size}) and the job's log.", "proof": ["src/ada/comms/rest/storage.py::Storage.put_path", "src/ada/comms/rest/derived_cache.py::record_key", "src/ada/comms/rest/converters/keys.py::stats_sidecar_key", "src/ada/comms/rest/formats/convert.py::ConvertHandler"]}
+      ],
+      "runs": [
+        {"say": "The object store.", "proof": ["src/ada/comms/rest/storage.py::Storage"]}
+      ],
+      "kept": [
+        {"say": "Under `{rec:steps.convert.derived_key}`, for everyone who can read the scope.", "proof": ["src/ada/comms/rest/converters/keys.py::derived_key_for", "src/ada/comms/rest/routes/storage.py::GET /api/scopes/{scope}/derived"]}
+      ]
+    },
+    {
+      "id": "fetch-by-link", "title": "Fetch by link", "note": "direct from the store", "place": "store", "at": [9, 1, 3], "recorded": false,
+      "does": [
+        {"say": "The server signs a link, and the browser reads the GLB from the object store with it. The bytes do not pass through the server.", "proof": ["src/ada/comms/rest/routes/storage.py::POST /api/scopes/{scope}/download-url", "src/frontend/src/utils/scene/storedBlob.ts::readStoredBlob"]},
+        {"say": "The browser first tests whether it can reach the store. If not, or if the link fails, it takes the other way.", "proof": ["src/frontend/src/utils/scene/directStoreProbe.ts::directStoreState", "src/frontend/src/utils/scene/storedBlob.ts::readStoredBlob"]},
+        {"say": "With files in a local folder there are no links: the recording got status {rec:steps.download_link.status}.", "proof": ["src/ada/comms/rest/storage.py::Storage.supports_presigned_uploads", "src/ada/comms/rest/routes/storage.py::POST /api/scopes/{scope}/download-url"]}
+      ],
+      "in": [
+        {"say": "The GLB's key.", "proof": ["src/ada/comms/rest/routes/storage.py::POST /api/scopes/{scope}/download-url"]}
+      ],
+      "out": [
+        {"say": "The GLB's bytes.", "proof": ["src/frontend/src/utils/scene/storedBlob.ts::readStoredBlob"]}
+      ],
+      "runs": [
+        {"say": "The API server signs (Python), the store answers.", "proof": ["src/ada/comms/rest/storage.py::Storage.presigned_get_url"]}
+      ]
+    },
+    {
+      "id": "fetch-through-server", "title": "Fetch via server", "note": "when a link fails", "place": "server", "at": [9, 4, 6], "recorded": true,
+      "does": [
+        {"say": "The server reads the GLB from the store and passes it on as it lies there. The browser unpacks it.", "proof": ["src/ada/comms/rest/routes/storage.py::GET /api/scopes/{scope}/blobs/{key}", "src/ada/comms/rest/storage.py::Storage.open_stream"]}
+      ],
+      "in": [
+        {"say": "`GET /api/scopes/{scope}/blobs/{key}` with the GLB's key.", "proof": ["src/ada/comms/rest/routes/storage.py::GET /api/scopes/{scope}/blobs/{key}", "src/frontend/src/utils/scene/storedBlob.ts::readStoredBlob"]}
+      ],
+      "out": [
+        {"say": "Status {rec:steps.fetch.status}, {rec:steps.poll.stored.0.size|size} of {rec:steps.fetch.content_encoding}: a GLB of {rec:steps.fetch.glb.size|size} once unpacked.", "proof": ["src/ada/comms/rest/routes/storage.py::GET /api/scopes/{scope}/blobs/{key}"]}
+      ],
+      "runs": [
+        {"say": "The API server (Python).", "proof": ["src/ada/comms/rest/routes/storage.py::GET /api/scopes/{scope}/blobs/{key}"]}
+      ]
+    },
+    {
+      "id": "into-the-page", "title": "Into the page", "note": "{rec:steps.fetch.glb.drawn_objects} objects, {rec:steps.fetch.glb.tree_rows} tree rows", "place": "browser", "at": [10, 1, 6], "recorded": true,
+      "does": [
+        {"say": "The GLB holds one mesh per colour, not one per object. Beside the triangles it lists the object tree, and which triangles belong to which object. That is how a click finds a beam.", "proof": ["src/ada/comms/rest/converters/step_stream.py::_via_ifc_stream_to_glb", "src/frontend/src/state/model_worker/cacheModelUtils.ts::cacheAndBuildTree"]},
+        {"say": "The recorded GLB has {rec:steps.fetch.glb.meshes} mesh with {rec:steps.fetch.glb.drawn_objects} objects in it. Only the GLB's content is recorded, not the page.", "proof": ["tests/comms/rest/file_to_screen_recording.py::record"]}
+      ],
+      "in": [
+        {"say": "A GLB of {rec:steps.fetch.glb.size|size}, from the store or from this browser's own conversion.", "proof": ["src/frontend/src/components/viewer/sceneHelpers/loadModel.ts::loadModel", "src/frontend/src/services/conversion/localDerived.ts::localDerivedBytes"]}
+      ],
+      "out": [
+        {"say": "Triangles for the viewport, and rows for the Scene tree.", "proof": ["src/frontend/src/components/viewer/sceneHelpers/setupModelLoader.ts::setupModelLoaderAsync", "src/frontend/src/state/model_worker/cacheModelUtils.ts::cacheAndBuildTree"]}
+      ],
+      "runs": [
+        {"say": "The browser page and a web worker (TypeScript).", "proof": ["src/frontend/src/state/model_worker/modelStore.ts::modelStore"]}
+      ],
+      "kept": [
+        {"say": "The object tree and the triangle lists, in the worker's memory and in IndexedDB. That entry is for this open page only: the next page to start deletes what closed pages left. It saves nothing for the next visit, the stored GLB does.", "proof": ["src/frontend/src/state/model_worker/modelCache.worker.ts::ModelWorkerAPI", "src/frontend/src/state/model_worker/modelRecords.ts::ModelRecords"]}
+      ]
+    },
+    {
+      "id": "three-viewport", "title": "three.js", "note": "WebGL, the default", "place": "browser", "at": [11, 1, 3], "recorded": false,
+      "does": [
+        {"say": "The viewport every browser gets unless the user chooses the other one. It is also what appears when the other one cannot start.", "proof": ["src/frontend/src/state/perfStore.ts::usePerfStore", "src/frontend/src/components/viewer/CanvasWrapper.tsx::CanvasWrapper"]}
+      ],
+      "in": [
+        {"say": "The GLB, read by three.js.", "proof": ["src/frontend/src/components/viewer/sceneHelpers/asyncModelLoader.ts::loadGLTF"]}
+      ],
+      "out": [
+        {"say": "The picture.", "proof": ["src/frontend/src/components/viewer/sceneHelpers/setupModelLoader.ts::setupModelLoaderAsync"]}
+      ],
+      "runs": [
+        {"say": "The browser page (TypeScript, WebGL).", "proof": ["src/frontend/src/state/perfStore.ts::RenderBackend"]}
+      ]
+    },
+    {
+      "id": "webgpu-viewport", "title": "WebGPU", "note": "chosen in the options", "place": "browser", "at": [11, 4, 6], "recorded": false,
+      "does": [
+        {"say": "adacpp's own renderer, without three.js. A user chooses it under **Performance** in the options, or with `?renderer=webgpu` in the address.", "proof": ["src/frontend/src/state/perfStore.ts::renderBackendFromUrl", "src/frontend/src/state/perfStore.ts::RenderBackend"]}
+      ],
+      "in": [
+        {"say": "The same GLB, handed over as bytes.", "proof": ["src/frontend/src/viewport/native/nativeModel.ts::showInNativeViewport"]}
+      ],
+      "out": [
+        {"say": "The picture.", "proof": ["src/frontend/src/viewport/native/nativeScene.ts::NativeScene"]}
+      ],
+      "runs": [
+        {"say": "The browser page (C++ as WebAssembly, WebGPU).", "proof": ["src/frontend/src/viewport/native/nativeScene.ts::NativeScene", "src/frontend/src/state/perfStore.ts::RenderBackend"]}
+      ]
+    }
+  ],
+  "connections": [
+    {"from": "the-file", "to": "upload-through-server"},
+    {"from": "the-file", "to": "upload-by-link"},
+    {"from": "upload-through-server", "to": "stored-file"},
+    {"from": "upload-by-link", "to": "stored-file"},
+    {"from": "stored-file", "to": "is-it-there"},
+    {"from": "is-it-there", "to": "who-converts", "label": "no", "say": "when there is none, or it may be from another version of the file", "proof": ["src/frontend/src/services/conversion/index.ts::ensureConverted", "src/ada/comms/rest/derived_cache.py::result_state"]},
+    {"from": "is-it-there", "to": "stored-glb", "side": "right", "label": "yes", "say": "when it is still good", "proof": ["src/frontend/src/services/conversion/index.ts::ensureConverted"]},
+    {"from": "who-converts", "to": "native"},
+    {"from": "who-converts", "to": "pyodide"},
+    {"from": "who-converts", "to": "ask-the-server"},
+    {"from": "native", "to": "stored-glb", "say": "stored in the background", "proof": ["src/frontend/src/services/conversion/derivedCache.ts::scheduleDerivedUpload"]},
+    {"from": "native", "to": "into-the-page", "side": "left", "label": "at once", "say": "shown at once", "proof": ["src/frontend/src/services/conversion/localDerived.ts::localDerivedBytes", "src/frontend/src/components/viewer/sceneHelpers/loadModel.ts::loadModel"]},
+    {"from": "pyodide", "to": "stored-glb", "say": "stored in the background", "proof": ["src/frontend/src/services/conversion/derivedCache.ts::scheduleDerivedUpload"]},
+    {"from": "pyodide", "to": "into-the-page", "side": "left", "say": "shown at once", "proof": ["src/frontend/src/services/conversion/localDerived.ts::localDerivedBytes", "src/frontend/src/components/viewer/sceneHelpers/loadModel.ts::loadModel"]},
+    {"from": "ask-the-server", "to": "queue-and-worker"},
+    {"from": "ask-the-server", "to": "local-process"},
+    {"from": "queue-and-worker", "to": "stored-glb"},
+    {"from": "local-process", "to": "stored-glb"},
+    {"from": "stored-glb", "to": "fetch-by-link"},
+    {"from": "stored-glb", "to": "fetch-through-server"},
+    {"from": "fetch-by-link", "to": "fetch-through-server", "say": "when the link does not work", "proof": ["src/frontend/src/utils/scene/storedBlob.ts::readStoredBlob"]},
+    {"from": "fetch-by-link", "to": "into-the-page"},
+    {"from": "fetch-through-server", "to": "into-the-page"},
+    {"from": "into-the-page", "to": "three-viewport"},
+    {"from": "into-the-page", "to": "webgpu-viewport"}
+  ]
+}
+</script>
+
+<script type="application/json" id="recording">
+{
+  "adapy_version": "0.216.5",
+  "server": "local storage, no queue, no database, no sign-in",
+  "model": {
+    "name": "small_frame",
+    "beams": 3,
+    "plates": 1,
+    "key": "small_frame.ifc",
+    "format": "IFC4X3_ADD2",
+    "size": 8652
+  },
+  "engines": {
+    "shared": [
+      "native",
+      "pyodide",
+      "worker"
+    ],
+    "own": [
+      "worker",
+      "native",
+      "pyodide"
+    ]
+  },
+  "steps": [
+    {
+      "step": "upload",
+      "request": "PUT /api/scopes/{scope}/blobs/{key}",
+      "status": 201,
+      "stored": {
+        "key": "small_frame.ifc",
+        "encoding": "gzip",
+        "size": 2547
+      }
+    },
+    {
+      "step": "upload_link",
+      "request": "POST /api/scopes/{scope}/upload-url",
+      "status": 503
+    },
+    {
+      "step": "lookup_before",
+      "request": "GET /api/scopes/{scope}/derived",
+      "status": 200,
+      "valid": false,
+      "reason": "not stored"
+    },
+    {
+      "step": "convert",
+      "request": "POST /api/scopes/{scope}/convert",
+      "status": 202,
+      "cached": false,
+      "derived_key": "_derived/small_frame.ifc.glb"
+    },
+    {
+      "step": "poll",
+      "request": "GET /api/convert/{job_id}",
+      "status": 200,
+      "job_status": "done",
+      "job_id_prefix": "local-",
+      "stored": [
+        {
+          "key": "_derived/small_frame.ifc.glb",
+          "encoding": "gzip",
+          "size": 1528
+        },
+        {
+          "key": "_derived/small_frame.ifc.glb.madefrom.json",
+          "encoding": "none",
+          "size": 136
+        },
+        {
+          "key": "_derived/small_frame.ifc.{job_id}.log",
+          "encoding": "gzip"
+        },
+        {
+          "key": "_derived/small_frame.ifc.stats.json",
+          "encoding": "gzip",
+          "size": 509
+        }
+      ]
+    },
+    {
+      "step": "convert_again",
+      "request": "POST /api/scopes/{scope}/convert",
+      "status": 200,
+      "cached": true
+    },
+    {
+      "step": "lookup_after",
+      "request": "GET /api/scopes/{scope}/derived",
+      "status": 200,
+      "valid": true
+    },
+    {
+      "step": "download_link",
+      "request": "POST /api/scopes/{scope}/download-url",
+      "status": 503
+    },
+    {
+      "step": "fetch",
+      "request": "GET /api/scopes/{scope}/blobs/{key}",
+      "status": 200,
+      "content_encoding": "gzip",
+      "glb": {
+        "format": "GLB (glTF 2)",
+        "size": 2788,
+        "meshes": 1,
+        "extensions": [
+          "ADA_EXT_data",
+          "EXT_meshopt_compression"
+        ],
+        "scene_extras": [
+          "draw_ranges_node0",
+          "id_hierarchy"
+        ],
+        "tree_rows": 9,
+        "drawn_objects": 4
+      }
+    }
+  ]
+}
+</script>
+
+<script>
+(function () {
+  "use strict";
+  const read = (id) => JSON.parse(document.getElementById(id).textContent);
+  const flow = read("flow");
+  const recording = read("recording");
+  const parts = new Map(flow.parts.map((p) => [p.id, p]));
+  const LINES = { in: "Goes in", out: "Comes out", runs: "Runs in", kept: "Kept" };
+  const ENGINES = { native: "native wasm module", pyodide: "Pyodide", worker: "worker" };
+  const GITHUB = "https://github.com/Krande/adapy/blob/main/";
+  const $ = (id) => document.getElementById(id);
+  const list = (v) => (Array.isArray(v) ? v : v ? [v] : []);
+
+  function el(tag, props, ...children) {
+    const e = Object.assign(document.createElement(tag), props);
+    e.append(...children);
+    return e;
+  }
+
+  /* ── texts ── */
+
+  function size(n) {
+    let unit = 0;
+    for (; n >= 1024 && unit < 2; unit++) n /= 1024;
+    return `${n.toFixed(1).replace(/\.0$/, "")} ${["bytes", "KiB", "MiB"][unit]}`;
+  }
+
+  /** `model.size`, or `steps.poll.stored.0.size`: a step by its name, a list entry by its number. */
+  const recorded = (path) =>
+    path.split(".").reduce((v, k) => (Array.isArray(v) ? v.find((e) => e.step === k) ?? v[k] : v[k]), recording);
+
+  const VALUES = {
+    rec: recorded,
+    limit: (name) => flow.limits[name].value,
+    rank: (what) => {
+      const [scope, engine] = what.split(":");
+      return ["1st", "2nd", "3rd"][recording.engines[scope].indexOf(engine)];
+    },
+  };
+  const fill = (text) =>
+    text.replace(/\{(\w+):([^{}|]+)(\|size)?\}/g, (_, kind, what, asSize) => {
+      const value = VALUES[kind](what);
+      return asSize ? size(value) : value;
+    });
+
+  /** A text with its values, `code` and **bold**. */
+  const rich = (text) =>
+    fill(text)
+      .split(/(`[^`]+`|\*\*[^*]+\*\*)/)
+      .map((s) => (s[0] === "`" ? el("code", {}, s.slice(1, -1)) : s.startsWith("**") ? el("b", {}, s.slice(2, -2)) : s));
+  const say = (said) => rich(list(said).map((s) => s.say).join(" "));
+
+  /* ── the overview ── */
+
+  const overview = $("overview");
+  overview.setAttribute("aria-label", flow.label);
+  const boxes = new Map();
+  for (const part of flow.parts) {
+    const [row, first, last] = part.at;
+    const next = flow.connections.filter((c) => c.from === part.id).map((c) => parts.get(c.to).title.replace("?", ""));
+    const told = `${flow.places[part.place]}.${part.recorded ? "" : " Not recorded."}${next.length ? ` Goes on to: ${next.join(", ")}.` : ""}`;
+    const box = el("button", { type: "button", className: `part ${part.place}${part.recorded ? "" : " unrecorded"}` },
+      el("b", {}, part.title), " ", el("small", {}, fill(part.note)), el("span", { className: "told" }, ` ${told}`));
+    box.setAttribute("aria-haspopup", "dialog");
+    box.style.gridArea = `${row} / ${first} / ${row + 1} / ${last + 1}`;
+    box.addEventListener("click", () => show(part.id));
+    boxes.set(part.id, box);
+    overview.append(box);
+  }
+  for (const [name, label] of Object.entries(flow.places)) $("key").append(el("span", { className: name }, label));
+  $("key").append(el("span", { className: "unrecorded" }, "not recorded"));
+  $("version").textContent = ` ${recording.adapy_version}`;
+  $("picture").hidden = false;
+
+  /* ── the details of a part ── */
+
+  const dialog = document.querySelector("dialog");
+
+  function show(id) {
+    const part = parts.get(id);
+    $("title").textContent = part.title;
+    const lines = el("dl", {});
+    const line = (label, ...content) => lines.append(el("dt", {}, label), el("dd", {}, ...content));
+    const body = [el("p", {}, ...say(part.does)), lines];
+    for (const { label, of } of list(part.engines)) {
+      line(label, el("ol", {}, ...recording.engines[of].map((e) => el("li", {}, ENGINES[e]))));
+    }
+    for (const key in LINES) if (part[key]) line(LINES[key], ...say(part[key]));
+    line("Recorded", part.recorded ? "yes" : "no, taken from the code");
+    for (const [label, near, far] of [["Comes from", "to", "from"], ["Goes on to", "from", "to"]]) {
+      const links = flow.connections.filter((c) => c[near] === id).map((c) => {
+        const link = el("button", { type: "button", className: "link" }, parts.get(c[far]).title);
+        link.addEventListener("click", () => show(c[far]));
+        return el("div", {}, link, c.say ? ` (${c.say})` : "");
+      });
+      if (links.length) line(label, ...links);
+    }
+    const proofs = new Set(["does", ...Object.keys(LINES)].flatMap((k) => list(part[k])).flatMap((s) => s.proof));
+    line("In the code", ...[...proofs].map((p) => el("div", {}, source(p))));
+    $("details").replaceChildren(...body);
+    boxes.forEach((box, key) => box.classList.toggle("open", key === id));
+    overview.querySelectorAll(".line").forEach((g) => g.classList.toggle("open", g.dataset.from === id || g.dataset.to === id));
+    if (dialog.open) $("title").focus();
+    else dialog.showModal();
+    $("details").scrollTop = 0;
+  }
+
+  /** The link to a proof: `path`, `path::symbol` or `path::METHOD /route`. */
+  function source(proof) {
+    const [path, symbol] = proof.split("::");
+    return el("a", { href: GITHUB + path, title: path }, el("code", {}, symbol ?? path.split("/").pop()));
+  }
+
+  $("close").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("click", (ev) => ev.target === dialog && dialog.close()); // beside it
+  dialog.addEventListener("close", () => overview.querySelectorAll(".open").forEach((e) => e.classList.remove("open")));
+
+  /* ── the lines between the parts ── */
+
+  const SVG = "http://www.w3.org/2000/svg";
+  function svg(tag, attributes) {
+    const e = document.createElementNS(SVG, tag);
+    for (const [k, v] of Object.entries(attributes)) e.setAttribute(k, v);
+    return e;
+  }
+
+  function draw() {
+    overview.querySelector("svg")?.remove();
+    const frame = overview.getBoundingClientRect();
+    const at = new Map();
+    boxes.forEach((box, id) => {
+      const r = box.getBoundingClientRect();
+      const [left, top] = [r.left - frame.left, r.top - frame.top];
+      at.set(id, { left, top, right: left + r.width, bottom: top + r.height, x: left + r.width / 2 });
+    });
+    const picture = svg("svg", { "aria-hidden": "true", width: frame.width, height: frame.height });
+    for (const c of flow.connections) picture.append(connection(c, at, frame.width));
+    picture.append(...picture.querySelectorAll("text")); // over every line, not only their own
+    overview.prepend(picture);
+  }
+
+  function connection({ from, to, side, label }, at, width) {
+    const [a, b] = [at.get(from), at.get(to)];
+    let points;
+    let where; // the label
+    if (b.top < a.bottom) {
+      const y = (a.top + a.bottom) / 2; // side by side
+      points = [[a.right, y], [b.left, y]];
+      where = [(a.right + b.left) / 2, y];
+    } else {
+      const all = [...at.values()];
+      const between = all.filter((o) => o.top >= a.bottom && o.bottom <= b.top);
+      const free = (x) => between.every((o) => x < o.left || x > o.right);
+      const inside = (box, x) => Math.min(Math.max(x, box.left + 8), box.right - 8);
+      const narrow = a.right - a.left <= b.right - b.left + 1 ? a : b;
+      // Along the edge the data names; else straight down, or past what is in the way: under a neighbour.
+      const ways = [narrow.x, ...all.filter((o) => Math.abs(o.top - a.top) < 1).map((o) => o.x)];
+      const via = side ? { left: 5, right: width - 5 }[side] : ways.find(free) ?? width - 5;
+      const [start, end] = [inside(a, narrow === a ? a.x : via), inside(b, via)];
+      const next = Math.min(...all.filter((o) => o.top >= a.bottom).map((o) => o.top));
+      const last = Math.max(...all.filter((o) => o.bottom <= b.top).map((o) => o.bottom));
+      const [y1, y2] = [(a.bottom + next) / 2, (last + b.top) / 2];
+      points = [[start, a.bottom], [start, y1], [via, y1], [via, y2], [end, y2], [end, b.top]];
+      where = [via === start ? via - 12 : (start + via) / 2, y1]; // beside a straight line, on a bent one
+    }
+    const group = svg("g", { class: "line", "data-from": from, "data-to": to });
+    const [tip, before] = [points.at(-1), points.at(-2)];
+    const head = tip[1] === before[1] ? "-5 -3.5v7z" : "-3.5 -5h7z";
+    group.append(svg("path", { d: "M" + points.map((p) => p.join(" ")).join("L") }));
+    group.append(svg("path", { class: "tip", d: `M${tip[0]} ${tip[1]}l${head}` }));
+    if (label) {
+      const text = svg("text", { x: where[0], y: where[1] });
+      text.textContent = label;
+      group.append(text);
+    }
+    return group;
+  }
+
+  new ResizeObserver(draw).observe(overview);
+  draw();
+
+  /* ── light or dark ── */
+
+  const dark = matchMedia("(prefers-color-scheme: dark)");
+  const root = document.documentElement;
+  const isDark = () => (root.style.colorScheme || (dark.matches ? "dark" : "light")) === "dark";
+  const theme = el("button", { type: "button", className: "plain" }, "◐");
+  theme.setAttribute("aria-label", "Switch between light and dark");
+  theme.addEventListener("click", () => { root.style.colorScheme = isDark() ? "light" : "dark"; });
+  document.querySelector("header").append(theme);
+})();
+</script>
+</body>
+</html>
