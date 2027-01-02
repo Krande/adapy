@@ -17,6 +17,14 @@ def create_swept_beam(beam: BeamSweep, f, profile):
 
     if is_mirrored(beam):
         return _create_mirrored_swept_beam(beam, f)
+    if beam.section.type == beam.section.TYPES.CHANNEL:
+        # its own profile has the back of the web where the path has the centroid
+        from ada.api.beams.geom_beams import profile_on_path
+        from ada.cadit.ifc.sections_props import write_profile_section_props
+        from ada.cadit.ifc.write.geom.surfaces import arbitrary_profile_def
+
+        profile = arbitrary_profile_def(profile_on_path(beam.section), f)
+        write_profile_section_props(f, profile, beam.section)
     if not isinstance(beam.curve, CurveOpen2d):
         return _create_swept_beam_from_directrix(beam, f, profile)
 

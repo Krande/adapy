@@ -180,10 +180,22 @@ Other sections: `gxml`, `sat`, `fea`, `code_aster`, `websockets`.
 `geom_beam_no_offset_reference` (`ADA_GEOM_BEAM_NO_OFFSET_REFERENCE`) is what a beam that states no
 offset (no `e1`/`e2`, justification NA or unset) has on its node line: `"centroid"` (the default)
 puts the section's centroid there, as GeniE does; `"origin"` puts the profile origin there, i.e. an
-angle's or a bulb flat's web top and a T's mid-height. For an I, a box or a tube the two are the same
-point. The solid, the COG, the FEM eccentricity (Sesam GECCEN, Code_Aster offset nodes), the IFC, STEP
+angle's or a bulb flat's web top, a T's mid-height and the back of a channel's web at mid-height. For an
+I, a box or a tube the two are the same point. The solid, the COG, the FEM eccentricity (Sesam GECCEN, Code_Aster offset nodes), the IFC, STEP
 and GLB exports, the E3D JUSLINE and the GeniE/IFC/FEM readers all follow it; under `"origin"` a
-no-offset angle or T carries its centroid shift as an eccentricity.
+no-offset angle, T or channel carries its centroid shift as an eccentricity.
+
+The setting is for straight beams. Along a curved path (`BeamCurved`, `BeamRevolve`, `BeamSweep`) a channel has
+its centroid and every other section its profile origin, whatever the setting says: such a beam states no
+offset, so a file could not say which of the two it is.
+
+With an offset the setting has no say. `e1`/`e2` run from the profile origin to the node. Flush moves a
+section up or down only, so a channel has its centroid straight below or above the node line.
+
+An IFC file adapy wrote while channels had the back of the web on the node line is read with its nodes and
+its bodies where they are in the file: the distance between the beam's `Axis` and its body becomes
+`e1`/`e2`. A file of another program states no such thing, so its channels keep their body and have the line
+of the extrusion as node line.
 
 ```python
 from ada.config import Config

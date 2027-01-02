@@ -283,9 +283,9 @@ class Config:
                 # Where a beam that states no offset (no e1/e2, justification NA/unset) sits on its
                 # node line. "centroid" (the default) = the section's centroid is on the node line,
                 # as GeniE does. "origin" = the profile's origin is on it: an angle's or a bulb
-                # flat's web top, a T's mid-height (for an I, a box or a tube the two are the same
-                # point). Under "origin" a no-offset angle or T carries the centroid shift as a FEM
-                # eccentricity (Sesam GECCEN, Code_Aster offset nodes). Read by every consumer through
+                # flat's web top, a T's mid-height, the back of a channel's web at mid-height (for an I, a
+                # box or a tube the two are the same point). Under "origin" a no-offset angle, T or
+                # channel carries the centroid shift as a FEM eccentricity (Sesam GECCEN, Code_Aster offset nodes). Read by every consumer through
                 # ``ada.api.beams.justification.beam_no_offset_reference``.
                 # Env: ADA_GEOM_BEAM_NO_OFFSET_REFERENCE.
                 ConfigEntry("beam_no_offset_reference", _beam_no_offset_reference, "centroid"),

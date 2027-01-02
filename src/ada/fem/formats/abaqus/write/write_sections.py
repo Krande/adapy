@@ -1,4 +1,5 @@
 import dataclasses
+import math
 from typing import TYPE_CHECKING
 
 from ada.config import logger
@@ -6,6 +7,7 @@ from ada.fem import FemSection
 from ada.fem.steps import StepExplicit
 from ada.sections import GeneralProperties, Section
 from ada.sections.categories import BaseTypes
+from ada.sections.profiles import flanges
 
 from ..grammar import format_number
 from .helper_utils import render_block
@@ -204,19 +206,32 @@ def t_as_i_section_lines(sec: Section) -> str:
 
 def channel_arbitrary_lines(sec: Section) -> str:
     """A channel as an ``SECTION=ARBITRARY`` beam section: its three wall segments by centreline
-    and thickness -- bottom flange, web, top flange -- web centreline on the local-2 axis.
+    and thickness -- bottom flange, web, top flange -- about their centroid.
+
+    The element's nodes are on the origin of these coordinates, so they are on the centroid of what is written, as in
+    every other deck. They used to be on the centreline of its web, 17.8 mm beside it for a UNP200x10. The walls have no
+    fillets, so their centroid is not quite that of the solid (:func:`ada.sections.properties.channel_centroid`).
 
     The reader recognises exactly this shape and rebuilds the channel from it
     (``read_sections.channel_from_arbitrary``).
     """
-    tip = sec.w_btn - sec.t_w / 2
-    y_btn = -(sec.h - sec.t_fbtn) / 2
-    y_top = (sec.h - sec.t_ftop) / 2
+    w_top, t_ftop, w_btn, t_fbtn = flanges(sec)
+    web, y_btn, y_top = sec.t_w / 2, t_fbtn / 2, sec.h - t_ftop / 2
+    points = [(w_btn, y_btn), (web, y_btn), (web, y_top), (w_top, y_top)]
+    y, z = walls_centroid(points, (t_fbtn, sec.t_w, t_ftop))
     return (
-        f"3, {tip}, {y_btn}, 0.0, {y_btn}, {sec.t_fbtn}\n"
-        f" 0.0, {y_top}, {sec.t_w}\n"
-        f" {tip}, {y_top}, {sec.t_ftop}"
+        f"3, {w_btn - y}, {y_btn - z}, {web - y}, {y_btn - z}, {t_fbtn}\n"
+        f" {web - y}, {y_top - z}, {sec.t_w}\n"
+        f" {w_top - y}, {y_top - z}, {t_ftop}"
     )
+
+
+def walls_centroid(points, thicknesses) -> tuple[float, float]:
+    """The centroid of a section of thin walls, each from one of ``points`` to the next, as Abaqus takes an
+    ``ARBITRARY`` one"""
+    walls = list(zip(points, points[1:], thicknesses))
+    areas = [math.dist(a, b) * t for a, b, t in walls]
+    return tuple(sum(s * (a[k] + b[k]) / 2 for s, (a, b, _) in zip(areas, walls)) / sum(areas) for k in (0, 1))
 
 
 def line_temperature_str(fem_sec: FemSection):
