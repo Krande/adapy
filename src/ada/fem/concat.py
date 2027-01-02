@@ -484,6 +484,7 @@ def _merge(
     merged_part = Part(base.name)
     merged_part.units = base.units
     merged = FEM(name=base.name, parent=merged_part)
+    merged.keep_units(base.fem.units)
     merged_part.fem = merged
     merged.nodes = ArrayNodes(store, parent=merged)
     merged.elements = ArrayElements(store, fem_obj=merged)
@@ -700,9 +701,15 @@ def _merge(
         return cm
 
     merged_sections: list = []
+    # Copies too: the source's sections are converted when its unit changes, and this mesh is not
+    section_copies: dict = {}
     for p in parts:
         for sec in p.fem.sections:
             ns = copy.copy(sec)
+            if sec.section is not None:
+                if id(sec.section) not in section_copies:
+                    section_copies[id(sec.section)] = sec.section.separate_copy()
+                ns._section = section_copies[id(sec.section)]
             if ns.elset is not None:
                 ns.elset = _remap_set(p, ns.elset)
             mat = getattr(ns, "material", None)

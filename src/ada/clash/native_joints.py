@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from typing import Any, Sequence
 
+from ada.clash.lengths import metres_per_unit, units_of
 from ada.config import logger
 
 __all__ = ["available", "find_beam_joints"]
@@ -63,22 +64,27 @@ def find_beam_joints(beams: Sequence[Any], out_of_plane_tol: float, point_tol: f
     owns those and the boundary should not try to), the contact centre and the angle. The ends go in
     and the centres come out in world coordinates, wherever the beams' parts are placed.
     """
+    # The tolerances are in metres, so the pass is given metres; its centres go back in the beams' unit.
     import adacpp.cad  # noqa: PLC0415 - guarded by available()
 
     from ada.api.member_frames import MemberFrames
 
+    to_metres = metres_per_unit(units_of(beams))
     frames = MemberFrames()
     ends = [frames.ends(bm) for bm in beams]
     rows = [
         (
             str(getattr(bm, "name", "") or ""),
             str(getattr(bm, "guid", "") or ""),
-            tuple(float(v) for v in n1[:3]),
-            tuple(float(v) for v in n2[:3]),
-            _reach(bm),
+            tuple(float(v) * to_metres for v in n1[:3]),
+            tuple(float(v) * to_metres for v in n2[:3]),
+            _reach(bm) * to_metres,
             _family(bm),
         )
         for bm, (n1, n2) in zip(beams, ends)
     ]
     logger.debug(f"clash: native beam pass over {len(rows)} beams")
-    return adacpp.cad.find_beam_joints(rows, out_of_plane_tol=out_of_plane_tol, point_tol=point_tol)
+    joints = adacpp.cad.find_beam_joints(rows, out_of_plane_tol=out_of_plane_tol, point_tol=point_tol)
+    if to_metres != 1.0:
+        joints = [{**joint, "centre": tuple(float(v) / to_metres for v in joint["centre"])} for joint in joints]
+    return joints

@@ -11,7 +11,7 @@ import {bindModelAnimationTrack} from "@/state/modelAnimationTrack";
 import {useSectionStore} from "@/state/sectionStore";
 import {applyFeaDeformationGate} from "@/utils/scene/fea/deformationGate";
 import {tickFeaAnimation} from "@/utils/scene/fea/feaAnimationDriver";
-import {notifyModelLoaded, notifyViewportPick, setActiveViewport} from "@/viewport/api/viewportApi";
+import {notifyViewportPick, setActiveViewport} from "@/viewport/api/viewportApi";
 import {runBeforeDraw} from "@/viewport/api/beforeDraw";
 import {viewportShortcutHandlers} from "@/viewport/api/viewportShortcuts";
 import {NativeOrientationGizmo} from "./NativeOrientationGizmo";
@@ -24,11 +24,12 @@ import {bindSectionGizmo} from "./sectionGizmo";
 import {bindBoxSelectionGizmo} from "./boxSelectionGizmo";
 import {bindSceneExtents} from "./sceneExtentsBinding";
 import {bindGroundGrid} from "@/utils/scene/groundGridPlacement";
+import {tellDeviceLost} from "./tellDeviceLost";
 import {createNativeViewportApi} from "./nativeViewportApi";
+import {announceNativeModel} from "./announceNativeModel";
 import {bindNativeHistory} from "./nativeViewportHistory";
 import {answerForModel, attachNativeViewport, modelGivenUp, nativeLoadOptions, useNativeViewport} from "./nativeModel";
 import {loadClock, loadPhase} from "@/utils/scene/loadTimeline";
-import {glbBufferViews} from "@/utils/glb/glbBufferView";
 import {takeConceptClick} from "@/utils/fem/conceptPicking";
 import {takeClashClick} from "@/utils/scene/clashOverlayPicks";
 import {linearHexText} from "@/utils/scene/sceneColor";
@@ -62,6 +63,7 @@ const NativeViewport: React.FC = () => {
                 }
             };
             scene.onFailure = fail;
+            scene.onDeviceLost = tellDeviceLost;
             // A playing result: the same driver the three.js viewport ticks, once per frame, for as
             // long as it plays. It writes the deformation scale to the result's layer.
             scene.beforeFrame = (dt) => {
@@ -233,20 +235,7 @@ const NativeViewport: React.FC = () => {
         loadPhase("native:scene", t, model.sourceName);
         t = loadClock();
         useNativeViewport.setState({loadError: null, objectCount: scene.objectCount});
-        try {
-            // The Scene tree and the object info list and name this model from here on.
-            // The scene read the file's JSON to find the objects without a colour: its extras are
-            // handed on parsed, so the panels' side does not parse them a second time.
-            const extras = scene.parsedExtras;
-            notifyModelLoaded({
-                added, model: key, sourceName: model.sourceName, displayName: model.displayName,
-                sceneExtras: extras ? "" : scene.sceneExtras, ...(extras ? {extras} : {}),
-                adaExtData: scene.adaExtData, bufferView: glbBufferViews(model.bytes),
-            });
-        } catch (err) {
-            // The model is on screen; what lists it is not.
-            console.error("[adacpp-native] listing the model failed:", err);
-        }
+        announceNativeModel(scene, model, key, added);
         loadPhase("native:panels", t, model.sourceName);
         answerForModel(model);
     }, [model, state]);

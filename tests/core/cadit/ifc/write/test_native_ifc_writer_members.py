@@ -9,11 +9,14 @@ descriptions.
 
 from __future__ import annotations
 
+import pickle
+
 import numpy as np
 import pytest
 
 import ada
 from ada.api.curves import CurvePoly2d
+from ada.cadit.ifc.native_caps import writer_records_version
 from ada.cadit.ifc.write.native_member_records import (
     member_record,
     section_profile_record,
@@ -81,7 +84,15 @@ def test_a_hole_is_described_as_an_opening():
     assert rec["ifc_class"] == "IfcPlate"
     assert rec["cuts"] == []
     (opening,) = rec["openings"]
-    assert opening["blob"] and len(opening["placement"]) == 16
+    assert len(opening["placement"]) == 16
+    # A blob would be written with the circle as a polygon: where adacpp reads the exact solid, that is described
+    if writer_records_version() < 4:
+        assert opening["blob"]
+    else:
+        assert "blob" not in opening
+        body = pickle.loads(opening["body"])
+        assert body["profile"] == {"kind": "circle", "name": None, "radius": 0.03}
+        assert body["extrusion"]["depth"] == pytest.approx(0.2)
 
 
 def test_a_beam_that_is_not_a_straight_extrusion_is_left_to_its_solid():

@@ -12,6 +12,33 @@ import {create} from "zustand";
 const local = new Map<string, {size: number | null; file: File | null}>();
 const copies = new Set<string>();
 
+/** What `shownSource` answers for a stored file, and for a copy shared with a report. */
+export const STORED_SOURCE = "stored";
+const COPY_SOURCE = "copy";
+/** What the last load that finished put in the scene under a name. The marks above run ahead of it: a file from
+ *  disk is marked before it loads, with a stored one of its name still there. */
+const shown = new Map<string, unknown>();
+const taken = new Set<(name: string, before: unknown) => void>();
+/** Hear of a name that means another source in the scene than it did (`before`, as `shownSource` had it), once the
+ *  load is done and before the model is listed. Returns the stop. */
+export function onSourceTaken(listener: (name: string, before: unknown) => void): () => void {
+  taken.add(listener);
+  return () => void taken.delete(listener);
+}
+/** `change` the marks to what a load has put in the scene under `name`. */
+function show(name: string, change: () => void): void {
+  const before = shownSource(name);
+  change();
+  const now = marked(name);
+  shown.set(name, now);
+  if (now !== before) for (const listener of taken) listener(name, before);
+}
+const marked = (name: string): unknown => (copies.has(name) ? COPY_SOURCE : (local.get(name) ?? STORED_SOURCE));
+
+/** Which source is in the scene under `name`, or was there last: two that share a name are told apart by comparing
+ *  this (each opening of a file from disk is one of its own). */
+export const shownSource = (name: string): unknown => shown.get(name) ?? marked(name);
+
 /** Counts the changes of the marks: a model loaded in place of another of its name changes nothing else. */
 export const useSourceMarks = create<{changes: number}>()(() => ({changes: 0}));
 const changed = () => useSourceMarks.setState((s) => ({changes: s.changes + 1}));
@@ -48,8 +75,10 @@ export function forgetLocalSource(name: string): void {
  *  For the loads that don't go through `loadModel`. */
 export function noteStoredSource(name: string): boolean {
   const was = hasNoStoredSource(name);
-  local.delete(name);
-  copies.delete(name);
+  show(name, () => {
+    local.delete(name);
+    copies.delete(name);
+  });
   if (was) changed();
   return was;
 }
@@ -61,12 +90,14 @@ export function isLocalSource(name: string): boolean {
 
 /** Every load says whether what is now in the scene under `name` is a copy shared with a report. */
 export function noteSharedCopy(name: string, is: boolean): void {
-  if (is === copies.has(name) && !(is && local.has(name))) return;
-  if (is) {
-    copies.add(name);
-    local.delete(name);
-  } else copies.delete(name);
-  changed();
+  const same = is === copies.has(name) && !(is && local.has(name));
+  show(name, () => {
+    if (is) {
+      copies.add(name);
+      local.delete(name);
+    } else copies.delete(name);
+  });
+  if (!same) changed();
 }
 
 /** Whether the model loaded under `name` is a copy shared with a report. */

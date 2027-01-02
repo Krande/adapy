@@ -17,11 +17,16 @@ What reaches the forge:
 * that a model is shared with the developers, in these words and no others, while a copy is shared at the
   moment the issue is posted (the issue is not changed when the sharing ends);
 * a deep link to the report in this instance's admin panel (studio sign-in required);
-* labels: ``user-report``, ``source:feedback`` and ``feedback:<category>``.
+* labels: ``user-report``, ``source:feedback`` and ``feedback:<category>``;
+* a zip with the console lines and the recorded trace, redacted again and without the names of the models --
+  ONLY while an admin has switched that on (off by default), the page had told the reporter so before they
+  sent the report, and the repository is private at that moment. On GitHub the issue links it on a draft
+  release (:mod:`ada.comms.rest.feedback_logs`).
 
-Never: the reporter's identity (the row records their user id, server-side), an image, a trace, a
-recording, a console line, how the view looked, or -- of a model the report refers to or shares -- its
-path, file name, scope, size, version, checksum, id, anything from inside it or a link to it.
+Never: the reporter's identity (the row records their user id, server-side), an image, a screen
+recording, how the view looked, or -- of a model the report refers to or shares -- its
+path, file name, scope, size, version, checksum, id, anything from inside it or a link to it. Nor, without
+that zip, a trace or a console line.
 
 The reporter may type a name themselves: in the title and in their own words each referred path, its
 file name (also without the extension) and its scope is replaced by ``[model]`` on the way to the
@@ -78,6 +83,8 @@ FEEDBACK_SOURCE_LABEL = "source:feedback"
 #: All the tracker is told of a shared model.
 SHARED_WORDS = "A model is shared with the developers"
 CATEGORY_LABEL_PREFIX = "feedback:"
+#: What an issue says of its report's files, until its logs are attached (:func:`with_logs`).
+KEPT_WORDS = "The images, the trace, any recording, the console lines and the open models are kept"
 
 NOTES_MIN = 10
 
@@ -338,8 +345,8 @@ def issue_body(
     ]
     extra = [f"**Feedback category:** {category}", ""]
     footer = (
-        "_Opened from the viewer's Feedback panel. The images, the trace, any recording, the console lines and "
-        "the open models are kept on the instance behind the link above (studio sign-in required)"
+        f"_Opened from the viewer's Feedback panel. {KEPT_WORDS} on the instance behind the link above "
+        "(studio sign-in required)"
         + (", and so is everything the reporter wrote beyond the title._" if text is None else "._")
     )
     body = ir.report_issue_body(report_id=report_id, created_at=created_at, facts=facts, link=link, footer=footer)
@@ -355,6 +362,31 @@ def issue_body(
         if written:
             body += "\n" + "\n".join(written)
     return body
+
+
+#: An address that can stand in a Markdown link as it is.
+_LINKABLE = re.compile(r"https?://[^\s()<>\[\]]{1,2000}")
+
+
+def with_logs(body: str, name: str, *, console: bool, trace: bool, release: str | None = None, link: str = "") -> str:
+    """The issue's ``body`` once the zip ``name`` with the console lines and/or the trace is attached to it, or is
+    on the draft ``release`` (its name) at ``link``. One that names the zip already stays as it is."""
+    if name in body:
+        return body
+    parts = [words for there, words in ((trace, "recorded trace"), (console, "console lines")) if there]
+    what = f"The {' and the '.join(parts)} {'is' if parts == ['recorded trace'] else 'are'}"
+    clean = "redacted and without the names of the models the report refers to"
+    if release is None:
+        attached = f"{what} attached to this issue as `{name}`, {clean}."
+    else:
+        file = f"[`{name}`]({link})" if _LINKABLE.fullmatch(link) else f"`{name}`"
+        attached = (
+            f'{what} in {file} on the draft release "{release}", {clean}. Only people with write access to this '
+            "repository can open it."
+        )
+    if KEPT_WORDS not in body:  # somebody changed it
+        return f"{body}\n\n_{attached}_"
+    return body.replace(KEPT_WORDS, f"{attached} The images, any screen recording and the open models are kept", 1)
 
 
 # ── Status, read back from the forge ─────────────────────────────────────────────────────────────
@@ -445,4 +477,5 @@ __all__ = [
     "releases",
     "validate_feedback",
     "validate_trace",
+    "with_logs",
 ]

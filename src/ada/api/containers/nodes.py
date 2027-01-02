@@ -295,10 +295,25 @@ class Nodes:
         self._maxid = max(self._maxid, node.id)
         self._add_to_grid(node)
 
+        # What is in a part is in its unit, whatever a node made without one says (a plate's corners)
+        units = getattr(self._parent, "units", None)
+        if units is not None:
+            node._units = units
+
         if node.parent is None:
             node.parent = self.parent
 
         return node
+
+    def convert_units(self, units) -> None:
+        """Every node in ``units``. One that is there already, by the beam it belongs to, is left as it is."""
+        for node in self._nodes:
+            node.units = units
+        self._bbox = None
+        self._sort()
+        self._grid = defaultdict(list)
+        for node in self._nodes:
+            self._add_to_grid(node)
 
     def _remove_from_grid(self, node: Node) -> bool:
         """Take ``node`` out of the grid cell of its position; ``False`` if it is not there (it moved since)."""

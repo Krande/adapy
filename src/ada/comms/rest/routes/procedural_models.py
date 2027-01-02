@@ -53,6 +53,7 @@ from .deps import (
     live_worker_specs,
     rest_context,
     scope_from_path,
+    scope_of_upload,
 )
 
 router = APIRouter()
@@ -1156,7 +1157,7 @@ async def api_procedural_compiled_put(
     request: Request,
     model_id: str,
     ctx: RestContext = Depends(rest_context),
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(scope_of_upload),
     user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """Store a browser-built compile as the model's stored compile of its variant.
@@ -1631,7 +1632,7 @@ async def api_procedural_export_model(
 async def api_procedural_import_xlsx_upload(
     request: Request,
     ctx: RestContext = Depends(rest_context),
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(scope_of_upload),
 ) -> JSONResponse:
     """Stage an uploaded ``.xlsx`` for import and auto-detect its owning engine.
 

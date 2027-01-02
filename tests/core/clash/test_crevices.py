@@ -21,7 +21,9 @@ OPTS = CreviceOptions.from_mm(1000.0, DOC["options"]["max_gap_mm"], DOC["options
 
 
 def box_soup(spec: dict) -> np.ndarray:
-    """A box as an outward-facing triangle soup, optionally turned about y round a pivot."""
+    """A body as an outward-facing triangle soup: a box, optionally turned about y round a pivot, or several."""
+    if "boxes" in spec:
+        return np.concatenate([box_soup(box) for box in spec["boxes"]])
     (x0, y0, z0), (x1, y1, z1) = spec["min"], spec["max"]
     v = np.array([[x1 if i & 1 else x0, y1 if i & 2 else y0, z1 if i & 4 else z0] for i in range(8)], dtype=float)
     th = math.radians(spec.get("rotate_y_deg", 0.0))
@@ -40,20 +42,25 @@ def box_soup(spec: dict) -> np.ndarray:
 
 @pytest.mark.parametrize("case", DOC["cases"], ids=[c["name"] for c in DOC["cases"]])
 def test_shared_crevice_cases(case):
-    bodies = {b["name"]: box_soup(b) for b in case["bodies"]}
-    got = find_crevices(bodies, OPTS, joints=case.get("joints", []))
-    assert len(got) == len(case["expect"]), [c.to_dict() for c in got]
-    for g, e in zip(got, case["expect"]):
-        assert g.kind == e["kind"]
-        assert list(g.bodies) == e["bodies"]
-        if "gap" in e:
-            assert g.gap == pytest.approx(e["gap"], abs=1e-6)
-        if "area" in e:
-            assert g.area == pytest.approx(e["area"], abs=1e-4)
-        if "angle_deg" in e:
-            assert g.angle_deg == pytest.approx(e["angle_deg"], abs=1e-3)
-        if "length" in e:
-            assert g.length == pytest.approx(e["length"], abs=1e-4)
+    soups = {b["name"]: box_soup(b) for b in case["bodies"]}
+    # A body pair has no first and second: the same crevices whichever is given first.
+    for names in (list(soups), list(soups)[::-1]):
+        got = find_crevices({n: soups[n] for n in names}, OPTS, joints=case.get("joints", []))
+        assert len(got) == len(case["expect"]), [c.to_dict() for c in got]
+        got.sort(key=lambda c: c.location[1])
+        for g, e in zip(got, case["expect"]):
+            assert g.kind == e["kind"]
+            assert list(g.bodies) == [n for n in names if n in e["bodies"]]
+            if "gap" in e:
+                assert g.gap == pytest.approx(e["gap"], abs=1e-6)
+            if "area" in e:
+                assert g.area == pytest.approx(e["area"], abs=1e-4)
+            if "angle_deg" in e:
+                assert g.angle_deg == pytest.approx(e["angle_deg"], abs=1e-3)
+            if "length" in e:
+                assert g.length == pytest.approx(e["length"], abs=1e-4)
+            if "location" in e:
+                assert g.location == pytest.approx(e["location"], abs=1e-4)
 
 
 def test_locations_and_options():

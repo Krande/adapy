@@ -22,6 +22,7 @@ const {useServerInfoStore} = await import("@/state/serverInfoStore");
 const {createDraftKeeper} = await import("@/utils/feedback/draftKeeper");
 const {createDraftStore, useFeedbackConfig, useFeedbackDraft} = await import("@/utils/feedback/draftStore");
 const {followOpenedModels} = await import("@/utils/feedback/openModels");
+const {CATEGORIES} = await import("@/utils/feedback/feedbackModel");
 const {useFeedbackSend} = await import("@/utils/feedback/sendFeedback");
 const {useListedSizes, useSharedFiles} = await import("@/utils/feedback/shareChoice");
 const {resetShareJobs, startSharing, useShareJobs} = await import("@/utils/feedback/shareUploads");
@@ -42,6 +43,7 @@ let shares: Json;
 let logItems: Json[] = [];
 let completed: [number, unknown];
 let shareStatus = 200;
+let sendStatus = 201;
 globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
     const [u, method] = [String(url), init?.method ?? "GET"];
     calls.push(`${method} ${u.replace(/^.*\/api\//, "")}`);
@@ -50,7 +52,7 @@ globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
     if (u.endsWith("/feedback") && method === "POST") {
         posts.push(JSON.parse(String(init?.body)));
         body = {id: REPORT, ...(answers ? {share: answers} : {})};
-        status = 201;
+        status = sendStatus;
     } else if (u.endsWith("/share")) {
         if (method === "DELETE") shares = {...shares, shared: false, files_shared: 0, files_waiting: 0, ended_at: "2026-01-03T10:00:00Z", ended_by: "reporter", end_reason: "withdrawn", deleted: true};
         [status, body] = [shareStatus, shares];
@@ -94,6 +96,17 @@ class Xhr {
     }
 }
 (globalThis as Json).XMLHttpRequest = Xhr;
+
+(globalThis as Json).FileReader = class {
+    result: string | null = null;
+    onload: (() => void) | null = null;
+    readAsDataURL(b: Blob) {
+        void b.arrayBuffer().then((a) => {
+            this.result = `data:${b.type};base64,${Buffer.from(a).toString("base64")}`;
+            this.onload?.();
+        });
+    }
+};
 
 // ── The panel ──
 
@@ -162,6 +175,7 @@ beforeEach(async () => {
     answers = undefined;
     shares = {...SUMMARY, files: [FILE]};
     shareStatus = 200;
+    sendStatus = 201;
     completed = [200, {...FILE, state: "copying"}];
     Xhr.all = [];
     resetFileUrlSync();
@@ -411,6 +425,56 @@ test("a file from disk: the report goes first, then the bytes, with their progre
     assert.match(one("[data-share-jobs]").textContent, /512 B of 2 KB/);
     await Xhr.all[0].answer(200, FILE);
     assert.match(one("[data-share-jobs]").textContent, /desk\.glb is shared/);
+});
+
+const TRACE = {format: "ada.viewer/feedback-trace@1" as const, started_at: "", duration_ms: 1000, truncated: false, scene: null, env: {}, device: {}, events: []};
+const VIDEO = new Blob(["v"], {type: "video/webm"});
+
+for (const {id: category} of CATEGORIES.filter((c) => c.id !== "bug")) {
+    for (const failsFirst of [false, true]) {
+        test(`${category}: a recording and a shared model go together, once each${failsFirst ? ", also when sending fails first" : ""}`, async () => {
+            const file = openFromDisk();
+            await show("desk.glb");
+            answers = [{model: 0, id: "f1", state: "uploading", reason: null, upload: {via: "stream", method: "PUT", url: "/api/x", expires_in: 7200}}];
+            await unfolded();
+            await check(true);
+            await act(async () => draft().set({category, summary: "A made-up title", notes: "How is it meant to look?", trace: TRACE, video: VIDEO, recordingNote: "A note"}));
+            const sent = async (label: string) => {
+                await press(label);
+                for (let i = 0; i < 500 && useFeedbackSend.getState().state.phase === "sending"; i++) await settle(20);
+                await settle();
+            };
+            if (failsFirst) {
+                sendStatus = 500;
+                await sent("Send");
+                assert.equal(useFeedbackSend.getState().state.phase, "failed");
+                assert.deepEqual([Xhr.all.length, draft().trace, draft().video, draft().shared.length, box().checked], [0, TRACE, VIDEO, 1, true]);
+                sendStatus = 201;
+            }
+            await sent(failsFirst ? "Retry" : "Send");
+            assert.equal(posts.length, failsFirst ? 2 : 1);
+            const body = posts.at(-1)!;
+            assert.deepEqual([body.category, body.video, body.share], [category, "data:video/webm;base64,dg==", [{model: 0, size: 2048}]]);
+            assert.equal(JSON.parse(String(body.trace)).format, TRACE.format);
+            assert.deepEqual([Xhr.all.length, Xhr.all[0].body === file], [1, true]);
+            const {summary, notes, trace, video, recordingNote, about, shared, changed} = draft();
+            assert.deepEqual([summary, notes, trace, video, recordingNote, about, shared, changed], ["", "", null, null, null, null, [], {}]);
+            await Xhr.all[0].answer(200, FILE);
+            assert.deepEqual([Xhr.all.length, job().state], [1, "shared"]);
+        });
+    }
+}
+
+test("changing the category keeps the recording and the tick", async () => {
+    await show("parts/bracket.glb");
+    await unfolded();
+    await check(true);
+    await act(async () => draft().set({trace: TRACE, video: VIDEO}));
+    for (const {id} of [...CATEGORIES.slice(1), CATEGORIES[0]]) {
+        await fire(one(`input[value="${id}"]`), "onChange");
+        assert.deepEqual([draft().category, box().checked, draft().shared.length, draft().trace, draft().video], [id, true, 1, TRACE, VIDEO]);
+        assert.match(one("[data-feedback-recording]").textContent, /^Recorded.*\+ screen video/);
+    }
 });
 
 test("by link: without the sign-in, then completed and waited for; through the server when the link fails", async () => {

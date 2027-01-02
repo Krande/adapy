@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Iterable, Optional
 
@@ -307,12 +308,36 @@ class CurveOpen2d:
         ]
 
     def scale(self, scale_factor, tol):
-        self.orientation.origin = np.array([x * scale_factor for x in self.orientation.origin])
+        """Multiply every length of the curve by ``scale_factor`` (a change of units). ``tol`` is the point tolerance
+        in the new unit."""
+        given = self._segments_not_from_corners()
+        self._orientation = self._orientation.with_scaled_origin(scale_factor)
         self._points2d = [Point(*[x * scale_factor for x in p]) for p in self._points2d]
         self._radiis = {i: r * scale_factor for i, r in self._radiis.items()}
         self._raw_points = self._corners_with_radii()
-        self._points3d = [Point(*x) for x in self.orientation.transform_local_points_to_global(self._points2d)]
-        self._points_to_segments(self._raw_points, tol=tol)
+        self._tol = tol
+        # Built again on first access
+        self._segments = self._segments3d = self._seg_index = self._seg_global_points = None
+        self._points3d = self._nodes = None
+        if given is not None:
+            self._segments, self._segments3d = ([s.scaled(scale_factor) for s in segments] for segments in given)
+            self._points3d = [Point(*s.p1) for s in self._segments3d]
+            self._seg_global_points, self._seg_index = segments_to_indexed_lists(self._segments3d)
+            self._nodes = [Node(p) for p in self._points3d]
+
+    def scaled(self, scale_factor, tol) -> CurveOpen2d:
+        """A copy of the curve with every length multiplied by ``scale_factor``. What holds a curve takes this one
+        when its unit changes, so a curve two objects hold is not scaled once for each."""
+        curve = copy.copy(self)
+        curve.scale(scale_factor, tol)
+        return curve
+
+    def _segments_not_from_corners(self) -> tuple[list[LineSegment], list[LineSegment]] | None:
+        """The 2D and 3D segments of a curve made from segments, where its corners and radii don't give them: it has
+        an arc or a spline that is no fillet."""
+        if self._radiis or not any(isinstance(s, (ArcSegment, SplineSegment)) for s in self._segments or ()):
+            return None
+        return self._segments, self._segments3d
 
     def _corners_with_radii(self) -> list[tuple]:
         """The corners as they are given to the constructor: ``(x, y)``, or ``(x, y, r)`` where one has a fillet."""
@@ -778,6 +803,15 @@ class CurveOpen3d:
 
         return IndexedPolyCurve(segments)
 
+    def scaled(self, scale_factor: float) -> CurveOpen3d:
+        """A copy of the curve with every length multiplied by ``scale_factor`` (a change of units)."""
+        curve = copy.copy(self)
+        curve._points3d = [Point(*(c * scale_factor for c in p)) for p in self._points3d]
+        curve._radiis = {i: r * scale_factor for i, r in self._radiis.items()}
+        curve._orientation = self._orientation.with_scaled_origin(scale_factor)
+        curve._segments = None
+        return curve
+
     @property
     def segments(self) -> list[LineSegment | ArcSegment]:
         if self._segments is None:
@@ -806,6 +840,25 @@ class CurveOpen3d:
 
     def __repr__(self):
         return f"CurveOpen3d({self.points3d}, xdir={self.orientation.xdir}, zdir={self.orientation.zdir}, radiis={self.radiis})"
+
+
+def _scaled_point(p, scale_factor: float) -> Point | None:
+    return None if p is None else Point(*(float(c) * scale_factor for c in p))
+
+
+def scaled_path(path, scale_factor: float):
+    """A copy of a path in any form a sweep takes -- a curve of this module, an ``ada.geom`` curve or a list of
+    points, each with or without a bend radius -- with every length multiplied by ``scale_factor``."""
+    if isinstance(path, CurveOpen2d):
+        return path.scaled(scale_factor, path._tol)
+    if isinstance(path, CurveOpen3d):
+        return path.scaled(scale_factor)
+    if isinstance(path, (list, tuple, np.ndarray)):
+        return [tuple(float(c) * scale_factor for c in p) for p in path]
+
+    from ada.geom.scaling import scale_item
+
+    return scale_item(path, scale_factor)
 
 
 class LineSegment:
@@ -864,6 +917,14 @@ class LineSegment:
     def calc_direction(self):
         return Direction(self.p2 - self.p1)
 
+    def scaled(self, scale_factor: float) -> LineSegment:
+        """A copy of the segment with every length multiplied by ``scale_factor`` (a change of units). A body the
+        segment was read with stays behind: it has the old size."""
+        segment = copy.copy(self)
+        segment._p1, segment._p2 = _scaled_point(self._p1, scale_factor), _scaled_point(self._p2, scale_factor)
+        segment._direction = segment._edge_geom = None
+        return segment
+
     def curve_geom(self) -> Edge:
         from ada.geom.curves import Edge
 
@@ -918,6 +979,14 @@ class ArcSegment(LineSegment):
             return transform_2d_arc_segment_to_3d(arc2d, place)
 
         return arc2d
+
+    def scaled(self, scale_factor: float) -> ArcSegment:
+        segment = super().scaled(scale_factor)
+        segment._midpoint, segment._center, segment._intersection = (
+            _scaled_point(p, scale_factor) for p in (self._midpoint, self._center, self._intersection)
+        )
+        segment._radius = None if self._radius is None else self._radius * scale_factor
+        return segment
 
     @property
     def midpoint(self):
@@ -982,6 +1051,13 @@ class SplineSegment(LineSegment):
     def __init__(self, p1, p2, curve: BSplineCurveWithKnots = None, edge_geom=None, placement: Placement = None):
         super().__init__(p1, p2, edge_geom=edge_geom, placement=placement)
         self._curve = curve
+
+    def scaled(self, scale_factor: float) -> SplineSegment:
+        from ada.geom.scaling import scale_item
+
+        segment = super().scaled(scale_factor)
+        segment._curve = None if self._curve is None else scale_item(self._curve, scale_factor)
+        return segment
 
     @property
     def curve(self) -> BSplineCurveWithKnots:

@@ -400,7 +400,8 @@ export interface GpuAdapterInfoLike {
     isFallbackAdapter?: boolean;
 }
 export interface GpuDeviceLike {
-    readonly lost: Promise<{message: string}>;
+    /** `reason` is "destroyed" when the page let go of the device itself. */
+    readonly lost: Promise<{message: string; reason?: string}>;
     readonly queue?: {onSubmittedWorkDone(): Promise<void>};
     onuncapturederror: ((ev: {error: {message: string}}) => void) | null;
     destroy(): void;

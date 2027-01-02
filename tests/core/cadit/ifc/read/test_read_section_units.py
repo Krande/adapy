@@ -189,9 +189,6 @@ def _swept_beam(shape: str, section: str, unit: str):
 NAME_IS_METRES = pytest.mark.xfail(
     strict=True, reason="a revolved tube's circles are not recognised, and its profile name is parsed in metres"
 )
-TUBE_IS_POLY = pytest.mark.xfail(
-    strict=True, reason="the native writer facets a revolved tube's circles: read back as a POLY section"
-)
 
 
 @pytest.mark.parametrize(
@@ -201,8 +198,6 @@ TUBE_IS_POLY = pytest.mark.xfail(
             *case,
             marks={
                 ("revolved", "TUB100x10", "ifcopenshell", "m"): NAME_IS_METRES,
-                ("revolved", "TUB100x10", "native", "m"): TUBE_IS_POLY,
-                ("revolved", "TUB100x10", "native", "mm"): TUBE_IS_POLY,
             }.get(case[:4], ()),
         )
         for case in [

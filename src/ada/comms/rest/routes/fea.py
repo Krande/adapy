@@ -80,8 +80,10 @@ from .deps import (
     pending_upload_detail,
     rest_context,
     scope_from_path,
+    scope_of_upload,
     worker_advertised_exts,
 )
+from .key_access import require_key_access
 
 router = APIRouter()
 
@@ -145,7 +147,7 @@ def _may_write_bake(request: Request, ctx: RestContext, user: User, scope_obj: S
 @router.post("/scopes/{scope}/fea/artefacts")
 async def api_scope_fea_artefacts_upload(
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(scope_of_upload),
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
@@ -166,6 +168,7 @@ async def api_scope_fea_artefacts_upload(
     source = (request.query_params.get("source") or "").strip().lstrip("/")
     if not source:
         raise HTTPException(status_code=400, detail="source query param required")
+    await require_key_access(ctx, request, user, scope_obj, source)
     # Gate on the FEA-artefact source set (.rmed/.sif/...), the same
     # predicate the GET /fea/manifest worker route uses — not the
     # general convert-source check, since these sources have no
@@ -234,7 +237,7 @@ async def api_scope_fea_artefacts_upload(
 @router.post("/scopes/{scope}/fea/artefact")
 async def api_scope_fea_artefact_upload_one(
     request: Request,
-    scope_obj: Scope = Depends(scope_from_path),
+    scope_obj: Scope = Depends(scope_of_upload),
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
@@ -260,6 +263,7 @@ async def api_scope_fea_artefact_upload_one(
     source = (request.query_params.get("source") or "").strip().lstrip("/")
     if not source:
         raise HTTPException(status_code=400, detail="source query param required")
+    await require_key_access(ctx, request, user, scope_obj, source)
     if not is_fea_artefact_source(source):
         raise HTTPException(status_code=415, detail=f"not a FEA artefact source: {source}")
 
@@ -339,6 +343,7 @@ async def api_scope_result_meta(
     source_key = (key or "").strip().lstrip("/")
     if not source_key:
         raise HTTPException(status_code=400, detail="key required")
+    await require_key_access(ctx, request, user, scope_obj, source_key)
     if not is_fea_result_key(source_key):
         raise HTTPException(
             status_code=415,
@@ -670,6 +675,7 @@ async def api_scope_fea_manifest(
     source_key = (key or "").strip().lstrip("/")
     if not source_key:
         raise HTTPException(status_code=400, detail="key required")
+    await require_key_access(ctx, request, user, scope_obj, source_key)
     pending = pending_uploads.get(scope_obj, source_key)
     if pending is not None:
         raise HTTPException(status_code=409, detail=pending_upload_detail(source_key, pending))
@@ -874,6 +880,7 @@ async def api_scope_fea_source_index(
     source_key = (key or "").strip().lstrip("/")
     if not source_key:
         raise HTTPException(status_code=400, detail="key required")
+    await require_key_access(ctx, request, user, scope_obj, source_key)
     pending = pending_uploads.get(scope_obj, source_key)
     if pending is not None:
         raise HTTPException(status_code=409, detail=pending_upload_detail(source_key, pending))
@@ -1055,6 +1062,7 @@ async def api_scope_fea_case(
     source_key = (key or "").strip().lstrip("/")
     if not source_key:
         raise HTTPException(status_code=400, detail="key required")
+    await require_key_access(ctx, request, user, scope_obj, source_key)
     manifest = await _fresh_base_manifest(ctx, scope_obj, source_key)
     entry = next((e for e in manifest.get("combination_steps") or [] if int(e.get("n", -1)) == int(case)), None)
     if entry is None or not entry.get("recipe_hash"):
@@ -1192,6 +1200,7 @@ async def api_scope_fea_envelope(
     source_key = (key or "").strip().lstrip("/")
     if not source_key:
         raise HTTPException(status_code=400, detail="key required")
+    await require_key_access(ctx, request, user, scope_obj, source_key)
     manifest = await _fresh_base_manifest(ctx, scope_obj, source_key)
     if not manifest.get("combination_steps"):
         raise HTTPException(status_code=404, detail=f"{source_key} has no lazy combinations")
