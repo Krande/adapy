@@ -298,7 +298,7 @@ class Wall(BackendGeom):
             self._units = value
             from ada.cad.shape_cache import invalidate
 
-            invalidate(self.guid)  # a body built in the old units
+            invalidate(self)  # a body built in the old units
 
     def __repr__(self):
         return f"Wall({self.name})"

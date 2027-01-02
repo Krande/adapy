@@ -163,10 +163,14 @@ def read_as(pinned_backend, tmp_path):
         assert extent(shape) == pytest.approx([v * k for v in (*low, *high)], abs=1e-4 * k)
 
         assembly.to_stp(tmp_path / "wall.stp")
-        whole = pinned_backend.read_step_shapes((tmp_path / "wall.stp").read_bytes(), "M")[0].shape
-        assert len(pinned_backend.solids(whole)) == solids
-        assert pinned_backend.volume(whole) == pytest.approx(volume, rel=1e-6)
-        assert extent(whole) == pytest.approx([*low, *high], abs=1e-4)
+        read = pinned_backend.read_step_shapes((tmp_path / "wall.stp").read_bytes(), "M")
+        compounds = [r.shape for r in read if len(pinned_backend.solids(r.shape)) > 1]
+        step_solids = [s for sh in (compounds[:1] or [r.shape for r in read]) for s in pinned_backend.solids(sh)]
+        assert len(step_solids) == solids
+        assert sum(pinned_backend.volume(s) for s in step_solids) == pytest.approx(volume, rel=1e-6)
+        boxes = [extent(s) for s in step_solids]
+        combined_box = [min(b[i] for b in boxes) for i in range(3)] + [max(b[i] for b in boxes) for i in range(3, 6)]
+        assert combined_box == pytest.approx([*low, *high], abs=1e-4)
         return obj
 
     return read
@@ -627,9 +631,11 @@ def test_a_wall_of_several_solids_in_glb_and_step(tmp_path, pinned_backend, body
 
     occ_solid_cache.clear()
     ada.from_ifc(path).to_stp(tmp_path / "wall.stp")
-    whole = pinned_backend.read_step_shapes((tmp_path / "wall.stp").read_bytes(), "M")[0].shape
-    assert len(pinned_backend.solids(whole)) == 2
-    assert pinned_backend.volume(whole) == pytest.approx(volume, rel=1e-6)
+    read = pinned_backend.read_step_shapes((tmp_path / "wall.stp").read_bytes(), "M")
+    compounds = [r.shape for r in read if len(pinned_backend.solids(r.shape)) > 1]
+    step_solids = [s for sh in (compounds[:1] or [r.shape for r in read]) for s in pinned_backend.solids(sh)]
+    assert len(step_solids) == 2
+    assert sum(pinned_backend.volume(s) for s in step_solids) == pytest.approx(volume, rel=1e-6)
 
 
 # ---- what adapy wrote ----------------------------------------------------------------------------------------------

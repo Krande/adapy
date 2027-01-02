@@ -12,7 +12,7 @@ import {isUserCancel} from "@/services/compute/browserJobs";
 import {ensureConvertedGlb} from "@/services/conversion";
 import {beginOperation, type Operation} from "@/services/operationTracking";
 import {useModelState} from "@/state/modelState";
-import {forgetLocalSource} from "@/utils/groups/localSources";
+import {hasNoStoredSource} from "@/utils/groups/localSources";
 import {derivedKeyForGlb} from "@/utils/scene/handlers/overlay_file_in_scene";
 import {activeViewport} from "@/viewport/api/viewportApi";
 
@@ -45,7 +45,8 @@ export async function loadStoredFiles(
     wanted: (name: string) => boolean = () => true,
 ): Promise<void> {
     if (!capabilities.files.supports("blobUrl")) return;
-    const isIn = (name: string) => useModelState.getState().loadedSourceNames.has(name);
+    // (a model of its name that came from elsewhere is not the stored file)
+    const isIn = (name: string) => useModelState.getState().loadedSourceNames.has(name) && !hasNoStoredSource(name);
     const wasEmpty = useModelState.getState().loadedSourceNames.size === 0;
     const label = `${names.length} ${names.length === 1 ? "model" : "models"}${folder ? ` · ${folder}` : ""}`;
     const op = beginOperation(`Loading ${label}`);
@@ -66,7 +67,6 @@ export async function loadStoredFiles(
                 try {
                     const {stored} = (await prepared)!;
                     if (o?.signal.aborted || !wanted(name) || isIn(name)) return;
-                    forgetLocalSource(name);
                     await loadModel({
                         sourceName: name,
                         bytes: {from: "storage", scope, glbKey: stored!.key},

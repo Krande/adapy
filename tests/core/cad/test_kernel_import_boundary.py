@@ -82,7 +82,6 @@ KERNEL_IMPORTS = {
     "visit/gltf/meshopt.py": 2,
     "visit/rendering/adacpp_offscreen.py": 2,
     "visit/scene_handling/scene_from_step_stream.py": 1,
-    "visit/tessellate.py": 8,
 }
 
 #: Imports of the OCC adapter package that go past ``ada.cad``, by file.

@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from ada.cadit.ifc.store import IfcStore
 
 
-#: The classes read as a Wall, or as a shape of all their solids
+#: The classes read as a Wall, or as a shape
 WALL_CLASSES = ("IfcWall", "IfcWallStandardCase")
 
 
@@ -83,7 +83,7 @@ def import_ifc_shape(product: ifcopenshell.entity_instance, name, ifc_store: Ifc
         if geom is not None:
             idx = store.add_geometry(geom)
         else:
-            blob, meta = blob_rec
+            blob, meta, *faces_of_each = blob_rec
             # The stream reads the file on disk: the buffer and the transform are in ITS length
             # unit, also when ``ifc_store.f`` was converted to the model's.
             unit_scale = ifc_store.source_unit_scale
@@ -99,7 +99,8 @@ def import_ifc_shape(product: ifcopenshell.entity_instance, name, ifc_store: Ifc
                 common["placement"] = placement_from_ifc_4x4(mat)
             cut = _cut_body(blob) if product.id() in ifc_store.cut_bodies else None
             if cut is None:
-                idx = store.add_blob(blob, gid=product.GlobalId, color=color, scale=unit_scale)
+                solids = faces_of_each[0] if faces_of_each else None
+                idx = store.add_blob(blob, gid=product.GlobalId, color=color, scale=unit_scale, solids=solids)
             else:
                 idx = store.add_geometry(Geometry(product.GlobalId, scale_item(cut, unit_scale), color))
         return ShapeProxy(name, store, idx, **common)
@@ -119,6 +120,8 @@ def import_ifc_shape(product: ifcopenshell.entity_instance, name, ifc_store: Ifc
 
 def _read_shape_geometry(product: ifcopenshell.entity_instance, color, ifc_store: IfcStore = None):
     """Resolve a product's body geometry, preferring adapy's native (parametric) reader.
+
+    ``blob_rec`` has a third entry where the buffer is of several faceted solids: the number of faces of each.
 
     Returns ``(geom, occ_body, blob_rec)``: a native :class:`~ada.geom.Geometry` when
     every body item is a type adapy reads natively; else ``blob_rec = (ngeom_buffer,
@@ -143,7 +146,20 @@ def _read_shape_geometry(product: ifcopenshell.entity_instance, color, ifc_store
         if blob_rec is not None:
             return None, None, blob_rec
 
+    several = ifc_store is not None and len(all_items(product)) > 1
+    if several and Config().cad_lazy_shape_store and (faces := _faces_of_faceted_items(product)):
+        from ada.cadit.ngeom.faceted import is_face_set_of
+
+        blob_rec = _native_geom_blob(product, ifc_store)
+        if blob_rec is not None and is_face_set_of(blob_rec[0], sum(faces)):
+            ifc_store.read_as_one.add(product.id())
+            return None, None, (*blob_rec, faces)
+
     geometries = python_geometries(product)
+    if several and reads_as_one(product, geometries):
+        ifc_store.read_as_one.add(product.id())
+        if _needs_cut_body(product) and (blob_rec := _native_geom_blob(product, ifc_store)) is not None:
+            return None, None, blob_rec
     if geometries:
         geometry = geometries[0]
         # A boolean result (e.g. IfcBooleanClippingResult) already comes back as a Geometry
@@ -186,49 +202,55 @@ def python_geometries(product: ifcopenshell.entity_instance) -> list:
         geometries = []
 
     if len(geometries) > 1:
-        # A product with several Body items (e.g. multiple IfcMappedItem instances) needs ALL of
-        # them — one Shape carries one geometry, so taking geometries[0] would silently drop the
-        # rest. When they're all instances of one shared mapping source, fold them into a single
-        # mesh-instanced Geometry (renders natively); otherwise keep the kernel fallback (the OCC
-        # kernel builds every item into one compound).
-        from ada.cadit.ifc.read.geom.geom_reader import mapped_instance_group
-
-        folded = mapped_instance_group(product)
-        if folded is None and product.is_a() in WALL_CLASSES:
-            # One body of the solids of a wall, not left to the IFC kernel, which not every environment has
-            folded = _union(geometries, product)
-        if folded is not None:
-            geometries = [folded]
-        else:
+        # One Shape carries one geometry, so taking geometries[0] would silently drop the rest.
+        folded = _of_all_items(product, geometries)
+        if folded is None:
             logger.debug(f"product {product.is_a()} has {len(geometries)} Body geometries; kernel fallback")
-            geometries = []
+        geometries = [] if folded is None else [folded]
     return geometries
 
 
+def _needs_cut_body(product: ifcopenshell.entity_instance) -> bool:
+    """Whether a body of several items has an opening the reader cannot state. The native stream cuts some of those, such
+    as a revolved one, out of a body of B-reps, and the object is read with that body where there is one."""
+    from .read_openings import openings_are_read
+
+    return bool(getattr(product, "HasOpenings", None)) and not openings_are_read(product)
+
+
+def _of_all_items(product, geometries: list) -> Geometry | None:
+    """One geometry of all Body items of a product, or None to leave it to the native stream or the IFC kernel: the
+    instances of one mapped source as one geometry in several places, anything else as one body of all items."""
+    from ada.cadit.ifc.read.geom.geom_reader import mapped_instance_group
+    from ada.cadit.ifc.read.geom.several_items import is_union, one_body
+
+    instances = mapped_instance_group(product)
+    if instances is not None and not getattr(product, "HasOpenings", None):
+        return instances
+    # An opening is one cut in the world, which no one place of several has for all
+    body = one_body(body_items(product), geometries, product.GlobalId)
+    if body is not None and is_union(body):
+        name = product.Name or product.GlobalId
+        logger.info(f'the {len(geometries)} solids of "{name}" are read as one body, their union')
+    return body or instances
+
+
 def reads_as_union(product: ifcopenshell.entity_instance) -> bool:
-    """Whether all solids of a product are read as one body, their union, so that what they share is in it once"""
-    if product.is_a() not in WALL_CLASSES:
-        return False
+    """Whether several solids of a product are read as one body, their union, so that what they share is in it once"""
+    from ada.cadit.ifc.read.geom.several_items import is_union
+
     geometries = python_geometries(product)
-    return bool(geometries) and not getattr(geometries[0], "transforms", None)
+    return bool(geometries) and is_union(geometries[0]) and len(geometries[0].transforms or ()) < 2
 
 
-def _union(geometries: list, product) -> Geometry | None:
-    """Several parametric solids as one body, each kept as it is stated: the first, and the others united with it. None
-    where one of them is anything else, or is carried by a transform of its own."""
-    from typing import get_args
+def reads_as_one(product: ifcopenshell.entity_instance, geometries: list) -> bool:
+    """Whether ``geometries``, those of :func:`python_geometries`, are one body of several items, not the instances of
+    one mapped item"""
+    from ada.cadit.ifc.read.geom.several_items import is_union
 
-    from ada.geom.booleans import BooleanOperation, BoolOpEnum
-    from ada.geom.solids import SOLID_GEOM_TYPES, AdvancedBrep, FacetedBrep
-
-    solids = [g if isinstance(g, Geometry) else Geometry(product.GlobalId, g) for g in geometries]
-    parametric = tuple(t for t in get_args(SOLID_GEOM_TYPES) if t not in (AdvancedBrep, FacetedBrep))
-    if any(not isinstance(s.geometry, parametric) or s.transforms for s in solids):
-        return None
-    logger.info(f'the {len(solids)} solids of "{product.Name or product.GlobalId}" are read as one body, their union')
-    first, *others = solids
-    first.bool_operations = [*first.bool_operations, *(BooleanOperation(s, BoolOpEnum.UNION) for s in others)]
-    return first
+    if not geometries or len(all_items(product)) < 2:
+        return False
+    return is_union(geometries[0]) or len(getattr(geometries[0], "transforms", None) or ()) < 2
 
 
 def _native_geom_blob(product: ifcopenshell.entity_instance, ifc_store: IfcStore):
@@ -308,9 +330,10 @@ _BREP_BODY_TYPES = ("IfcAdvancedBrep", "IfcFacetedBrep")
 
 
 def _is_plain_brep_body(product: ifcopenshell.entity_instance) -> bool:
-    """True when every item of the product's Body representation is a plain manifold-solid B-rep
+    """True when the item of the product's Body representation is a plain manifold-solid B-rep
     (IfcAdvancedBrep / IfcFacetedBrep) — i.e. no boolean/CSG or parametric/mapped item that the
-    Python reader must own to preserve bool_operations / profiles. Such bodies route to the adacpp
+    Python reader must own to preserve bool_operations / profiles — and there is one: the blob has the
+    faces of several in one face set, which is no solid. Such bodies route to the adacpp
     ngeom blob instead of pickling a ClosedShell tree into the lazy store. A product with openings
     is not plain: the native stream cuts them out of the body, and the reader adds them to the
     object as booleans, so they would be cut twice."""
@@ -320,9 +343,20 @@ def _is_plain_brep_body(product: ifcopenshell.entity_instance) -> bool:
     if rep is None:
         return False
     body = next((r for r in rep.Representations if r.RepresentationIdentifier == "Body"), None)
-    if body is None or not body.Items:
+    if body is None or len(body.Items) != 1:
         return False
-    return all(any(item.is_a(t) for t in _BREP_BODY_TYPES) for item in body.Items)
+    return any(body.Items[0].is_a(t) for t in _BREP_BODY_TYPES)
+
+
+def _faces_of_faceted_items(product: ifcopenshell.entity_instance) -> tuple[int, ...] | None:
+    """The number of faces of each item of a body of several plain IfcFacetedBrep without openings, else None. The
+    stream's buffer and these numbers state its solids, without a Python object for each point of them."""
+    if getattr(product, "HasOpenings", None) or product.Representation is None:
+        return None
+    bodies = [r for r in product.Representation.Representations if r.RepresentationIdentifier == "Body"]
+    if len(bodies) != 1 or len(bodies[0].Items) < 2 or any(i.is_a() != "IfcFacetedBrep" for i in bodies[0].Items):
+        return None
+    return tuple(len(item.Outer.CfsFaces) for item in bodies[0].Items)
 
 
 def _kernel_occ_shape(product: ifcopenshell.entity_instance):
@@ -355,6 +389,20 @@ def _kernel_occ_shape(product: ifcopenshell.entity_instance):
     except Exception as e:  # IfcOpenShell raises RuntimeError for unprocessable geometry
         logger.warning(f"IfcOpenShell kernel could not build geometry for {product}: {e}")
         return None
+
+
+def body_items(product: ifcopenshell.entity_instance) -> list:
+    """The items of all Body representations of a product, in the order the Python reader takes them"""
+    representations = product.Representation.Representations if product.Representation else ()
+    return [item for r in representations if r.RepresentationIdentifier == "Body" for item in r.Items]
+
+
+def all_items(product: ifcopenshell.entity_instance) -> list:
+    """The items of a body as :func:`body_items` has them, or those of the source where it is one mapped item"""
+    items = body_items(product)
+    if len(items) == 1 and items[0].is_a("IfcMappedItem"):
+        return list(items[0].MappingSource.MappedRepresentation.Items)
+    return items
 
 
 def _body_items(product: ifcopenshell.entity_instance) -> list:

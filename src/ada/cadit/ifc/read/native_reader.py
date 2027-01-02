@@ -5,7 +5,8 @@ per-product ``IfcNgeomStream`` (blob + meta = guid/color/transforms/instance_pat
 Assembly's Part/ShapeProxy tree directly — lazy ShapeStore blobs, colour + spatial hierarchy resolved
 in C++. Beams and plates the native member scan reads fully (``native_members``) come back as the
 typed ``Beam`` / ``Plate`` the ifcopenshell reader would build; every other product is a shape. A product the
-stream leaves out for a profile it does not know is read with ifcopenshell (``left_out_products``).
+stream leaves out for a profile it does not know, or whose body has several items, is read with ifcopenshell
+(``left_out_products``).
 """
 
 from __future__ import annotations
@@ -152,13 +153,20 @@ def native_read_ifc_into(
     build -- in place of its shape. A product the scan cannot rebuild stays a shape."""
     from ada.api.shapes import ShapeProxy, ShapeStore
     from ada.api.spatial import Part
+    from ada.cadit.ifc.read.faceted_bodies import faceted_bodies
+    from ada.cadit.ifc.read.left_out_products import (
+        SeveralItems,
+        add_left_out,
+        read_several_items,
+    )
     from ada.cadit.ifc.read.native_members import member_object
+    from ada.cadit.ngeom.faceted import is_face_set_of
     from ada.config import Config, logger
 
     classes: dict[str, str] = {}
     # Scan records of the products read as shapes: their property sets and material dress the shape.
     others: dict[str, dict] = {}
-    by_guid = _native_members_by_guid(ifc_path, classes, others if members else None)
+    by_guid = _native_members_by_guid(ifc_path, classes, others)
     if not members:
         others.update(by_guid)
         by_guid = {}
@@ -196,14 +204,26 @@ def native_read_ifc_into(
             parent = p
         return parent
 
-    n = 0
+    n = replaced = 0
+    faceted = faceted_bodies(ifc_path)
+    several = SeveralItems() if faceted.all else read_several_items(ifc_path, faceted.faces)
     in_stream: set[str] = set()
     stream_stats: dict = {}
     undecodable: list[str] = []
     for i, (blob, pname, guid, color, mats, paths) in enumerate(_native_ifc_products(ifc_path, stats=stream_stats)):
+        if guid in several.objects:
+            replaced += 1  # the stream has the faces of all its items in one face set
+            continue
         parent = _tree_parent(paths) if product_tree else assembly
         in_stream.add(guid)
         rec = by_guid.pop(guid, None) if guid else None
+        faces = faceted.faces.get(guid)
+        if faces and is_face_set_of(blob, sum(faces)):
+            others.setdefault(guid, rec or {})
+            dressed = _dress_shape_kwargs(others[guid], materials)
+            parent.add_shape(_shape_of_solids(blob, faces, pname or guid, guid, color, mats, store, dressed))
+            n += 1
+            continue
         if rec is not None:
             try:
                 obj = member_object(rec, materials, places)
@@ -246,17 +266,45 @@ def native_read_ifc_into(
             )
         parent.add_shape(shp)
         n += 1
-    if stream_stats.get("products_skipped", 0):
-        from ada.cadit.ifc.read.left_out_products import add_left_out
-
+    if stream_stats.get("products_skipped", 0) or several.objects:
         added, unreadable = add_left_out(
-            ifc_path, in_stream, lambda path: _tree_parent([("", *path, "")]) if product_tree else assembly
+            ifc_path,
+            in_stream,
+            lambda path: _tree_parent([("", *path, "")]) if product_tree else assembly,
+            several,
         )
         n += added
-        if added or unreadable:
-            stream_stats["read_otherwise"] = added + unreadable
+        if added + unreadable > replaced:
+            stream_stats["read_otherwise"] = added + unreadable - replaced
     _report_left_out(assembly, ifc_path, stream_stats, undecodable)
     return n
+
+
+def _shape_of_solids(blob, faces: tuple[int, ...], name: str, guid: str, color, mats, store, dressed: dict):
+    """The shape of a body of several faceted solids, of so many ``faces`` each, in metres as the other reader has it:
+    its one place is the placement of the object, not an instance of it."""
+    import numpy as np
+
+    from ada import Placement
+    from ada.api.shapes import ShapeProxy, ShapeStore
+
+    place = np.array(mats[0], dtype=float) if mats else np.eye(4)
+    scale = float(np.linalg.norm(place[:3, 0]))  # the length unit of the file, in the matrices of this reader
+    scale = 1.0 if abs(scale - 1.0) < 1e-9 else scale
+    place[:3, :3] /= scale
+    store = ShapeStore() if store is None else store
+    index = store.add_blob(blob, gid=guid, color=color, scale=scale, solids=faces)
+    opacity = 1.0 if color is None else color.opacity
+    return ShapeProxy(
+        name,
+        store,
+        index,
+        guid=guid,
+        color=color,
+        opacity=opacity,
+        placement=Placement.from_4x4_matrix(place),
+        **dressed,
+    )
 
 
 def _report_left_out(assembly, ifc_path, stream_stats: dict, undecodable: list[str]) -> None:

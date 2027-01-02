@@ -47,7 +47,6 @@ class MaterialImporter:
             v=props.get("PoissonRatio", 0.3),
             alpha=props.get("ThermalExpansionCoefficient", 1.2e-5),
             zeta=props.get("SpecificHeatCapacity", 1.15),
-            units=self.ifc_store.assembly.units,
         )
 
         # Both spellings: this writer emits "Grade" and the IFC material-properties convention is

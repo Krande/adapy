@@ -14,6 +14,7 @@ import pytest
 
 from ada.comms.rest import db as dbm
 from ada.comms.rest import feedback as fb
+from ada.comms.rest import feedback_logs
 from ada.comms.rest import issue_report as ir
 from ada.comms.rest import (
     report_share,
@@ -130,7 +131,7 @@ def _upload(site, answer, data=STL):
 
 
 def _due(site, **later):
-    site.run(lambda: report_share_post.post_due(site.pool, now=_utc(**later)))
+    site.run(lambda: report_share_post.post_due(site.pool, site.ctx.storage, now=_utc(**later)))
 
 
 def _row(site, sent) -> dict:
@@ -270,8 +271,8 @@ def test_many_processes_post_one_issue(on):
 
     async def at_once():
         now = _utc(seconds=125)
-        due = [report_share_post.post_due(on.pool, now=now) for _ in range(4)]
-        settled = [report_share_post.post_when_settled(on.pool, sent["id"]) for _ in range(4)]
+        due = [report_share_post.post_due(on.pool, on.ctx.storage, now=now) for _ in range(4)]
+        settled = [report_share_post.post_when_settled(on.pool, on.ctx.storage, sent["id"]) for _ in range(4)]
         await asyncio.gather(*settled, *due)
 
     on.forge.during = slow
@@ -288,7 +289,7 @@ def test_a_crash_after_the_issue_was_made_makes_no_second(on, monkeypatch):
 
         m.setattr(dbm, "set_issue_report_post", dies)
         on.sql("UPDATE report_share_files SET state = 'failed'")
-        on.run(report_share_post.post_when_settled, on.pool, sent["id"])
+        on.run(report_share_post.post_when_settled, on.pool, on.ctx.storage, sent["id"])
     assert len(on.forge.created) == 1 and _row(on, sent)["post_status"] == "pending"
     assert _repost(on, sent).status_code == 409, "the next process has it"
     _due(on, seconds=290)
@@ -559,3 +560,92 @@ def test_a_report_shares_two_models_until_they_are_withdrawn(on):
     assert [k for k in _copies(on) if any(i in k for i in ids)] == []
     assert on.run(on.ctx.storage.get_bytes, Scope.user("reporter"), PATH) == BYTES, "the original stays"
     assert _row(on, sent)["post_status"] == "posted"
+
+
+# ── The console lines and the trace, attached once the issue is posted ───────────────────────────
+
+
+@pytest.fixture
+def attaching(on, monkeypatch):
+    """``on`` with the logs attached to its issues, in a tracker that takes files."""
+    on.forge.uploads, on.forge.during_upload = [], None
+
+    async def target(_pool):
+        return {"kind": "forgejo", "repo": "o/r", "token": "t0ken", "base_url": "https://forge.invalid"}
+
+    async def prepare_upload(_release, *, allowed):
+        pass
+
+    async def upload_bundle(number, *, name, data, release):
+        on.forge.uploads.append((number, name))
+        if on.forge.during_upload is not None:
+            await on.forge.during_upload()
+        return ""
+
+    async def update_issue_body(number, *, body):
+        on.forge.issues[number - 1].body = body
+
+    monkeypatch.setattr(admin_audit_perf, "load_issue_target_config", target)
+    monkeypatch.setattr(on.forge, "prepare_upload", prepare_upload, raising=False)
+    monkeypatch.setattr(on.forge, "upload_bundle", upload_bundle, raising=False)
+    monkeypatch.setattr(on.forge, "update_issue_body", update_issue_body, raising=False)
+    on.run(dbm.set_setting, on.pool, feedback_logs.ENABLED_SETTING, "true", updated_by=None)
+    return on
+
+
+LINES = {"console_errors": [{"level": "error", "message": "x"}], "logs_to_tracker": True}
+
+
+@pytest.mark.parametrize("wish", [None, [{"model": 0}]])
+def test_logs_are_attached_to_a_posted_issue(attaching, wish):
+    sent = _send(attaching, [STORED], wish, **LINES)
+    row = _row(attaching, sent)
+    assert row["post_status"] == "posted" and attaching.forge.uploads == [(1, f"report-{sent['id']}.zip")]
+    assert row["tracker_logs"] == {
+        "told": True,
+        "state": "attached",
+        "name": f"report-{sent['id']}.zip",
+        "console": True,
+        "trace": False,
+    }
+    assert "The console lines are attached to this issue" in attaching.forge.issues[0].body
+
+
+def test_an_upload_slower_than_a_post_may_be_leaves_the_issue_posted(attaching, monkeypatch):
+    sent = _send(attaching, [LOCAL], [{"model": 0, "size": len(STL)}], **LINES)
+    monkeypatch.setattr(report_share_post, "POST_TIMEOUT_S", 0.5)
+    seen = []
+
+    async def slow():
+        seen.append(await dbm.report_post_state(attaching.pool, sent["id"]))
+        await asyncio.sleep(1.0)
+
+    attaching.forge.during_upload = slow
+    _due(attaching, seconds=125)
+    row = _row(attaching, sent)
+    assert (row["post_status"], row["post_error"], row["tracker_logs"]["state"]) == ("posted", None, "attached")
+    assert seen[0][0] is False, "nobody posts it again while it uploads"
+    _due(attaching, hours=1)
+    assert len(attaching.forge.created) == 1 and len(attaching.forge.uploads) == 1
+
+
+def test_many_processes_attach_one_zip(attaching, monkeypatch):
+    attaching.forge.fails = RuntimeError("away")
+    sent = _send(attaching, [STORED], **LINES)
+    attaching.forge.fails = None
+    row = _row(attaching, sent)
+    posted = attaching.run(routes.post_feedback_issue, attaching.pool, row)
+
+    async def at_once():
+        args = (attaching.pool, attaching.ctx.storage, row, posted)
+        await asyncio.gather(*(routes.attach_logs(*args) for _ in range(6)))
+
+    attaching.run(at_once)
+    assert len(attaching.forge.uploads) == 1 and _row(attaching, sent)["tracker_logs"]["state"] == "attached"
+
+
+def test_a_report_without_the_notice_has_none_to_claim(attaching):
+    sent = _send(attaching, [STORED], **{**LINES, "logs_to_tracker": False}, env={"tracker_logs": {"told": True}})
+    assert attaching.forge.uploads == []
+    assert _row(attaching, sent)["tracker_logs"] == {"state": "not_attached", "reason": "not_told"}
+    assert attaching.run(dbm.claim_report_logs, attaching.pool, sent["id"]) is False

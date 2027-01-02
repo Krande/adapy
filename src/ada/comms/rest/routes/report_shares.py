@@ -124,7 +124,7 @@ async def end_share(
     pool = require_pool(request)
     share = await _share_for(pool, report_id, user)
     await report_share.end_share(ctx.storage, ctx.jobs, pool, share["report_id"], by=user.sub, reason="withdrawn")
-    background_tasks.add_task(report_share_post.post_when_settled, pool, share["report_id"])
+    background_tasks.add_task(report_share_post.post_when_settled, pool, ctx.storage, share["report_id"])
     return JSONResponse(await _payload(pool, await _share_for(pool, report_id, user)))
 
 
@@ -184,7 +184,7 @@ async def upload_file(
     if announced.isdecimal() and int(announced) > file["reserved_bytes"]:
         # Before a byte is read: larger than what room was kept for.
         await db_module.fail_report_share_file(pool, file["id"], reason="too_large")
-        background_tasks.add_task(report_share_post.post_when_settled, pool, file["report_id"])
+        background_tasks.add_task(report_share_post.post_when_settled, pool, ctx.storage, file["report_id"])
         return await _outcome(pool, file, under_way=503)
     settled = False
     try:
@@ -200,7 +200,7 @@ async def upload_file(
             )
     if not settled:
         raise HTTPException(status_code=400, detail="the upload broke off; send it again")
-    background_tasks.add_task(report_share_post.post_when_settled, pool, file["report_id"])
+    background_tasks.add_task(report_share_post.post_when_settled, pool, ctx.storage, file["report_id"])
     return await _outcome(pool, file, under_way=503)
 
 
@@ -221,7 +221,7 @@ async def complete_upload(
             raise HTTPException(status_code=409, detail="the file has not arrived")
         held = await _claim(pool, file, report_share_files.COPY_TIME)
         background_tasks.add_task(report_share_files.take_uploaded, ctx, pool, file["report_id"], held)
-        background_tasks.add_task(report_share_post.post_when_settled, pool, file["report_id"])
+        background_tasks.add_task(report_share_post.post_when_settled, pool, ctx.storage, file["report_id"])
     return await _outcome(pool, file, under_way=200)
 
 

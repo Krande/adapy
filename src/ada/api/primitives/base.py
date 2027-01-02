@@ -371,7 +371,7 @@ class Shape(BackendGeom):
         from ada.cad.shape_cache import invalidate
 
         self._occ_cache = None
-        invalidate(self.guid)
+        invalidate(self)
 
     def loses_geometry_on_pickle(self) -> bool:
         """True if this shape is only a raw backend body: no ``ada.geom`` tree and no parametric form

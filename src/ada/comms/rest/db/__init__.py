@@ -243,12 +243,14 @@ from .issue_bot import (
     settle_issue_bot_claims,
 )
 from .issue_reports import (
+    claim_report_logs,
     count_issue_reports_since,
     get_issue_report,
     insert_issue_report,
     list_issue_reports,
     list_user_failures,
     set_issue_report_post,
+    set_report_logs,
 )
 from .metrics import (
     aggregate_conversion_metrics,
@@ -630,12 +632,14 @@ __all__ = [
     "other_server_runs",
     "server_runs_stopped_by_sigterm",
     "tidy_server_runs",
+    "claim_report_logs",
     "insert_issue_report",
     "get_issue_report",
     "list_issue_reports",
     "list_user_failures",
     "count_issue_reports_since",
     "set_issue_report_post",
+    "set_report_logs",
     "add_report_share_job",
     "claim_report_share_issue_checks",
     "claim_report_share_purges",

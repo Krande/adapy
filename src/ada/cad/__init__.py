@@ -328,6 +328,11 @@ class CadBackend(Protocol):
         ``empty_ok``: a shape with nothing to mesh gives an empty mesh. Otherwise that is up to the
         kernel: adacpp raises RuntimeError at the default density, pythonocc gives an empty mesh.
 
+        A face can have its boundary as 3D curves only. Where that leaves the whole shape without a
+        triangle, the missing 2D curves are computed on a copy, and that is meshed. pythonocc's mesh then
+        says so in ``repaired``; adacpp does it inside the kernel and does not tell. Where other faces of
+        the shape do give triangles, such a face is missing from the mesh.
+
         Raises ValueError for ``angular_deflection`` or ``relative`` without a ``linear_deflection``
         above 0, and for a ``quality`` other than 1 with one. Raises NotImplementedError for an option
         the backend cannot honour: adacpp has no ``angular_deflection``, ``relative``, ``quality`` or
@@ -371,6 +376,20 @@ class CadBackend(Protocol):
     def face_surface_type(self, shape: ShapeHandle) -> str: ...
     def is_planar_face(self, shape: ShapeHandle, tol: float = 1e-6) -> bool: ...
     def extrude_face_along_normal(self, face: ShapeHandle, thickness: float) -> ShapeHandle: ...
+    def face_over_parameter_box(self, face: ShapeHandle, thickness: float = 0.0) -> ShapeHandle:
+        """The surface of ``face`` over the smallest box, in its two parameters, that holds the face's 2D
+        boundary, moved by ``thickness`` along its normal at the middle of the box into a solid. 0 gives
+        the bare face.
+
+        An approximation: the boundary is dropped, with every hole and every edge that does not run along
+        the box. It stands in for a face whose 2D boundary is broken (one that runs back on itself) and
+        which is the whole box but for that. The kernel cannot tell, so compare the area with what the
+        face should have.
+
+        Raises RuntimeError where the face has no such box or no normal there, and NotImplementedError
+        on adacpp, which has no such operation."""
+        ...
+
     def face_to_advanced_face(self, shape: ShapeHandle): ...
     def build_bspline_advanced_face_from_grid(self, grid: "list", tol: float): ...
     def faces(self, shape: ShapeHandle) -> list[ShapeHandle]: ...

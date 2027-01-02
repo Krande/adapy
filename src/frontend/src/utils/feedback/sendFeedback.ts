@@ -86,11 +86,12 @@ export async function sendFeedback(): Promise<void> {
     useFeedbackSend.setState({state: {phase: "sending"}});
     try {
         // As it is when Send is pressed.
+        const told = useFeedbackConfig.getState().config?.logs_to_tracker === true;
         const captured = await capture(useFeedbackDraft.getState());
         await imagesAdded();
         const d = useFeedbackDraft.getState();
         const {start, ...report} = captured;
-        const {id, share = []} = await feedbackApi.file(await bodyOf(d, report));
+        const {id, share = []} = await feedbackApi.file({...(await bodyOf(d, report)), ...(told ? {logs_to_tracker: true} : {})});
         d.reset();
         useFeedbackSend.setState({state: {phase: "sent", id}});
         if (start.length) startSharing(id, start, share);

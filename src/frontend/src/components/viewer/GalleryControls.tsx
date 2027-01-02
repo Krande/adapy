@@ -25,6 +25,7 @@ import {
     stopOfAdjacentProject,
     type GalleryStop,
 } from "@/assets/searchExport";
+import {hasNoStoredSource, useStoredSources} from "@/utils/groups/localSources";
 import {useTreeViewStore} from "@/state/treeViewStore";
 import {searchExportApi, type ExportDoc} from "@/services/api/searchExport";
 import {sortProjectsBy} from "@/utils/sortProjects";
@@ -73,7 +74,9 @@ const GalleryControls: React.FC = () => {
     const fileObjects = useServerInfoStore((s) => s.serverFileObjects);
     // The overlay load path registers into the plural loaded-source SET (not the
     // singular loadedSourceName), so anchor + "is it shown?" checks use the set.
-    const loadedSources = useModelState((s) => s.loadedSourceNames);
+    // (a stop is a stored file: a model of its name that came from elsewhere is not it)
+    const sceneSources = useModelState((s) => s.loadedSourceNames);
+    const loadedSources = useStoredSources(sceneSources);
     const loadBusy = useLoadQueueStore((s) => s.current);
     const selectedName = useObjectInfoStore((s) => s.name);
     // A stable key for the active scope so a scope switch resets the walk (its geom entries point at
@@ -183,7 +186,7 @@ const GalleryControls: React.FC = () => {
             setIndex(wrapped);
             setPendingJoint(stop.joint ? stop : null);
             // Another hit of the file on screen: no reload, just focus it (the effect below).
-            if (useModelState.getState().loadedSourceNames.has(stop.file)) return;
+            if (useModelState.getState().loadedSourceNames.has(stop.file) && !hasNoStoredSource(stop.file)) return;
             // Gallery = one at a time: clear the scene, then load the pick.
             if (jointFocused.current) {
                 jointFocused.current = false;
@@ -308,7 +311,7 @@ const GalleryControls: React.FC = () => {
             void goGeom(0, entries);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [loadedSources]);
+    }, [sceneSources]);
 
     // Re-apply isolation when the hide-unselected toggle flips mid-walk.
     useEffect(() => {

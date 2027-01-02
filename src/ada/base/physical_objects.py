@@ -74,7 +74,7 @@ class BackendGeom(Root):
         from ada.cad.shape_cache import invalidate
 
         self._bbox = None
-        invalidate(self.guid)
+        invalidate(self)
 
     def _shared_inputs(self) -> tuple:
         """What the bodies of this object are built from but can change without a setter of this object being called
@@ -149,7 +149,9 @@ class BackendGeom(Root):
             gs.mesh(mesh_size, use_quads=use_quads, use_hex=use_hex, perform_quality_check=perform_quality_check)
             if interactive:
                 gs.open_gui()
-            return gs.get_fem(name)
+            fem = gs.get_fem(name)
+            fem.keep_units(self.units)
+            return fem
 
     def to_fem(
         self,
@@ -166,7 +168,7 @@ class BackendGeom(Root):
     ):
         from ada import Assembly, Part
 
-        p = Part(name)
+        p = Part(name, units=self.units)
         p.fem = self.to_fem_obj(
             mesh_size=mesh_size,
             geom_repr=geom_repr,
@@ -176,7 +178,7 @@ class BackendGeom(Root):
             use_hex=use_hex,
             name=name,
         )
-        a = Assembly() / (p / self)
+        a = Assembly(units=self.units) / (p / self)
         if return_assembly:
             return a
         a.to_fem(name, fem_format, **kwargs)
