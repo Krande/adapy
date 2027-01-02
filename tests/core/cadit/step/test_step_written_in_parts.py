@@ -59,10 +59,10 @@ def parts_of(monkeypatch):
 @pytest.mark.parametrize(("size", "written"), [(7, [7, 7, 7, 2]), (22, [22, 1]), (23, [23])])
 def test_a_model_in_parts_is_the_same_model(tmp_path, parts_of, schema, size, written):
     parts_of(1000)
-    _model().to_stp(tmp_path / "whole.stp", schema=schema)
+    _model().to_stp(tmp_path / "whole.stp", schema=schema, writer="occ")
     sizes = parts_of(size)
 
-    stats = _model().to_stp(tmp_path / "out" / "parts.stp", schema=schema)
+    stats = _model().to_stp(tmp_path / "out" / "parts.stp", schema=schema, writer="occ")
 
     assert sizes == written
     assert stats["emitted"] == N
@@ -74,7 +74,7 @@ def test_a_model_in_parts_is_the_same_model(tmp_path, parts_of, schema, size, wr
 
 def test_the_parts_are_one_assembly(tmp_path, parts_of):
     parts_of(7)
-    _model().to_stp(tmp_path / "parts.stp")
+    _model().to_stp(tmp_path / "parts.stp", writer="occ")
 
     text = (tmp_path / "parts.stp").read_text()
     ids = re.findall(r"^#(\d+) = ", text, re.MULTILINE)
@@ -90,9 +90,9 @@ def test_a_small_piece_of_text_at_a_time(tmp_path, parts_of, monkeypatch):
     from ada.cadit.step.write import joined_parts
 
     parts_of(7)
-    _model().to_stp(tmp_path / "a.stp")
+    _model().to_stp(tmp_path / "a.stp", writer="occ")
     monkeypatch.setattr(joined_parts, "_CHUNK", 501)
-    _model().to_stp(tmp_path / "b.stp")
+    _model().to_stp(tmp_path / "b.stp", writer="occ")
     assert _solids(tmp_path / "a.stp") == _solids(tmp_path / "b.stp")
 
 
@@ -104,7 +104,7 @@ def test_what_cannot_be_joined_is_written_in_one_piece(tmp_path, parts_of, monke
     if why == "layout":
         monkeypatch.setattr(joined_parts, "_ROOT_REPRESENTATION", re.compile(rb"no such text"))
     sizes = parts_of(7)
-    _model().to_stp(tmp_path / "out" / "a.stp", schema="AP203" if why == "schema" else None)
+    _model().to_stp(tmp_path / "out" / "a.stp", schema="AP203" if why == "schema" else None, writer="occ")
     assert sizes[-1] == N
     assert len(_solids(tmp_path / "out" / "a.stp")) == N
     assert [p.name for p in (tmp_path / "out").iterdir()] == ["a.stp"]
@@ -135,7 +135,7 @@ def test_a_failed_part_leaves_nothing_behind(tmp_path, parts_of, monkeypatch):
 
     monkeypatch.setattr(adacpp_writer.AdacppStepWriter, "_write", fails_the_second_time)
     with pytest.raises(RuntimeError, match="no room"):
-        _model().to_stp(tmp_path / "a.stp")
+        _model().to_stp(tmp_path / "a.stp", writer="occ")
     assert list(tmp_path.iterdir()) == []
 
 
@@ -173,7 +173,7 @@ def test_a_last_part_whose_root_wraps(tmp_path, parts_of):
     sizes = parts_of(69)
     n = 69 + 51
     boxes = [ada.PrimBox(f"b{i}", (2 * i, 0, 0), (2 * i + 1, 1, 1 + i / 1000)) for i in range(n)]
-    (ada.Assembly("a") / (ada.Part("p") / boxes)).to_stp(tmp_path / "a.stp")
+    (ada.Assembly("a") / (ada.Part("p") / boxes)).to_stp(tmp_path / "a.stp", writer="occ")
 
     assert sizes == [69, 51]
     found = _solids(tmp_path / "a.stp")
@@ -254,7 +254,7 @@ def test_a_later_part_with_another_root_is_still_written(tmp_path, parts_of, mon
     from ada.config import logger
 
     parts_of(7)
-    _model().to_stp(tmp_path / "whole.stp")
+    _model().to_stp(tmp_path / "whole.stp", writer="occ")
     real, seen = joined_parts._read_root, []
 
     def another_layout_from_the_third_on(source):
@@ -268,6 +268,6 @@ def test_a_later_part_with_another_root_is_still_written(tmp_path, parts_of, mon
     monkeypatch.setattr(joined_parts, "_read_root", another_layout_from_the_third_on)
     monkeypatch.setattr(logger, "propagate", True)
     with caplog.at_level("WARNING", logger=logger.name):
-        _model().to_stp(tmp_path / "parts.stp")
+        _model().to_stp(tmp_path / "parts.stp", writer="occ")
     assert "a root of its own" in caplog.text
     assert _solids(tmp_path / "parts.stp") == _solids(tmp_path / "whole.stp")

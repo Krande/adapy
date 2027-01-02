@@ -1881,13 +1881,18 @@ class Part(BackendGeom):
         ] = None,
         geom_repr_override: dict[str, GeomRepr] = None,
         evict_solid_cache: bool = True,
-        writer: str = "occ",
+        writer: str | None = "auto",
         schema: str | None = None,
-        fuse_fem: bool = True,
+        fuse_fem: bool | None = None,
         merge_strategy=None,
     ):
         """Write a STEP file. Returns the writer's stats: ``emitted`` and ``skipped`` objects and, when there are
-        any, why they were skipped and how many solids are ``faceted``."""
+        any, why they were skipped and how many solids are ``faceted``.
+
+        With the default ``writer="auto"``, tries the streaming AP242 writer first for solid exports and falls back
+        to the B-rep (``"occ"``) writer whenever streaming skips an object, facets a solid, or raises; the returned
+        stats include ``"writer"`` naming which writer produced the file. Explicit ``"occ"``, ``"stream"`` and
+        ``"native"`` use that writer directly."""
         # ``schema`` ("AP214" / "AP242") is the application protocol the file declares; None is each
         # writer's own default -- AP214 for the B-rep ("occ") writer, AP242 for "stream". The
         # "native" writer emits AP242 only.
@@ -1898,7 +1903,8 @@ class Part(BackendGeom):
         # thickened curved shells, extrusions, revolves, sweeps, booleans);
         # raises NativeExportUnsupported if adacpp is absent or any object
         # fails to serialize, so callers can fall back to "occ"/"stream".
-        if writer == "native":
+        effective_writer = "auto" if writer is None else writer
+        if effective_writer == "native":
             from ada.cadit.ngeom.export import native_to_stp
 
             return native_to_stp(self, destination_file)
@@ -1910,26 +1916,161 @@ class Part(BackendGeom):
         # straight from the FEM mesh when they aren't built (no concept-object
         # peak); ``merge_strategy`` folds shells via the shared object-free face
         # engine. See cadit.step.write.ap242_stream.
-        if writer == "stream":
+        schema_name = None if schema is None else (schema if isinstance(schema, str) else schema.value)
+        if effective_writer == "stream":
             from ada.cadit.step.write.ap242_stream import write_step_stream
 
             return write_step_stream(
                 self,
                 destination_file,
-                schema=schema or "AP242",
+                schema=schema_name or "AP242",
                 progress_callback=progress_callback,
-                fuse_fem=fuse_fem,
+                fuse_fem=True if fuse_fem is None else fuse_fem,
                 merge_strategy=merge_strategy,
             )
-        if writer != "occ":
-            raise ValueError(f"unknown writer {writer!r}; expected 'occ', 'stream' or 'native'")
+        if effective_writer not in ("auto", "occ"):
+            raise ValueError(f"unknown writer {writer!r}; expected 'auto', 'occ', 'stream' or 'native'")
+
+        solids = not geom_repr_override and str(getattr(geom_repr, "value", geom_repr)).lower() == "solid"
+        if effective_writer == "auto":
+            stream_schema_ok = schema_name is None or schema_name.strip().upper() in ("AP242", "AP214")
+            if solids and stream_schema_ok:
+                import secrets
+                import shutil
+                import stat
+                import tempfile
+
+                from ada.cadit.step.write.ap242_stream import (
+                    name_list,
+                    write_step_stream,
+                )
+
+                class _ProgressCallbackError(BaseException):
+                    def __init__(self, exc: BaseException):
+                        self.exc = exc
+
+                def _guarded_progress(current: int, total: int) -> None:
+                    try:
+                        progress_callback(current, total)
+                    except Exception as cb_exc:  # noqa: BLE001 - propagate caller callback errors directly
+                        raise _ProgressCallbackError(cb_exc) from cb_exc
+
+                fuse_fem_blocks_fallback = fuse_fem is True and any(
+                    len(p.fem.elements) > 0 for p in self.get_all_subparts(include_self=True)
+                )
+
+                # Resolve symlinks so writes go through the link to its target rather than replacing the link.
+                target = pathlib.Path(os.path.realpath(destination_file))
+                try:
+                    st = target.stat()
+                except FileNotFoundError:
+                    st = None
+
+                if st is not None and stat.S_ISREG(st.st_mode):
+                    # Fail fast with PermissionError on read-only files (e.g. 0o444) without modifying them.
+                    with open(target, "r+b"):
+                        pass
+
+                in_place = st is not None and (not stat.S_ISREG(st.st_mode) or st.st_nlink > 1)
+                if in_place:
+                    stage_dir = pathlib.Path(tempfile.gettempdir())
+                else:
+                    stage_dir = target.parent
+                    stage_dir.mkdir(parents=True, exist_ok=True)
+
+                tmp_path = None
+                for _ in range(100):
+                    candidate = stage_dir / f".step_stream_{secrets.token_hex(8)}.tmp"
+                    try:
+                        # 0o666 honours the process umask without mutating os.umask.
+                        fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+                    except FileExistsError:
+                        continue
+                    os.close(fd)
+                    tmp_path = candidate
+                    break
+                if tmp_path is None:
+                    raise FileExistsError(f"could not create a temporary file in {stage_dir}")
+                moved = False
+                try:
+                    stream_stats = write_step_stream(
+                        self,
+                        tmp_path,
+                        schema=schema_name or "AP242",
+                        progress_callback=_guarded_progress if progress_callback is not None else None,
+                        fuse_fem=False if fuse_fem is None else fuse_fem,
+                        merge_strategy=merge_strategy,
+                        log_summary=False,
+                    )
+                except _ProgressCallbackError as cb_err:
+                    raise cb_err.exc from None
+                except Exception as exc:  # noqa: BLE001 - fall back to B-rep writer on any stream error
+                    if fuse_fem_blocks_fallback:
+                        raise RuntimeError(
+                            f"STEP: streaming writer raised {type(exc).__name__} ({exc}); cannot fall back to "
+                            "the B-rep writer without dropping fuse_fem=True FEM geometry (pass writer='stream' "
+                            "or build concept objects first)"
+                        ) from exc
+                    logger.warning(
+                        "STEP: streaming writer raised %s (%s); falling back to B-rep writer",
+                        type(exc).__name__,
+                        exc,
+                    )
+                else:
+                    skipped = stream_stats.get("skipped", 0)
+                    faceted = stream_stats.get("faceted", 0)
+                    if not skipped and not faceted:
+                        if in_place:
+                            with open(tmp_path, "rb") as src_fh, open(target, "wb") as dst_fh:
+                                shutil.copyfileobj(src_fh, dst_fh)
+                        else:
+                            if st is not None:
+                                os.chmod(tmp_path, stat.S_IMODE(st.st_mode))
+                            os.replace(tmp_path, target)
+                            moved = True
+                        if stream_stats.get("shells"):
+                            logger.info(
+                                "STEP: %d object(s) written as shells: %s",
+                                stream_stats["shells"],
+                                name_list(stream_stats["shell_names"]),
+                            )
+                        return {**stream_stats, "writer": "stream"}
+                    why_parts = []
+                    if skipped:
+                        reasons = stream_stats.get("reasons") or {}
+                        detail = ", ".join(f"{r} ({n})" for r, n in reasons.items())
+                        why_parts.append(f"left {skipped} object(s) out" + (f" ({detail})" if detail else ""))
+                    if faceted:
+                        why_parts.append(f"wrote {faceted} solid(s) as facets")
+                    why = " and ".join(why_parts)
+                    if fuse_fem_blocks_fallback:
+                        raise RuntimeError(
+                            f"STEP: streaming writer {why}; cannot fall back to the B-rep writer without "
+                            "dropping fuse_fem=True FEM geometry (pass writer='stream' or build concept objects first)"
+                        )
+                    logger.warning(
+                        "STEP: streaming writer %s; falling back to B-rep writer",
+                        why,
+                    )
+                finally:
+                    if not moved:
+                        tmp_path.unlink(missing_ok=True)
+            elif not solids:
+                logger.info(
+                    "STEP: using B-rep writer (geom_repr=%s, geom_repr_override=%s)",
+                    geom_repr,
+                    bool(geom_repr_override),
+                )
+            else:
+                logger.info("STEP: streaming writer does not support schema %r; using B-rep writer", schema_name)
 
         from ada.cad import active_backend
         from ada.cad.doc import active_doc_backend
         from ada.cad.shape_cache import invalidate
         from ada.occ.store import OCCStore
 
-        step_writer = active_doc_backend().step_writer(schema)
+        occ_schema = "AP242" if (effective_writer == "auto" and schema is None) else schema
+        step_writer = active_doc_backend().step_writer(occ_schema)
         # The shapes are in this Part's units; the writer declares (and treats its in-memory
         # model as) ``step_writer.units``, which defaults to metres -- a millimetre model would
         # otherwise be written as millimetre numbers under a METRE unit (1000x on re-read).
@@ -1945,7 +2086,6 @@ class Part(BackendGeom):
         num_shapes = len(list(self.get_all_physical_objects()))
         unbuilt: list = []
         first = SolidsFirst()
-        solids = not geom_repr_override and str(getattr(geom_repr, "value", geom_repr)).lower() == "solid"
         shells: list[str] = []
         backend = active_backend()
         num_written = 0
@@ -1977,6 +2117,8 @@ class Part(BackendGeom):
         # into this same file, so one such object does not cost the others their exact form.
         stats = add_unbuilt_solids(step_writer, unbuilt, num_written, self.units, solids, first.faceted, shells)
         step_writer.export(destination_file)
+        if effective_writer == "auto":
+            return {**stats, "writer": "occ"}
         return stats
 
     def to_aveva_mac(
